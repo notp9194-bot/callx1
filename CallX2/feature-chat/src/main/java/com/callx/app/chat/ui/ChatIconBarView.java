@@ -356,6 +356,12 @@ public class ChatIconBarView extends View {
     public void setOnCameraClickListener(Runnable r) { this.onCameraClick = r; }
     public void setOnScheduleClickListener(Runnable r) { this.onScheduleClick = r; }
     public void setOnSendClickListener(Runnable r) { this.onSendClick = r; }
+
+    /** v955: fires the registered send action (used by the full-screen editor's send button). */
+    public void triggerSend() { if (onSendClick != null) onSendClick.run(); }
+
+    /** v955: current accent (mic/send circle) colour, so the full-screen editor's send button matches. */
+    public int getAccentColor() { return circlePaint.getColor(); }
     public void setOnSendLongClickListener(Runnable r) { this.onSendLongClick = r; }
     public void setMicTouchListener(MicTouchListener l) { this.micTouchListener = l; }
 

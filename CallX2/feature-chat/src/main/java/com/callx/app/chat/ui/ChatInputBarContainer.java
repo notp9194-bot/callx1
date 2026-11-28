@@ -4,6 +4,8 @@ import android.content.Context;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.TextView;
 
 import com.callx.app.chat.R;
 
@@ -33,11 +35,19 @@ public final class ChatInputBarContainer extends ViewGroup {
     private static final int INPUT_ROW_VERTICAL_INSET_DP = 6;
     private static final int FIXED_ICON_SLOT_DP = 34;
 
+    /** v955: the capsule grows up to this many text lines; past it the expand button appears. */
+    static final int MAX_CAPSULE_LINES = 10;
+
     private final int horizontalInsetPx;
     private final int verticalInsetPx;
     private final int fixedIconSlotPx;
 
     private boolean inputContentVisible = true;
+
+    // v955: SINGLE = [view-once][text][icons] in one row (as before); MULTI = text on top (full width),
+    // controls in a bottom row. Decided inside onMeasure from the message's own Layout (no TextWatcher).
+    private boolean multiMode = false;
+    private ChatFullEditorDialog fullEditor;
 
     public ChatInputBarContainer(Context context) {
         this(context, null);
@@ -63,6 +73,10 @@ public final class ChatInputBarContainer extends ViewGroup {
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (isRecordingChild(child)) continue;
+            if (child.getId() == R.id.btn_expand_editor) {   // v955: shown/hidden by onMeasure
+                if (!visible) child.setVisibility(GONE);
+                continue;
+            }
             child.setVisibility(visible ? VISIBLE : GONE);
         }
         requestLayout();
@@ -129,6 +143,50 @@ public final class ChatInputBarContainer extends ViewGroup {
     }
 
     @Override
+    protected void onFinishInflate() {
+        super.onFinishInflate();
+        View expand = directChild(R.id.btn_expand_editor);
+        if (expand != null) expand.setOnClickListener(v -> openFullEditor());
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (fullEditor != null) fullEditor.dismissQuietly();
+        super.onDetachedFromWindow();
+    }
+
+    private void openFullEditor() {
+        View m = directChild(R.id.et_message);
+        View bar = directChild(R.id.chat_icon_bar);
+        if (!(m instanceof EditText) || !(bar instanceof ChatIconBarView)) return;
+        final ChatIconBarView iconBar = (ChatIconBarView) bar;
+        if (fullEditor == null) fullEditor = new ChatFullEditorDialog(getContext());
+        fullEditor.show((EditText) m, iconBar.getAccentColor(), iconBar::triggerSend);
+    }
+
+    private static void measureMessage(View message, int width) {
+        message.measure(
+                MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+    }
+
+    /** Text no longer fits the single-row width (wrapped, or contains a line break). */
+    private static boolean exceedsOneLine(TextView tv) {
+        android.text.Layout l = tv.getLayout();
+        return tv.length() > 0 && l != null && l.getLineCount() > 1;
+    }
+
+    /** MULTI -> SINGLE only when empty or one line that fits the narrow row with margin (hysteresis,
+     *  so a line sitting right on the boundary can't flip modes back and forth while typing). */
+    private static boolean fitsSingleRow(TextView tv, int narrowWidth) {
+        if (tv.length() == 0) return true;
+        android.text.Layout l = tv.getLayout();
+        if (l == null || l.getLineCount() != 1) return false;
+        float avail = narrowWidth - tv.getPaddingLeft() - tv.getPaddingRight();
+        return l.getLineWidth(0) <= avail * 0.9f;
+    }
+
+    @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int width = MeasureSpec.getSize(widthMeasureSpec);
         if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
@@ -172,23 +230,56 @@ public final class ChatInputBarContainer extends ViewGroup {
             iconWidth = iconBar.getMeasuredWidth();
         }
 
-        int messageWidth = Math.max(0,
+        final int narrow = Math.max(0,
                 contentWidth - onceWidth - iconWidth - horizontalInsetPx * 2);
-        if (message != null && message.getVisibility() != GONE) {
-            message.measure(
-                    MeasureSpec.makeMeasureSpec(messageWidth, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        final int wide = Math.max(0, contentWidth - horizontalInsetPx * 2);
+
+        boolean multi = false;
+        boolean showExpand = false;
+        final boolean hasMessage = message != null && message.getVisibility() != GONE;
+        if (hasMessage) {
+            final TextView tv = (TextView) message;
+            multi = multiMode;
+            if (!multi) {
+                measureMessage(message, narrow);
+                if (exceedsOneLine(tv)) multi = true;
+            }
+            if (multi) {
+                measureMessage(message, wide);
+                if (fitsSingleRow(tv, narrow)) {
+                    multi = false;
+                    measureMessage(message, narrow);
+                }
+            }
+            showExpand = multi && tv.getLineCount() > MAX_CAPSULE_LINES;
+        }
+        multiMode = multi;
+
+        View expand = directChild(R.id.btn_expand_editor);
+        if (expand != null) {
+            int want = (showExpand && inputContentVisible) ? VISIBLE : GONE;
+            if (expand.getVisibility() != want) expand.setVisibility(want);
+            if (want == VISIBLE) {
+                expand.measure(
+                        MeasureSpec.makeMeasureSpec(fixedIconSlotPx, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(fixedIconSlotPx, MeasureSpec.EXACTLY));
+            }
         }
 
         int contentHeight = fixedIconSlotPx;
-        if (message != null && message.getVisibility() != GONE) {
-            contentHeight = Math.max(contentHeight, message.getMeasuredHeight());
-        }
-        if (viewOnce != null && viewOnce.getVisibility() != GONE) {
-            contentHeight = Math.max(contentHeight, viewOnce.getMeasuredHeight());
-        }
-        if (iconBar != null && iconBar.getVisibility() != GONE) {
-            contentHeight = Math.max(contentHeight, iconBar.getMeasuredHeight());
+        if (multi) {
+            // text block + one bottom row of controls
+            contentHeight = message.getMeasuredHeight() + fixedIconSlotPx;
+        } else {
+            if (hasMessage) {
+                contentHeight = Math.max(contentHeight, message.getMeasuredHeight());
+            }
+            if (viewOnce != null && viewOnce.getVisibility() != GONE) {
+                contentHeight = Math.max(contentHeight, viewOnce.getMeasuredHeight());
+            }
+            if (iconBar != null && iconBar.getVisibility() != GONE) {
+                contentHeight = Math.max(contentHeight, iconBar.getMeasuredHeight());
+            }
         }
 
         int desiredWidth = Math.max(0, width);
@@ -219,6 +310,37 @@ public final class ChatInputBarContainer extends ViewGroup {
         int contentRight = Math.max(contentLeft, width - horizontalInsetPx);
         // Input row sits below the reply row (if any), centred in the remaining space.
         int centerY = replyHeight + (height - replyHeight) / 2;
+
+        if (multiMode && message != null && message.getVisibility() != GONE) {
+            // v955 MULTI: text on top (full width), controls in a bottom row.
+            int msgTop = replyHeight + verticalInsetPx;
+            int msgH = message.getMeasuredHeight();
+            message.layout(contentLeft + horizontalInsetPx, msgTop,
+                    contentRight - horizontalInsetPx, msgTop + msgH);
+            int rowCenter = msgTop + msgH + fixedIconSlotPx / 2;
+            if (viewOnce != null && viewOnce.getVisibility() != GONE) {
+                int cw = viewOnce.getMeasuredWidth();
+                int ch = viewOnce.getMeasuredHeight();
+                int ct = rowCenter - ch / 2;
+                viewOnce.layout(contentLeft, ct, contentLeft + cw, ct + ch);
+            }
+            int rightEdge = contentRight;
+            if (iconBar != null && iconBar.getVisibility() != GONE) {
+                int cw = iconBar.getMeasuredWidth();
+                int ch = iconBar.getMeasuredHeight();
+                int ct = rowCenter - ch / 2;
+                iconBar.layout(rightEdge - cw, ct, rightEdge, ct + ch);
+                rightEdge -= cw;
+            }
+            View expand = directChild(R.id.btn_expand_editor);
+            if (expand != null && expand.getVisibility() != GONE) {
+                int cw = expand.getMeasuredWidth();
+                int ch = expand.getMeasuredHeight();
+                int ct = rowCenter - ch / 2;
+                expand.layout(rightEdge - cw, ct, rightEdge, ct + ch);
+            }
+            return;
+        }
 
         if (viewOnce != null && viewOnce.getVisibility() != GONE) {
             int childWidth = viewOnce.getMeasuredWidth();

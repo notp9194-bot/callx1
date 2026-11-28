@@ -438,8 +438,20 @@
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
                             android:textSize="17sp"
-                            android:maxLines="4"
+                            android:maxLines="10"
                             android:maxLength="4000"/>
+
+                        <!-- v955: opens the full-screen editor. GONE until the message passes 10 lines;
+                             shown/hidden by ChatInputBarContainer (MULTI mode bottom row, left of the icons). -->
+                        <ImageButton
+                            android:id="@+id/btn_expand_editor"
+                            android:layout_width="34dp"
+                            android:layout_height="34dp"
+                            android:padding="7dp"
+                            android:src="@drawable/ic_input_expand"
+                            android:visibility="gone"
+                            android:contentDescription="Expand editor"
+                            android:background="?attr/selectableItemBackgroundBorderless"/>
 
                         <!-- PERF (icon-bar merge pass): btn_attach, btn_camera,
                              btn_mic and btn_send used to be four separate
