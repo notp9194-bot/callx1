@@ -217,6 +217,21 @@ public class ChatPresenceController {
         lastWrittenTypingValue = typing;
         FirebaseUtils.db().getReference("typing")
                 .child(delegate.getChatId()).child(delegate.getCurrentUid()).setValue(typing);
+        // v967: also publish to the partner's typing inbox, so their Chats tab needs ONE listener
+        // (typingInbox/{partnerUid}) instead of one per visible row. The legacy node above stays
+        // (chat screen + older app versions read it). onDisconnect clears a stuck "typing".
+        final String partnerUid = delegate.getPartnerUid();
+        final String myUid = delegate.getCurrentUid();
+        if (partnerUid != null && !partnerUid.isEmpty() && myUid != null) {
+            DatabaseReference inbox = FirebaseUtils.db().getReference("typingInbox")
+                    .child(partnerUid).child(myUid);
+            if (typing) {
+                inbox.setValue(true);
+                inbox.onDisconnect().removeValue();
+            } else {
+                inbox.removeValue();
+            }
+        }
         publishTypingReplyTarget();
     }
 

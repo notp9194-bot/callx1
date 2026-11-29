@@ -32,6 +32,7 @@ import com.callx.app.repository.ChatRepository;
 import com.callx.app.utils.ChatListPreviewUtil;
 import com.callx.app.utils.FirebaseUtils;
 import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.database.ChildEventListener;
 import com.google.firebase.database.DataSnapshot;
 import com.google.firebase.database.DatabaseError;
 import com.google.firebase.database.DatabaseReference;
@@ -1115,25 +1116,69 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         if (u == null) return;
         if (u.isGroup) { attachGroupTypingListener(h, u); return; }
         if (u.uid == null || myUid == null) return;
-        DatabaseReference ref = FirebaseUtils.db().getReference("typing")
-                .child(chatIdFor(u.uid)).child(u.uid);
-        // v945: ONE listener object per VH (reads h.typingUser at fire time) instead of a new anonymous
-        // listener per attach.
-        if (h.typing1 == null) {
-            h.typing1 = new ValueEventListener() {
-                @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                    final User tu = h.typingUser;
-                    if (tu != null) h.owner.onOneToOneTyping(h, tu, snap);
-                }
-                @Override public void onCancelled(@NonNull DatabaseError error) {}
-            };
-        }
+        // v967: 1:1 typing no longer costs one Firebase listener per visible row. ONE ChildEventListener on
+        // typingInbox/{myUid} (written by the partner's chat screen) feeds every row through typingRows.
+        registerTypingRow(h, u);
+    }
+
+    // ── v967: single typing-inbox listener ───────────────────────────────────
+    private final HashSet<String> typingUids = new HashSet<>();            // partner uids typing to me right now
+    private final HashMap<String, VH> typingRows = new HashMap<>();         // partner uid -> row currently showing it
+    private DatabaseReference typingInboxRef;
+    private ChildEventListener typingInboxListener;
+
+    private void ensureTypingInboxListener() {
+        if (typingInboxListener != null || myUid == null) return;
+        typingInboxRef = FirebaseUtils.db().getReference("typingInbox").child(myUid);
+        typingInboxListener = new ChildEventListener() {
+            @Override public void onChildAdded(@NonNull DataSnapshot s, String prev) { onInboxTyping(s.getKey(), Boolean.TRUE.equals(s.getValue(Boolean.class))); }
+            @Override public void onChildChanged(@NonNull DataSnapshot s, String prev) { onInboxTyping(s.getKey(), Boolean.TRUE.equals(s.getValue(Boolean.class))); }
+            @Override public void onChildRemoved(@NonNull DataSnapshot s) { onInboxTyping(s.getKey(), false); }
+            @Override public void onChildMoved(@NonNull DataSnapshot s, String prev) { }
+            @Override public void onCancelled(@NonNull DatabaseError error) { }
+        };
+        typingInboxRef.addChildEventListener(typingInboxListener);
+    }
+
+    private void releaseTypingInboxListener() {
+        if (typingInboxListener != null && typingInboxRef != null) typingInboxRef.removeEventListener(typingInboxListener);
+        typingInboxListener = null;
+        typingInboxRef = null;
+        typingUids.clear();
+    }
+
+    private void onInboxTyping(String uid, boolean typing) {
+        if (uid == null) return;
+        if (typing) typingUids.add(uid); else typingUids.remove(uid);
+        VH h = typingRows.get(uid);
+        if (h != null && h.typingUser != null) onOneToOneTypingState(h, h.typingUser, typing);
+    }
+
+    private void registerTypingRow(VH h, User u) {
+        ensureTypingInboxListener();
         h.typingUser = u;
-        ref.addValueEventListener(h.typing1);
-        h.typingRef = ref;
-        h.typingListener = h.typing1;
+        h.typingInboxUid = u.uid;
+        h.typingInboxAdapter = this;
+        typingRows.put(u.uid, h);
         sActiveTypingListeners.incrementAndGet();
         sTotalTypingAttaches.incrementAndGet();
+        final boolean typing = typingUids.contains(u.uid);
+        if (typing || h.isTypingNow) onOneToOneTypingState(h, u, typing);
+    }
+
+    private void unregisterTypingRow(VH h) {
+        final String uid = h.typingInboxUid;
+        if (uid != null && typingRows.get(uid) == h) typingRows.remove(uid);
+        if (typingRows.isEmpty()) releaseTypingInboxListener();
+    }
+
+    private void onOneToOneTypingState(VH h, User u, boolean typing) {
+        int adapterPos = h.getAdapterPosition();
+        if (adapterPos == RecyclerView.NO_POSITION) return;
+        List<User> current = differ.getCurrentList();
+        if (adapterPos >= current.size()) return;
+        if (!u.uid.equals(current.get(adapterPos).uid)) return;
+        applyTypingRow(h, current.get(adapterPos), typing);
     }
 
     private void onOneToOneTyping(VH h, User u, DataSnapshot snap) {
@@ -1205,6 +1250,14 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     }
 
     private void detachTypingListener(VH h) {
+        if (h.typingInboxUid != null) {
+            final ChatListAdapter a = h.typingInboxAdapter != null ? h.typingInboxAdapter : this;
+            a.unregisterTypingRow(h);
+            h.typingInboxUid = null;
+            h.typingInboxAdapter = null;
+            sActiveTypingListeners.decrementAndGet();
+            sTotalTypingDetaches.incrementAndGet();
+        }
         if (h.typingRef != null && h.typingListener != null) {
             h.typingRef.removeEventListener(h.typingListener);
             sActiveTypingListeners.decrementAndGet();
@@ -1381,6 +1434,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         DatabaseReference  typingRef;
         ValueEventListener typingListener;
         boolean isTypingNow = false;
+        String typingInboxUid;                 // v967: partner uid this row is registered under
+        ChatListAdapter typingInboxAdapter;    // adapter that holds the registration (pooled VH may outlive it)
         // PERF: deferred typing-attach/preload runnable — see
         // cancelPendingBindWork() / BIND_SETTLE_DELAY_MS below. Allocated
         // ONCE in the constructor (see below) instead of a new lambda per

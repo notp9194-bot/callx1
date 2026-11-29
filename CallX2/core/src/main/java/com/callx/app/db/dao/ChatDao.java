@@ -45,6 +45,16 @@ public interface ChatDao {
     List<ChatEntity> getChatsPagedSync(int limit);
 
     /**
+     * v969: same rows/order as {@link #getChatsPagedSync(int)} but ONLY the columns a chat-list row
+     * needs (the Chats tab first paint). Fewer bytes through SQLCipher, smaller objects.
+     */
+    @Query("SELECT chatId, partnerUid, partnerName, partnerPhoto, partnerThumb, partnerAvatarVersion, " +
+           "lastMessage, lastMessageAt, unread, lastMessageType, lastMessageStatus, lastMessageSenderUid, " +
+           "lastMessageId FROM chats WHERE archived = 0 OR archived IS NULL " +
+           "ORDER BY lastMessageAt DESC, chatId DESC LIMIT :limit")
+    List<com.callx.app.db.entity.ChatListRow> getChatListRowsSync(int limit);
+
+    /**
      * v206 — EDGE-CASE FIX: "load more" used to be `... ORDER BY
      * lastMessageAt DESC LIMIT :limit OFFSET :offset`, with `offset`
      * advanced by the caller after each page (roomPageOffset). Plain

@@ -424,6 +424,10 @@ public class CallxApp extends Application implements Configuration.Provider {
             }
             try { Class.forName("com.callx.app.activities.MainActivity", false, cl); }
             catch (Throwable ignored) { }
+            // v967: parse the Chats snapshot into memory + pre-compute its row text + warm its avatars,
+            // so ChatsFragment.onCreateView's first paint does no disk read / JSON parse / ellipsize.
+            try { com.callx.app.chatlist.ChatSnapshotCache.prewarm(CallxApp.this); }
+            catch (Throwable t) { Log.w(TAG, "chats snapshot prewarm skipped: " + t); }
             com.callx.app.debug.TabOpenPerfLog.mark("chats class preload done");
         }, "chats-class-preload").start();
 

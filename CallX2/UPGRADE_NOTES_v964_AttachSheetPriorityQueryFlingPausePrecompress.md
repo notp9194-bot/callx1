@@ -23,3 +23,28 @@
 19. **Preview warm**: finger resting ~120 ms on a photo pre-decodes the screen-size preview (`RecentMediaGridAdapter.previewRequest`, shared with the preview dialog = same Glide key); cancelled on lift/move, touch never consumed.
 20. **Low-end guard** (`RecentMediaCache.lowEnd`: isLowRamDevice or memoryClass <= 128): cascade 240 -> 120, RecyclerViewPreloader 12 -> 6, prewarm preload 24 -> 12, view cache 16 -> 8, pool 32 -> 16.
 (Not done on purpose: async DiffUtil — O(N+D) on <=240 items is sub-ms and an async apply races with append(); HARDWARE bitmaps — Glide centerCrop on the loadThumbnail bitmap can't transform a hardware bitmap, and it conflicts with RGB_565; 512px loadThumbnail — 3.5x memory per cell for no decode gain; video pre-transcode on select — heavy + risky, send path unchanged; separate grid memory bucket — Glide LRU already evicts, a 2nd cache doubles RAM.)
+
+## v967 — Chats tab cold open
+1. `ChatSnapshotCache`: binary file (`filesDir/chat_list_snapshot_v2.bin`, atomic write, skipped when unchanged) + in-memory list instead of SharedPreferences JSON parsed on main. Legacy prefs JSON is read once (migration) then removed. File stores the owner uid; another account's snapshot is ignored. `clearSnapshotAsync` clears memory at once.
+2. `ChatSnapshotCache.prewarm()` (CallxApp "chats-class-preload" thread): parses snapshot into memory, runs `ChatListTextPrecompute` for it, warms top 10 avatars with the same Glide request shape as `preloadAvatarsForPage` (thermal-guarded).
+3. `ChatsFragment`: low-end (isLowRamDevice / memoryClass < 128) -> view cache 20 -> 10, initial prefetch 8 -> 4.
+Not done: per-row typing listener -> single listener (needs the `typing/` data layout decision).
+
+## v968 — Chats tab: single typing listener + RTDB indexes (needs firebase_rules_FINAL_v793_ChatsPerf.json deployed)
+1. **typingInbox**: 1:1 typing in the chat list is ONE `ChildEventListener` on `typingInbox/{myUid}` (was one `typing/{chatId}/{uid}` listener per visible/cached row). `ChatPresenceController.setOurTypingStatus` now also writes `typingInbox/{partnerUid}/{myUid}` (+ onDisconnect remove). The legacy `typing/` node is still written (chat screen, older app versions). Group typing is unchanged (per-row).
+   - Mixed versions: an OLD partner app does not write typingInbox, so its typing is not shown in the NEW client's chat list (chat screen still works). Deploy rules first, then the app.
+2. **Rules**: `typingInbox` (read = receiver only, write = sender only, boolean), `contacts/$ownerUid` `.indexOn lastMessageAt` (ChatsFragment queries `orderByChild("lastMessageAt").limitToLast/endAt` — without the index Firebase downloads the whole contacts node and sorts on the client), `calls/$uid` `.indexOn partnerUid` (call-history lookup `orderByChild("partnerUid").equalTo`).
+
+## v969 — Chats tab: slim Room first page + bigger snapshot
+1. `ChatDao.getChatListRowsSync(limit)` + `ChatListRow` POJO: first-page read selects only the 13 columns a row needs (not `SELECT *` over ~24). Same rows/order as `getChatsPagedSync`. `ChatsFragment.loadFromRoom` uses it via `rowToUser`. No schema change (POJO, not an entity).
+2. `ChatSnapshotCache.SNAPSHOT_SIZE` 15 -> 30 (first-paint list covers more than one screen + quick scroll; text precompute covers all 30).
+Already in place (no change): 120 ms delta debounce (`CONTACTS_DEBOUNCE_MS`) = burst coalescing. Rules unchanged: firebase_rules_FINAL_v793_ChatsPerf.json is still current.
+
+## v970 — RTDB indexes for chat queries (firebase_rules_FINAL_v794_IndexesChat.json) + baseline rules
+Unindexed `orderByChild` queries make RTDB download the whole node and filter on the client. Added `.indexOn`:
+- `messages/$chatId` and `chats/$chatId/messages`: + `expiresAt` (ChatActivity.deleteExpiredFromFirebase, runs on chat open), `starred` (StarredMessagesActivity).
+- `groupMessages/$groupId`: + `expiresAt`, `starred`, `topicId` (GroupChatActivity expiry sweep, StarredMessages, GroupTopicChatActivity).
+- `users`: + `callxId` (AuthActivity.checkMobileAvailable).
+Other unindexed queries were found (YouTube*, X*, Reel*, Channel*, notifications `type`...) but their DB paths were not verified against these rules, so they are NOT touched here.
+baseline-prof.txt: ChatSnapshotCache, ChatListRow, ChatDao_Impl.getChatListRowsSync (hand-written; regenerate with macrobenchmark).
+Checked, nothing to do: per-field `getChangePayload` bitmask (already there), avatar bitmap pooling/HARDWARE guard (already there). Not done: manual field extraction instead of `getValue(User.class)` — already off-main, Firebase caches the reflection mapper, gain small vs regression risk.

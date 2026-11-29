@@ -200,6 +200,18 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     // (see getLiveSyncWindow()), by which point onAttach has already run.
     private int cachedLiveSyncWindow = -1;
 
+    private static int sLowEnd = -1;
+
+    /** Same low-RAM signal as getLiveSyncWindow(): smaller view cache / prefetch on weak devices. */
+    private static boolean isLowEndDevice(Context ctx) {
+        if (sLowEnd < 0) {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            sLowEnd = (am != null && (am.isLowRamDevice() || am.getMemoryClass() < 128)) ? 1 : 0;
+        }
+        return sLowEnd == 1;
+    }
+
     private int getLiveSyncWindow() {
         if (cachedLiveSyncWindow > 0) return cachedLiveSyncWindow;
         Context ctx = getContext();
@@ -322,7 +334,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         //  • getExtraLayoutSpace=screenHeight → rows pre-laid out before scroll
         //  • isMeasurementCacheEnabled=true → no re-measure for fixed-height rows
         ChatListLayoutManager llm = new ChatListLayoutManager(requireContext());
-        llm.setInitialPrefetchItemCount(8);
+        final boolean lowEndRv = isLowEndDevice(requireContext());
+        llm.setInitialPrefetchItemCount(lowEndRv ? 4 : 8);
         rv.setLayoutManager(llm);
 
         // Reused from FastFlingRecyclerView's v4 chat-bubble fix (see core's
@@ -404,7 +417,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         // Keep 20 off-screen VHs alive (was 12). On a 50-contact list this
         // virtually eliminates VH destruction/recreation during a scroll and
         // avoids re-attaching typing listeners + reloading Glide on every bind.
-        rv.setItemViewCacheSize(20);
+        rv.setItemViewCacheSize(lowEndRv ? 10 : 20);
 
         // v87: Activity-scoped pool — survives Fragment View destruction on tab switches.
         // Pool is owned by RecyclerViewPoolViewModel (Activity lifecycle), so the 25 cached
@@ -1224,7 +1237,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             // v92: only the first page — instant first paint, not the whole table.
             // Older cached chats page in the same way as fresh-from-network ones,
             // via loadMoreOlderContacts() as the user scrolls.
-            List<ChatEntity> cached = db.chatDao().getChatsPagedSync(PAGE_SIZE);
+            List<com.callx.app.db.entity.ChatListRow> cached = db.chatDao().getChatListRowsSync(PAGE_SIZE);
             if (cached == null || cached.isEmpty()) {
                 // BUG FIX: previously this returned WITHOUT clearing
                 // showingInstantSnapshotOnly when Room's first page came
@@ -1245,8 +1258,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             }
 
             List<User> roomUsers = new ArrayList<>();
-            for (ChatEntity e : cached) {
-                User u = entityToUser(e);
+            for (com.callx.app.db.entity.ChatListRow e : cached) {
+                User u = rowToUser(e);
                 if (u != null) roomUsers.add(u);
             }
             // v208: warm the avatar cache for this whole page BEFORE the
@@ -1254,7 +1267,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             preloadAvatarsForPage(appCtx, roomUsers);
             // v206: seed the keyset cursor from the LAST row of this first
             // page — loadMoreOlderContacts()'s first call reads from here.
-            ChatEntity lastRow = cached.get(cached.size() - 1);
+            com.callx.app.db.entity.ChatListRow lastRow = cached.get(cached.size() - 1);
 
             if (getActivity() != null) {
                 getActivity().runOnUiThread(() -> {
@@ -1736,6 +1749,25 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     }
 
     /** Same field mapping used to hydrate a Room-cached row back into a display User. */
+    /** v969: same mapping as entityToUser for the slim first-page projection. */
+    private static User rowToUser(com.callx.app.db.entity.ChatListRow e) {
+        if (e.partnerUid == null || e.partnerUid.isEmpty()) return null;
+        User u = new User();
+        u.uid      = e.partnerUid;
+        u.name     = e.partnerName;
+        u.photoUrl = e.partnerPhoto;
+        u.thumbUrl = e.partnerThumb;
+        u.avatarVersion = e.partnerAvatarVersion;
+        u.lastMessageAt = e.lastMessageAt;
+        u.unread   = e.unread;
+        u.lastMessage           = e.lastMessage;
+        u.lastMessageType       = e.lastMessageType;
+        u.lastMessageStatus     = e.lastMessageStatus;
+        u.lastMessageSenderUid  = e.lastMessageSenderUid;
+        u.lastMessageId         = e.lastMessageId;
+        return u;
+    }
+
     private static User entityToUser(ChatEntity e) {
         if (e.partnerUid == null || e.partnerUid.isEmpty()) return null;
         User u = new User();

@@ -2823,3 +2823,7 @@ Lcom/callx/app/conversation/controllers/RecentMediaLoader$Item;
 Lcom/callx/app/utils/ImageCompressor**;
 HSPLcom/callx/app/conversation/controllers/RecentMediaDiskCache**;->**(**)**
 Lcom/callx/app/conversation/controllers/RecentMediaDiskCache;
+HSPLcom/callx/app/chatlist/ChatSnapshotCache**;->**(**)**
+Lcom/callx/app/chatlist/ChatSnapshotCache;
+Lcom/callx/app/db/entity/ChatListRow;
+HSPLcom/callx/app/db/dao/ChatDao_Impl;->getChatListRowsSync(I)Ljava/util/List;
