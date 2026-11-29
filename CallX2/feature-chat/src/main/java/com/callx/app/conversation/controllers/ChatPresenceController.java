@@ -475,10 +475,6 @@ public class ChatPresenceController {
      *  state. View is removed from the layout; this is now a no-op kept so
      *  call sites above don't need to change. */
     private void setHeaderOnlineDotVisible(ActivityChatBinding binding, boolean visible) {
-        final View dot = binding.viewHeaderOnlineDot;
-        if (dot == null) return;
-        final int vis = visible ? View.VISIBLE : View.GONE;
-        if (dot.getVisibility() != vis) dot.setVisibility(vis);
     }
 
     // ── PERF (WhatsApp-level formatter caching) ─────────────────────────────

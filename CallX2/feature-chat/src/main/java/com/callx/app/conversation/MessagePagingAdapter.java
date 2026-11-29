@@ -8297,7 +8297,11 @@ public class MessagePagingAdapter
         com.callx.app.debug.BubblePerfStats.secType(type, _c0);
         com.callx.app.debug.BubblePerfStats.sec(com.callx.app.debug.BubblePerfStats.SEC_TYPE, _c0);
         final long _cr = com.callx.app.debug.BubblePerfStats.t();
-        if (m.replyToId != null && !m.replyToId.isEmpty()) {
+        // v975: a deleted (non view-once) tombstone is just "This message was deleted" + time (WhatsApp-style):
+        // no reply quote / forwarded label / reactions. Skipping them also skips the reply-thumb pool/Glide work,
+        // status-reply UI lookup, reaction memo + avatar strip on every tombstone bind.
+        final boolean tomb = isDeleted && !isViewOnceMsg;
+        if (!tomb && m.replyToId != null && !m.replyToId.isEmpty()) {
             final String replyThumbUrl = m.replyToMediaUrl;
             // still-encrypted blob (decrypt path skipped/failed) -> no thumb, never decode ciphertext
             final String replyThumbB64 = (com.callx.app.utils.E2EEncryptionManager.isEncrypted(m.replyToThumbBase64)
@@ -8373,7 +8377,7 @@ public class MessagePagingAdapter
         // lone emoji) keeps the plain small quote-box text as before.
         com.callx.app.debug.BubblePerfStats.sec(com.callx.app.debug.BubblePerfStats.SEC_REPLY, _cr);
         final long _c1 = com.callx.app.debug.BubblePerfStats.t();
-        final boolean storyReaction = isStoryReactionEmojiMessage(m);
+        final boolean storyReaction = !tomb && isStoryReactionEmojiMessage(m);
         cv.setBigReactionEmoji(storyReaction ? m.text : null);
         if (storyReaction && m.id != null && m.timestamp != null
                 && System.currentTimeMillis() - m.timestamp < 3000L && markPopped(m.id)) {
@@ -8381,7 +8385,7 @@ public class MessagePagingAdapter
         }
 
         // ── Reaction badge ──
-        final ReactionBound rxb = reactionBoundFor(m); // v444: memoized text + reactor strip
+        final ReactionBound rxb = tomb ? null : reactionBoundFor(m); // v444: memoized text + reactor strip (v975: none on a tombstone)
         if (rxb != null && rxb.text != null) cv.setReactions(rxb.text);
         else cv.clearReactions();
         applyReactionAvatars(cv, rxb, ctx); // group: reactor faces after the emoji (clears itself otherwise)
@@ -8430,7 +8434,7 @@ public class MessagePagingAdapter
 
         final long _c4 = com.callx.app.debug.BubblePerfStats.t();
         // ── Forwarded label ──
-        if (m.forwardedFrom != null && !m.forwardedFrom.isEmpty()) {
+        if (!tomb && m.forwardedFrom != null && !m.forwardedFrom.isEmpty()) {
             cv.setForwardedFrom(m.forwardedFrom);
         } else {
             cv.clearForwarded();
@@ -8480,7 +8484,7 @@ public class MessagePagingAdapter
         // Plain text / audio / call-entry bubbles stay LAYER_TYPE_NONE:
         // on those, the overhead of allocating + uploading a texture is higher
         // than the (few, cheap) draw calls it would replace.
-        boolean hasReactions = m.reactions != null && !m.reactions.isEmpty();
+        boolean hasReactions = !tomb && m.reactions != null && !m.reactions.isEmpty();
         boolean needsHwLayer = hasReactions || isImage || isVideo || isMultiMedia || isReelShare;
         // v826: bubbles already cache their draw ops in a RenderNode; an extra
         // HW layer = second offscreen texture + layer re-raster on every

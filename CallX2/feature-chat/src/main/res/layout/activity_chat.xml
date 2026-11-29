@@ -410,8 +410,6 @@
                 android:layout_marginTop="6dp"
                 android:layout_marginBottom="12dp"
                 android:clipChildren="false"
-                android:elevation="3dp"
-                android:backgroundTint="@color/sheet_card_lavender"
                 android:background="@drawable/bg_chat_input_capsule">
 
                     <!-- Input row — view-once toggle on the left, message
@@ -427,8 +425,6 @@
                             android:layout_width="34dp"
                             android:layout_height="34dp"
                             android:padding="6dp"
-                            android:background="@drawable/bg_circle_light"
-                            android:backgroundTint="@color/sec_row_purple_bg"
                             android:contentDescription="View Once"/>
                         <!-- v962: borderless ripple background is attached AFTER the first frame (idle handler in
                              ChatActivity.setupInputBar) — it used to be resolved + inflated on every chat open. -->
@@ -597,32 +593,22 @@
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_marginEnd="10dp"
-            android:layout_marginTop="6dp"
-            android:layout_marginBottom="4dp"
-            android:background="@drawable/bg_chat_input_capsule"
-            android:backgroundTint="@color/sheet_card_lavender"
-            android:elevation="3dp"
+            android:background="@color/chat_unified_bg"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp">
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="12dp">
 
                 <!-- Back button — iOS chevron, no circular ripple/tail bar -->
                 <ImageButton
                     android:id="@+id/btn_back"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:padding="10dp"
-                    android:scaleType="fitCenter"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
                     android:src="@drawable/ic_chat_back_arrow"
                     android:tint="@color/text_primary"
-                    android:background="@drawable/bg_circle_light"
-                    android:backgroundTint="@color/sec_row_purple_bg"
-                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="Back"/>
 
                 <!-- Avatar + story ring + online dot (clickable to open profile).
@@ -634,14 +620,14 @@
                      Wrapper grew 32dp->36dp to fit the ring without clipping;
                      avatar itself stays 32dp, centered. -->
                 <FrameLayout
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:layout_marginStart="8dp">
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="14dp">
 
                     <de.hdodenhof.circleimageview.CircleImageView
                         android:id="@+id/iv_partner_avatar"
-                        android:layout_width="36dp"
-                        android:layout_height="36dp"
+                        android:layout_width="29dp"
+                        android:layout_height="29dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_person"
                         android:clickable="true"
@@ -653,23 +639,17 @@
                          pattern as HomeFragment's post row ring. -->
                     <ImageView
                         android:id="@+id/iv_partner_avatar_ring"
-                        android:layout_width="44dp"
-                        android:layout_height="44dp"
+                        android:layout_width="36dp"
+                        android:layout_height="36dp"
                         android:layout_gravity="center"
                         android:clickable="false"
                         android:focusable="false"
                         android:visibility="gone"
                         android:contentDescription="@null"/>
 
-                    <!-- Online dot (screenshot style) — reuses bg_header_online_dot;
-                         toggled by ChatPresenceController#setHeaderOnlineDotVisible -->
-                    <View
-                        android:id="@+id/view_header_online_dot"
-                        android:layout_width="12dp"
-                        android:layout_height="12dp"
-                        android:layout_gravity="bottom|end"
-                        android:background="@drawable/bg_header_online_dot"
-                        android:visibility="gone"/>
+                    <!-- view_header_online_dot removed — redundant with
+                         tvStatus's "online" text below the name; see
+                         ChatPresenceController#setHeaderOnlineDotVisible -->
                 </FrameLayout>
 
                 <!-- Name + status/typing (fills remaining space) -->
@@ -679,7 +659,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:orientation="vertical"
-                    android:layout_marginStart="10dp"
+                    android:layout_marginStart="14dp"
                     android:layout_marginEnd="4dp"
                     android:clickable="true"
                     android:focusable="true">
@@ -728,12 +708,10 @@
                     android:id="@+id/btn_toolbar_voice_call"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="2dp"
                     android:src="@drawable/ic_phone"
                     android:tint="@color/text_primary"
-                    android:background="@drawable/bg_circle_light"
-                    android:backgroundTint="@color/sec_row_purple_bg"
-                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:background="?attr/selectableItemBackgroundBorderless"
                     android:padding="10dp"
                     android:contentDescription="Voice call"/>
 
@@ -742,12 +720,10 @@
                     android:id="@+id/btn_toolbar_video_call"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="2dp"
                     android:src="@drawable/ic_video_call"
                     android:tint="@color/text_primary"
-                    android:background="@drawable/bg_circle_light"
-                    android:backgroundTint="@color/sec_row_purple_bg"
-                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:background="?attr/selectableItemBackgroundBorderless"
                     android:padding="9dp"
                     android:contentDescription="Video call"/>
 
@@ -756,12 +732,10 @@
                     android:id="@+id/btn_more_options"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="2dp"
                     android:src="@drawable/ic_more_vert"
                     android:tint="@color/text_primary"
-                    android:background="@drawable/bg_circle_light"
-                    android:backgroundTint="@color/sec_row_purple_bg"
-                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:background="?attr/selectableItemBackgroundBorderless"
                     android:padding="9dp"
                     android:contentDescription="More options"/>
 

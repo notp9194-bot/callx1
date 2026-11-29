@@ -21,3 +21,21 @@ Fix:
 5. baseline-prof.txt: bindDeleted / precomputeDeletedLayoutIfPossible / buildDeletedEntry / softDeleteAll / batch enqueue.
 Checked, no change needed: chat-list last-message already hides deleted rows; reply-quote uses a constant string; URL-keyed bitmap pools are size-bounded LRU
 and MessageModelCache fingerprint (includes `deleted`) replaces the old Message on the post-delete remap.
+
+# v974 - deleted bubble re-bind on every chat open (root cause)
+On chat open Firebase replays the last N messages incl. deleted ones. MessageDao.mergeIncomingMessages -> MessageMergePolicy.merge
+returned the (already wiped) deleted row again -> INSERT OR REPLACE -> Room table invalidation -> Paging re-query/remap/diff, every open.
+Fix: MessageMergePolicy.merge ignores a replay when BOTH local and incoming are deleted (non view-once): the tombstone is final,
+softDelete()/softDeleteAll() already wipe it and are no-ops (no invalidation) when already deleted. Unit test added (deletedTombstone_replay_isIgnored).
+Note: HWUI discards display lists of shared RenderNodes when the chat window stops (v886), so the first draw after reopen still records once per
+visible bubble - that is Android behaviour, not a re-bind.
+
+# v975 - deleted tombstone: less work per bind + smaller rows
+Is it called on every chat open? Yes - the list is rebuilt, so the visible deleted row is bound/measured once per open. v972-v974 made each step a
+cache hit (prewarmed layout, shared RenderNode, no Room re-write). v975 removes the remaining avoidable work:
+1. MessagePagingAdapter.bindCanvasMessage: for a deleted non view-once row skip reply quote (+thumb pool/Glide/status-UI lookup),
+   forwarded label, reaction memo/badge/avatar strip, big-reaction emoji and the reactions HW-layer decision (WhatsApp-style tombstone).
+2. MessageDao.softDelete / softDeleteAll / softDeleteViewOnce now also NULL caption, thumbInlineData, blurHash, mediaItemsJson, reactionsJson,
+   editHistoryJson, voiceUrl, voiceKeyEnc, mediaKeyEnc, replyToText/MediaUrl/ThumbBase64 -> smaller rows to load/map, and a deleted
+   message no longer keeps its caption / edit history / inline thumbnail on disk. MessageMergePolicy does the same for a remote delete
+   (and no longer re-fills editHistoryJson / thumbInlineData from the local row for a deleted incoming copy). Unit test added.

@@ -29,12 +29,34 @@ public final class MessageMergePolicy {
         if (local == null) return incoming;
         // Local delete-for-me is a durable tombstone. A later cached snapshot must never make that message visible again.
         if (Boolean.TRUE.equals(local.deleted) && !Boolean.TRUE.equals(incoming.deleted)) return null;
+        // v974: a deleted (non view-once) row is a FINAL tombstone - softDelete() already wiped its content and
+        // nothing a later Firebase replay carries is ever shown on it (fixed placeholder + time). Re-writing it
+        // (INSERT OR REPLACE) on every chat open still fired a Room table invalidation -> Paging re-query ->
+        // remap/diff -> the deleted bubble re-bound/re-drawn each time the chat opened. Ignore the replay.
+        if (Boolean.TRUE.equals(local.deleted) && Boolean.TRUE.equals(incoming.deleted)
+                && !Boolean.TRUE.equals(local.viewOnce) && !Boolean.TRUE.equals(incoming.viewOnce)) {
+            return null;
+        }
         // Delete wins over edit/status updates.
         if (Boolean.TRUE.equals(incoming.deleted)) {
             incoming.text = "";
             incoming.mediaUrl = null;
             incoming.thumbnailUrl = null;
             incoming.fileName = null;
+            // v975: same columns softDelete() wipes, so a remote delete leaves the same tombstone (no caption /
+            // inline thumb / edit history / reactions kept for a deleted message).
+            incoming.caption = null;
+            incoming.thumbInlineData = null;
+            incoming.blurHash = null;
+            incoming.mediaItemsJson = null;
+            incoming.reactionsJson = null;
+            incoming.editHistoryJson = null;
+            incoming.voiceUrl = null;
+            incoming.voiceKeyEnc = null;
+            incoming.mediaKeyEnc = null;
+            incoming.replyToText = null;
+            incoming.replyToMediaUrl = null;
+            incoming.replyToThumbBase64 = null;
         }
         // Last-write-wins for edits, with local optimistic edits winning when the server callback is older.
         if (local.editedAt != null && incoming.editedAt != null && local.editedAt > incoming.editedAt) {
@@ -77,10 +99,10 @@ public final class MessageMergePolicy {
         if (incoming.starred == null && local.starred != null) incoming.starred = local.starred;
         if (incoming.pinned == null && local.pinned != null) incoming.pinned = local.pinned;
         if (incoming.viewOnceState == null && local.viewOnceState != null) incoming.viewOnceState = local.viewOnceState;
-        if (isEmpty(incoming.editHistoryJson) && notEmpty(local.editHistoryJson)) {
+        if (!Boolean.TRUE.equals(incoming.deleted) && isEmpty(incoming.editHistoryJson) && notEmpty(local.editHistoryJson)) {
             incoming.editHistoryJson = local.editHistoryJson;
         }
-        if (isEmpty(incoming.thumbInlineData) && notEmpty(local.thumbInlineData)) {
+        if (!Boolean.TRUE.equals(incoming.deleted) && isEmpty(incoming.thumbInlineData) && notEmpty(local.thumbInlineData)) {
             incoming.thumbInlineData = local.thumbInlineData;
         }
         incoming.retryCount = Math.max(local.retryCount, incoming.retryCount);

@@ -528,13 +528,13 @@ public interface MessageDao {
     void updateMessage(MessageEntity message);
 
     @WorkerThread
-    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, viewOnceState = 'deleted' WHERE id = :messageId AND (deleted IS NULL OR deleted = 0)")
+    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, caption = NULL, thumbInlineData = NULL, blurHash = NULL, mediaItemsJson = NULL, reactionsJson = NULL, editHistoryJson = NULL, voiceUrl = NULL, voiceKeyEnc = NULL, mediaKeyEnc = NULL, replyToText = NULL, replyToMediaUrl = NULL, replyToThumbBase64 = NULL, viewOnceState = 'deleted' WHERE id = :messageId AND (deleted IS NULL OR deleted = 0)")
     void softDelete(String messageId);
 
     /** View-once expiry/revoke: same wipe but keeps the real state ('expired'/'revoked') so the
      *  card label stays right. No-op (and no Room invalidation) if already deleted. */
     @WorkerThread
-    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, viewOnceState = :state WHERE id = :messageId AND (deleted IS NULL OR deleted = 0)")
+    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, caption = NULL, thumbInlineData = NULL, blurHash = NULL, mediaItemsJson = NULL, reactionsJson = NULL, editHistoryJson = NULL, voiceUrl = NULL, voiceKeyEnc = NULL, mediaKeyEnc = NULL, replyToText = NULL, replyToMediaUrl = NULL, replyToThumbBase64 = NULL, viewOnceState = :state WHERE id = :messageId AND (deleted IS NULL OR deleted = 0)")
     void softDeleteViewOnce(String messageId, String state);
 
     /**
@@ -544,7 +544,7 @@ public interface MessageDao {
      * One UPDATE for N ids = one PagingSource invalidation, not N.
      */
     @WorkerThread
-    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, viewOnceState = 'deleted' WHERE id IN (:ids) AND (deleted IS NULL OR deleted = 0)")
+    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, caption = NULL, thumbInlineData = NULL, blurHash = NULL, mediaItemsJson = NULL, reactionsJson = NULL, editHistoryJson = NULL, voiceUrl = NULL, voiceKeyEnc = NULL, mediaKeyEnc = NULL, replyToText = NULL, replyToMediaUrl = NULL, replyToThumbBase64 = NULL, viewOnceState = 'deleted' WHERE id IN (:ids) AND (deleted IS NULL OR deleted = 0)")
     void softDeleteAll(List<String> ids);
 
     @WorkerThread

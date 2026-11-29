@@ -31,6 +31,17 @@ public class MessageMergePolicyTest {
         assertNull(MessageMergePolicy.merge(local, in));
     }
 
+    @Test public void deletedTombstone_replay_isIgnored() {
+        MessageEntity local = row("a");
+        local.deleted = true;
+        local.text = "";
+        MessageEntity in = row("a");
+        in.deleted = true;
+        in.text = "";
+        in.caption = "replayed";
+        assertNull(MessageMergePolicy.merge(local, in));
+    }
+
     @Test public void incomingDelete_wipesContent() {
         MessageEntity local = row("a");
         local.text = "secret";
@@ -41,6 +52,21 @@ public class MessageMergePolicyTest {
         MessageEntity out = MessageMergePolicy.merge(local, in);
         assertEquals("", out.text);
         assertNull(out.mediaUrl);
+    }
+
+    @Test public void incomingDelete_wipesHeavyColumns_andIgnoresLocalFillIn() {
+        MessageEntity local = row("a");
+        local.editHistoryJson = "[{\"t\":\"v1\"}]";
+        local.thumbInlineData = "BLOB";
+        MessageEntity in = row("a");
+        in.deleted = true;
+        in.caption = "cap";
+        in.reactionsJson = "{\"u1\":\"x\"}";
+        MessageEntity out = MessageMergePolicy.merge(local, in);
+        assertNull(out.caption);
+        assertNull(out.reactionsJson);
+        assertNull(out.editHistoryJson);
+        assertNull(out.thumbInlineData);
     }
 
     @Test public void newerLocalEdit_beatsOlderServerCopy() {
