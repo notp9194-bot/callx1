@@ -58,6 +58,10 @@ public interface OutboxOperationDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void upsert(OutboxOperationEntity operation);
 
+    /** v973: one transaction for N ops (bulk delete-for-everyone). */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void upsertAll(java.util.List<OutboxOperationEntity> operations);
+
     @WorkerThread
     @Query("UPDATE outbox_operations SET state = :state, attemptCount = :attemptCount, " +
             "nextAttemptAt = :nextAttemptAt, updatedAt = :updatedAt, lastError = :lastError " +

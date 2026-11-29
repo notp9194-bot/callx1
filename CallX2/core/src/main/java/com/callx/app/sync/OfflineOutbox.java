@@ -147,6 +147,38 @@ public final class OfflineOutbox {
         upsertAndSchedule(context, op);
     }
 
+    /**
+     * v973: bulk delete-for-everyone. One Room transaction for all ops and ONE scheduleNow() — the per-message
+     * enqueueDeleteForEveryone() scheduled N times with ExistingWorkPolicy.REPLACE, cancelling the running
+     * worker each time.
+     */
+    public static void enqueueDeleteForEveryoneBatch(Context context, String chatId,
+                                                     java.util.List<String> messageIds, boolean isGroup) {
+        if (chatId == null || messageIds == null || messageIds.isEmpty()) return;
+        final long now = System.currentTimeMillis();
+        final java.util.List<OutboxOperationEntity> ops = new java.util.ArrayList<>(messageIds.size());
+        for (String messageId : messageIds) {
+            if (messageId == null) continue;
+            OutboxOperationEntity op = new OutboxOperationEntity();
+            op.id = "delete:" + chatId + ":" + messageId;
+            op.chatId = chatId;
+            op.messageId = messageId;
+            op.operationType = OP_DELETE_EVERYONE;
+            op.isGroup = isGroup;
+            op.state = "pending";
+            op.nextAttemptAt = 0L;
+            op.createdAt = now;
+            op.updatedAt = now;
+            ops.add(op);
+        }
+        if (ops.isEmpty()) return;
+        final Context app = context.getApplicationContext();
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            AppDatabase.getInstance(app).outboxOperationDao().upsertAll(ops);
+            scheduleNow(app);
+        });
+    }
+
     /** Manual retry resets backoff and exposes the row immediately. */
     public static void retry(Context context, MessageEntity message) {
         if (message == null) return;

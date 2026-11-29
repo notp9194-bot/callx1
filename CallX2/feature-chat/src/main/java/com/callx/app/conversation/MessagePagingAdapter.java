@@ -352,6 +352,14 @@ public class MessagePagingAdapter
                 // These trigger full reblind but aren't shown during normal scroll.
                 // They're caught by getChangePayload() if needed later.
                 // Result: 19→6 field comparisons = 3x faster on 1000-message lists
+                // v973: a deleted (non view-once) tombstone renders only a fixed placeholder + time, so tick/
+                // reaction/poll/thumbnail/status churn on it must never trigger a rebind or re-record.
+                if (Boolean.TRUE.equals(a.deleted) && Boolean.TRUE.equals(b.deleted)
+                        && !Boolean.TRUE.equals(a.viewOnce) && !Boolean.TRUE.equals(b.viewOnce)) {
+                    return a.messageId.equals(b.messageId)
+                            && longEquals(a.timestamp, b.timestamp)
+                            && boolEquals(a.edited, b.edited);
+                }
                 boolean same = a.messageId.equals(b.messageId)
                     && safeEquals(a.text, b.text)           // Content changed
                     && safeEquals(a.type, b.type)           // Type changed (e.g. call_entry)
@@ -6825,8 +6833,9 @@ public class MessagePagingAdapter
             // plain-text placeholder, regardless of the message's original
             // type — no media/group content is ever shown once deleted.
             String placeholder = sent ? "You deleted this message" : "This message was deleted";
-            cv.bind(placeholder, timeStr, sent, isRead, isDelivered);
-            cv.setDeletedStyle(true);
+            // v971: style first, then ONE bind (was bind() as normal text, then setDeletedStyle(true) = 2 passes).
+            // v973: a deleted bubble shows no ticks, so tick/status flips must never invalidate it -> constant false/false
+            cv.bindDeleted(placeholder, timeStr, sent, false, false);
             // Deleted placeholders are always short — clear any leftover
             // read-more state from a recycled holder.
             cv.setTextExpanded(false);

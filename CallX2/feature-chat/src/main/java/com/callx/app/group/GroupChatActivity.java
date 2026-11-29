@@ -3218,8 +3218,11 @@ public class GroupChatActivity extends AppCompatActivity
                 "group_delete_message", com.callx.app.utils.AlertDialogStyler.DialogSize.COMPACT,
                 "Delete message?", null,
                 "Delete", () -> {
-                    groupMessagesRef.child(m.id).child("deleted").setValue(true);
-                    groupMessagesRef.child(m.id).child("text").setValue("");
+                    // v973: ONE Firebase write (was two: deleted + text)
+                    java.util.Map<String, Object> delUpd = new java.util.HashMap<>(4);
+                    delUpd.put("deleted", true);
+                    delUpd.put("text", "");
+                    groupMessagesRef.child(m.id).updateChildren(delUpd);
                     com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryone(
                             GroupChatActivity.this, groupId, m.id, true);
                     ioExecutor.execute(() -> db.messageDao().softDelete(m.id));

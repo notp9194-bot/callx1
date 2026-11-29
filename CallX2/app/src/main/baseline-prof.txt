@@ -2827,3 +2827,12 @@ HSPLcom/callx/app/chatlist/ChatSnapshotCache**;->**(**)**
 Lcom/callx/app/chatlist/ChatSnapshotCache;
 Lcom/callx/app/db/entity/ChatListRow;
 HSPLcom/callx/app/db/dao/ChatDao_Impl;->getChatListRowsSync(I)Ljava/util/List;
+
+# v973 deleted-bubble path
+HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->bindDeleted(**)V
+HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->setDeletedStyle(Z)V
+HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->precomputeDeletedLayoutIfPossible(Z)V
+HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->buildDeletedEntry(**)**
+HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->textLayoutKey(**)J
+HSPLcom/callx/app/sync/OfflineOutbox;->enqueueDeleteForEveryoneBatch(**)V
+HSPLcom/callx/app/db/dao/MessageDao;->softDeleteAll(**)V

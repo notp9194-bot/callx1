@@ -384,6 +384,12 @@ public class CallxApp extends Application implements Configuration.Provider {
             }
             try { Class.forName("com.callx.app.conversation.ChatActivity", false, cl); }
             catch (Throwable ignored) { }
+            // v971: warm the two fixed deleted-message placeholder layouts off the UI thread so a deleted
+            // bubble's first measure on chat open is a cache hit (no StaticLayout build on main).
+            try {
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeDeletedLayoutIfPossible(true);
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeDeletedLayoutIfPossible(false);
+            } catch (Throwable ignored) { }
         }, "chat-class-preload").start();
 
         // v843 CHATS-TAB cold start: same trick as the chat screen (v841/v842). Load/verify the

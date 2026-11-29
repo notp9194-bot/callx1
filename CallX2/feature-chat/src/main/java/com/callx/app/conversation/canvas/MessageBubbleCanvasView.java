@@ -1020,6 +1020,60 @@ public class MessageBubbleCanvasView extends View {
                 }
             };
 
+    // ── v971 DELETED-BUBBLE PERF ─────────────────────────────────────────────
+    // A deleted bubble only ever shows one of TWO fixed strings, but it used to bypass the layout cache
+    // entirely (a fresh StaticLayout + italic Typeface.create() on every measure) and could never take the
+    // identical-rebind fast path in bind() (alpha 153 made the colour compare fail), so it was re-measured,
+    // re-recorded and re-drawn on every chat open. Now: one static italic Typeface, a tiny dedicated layout
+    // cache (never evicted by the 220-entry text LRU) prewarmed off the UI thread, and a stable layout/text
+    // identity so every deleted bubble of the same side/width shares ONE recorded RenderNode.
+    static final String DELETED_TEXT_SENT = "You deleted this message";
+    static final String DELETED_TEXT_RECV = "This message was deleted";
+    private static final Typeface DELETED_TYPEFACE = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC);
+    private static final int DELETED_LAYOUT_CACHE_CAPACITY = 16;
+    private static final Object sDeletedLayoutLock = new Object();
+    private static final java.util.LinkedHashMap<Long, CachedTextLayout> sDeletedLayoutCache =
+            new java.util.LinkedHashMap<Long, CachedTextLayout>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<Long, CachedTextLayout> eldest) {
+                    return size() > DELETED_LAYOUT_CACHE_CAPACITY;
+                }
+            };
+
+    private static CachedTextLayout buildDeletedEntry(String text, int width, TextPaint paint) {
+        try {
+            StaticLayout l = StaticLayout.Builder
+                    .obtain(text, 0, text.length(), paint, width)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(0f, 1f)
+                    .setIncludePad(false)
+                    .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                    .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+                    .build();
+            return new CachedTextLayout(l);
+        } catch (Exception ex) {
+            return null;   // caller falls back to the plain synchronous build
+        }
+    }
+
+    /** Call off the UI thread: warms the (sent / received) deleted-placeholder layout at the calibrated width. */
+    public static void precomputeDeletedLayoutIfPossible(boolean sent) {
+        final int width = sLastKnownMaxTextWidth;
+        if (width <= 0) return;
+        final String t = sent ? DELETED_TEXT_SENT : DELETED_TEXT_RECV;
+        final long key = textLayoutKey(t, width, sent);
+        synchronized (sDeletedLayoutLock) {
+            if (sDeletedLayoutCache.containsKey(key)) return;
+        }
+        TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        p.setTextSize(sp2pxStatic(TEXT_SIZE_SP));
+        p.setTypeface(DELETED_TYPEFACE);
+        p.setAlpha(DELETED_TEXT_ALPHA);
+        CachedTextLayout e = buildDeletedEntry(t, width, p);
+        if (e == null) return;
+        synchronized (sDeletedLayoutLock) { sDeletedLayoutCache.put(key, e); }
+    }
+
     /**
      * PERF: allocation-free cache key (was a String concat "len_hash_width" built on every
      * onMeasure of every text/caption bubble). 32-bit hash | 16-bit length | 16-bit width.
@@ -1138,6 +1192,7 @@ public class MessageBubbleCanvasView extends View {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             trimSharedNodesOnMain(true);
             synchronized (sTextLayoutCacheLock) { sTextLayoutCache.clear(); }
+            synchronized (sDeletedLayoutLock) { sDeletedLayoutCache.clear(); }
             synchronized (sPollOptionLayoutCacheLock) { sPollOptionLayoutCache.clear(); }
             synchronized (sReplyLayoutCacheLock) { sReplyLayoutCache.clear(); }
             synchronized (sAudioLevelsCacheLock) { sAudioLevelsCache.clear(); }
@@ -1239,7 +1294,8 @@ public class MessageBubbleCanvasView extends View {
      * outward) for anything not eligible.
      */
     public static void precomputeTextLayoutIfPossible(String text, boolean deleted, String senderId) {
-        if (deleted || text == null || text.isEmpty()) return;
+        if (deleted) { precomputeDeletedLayoutIfPossible(isSentByCurrentUser(senderId)); return; }
+        if (text == null || text.isEmpty()) return;
         final boolean sentFlag = isSentByCurrentUser(senderId);
         // PERF: warm the markdown + EmojiCompat span caches off the UI thread so bind()'s
         // formatBody() is a cache hit instead of a main-thread format/emoji pass (13 ms spike).
@@ -4332,7 +4388,9 @@ public class MessageBubbleCanvasView extends View {
                 && boundEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv) && read == isRead && delivered == isDelivered
                 && (text != null ? text : "").equals(messageText)
                 && (timeText != null ? timeText : "").equals(footerTimeText)
-                && textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)) {
+                && (isDeletedStyle
+                    ? ((textPaint.getColor() ^ ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)) & 0x00FFFFFF) == 0
+                    : textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent))) {
             if (requestLayoutIfSizeChanged()) {
                 textLayout = null;
                 invalidate();
@@ -4364,6 +4422,7 @@ public class MessageBubbleCanvasView extends View {
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
         footerPaint.setColor(textPaint.getColor());
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
+        if (isDeletedStyle) textPaint.setAlpha(DELETED_TEXT_ALPHA);   // v971: setColor() above reset it to opaque
 
         // Bubble drawable — shared process-wide instance, see
         // sharedBubbleDrawable() (only 4 combos exist app-wide).
@@ -7359,6 +7418,22 @@ public class MessageBubbleCanvasView extends View {
     }
 
     /**
+     * v971: single-pass bind for a deleted-message placeholder. Sets the italic/dim style BEFORE bind() so the
+     * bubble is measured, recorded and drawn exactly once (the old bind()-then-setDeletedStyle(true) order
+     * measured it as normal text first and again after the restyle), and an identical rebind (tick/payload
+     * refresh, scroll back, chat reopen) hits bind()'s no-op fast path.
+     */
+    public void bindDeleted(String text, String timeText, boolean isSent, boolean isRead, boolean isDelivered) {
+        if (!isDeletedStyle) {
+            isDeletedStyle = true;
+            textPaint.setTypeface(DELETED_TYPEFACE);
+            textPaint.setAlpha(DELETED_TEXT_ALPHA);
+            lastBindWasPlainText = false;   // same text, new style: force bind()'s full path once
+        }
+        bind(text, timeText, isSent, isRead, isDelivered);
+    }
+
+    /**
      * Switch the plain-text bubble into the deleted-message placeholder
      * look — italic + 60% alpha, matching bindMessage()'s
      * tvMessage.setAlpha(0.6f) treatment for "This message was deleted" /
@@ -7372,7 +7447,7 @@ public class MessageBubbleCanvasView extends View {
     public void setDeletedStyle(boolean deleted) {
         if (this.isDeletedStyle == deleted) return;
         this.isDeletedStyle = deleted;
-        textPaint.setTypeface(deleted ? Typeface.create(Typeface.DEFAULT, Typeface.ITALIC) : Typeface.DEFAULT);
+        textPaint.setTypeface(deleted ? DELETED_TYPEFACE : Typeface.DEFAULT);
         textPaint.setAlpha(deleted ? DELETED_TEXT_ALPHA : 255);
         if (requestLayoutIfSizeChanged()) {
             textLayout = null; // rebuild with the new typeface/alpha before the next draw
@@ -8534,7 +8609,22 @@ public class MessageBubbleCanvasView extends View {
             // on a hit. Never used for the deleted-message italic style;
             // that path always builds fresh, exactly as before.
             CachedTextLayout cachedLayout = null;
-            if (!isDeletedStyle && !messageText.isEmpty()) {
+            if (isDeletedStyle) {
+                // v971: deleted placeholder -> dedicated tiny cache (prewarmed; built once on a miss).
+                if (!messageText.isEmpty()) {
+                    final long dKey = textLayoutKey(messageText, maxTextWidth, sent);
+                    synchronized (sDeletedLayoutLock) { cachedLayout = sDeletedLayoutCache.get(dKey); }
+                    if (cachedLayout == null) {
+                        TextPaint dp = new TextPaint(textPaint);
+                        dp.setTypeface(DELETED_TYPEFACE);
+                        cachedLayout = buildDeletedEntry(messageText, maxTextWidth, dp);
+                        if (cachedLayout != null) {
+                            final CachedTextLayout put = cachedLayout;
+                            synchronized (sDeletedLayoutLock) { sDeletedLayoutCache.put(dKey, put); }
+                        }
+                    }
+                }
+            } else if (!messageText.isEmpty()) {
                 long cacheKey = textLayoutKey(messageText, maxTextWidth, sent);
                 synchronized (sTextLayoutCacheLock) {
                     cachedLayout = sTextLayoutCache.get(cacheKey);
@@ -8550,6 +8640,7 @@ public class MessageBubbleCanvasView extends View {
                 // this one assignment is all that's needed for the lifetime
                 // of this bind.
                 textLayout.getPaint().setColor(textPaint.getColor());
+                if (isDeletedStyle) textLayout.getPaint().setAlpha(DELETED_TEXT_ALPHA);   // v971
             } else {
                 textLayout = StaticLayout.Builder
                         .obtain(messageTextSpanned, 0, messageTextSpanned.length(), textPaint, maxTextWidth)

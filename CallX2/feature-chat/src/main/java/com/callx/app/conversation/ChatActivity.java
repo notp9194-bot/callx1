@@ -6176,8 +6176,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     "delete_message_single_mine", com.callx.app.utils.AlertDialogStyler.DialogSize.WIDE,
                     "Delete message", null,
                     "Delete for everyone", () -> {
-                        messagesRef.child(m.id).child("deleted").setValue(true);
-                        messagesRef.child(m.id).child("text").setValue("");
+                        // v973: ONE Firebase write (was two: deleted + text)
+                        java.util.Map<String, Object> delUpd = new java.util.HashMap<>(4);
+                        delUpd.put("deleted", true);
+                        delUpd.put("text", "");
+                        messagesRef.child(m.id).updateChildren(delUpd);
                         com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryone(
                                 ChatActivity.this, chatId, m.id, false);
                         safeIoExecute(() -> db.messageDao().softDelete(m.id));
@@ -6457,23 +6460,34 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     "delete_messages", com.callx.app.utils.AlertDialogStyler.DialogSize.WIDE,
                     "Delete messages", msg,
                     "Delete for everyone", () -> {
+                        // v973: bulk path — ONE Firebase multi-path write, ONE Room UPDATE (=1 paging
+                        // invalidation, not N), ONE outbox transaction + ONE worker schedule.
+                        final java.util.List<String> delIds = new java.util.ArrayList<>(sel.size());
+                        final java.util.Map<String, Object> delUpd = new java.util.HashMap<>(sel.size() * 2);
                         for (Message m : sel) {
-                            messagesRef.child(m.id).child("deleted").setValue(true);
-                            messagesRef.child(m.id).child("text").setValue("");
-                            com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryone(
-                                    ChatActivity.this, chatId, m.id, false);
-                            final String mid = m.id;
-                            safeIoExecute(() -> db.messageDao().softDelete(mid));
-                            LastMessagesCache.getInstance().removeMessage(chatId, mid);
+                            if (m.id == null) continue;
+                            delIds.add(m.id);
+                            delUpd.put(m.id + "/deleted", true);
+                            delUpd.put(m.id + "/text", "");
+                            LastMessagesCache.getInstance().removeMessage(chatId, m.id);
+                        }
+                        if (!delIds.isEmpty()) {
+                            messagesRef.updateChildren(delUpd);
+                            com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryoneBatch(
+                                    ChatActivity.this, chatId, delIds, false);
+                            safeIoExecute(() -> db.messageDao().softDeleteAll(delIds));
                         }
                         pagingAdapter.exitMultiSelectMode(); hideMultiSelectBar();
                     },
                     "Delete for me", () -> {
+                        // v973: one Room UPDATE for the whole selection (see "Delete for everyone" above)
+                        final java.util.List<String> delIds = new java.util.ArrayList<>(sel.size());
                         for (Message m : sel) {
-                            final String mid = m.id;
-                            safeIoExecute(() -> db.messageDao().softDelete(mid));
-                            LastMessagesCache.getInstance().removeMessage(chatId, mid);
+                            if (m.id == null) continue;
+                            delIds.add(m.id);
+                            LastMessagesCache.getInstance().removeMessage(chatId, m.id);
                         }
+                        if (!delIds.isEmpty()) safeIoExecute(() -> db.messageDao().softDeleteAll(delIds));
                         pagingAdapter.exitMultiSelectMode(); hideMultiSelectBar();
                     },
                     "Cancel");
