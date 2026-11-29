@@ -279,23 +279,23 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
                         .preload(dm.widthPixels, dm.heightPixels);
             } catch (Throwable ignored) { /* Glide not ready / low memory */ }
         };
-        h.itemView.setOnTouchListener((v, e) -> {
+        h.itemView.setOnTouchListener((tv, e) -> {
             switch (e.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
-                    v.removeCallbacks(h.previewWarm);
+                    tv.removeCallbacks(h.previewWarm);
                     if (!h.isCamera && h.boundItem != null && !h.boundItem.isVideo && longPressListener != null) {
                         h.downX = e.getX(); h.downY = e.getY();
-                        v.postDelayed(h.previewWarm, 120);
+                        tv.postDelayed(h.previewWarm, 120);
                     }
                     break;
                 case android.view.MotionEvent.ACTION_MOVE:
                     if (Math.abs(e.getX() - h.downX) > slop || Math.abs(e.getY() - h.downY) > slop) {
-                        v.removeCallbacks(h.previewWarm);
+                        tv.removeCallbacks(h.previewWarm);
                     }
                     break;
                 case android.view.MotionEvent.ACTION_UP:
                 case android.view.MotionEvent.ACTION_CANCEL:
-                    v.removeCallbacks(h.previewWarm);
+                    tv.removeCallbacks(h.previewWarm);
                     break;
                 default: break;
             }
