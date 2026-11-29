@@ -612,27 +612,16 @@ public class ChatMediaController {
                     }
                     @Override public void onMediaSend(List<RecentMediaLoader.Item> items, String caption, boolean isHD, boolean isViewOnce) {
                         if (items.isEmpty()) return;
-                        // Single photo (not video, not a multi-select batch): offer a
-                        // quick choice before it actually goes out — Advance Editing
-                        // (Reel Photo Edit screen → Media Editing screen) or Skip
-                        // (send exactly as picked, same as before this prompt existed).
-                        if (items.size() == 1 && !items.get(0).isVideo) {
-                            showSingleImageAdvanceEditPrompt(items.get(0), caption, isHD, isViewOnce);
+                        // v956: stage above the input bar; the real send happens from the input bar's
+                        // Send (text = caption) via dispatchMediaSend().
+                        if (pendingMedia != null) {
+                            pendingMedia.stage(items, caption, isHD, isViewOnce);
                             return;
                         }
-                        // Same idea, for a single picked VIDEO: offer Advance
-                        // Editing (the real Reel Edit screen — filters/
-                        // effects/speed/stickers/trim/sound) or Skip (send
-                        // exactly as picked) — see
-                        // showSingleVideoAdvanceEditPrompt.
-                        if (items.size() == 1 && items.get(0).isVideo) {
-                            showSingleVideoAdvanceEditPrompt(items.get(0), caption, isHD, isViewOnce);
-                            return;
-                        }
-                        sendMediaItems(items, caption, isHD, isViewOnce);
+                        dispatchMediaSend(items, caption, isHD, isViewOnce);
                     }
                     @Override public void onMediaEdit(List<RecentMediaLoader.Item> items, String caption, boolean isHD) {
-                        // Pencil/Edit on a single picked item now goes straight
+                                                // Pencil/Edit on a single picked item now goes straight
                         // into the same Advance Editing flow the Send-time
                         // prompt's "Advance Editing" button uses — Reel Edit
                         // screen for video, Reel Photo Edit screen for photo,
@@ -652,6 +641,41 @@ public class ChatMediaController {
                         launchMediaEditor(items, caption, isHD);
                     }
                 });
+    }
+
+    private com.callx.app.chat.ui.PendingMediaController pendingMedia;
+
+    /** v956: host (ChatActivity) hands over the staging controller once its views exist. */
+    public void setPendingMediaController(com.callx.app.chat.ui.PendingMediaController c) {
+        this.pendingMedia = c;
+    }
+
+    /**
+     * The original attach-sheet Send behaviour (single photo/video Advance-Edit prompt, else straight send),
+     * now invoked when the input bar's Send ships the staged media with the typed caption.
+     */
+    public void dispatchMediaSend(List<RecentMediaLoader.Item> items, String caption, boolean isHD, boolean isViewOnce) {
+        if (items.isEmpty()) return;
+        {
+                        // Single photo (not video, not a multi-select batch): offer a
+                        // quick choice before it actually goes out — Advance Editing
+                        // (Reel Photo Edit screen → Media Editing screen) or Skip
+                        // (send exactly as picked, same as before this prompt existed).
+                        if (items.size() == 1 && !items.get(0).isVideo) {
+                            showSingleImageAdvanceEditPrompt(items.get(0), caption, isHD, isViewOnce);
+                            return;
+                        }
+                        // Same idea, for a single picked VIDEO: offer Advance
+                        // Editing (the real Reel Edit screen — filters/
+                        // effects/speed/stickers/trim/sound) or Skip (send
+                        // exactly as picked) — see
+                        // showSingleVideoAdvanceEditPrompt.
+                        if (items.size() == 1 && items.get(0).isVideo) {
+                            showSingleVideoAdvanceEditPrompt(items.get(0), caption, isHD, isViewOnce);
+                            return;
+                        }
+                        sendMediaItems(items, caption, isHD, isViewOnce);
+                    }
     }
 
     /**

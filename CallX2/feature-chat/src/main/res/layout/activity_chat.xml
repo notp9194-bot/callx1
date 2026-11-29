@@ -391,6 +391,16 @@
                 android:textColor="@color/text_muted"
                 android:visibility="gone"/>
 
+            <!-- v956: media picked from the attach sheet is staged here, above the input capsule,
+                 and goes out together with the typed text as its caption. Lazy: nothing inflated
+                 until the first media is staged. -->
+            <ViewStub
+                android:id="@+id/stub_pending_media"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout="@layout/layout_chat_pending_media"
+                android:visibility="gone"/>
+
             <com.callx.app.chat.ui.ChatInputBarContainer
                 android:id="@+id/cv_input_capsule"
                 android:layout_width="match_parent"

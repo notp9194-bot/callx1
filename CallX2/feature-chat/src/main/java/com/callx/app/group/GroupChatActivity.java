@@ -504,6 +504,9 @@ public class GroupChatActivity extends AppCompatActivity
                 this, this::buildOutgoing, this::pushMessage);
         setupPagingRecyclerView();   // RecyclerView + adapter ready (Room query baad mein)
         setupInputBar();
+        // v956: media picked in the attach sheet is staged above the input bar, sent with the typed caption.
+        pendingMedia = new com.callx.app.chat.ui.PendingMediaController(
+                binding.stubPendingMedia, binding.chatIconBar, binding.etMessage);
         restoreGroupDraft();
         setupNetworkMonitor();
         // PERF FIX: typing-only header wiring stays immediate (cheap, and
@@ -2786,8 +2789,38 @@ public class GroupChatActivity extends AppCompatActivity
         }
     }
 
+    private com.callx.app.chat.ui.PendingMediaController pendingMedia;
+
+    /** The original attach-sheet Send behaviour for groups (sheet Send used to call this directly). */
+    private void dispatchGroupMediaSend(
+            java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,
+            String caption, boolean isHD) {
+        if (items.isEmpty()) return;
+        java.util.List<Uri> uris = new java.util.ArrayList<>();
+        for (com.callx.app.conversation.controllers.RecentMediaLoader.Item item : items) uris.add(item.uri);
+        uploadSequentially(uris, null, caption == null || caption.isEmpty() ? null : caption,
+                0, new java.util.ArrayList<>(), isHD);
+    }
+
     private void sendText() {
         String text = binding.etMessage.getText().toString().trim();
+        // v956: staged media (strip above the input bar) goes out now, the typed text is its caption.
+        if (pendingMedia != null && pendingMedia.hasPending()) {
+            if (sendPermissionAdminsOnly && !isAdmin) {
+                Toast.makeText(this, "Only admins can send messages in this group", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (text.length() > MAX_MESSAGE_LENGTH) {
+                binding.etMessage.setError("Caption too long! Max " + MAX_MESSAGE_LENGTH + " characters allowed.");
+                return;
+            }
+            if (groupMentionController != null) groupMentionController.dismissSuggestions();
+            binding.etMessage.setText("");
+            typingHandler.removeCallbacks(stopTyping);
+            setMyTyping(false);
+            pendingMedia.sendIfPending(text, (items, caption, hd, vo) -> dispatchGroupMediaSend(items, caption, hd));
+            return;
+        }
         if (text.isEmpty()) return;
 
         // ── Bot command intercept ──────────────────────────────────────────────
@@ -4940,10 +4973,12 @@ public class GroupChatActivity extends AppCompatActivity
                             java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,
                             String caption, boolean isHD, boolean isViewOnce) {
                         if (items.isEmpty()) return;
-                        java.util.List<Uri> uris = new java.util.ArrayList<>();
-                        for (com.callx.app.conversation.controllers.RecentMediaLoader.Item item : items) uris.add(item.uri);
-                        uploadSequentially(uris, null, caption == null || caption.isEmpty() ? null : caption,
-                                0, new java.util.ArrayList<>(), isHD);
+                        // v956: stage above the input bar; sent from the input bar's Send (text = caption).
+                        if (pendingMedia != null) {
+                            pendingMedia.stage(items, caption, isHD, isViewOnce);
+                            return;
+                        }
+                        dispatchGroupMediaSend(items, caption, isHD);
                     }
                     @Override public void onMediaEdit(
                             java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,

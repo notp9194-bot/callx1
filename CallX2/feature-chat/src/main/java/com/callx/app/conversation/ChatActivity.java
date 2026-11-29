@@ -5198,6 +5198,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
 
         binding.chatIconBar.setOnSendClickListener(this::sendTextMessage);
+        // v956: media picked in the attach sheet is staged above the input bar, sent with the typed caption.
+        pendingMedia = new com.callx.app.chat.ui.PendingMediaController(
+                binding.stubPendingMedia, binding.chatIconBar, binding.etMessage);
+        if (mediaController != null) mediaController.setPendingMediaController(pendingMedia);
         Runnable scheduleCurrentText = () -> {
             String text = binding.etMessage.getText().toString().trim();
             getScheduledSendController().showSchedulePicker(text, () -> {
@@ -5562,9 +5566,27 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * after delayMs. The Worker checks that viewOnceState is still "sent"
      * before calling markExpiredByTimer(), so already-opened messages are safe.
      */
+    private com.callx.app.chat.ui.PendingMediaController pendingMedia;
+
     private void sendTextMessage() {
         String text = binding.etMessage.getText() != null
                 ? binding.etMessage.getText().toString().trim() : "";
+        // v956: staged media (strip above the input bar) goes out now, the typed text is its caption.
+        if (pendingMedia != null && pendingMedia.hasPending()) {
+            if (text.length() > MAX_MESSAGE_LENGTH) {
+                binding.etMessage.setError("Caption too long! Max " + MAX_MESSAGE_LENGTH + " characters allowed.");
+                return;
+            }
+            if (mentionController != null) mentionController.dismissSuggestions();
+            binding.etMessage.setText("");
+            if (presenceController != null) presenceController.clearOurTypingStatus();
+            if (liveTypingController != null) liveTypingController.clearOurPreview();
+            safeIoExecute(() -> {
+                if (db != null && chatId != null) db.chatDao().saveDraft(chatId, "");
+            });
+            pendingMedia.sendIfPending(text, mediaController::dispatchMediaSend);
+            return;
+        }
         if (text.isEmpty()) return;
         if (text.length() > MAX_MESSAGE_LENGTH) {
             binding.etMessage.setError("Message too long! Max " + MAX_MESSAGE_LENGTH + " characters allowed.");

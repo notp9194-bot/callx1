@@ -87,6 +87,12 @@ public class ChatIconBarView extends View {
 
     // Mic <-> send crossfade state
     private boolean showingSend = false;
+    // v956: showingSend is "text present OR media staged above the capsule"; the schedule slot follows
+    // real text only (scheduling a media-only send makes no sense).
+    private boolean textPresent = false;
+    private boolean pendingMedia = false;
+    /** v956: attach + camera stay visible while typing (media can be added mid-message). */
+    private static final boolean KEEP_ATTACH_CAMERA_WHILE_TYPING = true;
     private float sendFraction = 0f; // 0 = mic fully shown, 1 = send fully shown
     private ValueAnimator sendAnimator;
 
@@ -428,7 +434,7 @@ public class ChatIconBarView extends View {
     }
 
     private void refreshScheduleVisibility() {
-        boolean shouldShow = scheduleAvailable && showingSend && micSendVisible;
+        boolean shouldShow = scheduleAvailable && textPresent && micSendVisible;
         if (scheduleVisible == shouldShow) return;
         if (shouldShow && !iconsExpanded && expandedLayout) {
             // Typing just started and attach/camera are mid-collapse: adding the schedule slot's
@@ -447,7 +453,7 @@ public class ChatIconBarView extends View {
     private void commitCollapse() {
         boolean changed = false;
         if (expandedLayout) { expandedLayout = false; changed = true; }
-        boolean show = scheduleAvailable && showingSend && micSendVisible;
+        boolean show = scheduleAvailable && textPresent && micSendVisible;
         if (show != scheduleVisible) {
             scheduleVisible = show;
             changed = true;
@@ -485,14 +491,26 @@ public class ChatIconBarView extends View {
 
     /** Crossfades mic -> send (or back), replacing animateSendMicSwap(). */
     public void setHasText(boolean hasText) {
-        if (showingSend == hasText) return;
-        showingSend = hasText;
+        textPresent = hasText;
         refreshScheduleVisibility();
-        setContentDescription(hasText
+        applySendState(hasText || pendingMedia);
+    }
+
+    /** v956: media is staged above the capsule -> keep the send icon even with an empty text field. */
+    public void setPendingMedia(boolean pending) {
+        if (pendingMedia == pending) return;
+        pendingMedia = pending;
+        applySendState(textPresent || pending);
+    }
+
+    private void applySendState(boolean show) {
+        if (showingSend == show) return;
+        showingSend = show;
+        setContentDescription(show
                 ? "Attach, camera, schedule message, and send"
                 : "Attach, camera, voice message, and send");
         if (sendAnimator != null) sendAnimator.cancel();
-        sendAnimator = ValueAnimator.ofFloat(sendFraction, hasText ? 1f : 0f);
+        sendAnimator = ValueAnimator.ofFloat(sendFraction, show ? 1f : 0f);
         sendAnimator.setDuration(150);
         sendAnimator.addUpdateListener(a -> {
             sendFraction = (float) a.getAnimatedValue();
@@ -511,14 +529,17 @@ public class ChatIconBarView extends View {
         if (sendAnimator != null) sendAnimator.cancel();
         if (expandAnimator != null) expandAnimator.cancel();
         if (scheduleFadeAnimator != null) scheduleFadeAnimator.cancel();
-        showingSend = hasText;
-        sendFraction = hasText ? 1f : 0f;
-        iconsExpanded = !hasText;
-        attachCameraFraction = hasText ? 0f : 1f;
-        expandedLayout = !hasText;
+        textPresent = hasText;
+        final boolean show = hasText || pendingMedia;
+        showingSend = show;
+        sendFraction = show ? 1f : 0f;
+        final boolean collapse = hasText && !KEEP_ATTACH_CAMERA_WHILE_TYPING;
+        iconsExpanded = !collapse;
+        attachCameraFraction = collapse ? 0f : 1f;
+        expandedLayout = !collapse;
         scheduleVisible = scheduleAvailable && hasText && micSendVisible;
         scheduleAlpha = 1f;
-        setContentDescription(hasText
+        setContentDescription(show
                 ? "Attach, camera, schedule message, and send"
                 : "Attach, camera, voice message, and send");
         requestLayout();
@@ -529,6 +550,7 @@ public class ChatIconBarView extends View {
      *  animateAttachCameraIcons(). See class doc for the single-layout-pass
      *  perf rationale. */
     public void setIconsExpanded(boolean expand) {
+        if (KEEP_ATTACH_CAMERA_WHILE_TYPING && !expand) return;   // v956: never collapse while typing
         if (iconsExpanded == expand) return;
         iconsExpanded = expand;
 
