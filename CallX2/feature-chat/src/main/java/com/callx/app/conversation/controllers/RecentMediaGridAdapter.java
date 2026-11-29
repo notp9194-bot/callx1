@@ -108,13 +108,25 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
         selection.addToggleListener(this::notifyUriChanged);
     }
 
-    private static RequestOptions buildThumbOptions(int px) {
-        return new RequestOptions()
+    // PERF: one shared RequestOptions per cell size (same instance for bind + preload + pool warm-up).
+    private static volatile RequestOptions sThumbOptions;
+    private static volatile int sThumbPx = -1;
+
+    static RequestOptions thumbOptions(int px) {
+        final int p = Math.max(1, px);
+        RequestOptions o = sThumbOptions;
+        if (o != null && sThumbPx == p) return o;
+        o = new RequestOptions()
                 .centerCrop()
-                .override(Math.max(1, px))
+                .override(p)
                 .format(DecodeFormat.PREFER_RGB_565)
                 .dontAnimate();
+        sThumbOptions = o;
+        sThumbPx = p;
+        return o;
     }
+
+    private static RequestOptions buildThumbOptions(int px) { return thumbOptions(px); }
 
     /**
      * Column count / sheet width changed (rotation, tablet, split-screen): new square cell size.
@@ -218,14 +230,10 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
 
     @NonNull @Override
     public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        View v = LayoutInflater.from(parent.getContext())
-                .inflate(R.layout.item_attach_grid_media, parent, false);
-        if (cellSizePx > 0) {
-            ViewGroup.LayoutParams lp = v.getLayoutParams();
-            lp.width = cellSizePx;
-            lp.height = cellSizePx;
-            v.setLayoutParams(lp);
-        }
+        // Single canvas-drawn cell (see MediaCellView) instead of inflating a 7-view XML per holder.
+        MediaCellView v = new MediaCellView(parent.getContext());
+        final int side = cellSizePx > 0 ? cellSizePx : ViewGroup.LayoutParams.MATCH_PARENT;
+        v.setLayoutParams(new RecyclerView.LayoutParams(side, side));
         VH h = new VH(v);
         // Click listener registered once per ViewHolder instead of a fresh
         // lambda allocation on every onBindViewHolder call; the holder
@@ -260,14 +268,10 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
             h.isCamera = true;
             h.boundItem = null;
             if (!selectionOnly) {
-                if (h.cameraIcon != null) h.cameraIcon.setVisibility(View.VISIBLE);
-                h.duration.setVisibility(View.GONE);
                 Glide.with(h.thumb).clear(h.thumb);
-                h.thumb.setImageDrawable(null);
-                h.thumb.setBackgroundResource(R.drawable.bg_media_thumb_camera);
+                h.thumb.bindCamera();
             }
-            h.selectionScrim.setVisibility(View.GONE);
-            h.selectionBadge.setVisibility(View.GONE);
+            h.thumb.setSelectionOrder(0);
             h.itemView.setContentDescription(h.itemView.getContext().getString(R.string.attach_camera));
             ViewCompat.setStateDescription(h.itemView, null);
             return;
@@ -278,25 +282,19 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
         h.boundItem = item;
 
         if (!selectionOnly) {
-            if (h.cameraIcon != null) h.cameraIcon.setVisibility(View.GONE);
-            h.thumb.setBackground(null);
+            h.thumb.bindMedia(item.isVideo ? formatDuration(item.durationMs) : null);
             Glide.with(h.thumb).load(item.uri).apply(thumbOptions).into(h.thumb);
             if (item.isVideo) {
-                h.duration.setVisibility(View.VISIBLE);
-                h.duration.setText(formatDuration(item.durationMs));
                 h.itemView.setContentDescription(h.itemView.getContext().getString(
                         R.string.attach_video_duration, formatDuration(item.durationMs)));
             } else {
-                h.duration.setVisibility(View.GONE);
                 h.itemView.setContentDescription(h.itemView.getContext().getString(R.string.attach_photo));
             }
         }
 
         boolean isSelected = selection.isSelected(item.uri);
-        h.selectionScrim.setVisibility(isSelected ? View.VISIBLE : View.GONE);
-        h.selectionBadge.setVisibility(isSelected ? View.VISIBLE : View.GONE);
         int order = isSelected ? selection.orderOf(item.uri) : 0;
-        if (isSelected) h.selectionBadgeText.setText(String.valueOf(order));
+        h.thumb.setSelectionOrder(isSelected ? Math.max(1, order) : 0);
         // Screen readers: announce "Selected, number N" / "Not selected" as the cell's state.
         ViewCompat.setStateDescription(h.itemView, isSelected
                 ? h.itemView.getContext().getString(R.string.attach_selected_n, order)
@@ -329,22 +327,12 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
     }
 
     static class VH extends RecyclerView.ViewHolder {
-        final ImageView thumb;
-        final ImageView cameraIcon;
-        final TextView duration;
-        final View selectionScrim;
-        final View selectionBadge;
-        final TextView selectionBadgeText;
+        final MediaCellView thumb;   // the whole cell (ImageView: Glide target + overlays)
         boolean isCamera;
         RecentMediaLoader.Item boundItem;
-        VH(@NonNull View v) {
+        VH(@NonNull MediaCellView v) {
             super(v);
-            thumb = v.findViewById(R.id.thumb);
-            cameraIcon = v.findViewById(R.id.camera_icon);
-            duration = v.findViewById(R.id.video_duration);
-            selectionScrim = v.findViewById(R.id.selection_scrim);
-            selectionBadge = v.findViewById(R.id.selection_badge);
-            selectionBadgeText = v.findViewById(R.id.selection_badge_text);
+            thumb = v;
         }
     }
 }

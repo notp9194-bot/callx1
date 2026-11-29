@@ -5272,7 +5272,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // v956: media picked in the attach sheet is staged above the input bar, sent with the typed caption.
         pendingMedia = new com.callx.app.chat.ui.PendingMediaController(
                 binding.stubPendingMedia, binding.chatIconBar, binding.etMessage);
-        if (mediaController != null) mediaController.setPendingMediaController(pendingMedia);
+        if (mediaController != null) {
+            mediaController.setPendingMediaController(pendingMedia);
+            mediaController.prewarmAttachSheet();   // idle: pre-inflate sheet + warm recents cache/thumbs
+        }
         Runnable scheduleCurrentText = () -> {
             String text = binding.etMessage.getText().toString().trim();
             getScheduledSendController().showSchedulePicker(text, () -> {

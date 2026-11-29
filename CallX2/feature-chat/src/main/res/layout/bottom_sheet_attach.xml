@@ -172,57 +172,29 @@
         android:paddingStart="12dp"
         android:paddingEnd="12dp">
 
-        <LinearLayout android:id="@+id/opt_gallery" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_gallery"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp" android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_blue">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_gallery"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_gallery" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#5B8DEF" app:attachChipIcon="@drawable/ic_gallery" app:attachChipLabel="@string/attach_opt_gallery"/>
 
-        <LinearLayout android:id="@+id/opt_location" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_location"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp" android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_green">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_location_pin"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_location" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#1FA855" app:attachChipIcon="@drawable/ic_location_pin" app:attachChipLabel="@string/attach_opt_location"/>
 
-        <LinearLayout android:id="@+id/opt_contact" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_contact"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp" android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_lightblue">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_person"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_contact" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#3DA9FC" app:attachChipIcon="@drawable/ic_person" app:attachChipLabel="@string/attach_opt_contact"/>
 
-        <LinearLayout android:id="@+id/opt_document" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_document"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_indigo">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_document"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_document" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#6C63FF" app:attachChipIcon="@drawable/ic_document" app:attachChipLabel="@string/attach_opt_document"/>
 
     </LinearLayout>
 
@@ -235,57 +207,29 @@
         android:paddingEnd="12dp"
         android:layout_marginTop="4dp">
 
-        <LinearLayout android:id="@+id/opt_poll" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_poll"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp" android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_orange">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_poll"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_poll" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#FF9F1C" app:attachChipIcon="@drawable/ic_poll" app:attachChipLabel="@string/attach_opt_poll"/>
 
-        <LinearLayout android:id="@+id/opt_payment" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_payment"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp" android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_teal">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_payment"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_payment" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#00A896" app:attachChipIcon="@drawable/ic_payment" app:attachChipLabel="@string/attach_opt_payment"/>
 
-        <LinearLayout android:id="@+id/opt_event" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_event"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp" android:layout_marginEnd="4dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_pink">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_event"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_event" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#EF4E7B" app:attachChipIcon="@drawable/ic_event" app:attachChipLabel="@string/attach_opt_event"/>
 
-        <LinearLayout android:id="@+id/opt_ai_images" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_ai_images"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_indigo">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_ai_images"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_ai_images" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#6C63FF" app:attachChipIcon="@drawable/ic_ai_images" app:attachChipLabel="@string/attach_opt_ai_images"/>
 
     </LinearLayout>
 
@@ -298,18 +242,11 @@
         android:paddingEnd="12dp"
         android:layout_marginTop="4dp">
 
-        <LinearLayout android:id="@+id/opt_audio" android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:gravity="center"
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_audio"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
             android:paddingTop="10dp" android:paddingBottom="10dp"
-            android:background="@drawable/bg_attach_chip">
-            <FrameLayout android:layout_width="52dp" android:layout_height="52dp" android:background="@drawable/circle_attach_purple">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:layout_gravity="center" android:src="@drawable/ic_mic"/>
-            </FrameLayout>
-            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="@string/attach_opt_audio" android:textSize="11sp"
-                android:textColor="@color/text_primary" android:layout_marginTop="6dp"/>
-        </LinearLayout>
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#8B5CF6" app:attachChipIcon="@drawable/ic_mic" app:attachChipLabel="@string/attach_opt_audio"/>
 
         <!-- spacers to keep the Audio chip the same width as rows above -->
         <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" android:layout_marginEnd="4dp"/>

@@ -169,6 +169,107 @@ public class ImageCompressor {
     }
 
     public static Result compressSync(Context ctx, Uri uri, boolean hd) throws IOException {
+        // Attach sheet may already have compressed this exact (uri, tier) while the user was
+        // still picking: hand that result out (exclusive ownership) instead of re-decoding.
+        Result pre = takePrecompressed(uri, hd);
+        if (pre != null) return pre;
+        return compressSyncImpl(ctx, uri, hd);
+    }
+
+    // ── Pre-compress (attach sheet selection) ──────────────────────────────
+    // precompress() starts compressSyncImpl() on a low-priority thread the moment an image is
+    // selected; compressSync() later takes the finished (or in-flight) result for the same
+    // (uri, tier). A miss (HD flipped, deselected, expired, failed) just compresses as before.
+
+    private static final class Pre {
+        final java.util.concurrent.FutureTask<Result> task;
+        final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final long at = android.os.SystemClock.elapsedRealtime();
+        volatile boolean discarded;
+        Pre(final Context app, final Uri uri, final boolean hd) {
+            task = new java.util.concurrent.FutureTask<>(() -> {
+                started.set(true);
+                Result r = compressSyncImpl(app, uri, hd);
+                if (discarded) { deleteResultFiles(r); return null; }
+                return r;
+            });
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Pre> PRE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int  PRE_MAX    = 8;
+    private static final long PRE_TTL_MS = 5 * 60_000L;
+    private static final ExecutorService PRE_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ImagePrecompress");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY + 1);
+        return t;
+    });
+
+    private static String preKey(Uri uri, boolean hd) { return (hd ? "H|" : "S|") + uri; }
+
+    private static void deleteResultFiles(Result r) {
+        if (r == null) return;
+        try { if (r.fullFile != null) r.fullFile.delete(); } catch (Throwable ignored) { }
+        try { if (r.thumbFile != null) r.thumbFile.delete(); } catch (Throwable ignored) { }
+    }
+
+    /** Starts compressing in the background (no-op if already queued/done, or the cache is full). */
+    public static void precompress(Context ctx, Uri uri, boolean hd) {
+        if (ctx == null || uri == null) return;
+        prunePre();
+        final String key = preKey(uri, hd);
+        if (PRE.containsKey(key) || PRE.size() >= PRE_MAX) return;
+        Pre p = new Pre(ctx.getApplicationContext(), uri, hd);
+        if (PRE.putIfAbsent(key, p) != null) return;
+        try { PRE_EXEC.execute(p.task); } catch (Throwable t) { PRE.remove(key, p); }
+    }
+
+    /** Drops the pre-compressed result for this uri at the given tier (deselected / tier flipped). */
+    public static void discardPrecompressed(Uri uri, boolean hd) {
+        if (uri == null) return;
+        discardPre(PRE.remove(preKey(uri, hd)));
+    }
+
+    private static void discardPre(final Pre p) {
+        if (p == null) return;
+        p.discarded = true;
+        if (!p.started.get()) { p.task.cancel(false); return; }
+        // Running or finished: its files must be deleted once it completes.
+        try {
+            PRE_EXEC.execute(() -> {
+                try { deleteResultFiles(p.task.get()); } catch (Throwable ignored) { }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    private static void prunePre() {
+        final long now = android.os.SystemClock.elapsedRealtime();
+        for (java.util.Map.Entry<String, Pre> e : PRE.entrySet()) {
+            if (now - e.getValue().at > PRE_TTL_MS && PRE.remove(e.getKey(), e.getValue())) {
+                discardPre(e.getValue());
+            }
+        }
+    }
+
+    private static Result takePrecompressed(Uri uri, boolean hd) {
+        if (uri == null) return null;
+        Pre p = PRE.remove(preKey(uri, hd));
+        if (p == null) return null;
+        // Still waiting in the queue: compressing right here is faster than waiting our turn.
+        if (!p.started.get()) { p.discarded = true; p.task.cancel(false); return null; }
+        try {
+            Result r = p.task.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            if (r != null && r.fullFile != null && r.fullFile.exists()
+                    && r.thumbFile != null && r.thumbFile.exists()) return r;
+        } catch (Throwable t) {
+            p.discarded = true;
+        }
+        return null;
+    }
+
+    private static Result compressSyncImpl(Context ctx, Uri uri, boolean hd) throws IOException {
         long originalBytes = getUriSize(ctx, uri);
 
         int maxW     = hd ? HD_MAX_WIDTH  : FULL_MAX_WIDTH;

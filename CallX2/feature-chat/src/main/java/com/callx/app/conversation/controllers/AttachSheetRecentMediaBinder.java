@@ -117,7 +117,6 @@ public final class AttachSheetRecentMediaBinder {
         int lastStripCount;
         int chipFirstPos = -2;
         String chipLabel = "";
-        final java.text.SimpleDateFormat monthFmt;
         final Runnable hideChip = new Runnable() {
             @Override public void run() {
                 if (dateChip == null) return;
@@ -142,9 +141,6 @@ public final class AttachSheetRecentMediaBinder {
             this.topContent = topContent; this.iconGrid = iconGrid; this.header = header;
             this.selectionBar = selectionBar; this.grid = grid; this.cellPx = cellPx;
             this.belowGrid = belowGrid;
-            java.util.Locale loc = java.util.Locale.getDefault();
-            this.monthFmt = new java.text.SimpleDateFormat(
-                    android.text.format.DateFormat.getBestDateTimePattern(loc, "MMMM yyyy"), loc);
         }
 
         /**
@@ -262,7 +258,7 @@ public final class AttachSheetRecentMediaBinder {
                 RecentMediaLoader.Item it = adapter.itemAt(first);
                 if (it == null) it = adapter.itemAt(first + 1); // position 0 is the camera tile
                 if (it != null && it.dateAddedSec > 0) {
-                    String label = monthFmt.format(new java.util.Date(it.dateAddedSec * 1000L));
+                    String label = monthFormat().format(new java.util.Date(it.dateAddedSec * 1000L));
                     if (!label.equals(chipLabel)) {
                         chipLabel = label;
                         ((android.widget.TextView) dateChip).setText(label);
@@ -275,6 +271,19 @@ public final class AttachSheetRecentMediaBinder {
             if (dateChip.getVisibility() != View.VISIBLE) dateChip.setVisibility(View.VISIBLE);
             if (dateChip.getAlpha() < 1f) dateChip.animate().alpha(1f).setDuration(120).withEndAction(null).start();
             dateChip.postDelayed(hideChip, 900);
+        }
+
+        private static java.text.SimpleDateFormat sMonthFmt;
+        private static java.util.Locale sMonthLoc;
+        /** Built on first scroll (not per open) and shared per locale; main-thread only. */
+        private static java.text.SimpleDateFormat monthFormat() {
+            java.util.Locale loc = java.util.Locale.getDefault();
+            if (sMonthFmt == null || !loc.equals(sMonthLoc)) {
+                sMonthFmt = new java.text.SimpleDateFormat(
+                        android.text.format.DateFormat.getBestDateTimePattern(loc, "MMMM yyyy"), loc);
+                sMonthLoc = loc;
+            }
+            return sMonthFmt;
         }
 
         int dp(float v) { return Math.round(dpToPx(activity, v)); }
@@ -301,7 +310,29 @@ public final class AttachSheetRecentMediaBinder {
             update();
         }
 
+        private boolean updatePending;
+        private int lastMaxH = -1, lastPeekH = -1;
+        private final Runnable updateRunnable = () -> { updatePending = false; doUpdate(); };
+
+        /** Coalesced: any number of calls within a frame collapse into ONE layout pass. */
         void update() {
+            if (updatePending) return;
+            updatePending = true;
+            grid.postOnAnimation(updateRunnable);
+        }
+
+        /** Immediate variant for the few places that need sizes settled before the next statement. */
+        void updateNow() {
+            if (updatePending) { grid.removeCallbacks(updateRunnable); updatePending = false; }
+            doUpdate();
+        }
+
+        private void doUpdate() {
+            android.os.Trace.beginSection("AttachSheet#layoutUpdate");
+            try { doUpdateImpl(); } finally { android.os.Trace.endSection(); }
+        }
+
+        private void doUpdateImpl() {
             // Selection bar rides above the nav bar / keyboard.
             if (selectionBar != null && selectionBar.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) selectionBar.getLayoutParams();
@@ -320,7 +351,7 @@ public final class AttachSheetRecentMediaBinder {
             int top = topContent.getHeight();
             if (top <= 0) { // not laid out yet — first real update comes from the layout listener
                 setGridHeight(Math.min(needed, dp(560)));
-                if (ceiling > 0) behavior.setMaxHeight(ceiling);
+                if (ceiling > 0) { behavior.setMaxHeight(ceiling); lastMaxH = -1; }
                 return;
             }
 
@@ -334,8 +365,10 @@ public final class AttachSheetRecentMediaBinder {
             // FILL: expanded sheet == ceiling (grid slid up by d). NON-FILL: sheet == its content.
             int expandedH = fill ? ceiling : top + spacing + g;
             if (ceiling > 0) expandedH = Math.min(ceiling, expandedH);
-            behavior.setMaxHeight(expandedH);
-            behavior.setPeekHeight(Math.min(top + Math.round(cellPx * PEEK_GRID_ROWS), expandedH));
+            // Only touch the behavior when a value really changed: each call is a requestLayout().
+            if (expandedH != lastMaxH) { behavior.setMaxHeight(expandedH); lastMaxH = expandedH; }
+            final int peek = Math.min(top + Math.round(cellPx * PEEK_GRID_ROWS), expandedH);
+            if (peek != lastPeekH) { behavior.setPeekHeight(peek); lastPeekH = peek; }
             onSlide(lastSlide); // re-apply visuals if fill/non-fill just flipped
             pinBar();
         }
@@ -426,6 +459,10 @@ public final class AttachSheetRecentMediaBinder {
         boolean showHdToggle = true;
         int mediaTypes = RecentMediaLoader.MEDIA_ALL;
         String draftKey = null;
+        boolean precompress = false;
+
+        /** true = start compressing selected images in the background so Send skips that wait. */
+        public Config precompress(boolean enabled) { this.precompress = enabled; return this; }
 
         /**
          * Key under which the unsent selection/caption draft is kept (rotation / accidental
@@ -466,6 +503,16 @@ public final class AttachSheetRecentMediaBinder {
 
     public static void bind(AppCompatActivity activity, BottomSheetDialog sheet, View sheetRoot,
                              ExecutorService mediaQueryExecutor, Config config, Callbacks callbacks) {
+        android.os.Trace.beginSection("AttachSheet#bind");   // macrobenchmark: AttachSheetBenchmark
+        try {
+            bindImpl(activity, sheet, sheetRoot, mediaQueryExecutor, config, callbacks);
+        } finally {
+            android.os.Trace.endSection();
+        }
+    }
+
+    private static void bindImpl(AppCompatActivity activity, BottomSheetDialog sheet, View sheetRoot,
+                             ExecutorService mediaQueryExecutor, Config config, Callbacks callbacks) {
         final Config cfg = config != null ? config : new Config();
         for (int id : cfg.hiddenViewIds) {
             View hidden = sheetRoot.findViewById(id);
@@ -500,6 +547,9 @@ public final class AttachSheetRecentMediaBinder {
         final boolean[] viewOnceEnabled = {false};
         // Draft saver (assigned once the caption field / selection exist, see "Draft" below).
         final Runnable[] saveDraftRef = {null};
+        // Pre-compress sync (assigned once selection exists); null-safe so the HD toggle can call it early.
+        final Runnable[] syncPrecompressRef = {null};
+        final boolean[] sendInFlight = {false};
         if (viewOnceToggle instanceof ImageView) {
             if (!cfg.supportsViewOnce) {
                 viewOnceToggle.setVisibility(View.GONE);
@@ -548,6 +598,7 @@ public final class AttachSheetRecentMediaBinder {
             hdToggle.setOnClickListener(x -> {
                 hdEnabled[0] = !hdEnabled[0];
                 updateHdToggleVisual((TextView) hdToggle, hdEnabled[0]);
+                if (syncPrecompressRef[0] != null) syncPrecompressRef[0].run();
                 if (saveDraftRef[0] != null) saveDraftRef[0].run();
             });
         }
@@ -710,8 +761,15 @@ public final class AttachSheetRecentMediaBinder {
             if ((b2 - t2) != (ob2 - ot2) && (ob2 - ot2) > 0) topContent.post(layouter::update);
         });
         layouterHolder[0] = layouter;
-        if (selectionBar != null) sheetRoot.post(layouter::hostBarInWindow);   // v963: after the dialog is attached
-        layouter.update();
+        // PERF: the selection bar is only re-parented into the dialog window once something is selected
+        // (first tap / restored draft), not on every open — most opens never select anything.
+        sheetRoot.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {
+                if (selectionBar != null && !selection.isEmpty()) sheetRoot.post(layouter::hostBarInWindow);
+            }
+            @Override public void onViewDetachedFromWindow(View v) { }
+        });
+        layouter.updateNow();
         grid.setHasFixedSize(true);
         grid.setItemViewCacheSize(16);
         if (grid.getItemAnimator() instanceof androidx.recyclerview.widget.SimpleItemAnimator) {
@@ -747,6 +805,39 @@ public final class AttachSheetRecentMediaBinder {
                 layouter.onGridScrolled(rv, dy);
             }
         });
+        // Fast fling: cells whizz past faster than thumbnails can decode, so pause Glide (no decode/IO
+        // queued for cells that are already gone) and resume when the fling slows, is touched or stops.
+        final boolean[] glidePaused = {false};
+        final int flingPauseDy = Math.max(1, cellPx / 3);   // px per frame
+        final Runnable resumeGlide = () -> {
+            if (!glidePaused[0]) return;
+            glidePaused[0] = false;
+            try { com.bumptech.glide.Glide.with(activity).resumeRequests(); } catch (Throwable ignored) { }
+        };
+        grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override public void onScrollStateChanged(@androidx.annotation.NonNull RecyclerView rv, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE || newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    resumeGlide.run();
+                }
+            }
+            @Override public void onScrolled(@androidx.annotation.NonNull RecyclerView rv, int dx, int dy) {
+                if (rv.getScrollState() != RecyclerView.SCROLL_STATE_SETTLING) return;
+                int ady = Math.abs(dy);
+                if (!glidePaused[0]) {
+                    if (ady >= flingPauseDy) {
+                        glidePaused[0] = true;
+                        try { com.bumptech.glide.Glide.with(activity).pauseRequests(); } catch (Throwable ignored) { glidePaused[0] = false; }
+                    }
+                } else if (ady < flingPauseDy / 3) {
+                    resumeGlide.run(); // fling has slowed to a crawl: load what's on screen now
+                }
+            }
+        });
+        // Dismissed mid-fling: never leave the activity's Glide paused.
+        grid.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { }
+            @Override public void onViewDetachedFromWindow(View v) { resumeGlide.run(); }
+        });
         RecentMediaGridAdapter finalGridAdapter = gridAdapter;
 
         // Grid keeps itself in sync via MediaSelectionState.ToggleListener
@@ -754,7 +845,37 @@ public final class AttachSheetRecentMediaBinder {
         // constructor) — this listener only has to drive the floating
         // caption/send bar, which is a cheap alpha/visibility flip, not a
         // RecyclerView rebind.
+        // Pre-compress: images are compressed in the background as they are picked, so Send only
+        // has to upload. Keyed by (uri, HD tier); ImageCompressor.compressSync() takes the result.
+        final java.util.Set<Uri> precompressedUris = new java.util.HashSet<>();
+        final boolean[] precompressHd = {false};
+        syncPrecompressRef[0] = () -> {
+            if (!cfg.precompress || sendInFlight[0]) return; // after Send the compressor owns the entries
+            final android.content.Context app = activity.getApplicationContext();
+            final boolean hd = hdEnabled[0];
+            if (precompressHd[0] != hd) { // tier flipped: what was built for the old tier is useless
+                for (Uri u : precompressedUris) com.callx.app.utils.ImageCompressor.discardPrecompressed(u, precompressHd[0]);
+                precompressedUris.clear();
+                precompressHd[0] = hd;
+            }
+            final java.util.Set<Uri> want = new java.util.HashSet<>();
+            for (RecentMediaLoader.Item it : selection.items()) if (!it.isVideo) want.add(it.uri);
+            java.util.Iterator<Uri> have = precompressedUris.iterator();
+            while (have.hasNext()) {
+                Uri u = have.next();
+                if (!want.contains(u)) {
+                    com.callx.app.utils.ImageCompressor.discardPrecompressed(u, hd);
+                    have.remove();
+                }
+            }
+            for (Uri u : want) {
+                if (precompressedUris.add(u)) com.callx.app.utils.ImageCompressor.precompress(app, u, hd);
+            }
+        };
+
         selection.addListener(() -> {
+            if (syncPrecompressRef[0] != null) syncPrecompressRef[0].run();
+            if (selectionBar != null && !selection.isEmpty()) layouter.hostBarInWindow(); // no-op after the first time
             updateSelectionBar(activity, selection, selectionBar, sendCount);
             layouter.refreshStrip();
             layouter.update(); // grid bottom padding follows the bar
@@ -767,6 +888,7 @@ public final class AttachSheetRecentMediaBinder {
                 List<RecentMediaLoader.Item> items = selection.items();
                 String caption = captionInput != null ? captionInput.getText().toString().trim() : "";
                 draftSuppressed[0] = true;
+                sendInFlight[0] = true; // keep the pre-compressed files for the send that follows
                 AttachSheetDraft.clear(draftKey);
                 sheet.dismiss();
                 callbacks.onMediaSend(items, caption, hdEnabled[0], viewOnceEnabled[0]);
@@ -827,6 +949,7 @@ public final class AttachSheetRecentMediaBinder {
             }
             draftSuppressed[0] = false;
             saveDraftRef[0].run();
+            if (syncPrecompressRef[0] != null) syncPrecompressRef[0].run();
         }
 
         // Permission can be granted LATER from the empty state's "Allow access"
@@ -845,37 +968,25 @@ public final class AttachSheetRecentMediaBinder {
         // Folder list: warmed in the background after the first page, cached, and invalidated
         // by a MediaStore observer — opening "Recents ▾" no longer rescans the whole library.
         final java.util.concurrent.atomic.AtomicReference<List<RecentMediaLoader.Folder>> folderCache =
-                new java.util.concurrent.atomic.AtomicReference<>();
+                new java.util.concurrent.atomic.AtomicReference<>(RecentMediaCache.folders(cfg.mediaTypes));
         final java.util.concurrent.atomic.AtomicBoolean folderDirty =
-                new java.util.concurrent.atomic.AtomicBoolean(true);
+                new java.util.concurrent.atomic.AtomicBoolean(false); // permission / partial-access changes
+        // Stale = locally dirtied OR MediaStore changed since the shared cache entry was built.
+        final java.util.function.BooleanSupplier folderStale =
+                () -> folderDirty.get() || !RecentMediaCache.foldersFresh(cfg.mediaTypes);
         final Runnable warmFolders = () -> {
             if (!hasAccess[0]) return;
             mediaQueryExecutor.execute(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
                 folderDirty.set(false); // cleared BEFORE loading: a change during the load re-dirties it
-                folderCache.set(RecentMediaLoader.loadFolders(activity, cfg.mediaTypes));
+                final long v = RecentMediaCache.version();
+                List<RecentMediaLoader.Folder> fresh = RecentMediaLoader.loadFolders(activity, cfg.mediaTypes);
+                folderCache.set(fresh);
+                RecentMediaCache.putFolders(cfg.mediaTypes, fresh, v);
             });
         };
-        final android.database.ContentObserver mediaObserver = new android.database.ContentObserver(
-                new android.os.Handler(android.os.Looper.getMainLooper())) {
-            @Override public void onChange(boolean selfChange) { folderDirty.set(true); }
-        };
-        final Runnable registerObserver = () -> {
-            try {
-                activity.getContentResolver().registerContentObserver(
-                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
-                activity.getContentResolver().registerContentObserver(
-                        android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, mediaObserver);
-            } catch (Exception ignored) { /* no access yet — folders just reload on demand */ }
-        };
-        sheetRoot.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override public void onViewAttachedToWindow(View v) { registerObserver.run(); }
-            @Override public void onViewDetachedFromWindow(View v) {
-                try { activity.getContentResolver().unregisterContentObserver(mediaObserver); }
-                catch (Exception ignored) { }
-            }
-        });
-        if (sheetRoot.isAttachedToWindow()) registerObserver.run();
+        // One app-lifetime ContentObserver (RecentMediaCache) replaces the old per-open register/unregister.
+        RecentMediaCache.ensureObserver(activity);
         // Guards against firing two overlapping "load next page" queries off
         // one fast fling, and against paging forever once MediaStore is dry.
         final boolean[] loadingMore = {false};
@@ -894,6 +1005,42 @@ public final class AttachSheetRecentMediaBinder {
         final java.util.Set<String> submittedUriStrings = new java.util.LinkedHashSet<>();
 
         {
+            // Paints a first page into the grid. `revalidate` = this page replaces a cache-painted one
+            // (keep the user's scroll position; the caller already skipped identical pages).
+            final class FirstPagePainter {
+                void paint(List<RecentMediaLoader.Item> items, String filterAtRequestTime, boolean revalidate, boolean fromCache) {
+                    android.os.Trace.beginSection(fromCache ? "AttachSheet#paintCached" : "AttachSheet#paintFresh");
+                    try { paintImpl(items, filterAtRequestTime, revalidate, fromCache); }
+                    finally { android.os.Trace.endSection(); }
+                }
+
+                private void paintImpl(List<RecentMediaLoader.Item> items, String filterAtRequestTime, boolean revalidate, boolean fromCache) {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (!java.util.Objects.equals(filterAtRequestTime, currentFilter[0])) return; // stale
+                    // New filter = new page = reset de-dupe tracking
+                    submittedUriStrings.clear();
+                    List<RecentMediaLoader.Item> deduped = new java.util.ArrayList<>();
+                    for (RecentMediaLoader.Item item : items) {
+                        if (submittedUriStrings.add(item.uri.toString())) deduped.add(item);
+                    }
+                    finalGridAdapter.submit(deduped);
+                    layouter.chipFirstPos = -2; // force the month chip to re-read after a swap
+                    // clamp grid height to what this page's item count actually needs
+                    layouter.update();
+                    if (!revalidate) grid.scrollToPosition(0);
+                    // Folder switch: fade the new page in (it was faded out when picked).
+                    if (grid.getAlpha() < 1f) grid.animate().alpha(1f).setDuration(180).start();
+                    showEmptyState(recentsEmpty, allowBtn, deduped.isEmpty(), false);
+                    if (items.size() < RECENT_MEDIA_LIMIT) noMorePages[0] = true;
+                    if (fromCache && RecentMediaCache.exhausted(cfg.mediaTypes)) noMorePages[0] = true;
+                    refreshPartialBanner.run();
+                    if (folderCache.get() == null || folderStale.getAsBoolean()) warmFolders.run();
+                    // v963: don't wait for a scroll — keep loading the library in the background.
+                    if (!noMorePages[0] && loadMoreHolder[0] != null) loadMoreHolder[0].run();
+                }
+            }
+            final FirstPagePainter firstPagePainter = new FirstPagePainter();
+
             loadFirstPageHolder[0] = () -> {
                 if (!hasAccess[0]) {
                     grid.setAlpha(1f);
@@ -903,44 +1050,41 @@ public final class AttachSheetRecentMediaBinder {
                 loadingMore[0] = false;
                 noMorePages[0] = false;
                 pageGen[0]++;
-                String filterAtRequestTime = currentFilter[0];
-                mediaQueryExecutor.execute(() -> {
+                final String filterAtRequestTime = currentFilter[0];
+                // PERF: "Recents" (no folder filter) is served from the process-level cache first
+                // (stale-while-revalidate) so the grid is populated before the sheet is even shown.
+                final boolean cacheable = filterAtRequestTime == null;
+                final List<RecentMediaLoader.Item> cached =
+                        cacheable ? RecentMediaCache.firstPage(cfg.mediaTypes) : null;
+                final boolean paintedFromCache = cached != null && !cached.isEmpty();
+                if (paintedFromCache) {
+                    firstPagePainter.paint(cached, filterAtRequestTime, false, true);
+                    if (RecentMediaCache.firstPageFresh(cfg.mediaTypes)) return; // nothing changed since the cache was built
+                }
+                AttachMediaExecutors.priority().execute(() -> {
+                    final long versionAtLoad = RecentMediaCache.version();
                     List<RecentMediaLoader.Item> firstPage;
+                    boolean ok = true;
                     try {
                         firstPage = RecentMediaLoader.loadPageAfter(activity, null, RECENT_MEDIA_LIMIT, filterAtRequestTime, cfg.mediaTypes);
                     } catch (Throwable t) { // odd OEM provider failure: show what we have (nothing) instead of crashing
                         firstPage = new java.util.ArrayList<>();
+                        ok = false;
                     }
                     final List<RecentMediaLoader.Item> items = firstPage;
+                    if (cacheable && ok) RecentMediaCache.putFirstPage(cfg.mediaTypes, items, versionAtLoad);
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     activity.runOnUiThread(() -> {
-                        if (activity.isFinishing() || activity.isDestroyed()) return;
-                        if (!java.util.Objects.equals(filterAtRequestTime, currentFilter[0])) return; // stale
-                        // New filter = new page = reset de-dupe tracking
-                        submittedUriStrings.clear();
-                        List<RecentMediaLoader.Item> deduped = new java.util.ArrayList<>();
-                        for (RecentMediaLoader.Item item : items) {
-                            if (submittedUriStrings.add(item.uri.toString())) deduped.add(item);
+                        if (paintedFromCache && samePrefix(cached, items)) return; // identical: keep grid, scroll and paging untouched
+                        if (paintedFromCache) { // library changed: full reset like a first load
+                            loadingMore[0] = false;
+                            noMorePages[0] = false;
+                            pageGen[0]++;
                         }
-                        finalGridAdapter.submit(deduped);
-                        layouter.chipFirstPos = -2; // force the month chip to re-read after a swap
-                        // ★ FIX: clamp grid height to what this page's item
-                        // count actually needs — getItemCount() already
-                        // accounts for the camera-tile offset internally.
-                        layouter.update();
-                        grid.scrollToPosition(0);
-                        // Folder switch: fade the new page in (it was faded out when picked).
-                        if (grid.getAlpha() < 1f) grid.animate().alpha(1f).setDuration(180).start();
-                        showEmptyState(recentsEmpty, allowBtn, deduped.isEmpty(), false);
-                        if (items.size() < RECENT_MEDIA_LIMIT) noMorePages[0] = true;
-                        refreshPartialBanner.run();
-                        if (folderCache.get() == null || folderDirty.get()) warmFolders.run();
-                        // v963: don't wait for a scroll — keep loading the library in the background.
-                        if (!noMorePages[0] && loadMoreHolder[0] != null) loadMoreHolder[0].run();
+                        firstPagePainter.paint(items, filterAtRequestTime, paintedFromCache, false);
                     });
                 });
             };
-            loadFirstPageHolder[0].run();
 
             // v963: paging, robust + eager.
             //  - loadMoreHolder loads ONE next page (keyset cursor) and is safe against provider errors (a failed
@@ -954,6 +1098,7 @@ public final class AttachSheetRecentMediaBinder {
                 final RecentMediaLoader.Item lastLoaded = finalGridAdapter.getLastItem();
                 final String filterAtRequestTime = currentFilter[0];
                 final int genAtRequest = pageGen[0];
+                final long cacheVersionAtRequest = RecentMediaCache.version();
                 mediaQueryExecutor.execute(() -> {
                     List<RecentMediaLoader.Item> loaded;
                     try {
@@ -975,6 +1120,11 @@ public final class AttachSheetRecentMediaBinder {
                             if (submittedUriStrings.add(item.uri.toString())) deduped.add(item);
                         }
                         if (!deduped.isEmpty()) finalGridAdapter.append(deduped);
+                        // Share the page with the next open (keeps the cascade from re-querying MediaStore).
+                        if (filterAtRequestTime == null) {
+                            RecentMediaCache.appendPage(cfg.mediaTypes, more, lastLoaded,
+                                    more.size() < GRID_PAGE_SIZE, cacheVersionAtRequest);
+                        }
                         layouter.update();
                         if (more.size() < GRID_PAGE_SIZE) { noMorePages[0] = true; return; }
                         // Cascade: keep filling in the background, then fall back to scroll-driven paging.
@@ -986,6 +1136,9 @@ public final class AttachSheetRecentMediaBinder {
                     });
                 });
             };
+
+            // Kick off AFTER loadMoreHolder exists: a cache-painted first page starts the paging cascade synchronously.
+            loadFirstPageHolder[0].run();
 
             grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
                 @Override public void onScrolled(@androidx.annotation.NonNull RecyclerView rv, int dx, int dy) {
@@ -1006,6 +1159,7 @@ public final class AttachSheetRecentMediaBinder {
                 hasAccess[0] = hasMediaAccess(activity);
                 refreshPartialBanner.run();
                 folderDirty.set(true);
+                RecentMediaCache.invalidate();
                 if (hasAccess[0]) {
                     if (loadFirstPageHolder[0] != null) loadFirstPageHolder[0].run();
                 } else {
@@ -1022,6 +1176,7 @@ public final class AttachSheetRecentMediaBinder {
                 hasAccess[0] = hasMediaAccess(activity);
                 refreshPartialBanner.run();
                 folderDirty.set(true);
+                RecentMediaCache.invalidate();
                 if (hasAccess[0] && loadFirstPageHolder[0] != null) loadFirstPageHolder[0].run();
             }));
         }
@@ -1050,15 +1205,17 @@ public final class AttachSheetRecentMediaBinder {
             recentsDropdownRow.setOnClickListener(x -> {
                 if (!hasAccess[0]) return;
                 List<RecentMediaLoader.Folder> cached = folderCache.get();
-                if (cached != null && !folderDirty.get()) {
+                if (cached != null && !folderStale.getAsBoolean()) {
                     AttachSheetFolderPicker.showLoaded(activity, recentsDropdownRow, sheetRoot,
                             cached, currentFilter[0], folderPicked);
                     return;
                 }
-                mediaQueryExecutor.execute(() -> {
+                AttachMediaExecutors.priority().execute(() -> { // user is waiting on this dropdown
                     folderDirty.set(false);
+                    final long v = RecentMediaCache.version();
                     List<RecentMediaLoader.Folder> fresh = RecentMediaLoader.loadFolders(activity, cfg.mediaTypes);
                     folderCache.set(fresh);
+                    RecentMediaCache.putFolders(cfg.mediaTypes, fresh, v);
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     activity.runOnUiThread(() -> {
                         if (activity.isFinishing() || activity.isDestroyed()) return;
@@ -1092,7 +1249,7 @@ public final class AttachSheetRecentMediaBinder {
                     // first, so the refined ceiling is fully committed as its
                     // own clean frame before the sheet can respond to a gesture.
                     topContent.post(() -> {
-                        layouter.update(); // maxHeight + peek from the real measured sizes
+                        layouter.updateNow(); // maxHeight + peek from the real measured sizes
                         behavior.setSkipCollapsed(false);
                         behavior.setState(BottomSheetBehavior.STATE_COLLAPSED);
                     });
@@ -1124,6 +1281,23 @@ public final class AttachSheetRecentMediaBinder {
                 layouter.onSlide(slideOffset);
             }
         });
+    }
+
+    /** Fresh first page vs the (possibly longer) cached list: equal when the cached list starts with it. */
+    private static boolean samePrefix(List<RecentMediaLoader.Item> cached, List<RecentMediaLoader.Item> fresh) {
+        if (cached == fresh) return true;
+        if (cached == null || fresh == null) return false;
+        if (fresh.size() < RECENT_MEDIA_LIMIT) return sameUris(cached, fresh); // small library: must match exactly
+        if (cached.size() < fresh.size()) return false;
+        for (int i = 0; i < fresh.size(); i++) if (!cached.get(i).uri.equals(fresh.get(i).uri)) return false;
+        return true;
+    }
+
+    private static boolean sameUris(List<RecentMediaLoader.Item> a, List<RecentMediaLoader.Item> b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) if (!a.get(i).uri.equals(b.get(i).uri)) return false;
+        return true;
     }
 
     /** Toggle with the per-surface cap (chat + status both post one message/status per item). */
@@ -1430,7 +1604,7 @@ public final class AttachSheetRecentMediaBinder {
      * from separate tables, so one granted type is enough to show something;
      * the denied table just throws SecurityException which the loader catches.
      */
-    private static boolean hasMediaAccess(AppCompatActivity activity) {
+    static boolean hasMediaAccess(AppCompatActivity activity) {
         for (String perm : mediaPermissions()) {
             if (ContextCompat.checkSelfPermission(activity, perm) == PackageManager.PERMISSION_GRANTED) {
                 return true;

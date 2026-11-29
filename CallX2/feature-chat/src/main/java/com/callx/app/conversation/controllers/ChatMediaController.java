@@ -259,6 +259,7 @@ public class ChatMediaController {
      * created at all and there's nothing to tear down.
      */
     public void destroy() {
+        if (attachPool != null) { attachPool.release(); attachPool = null; }
         if (uploadQueue != null) uploadQueue.destroy();
         synchronized (this) {
             if (mediaQueryExecutorRef != null) mediaQueryExecutorRef.shutdownNow();
@@ -509,9 +510,33 @@ public class ChatMediaController {
 
     // ── Attach sheet ──────────────────────────────────────────────────────
 
+    // Pre-inflated attach sheet + warmed Recents cache/thumbnails (see AttachSheetPrewarmPool).
+    private AttachSheetPrewarmPool attachPool;
+
+    /** Call once after the chat screen is up: warms the attach sheet on idle, off the tap path. */
+    public void prewarmAttachSheet() {
+        if (attachPool != null) return;
+        final AttachSheetPrewarmPool p = new AttachSheetPrewarmPool();
+        attachPool = p;
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (attachPool == p && !activity.isFinishing() && !activity.isDestroyed()) {
+                p.start(activity, mediaQueryExecutor());
+            }
+            return false; // one-shot
+        });
+    }
+
     public void showAttachSheet() {
-        BottomSheetDialog sheet = new BottomSheetDialog(activity);
-        View v = LayoutInflater.from(activity).inflate(R.layout.bottom_sheet_attach, null);
+        android.os.Trace.beginSection("AttachSheet#open");   // tap -> sheet.show() (see macrobenchmark AttachSheetBenchmark)
+        try { showAttachSheetImpl(); } finally { android.os.Trace.endSection(); }
+    }
+
+    private void showAttachSheetImpl() {
+        // Prebuilt (dialog + content already created off the tap path) or the old synchronous build.
+        final AttachSheetPrewarmPool.Prebuilt pre = attachPool != null ? attachPool.take() : null;
+        BottomSheetDialog sheet = pre != null ? pre.dialog : new BottomSheetDialog(activity);
+        final View v = pre != null ? pre.view
+                : LayoutInflater.from(activity).inflate(R.layout.bottom_sheet_attach, null);
 
         setupRecentMedia(sheet, v);
 
@@ -587,13 +612,14 @@ public class ChatMediaController {
                 android.widget.Toast.makeText(activity, "AI images coming soon", android.widget.Toast.LENGTH_SHORT).show();
             });
         }
-        sheet.setContentView(v);
+        if (pre == null) sheet.setContentView(v);   // prebuilt dialogs already hold the content
         sheet.show();
     }
 
     /** Wires the bottom camera+gallery strip and expandable Recents grid — see AttachSheetRecentMediaBinder. */
     private void setupRecentMedia(BottomSheetDialog sheet, View sheetRoot) {
         AttachSheetRecentMediaBinder.bind(activity, sheet, sheetRoot, mediaQueryExecutor(),
+                new AttachSheetRecentMediaBinder.Config().precompress(true),
                 new AttachSheetRecentMediaBinder.Callbacks() {
                     @Override public void onCameraTapped() {
                         sheet.dismiss();

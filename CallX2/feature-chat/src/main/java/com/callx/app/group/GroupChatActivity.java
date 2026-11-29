@@ -401,6 +401,7 @@ public class GroupChatActivity extends AppCompatActivity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        prewarmAttachSheet();
 
         // PERF FIX (disk-persisted link preview cache): see ChatActivity's
         // onCreate for the same call — no-ops after the first call per
@@ -908,6 +909,7 @@ public class GroupChatActivity extends AppCompatActivity
         // it down; doing so used to race delayed posts (see the 10s
         // pruneOldMessages post in onDbReady()) and could crash with
         // RejectedExecutionException.
+        if (attachPool != null) { attachPool.release(); attachPool = null; }
         attachMediaExecutor.shutdownNow();
 
         if (groupSettingsRef != null && groupSettingsListener != null)
@@ -4915,9 +4917,30 @@ public class GroupChatActivity extends AppCompatActivity
                 });
     }
 
+    private com.callx.app.conversation.controllers.AttachSheetPrewarmPool attachPool;
+
+    /** Idle-time pre-inflate of the attach sheet + warm Recents cache/thumbs (see AttachSheetPrewarmPool). */
+    private void prewarmAttachSheet() {
+        final com.callx.app.conversation.controllers.AttachSheetPrewarmPool p =
+                new com.callx.app.conversation.controllers.AttachSheetPrewarmPool();
+        attachPool = p;
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (attachPool == p && !isFinishing() && !isDestroyed()) p.start(this, attachMediaExecutor);
+            return false;
+        });
+    }
+
     private void showAttachSheet() {
-        BottomSheetDialog sheet = new BottomSheetDialog(this);
-        View v = LayoutInflater.from(this).inflate(R.layout.bottom_sheet_attach, null);
+        android.os.Trace.beginSection("AttachSheet#open");
+        try { showAttachSheetImpl(); } finally { android.os.Trace.endSection(); }
+    }
+
+    private void showAttachSheetImpl() {
+        final com.callx.app.conversation.controllers.AttachSheetPrewarmPool.Prebuilt pre =
+                attachPool != null ? attachPool.take() : null;
+        BottomSheetDialog sheet = pre != null ? pre.dialog : new BottomSheetDialog(this);
+        final View v = pre != null ? pre.view
+                : LayoutInflater.from(this).inflate(R.layout.bottom_sheet_attach, null);
         // Gallery now opens the combined image+video picker (covers old Gallery + Video + Multi chips).
         v.findViewById(R.id.opt_gallery).setOnClickListener(x -> {
             sheet.dismiss();
@@ -4957,7 +4980,9 @@ public class GroupChatActivity extends AppCompatActivity
                 // so the toggle is hidden here rather than left sitting in
                 // the sheet as a dead control (see 1-1 ChatMediaController
                 // for the working version of this UI).
-                this, sheet, v, attachMediaExecutor, false,
+                this, sheet, v, attachMediaExecutor,
+                new com.callx.app.conversation.controllers.AttachSheetRecentMediaBinder.Config()
+                        .viewOnce(false).precompress(true),
                 new com.callx.app.conversation.controllers.AttachSheetRecentMediaBinder.Callbacks() {
                     @Override public void onCameraTapped() {
                         sheet.dismiss();
@@ -5031,7 +5056,8 @@ public class GroupChatActivity extends AppCompatActivity
                 showAiImagePromptDialog();
             });
         }
-        sheet.setContentView(v); sheet.show();
+        if (pre == null) sheet.setContentView(v);
+        sheet.show();
     }
 
     /** Pick a member before opening the existing payment flow. */

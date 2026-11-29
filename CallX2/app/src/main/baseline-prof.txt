@@ -2794,3 +2794,20 @@ HSPLcom/callx/app/conversation/MessagePagingAdapter;->onViewAttachedToWindow(Lco
 HSPLcom/callx/app/conversation/MessagePagingAdapter;->notifyBubbleColorChanged()V
 HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->ensureBubblePool(Landroid/content/Context;F)V
 HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->prewarmBubblePool(Landroid/content/Context;)V
+
+# ── v10: attach sheet (chat + group) — open path + Recents grid/cache/pool ──
+HSPLcom/callx/app/conversation/controllers/AttachSheetRecentMediaBinder**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/AttachSheetPrewarmPool**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaCache**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaGridAdapter**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaLoader**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/MediaSelectionState**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/SelectedPreviewStripAdapter**;->**(**)**
+HSPLcom/callx/app/chat/ui/AttachChipView;->**(**)**
+Lcom/callx/app/conversation/controllers/AttachSheetRecentMediaBinder**;
+Lcom/callx/app/conversation/controllers/AttachSheetPrewarmPool;
+Lcom/callx/app/conversation/controllers/RecentMediaCache;
+Lcom/callx/app/conversation/controllers/RecentMediaGridAdapter**;
+Lcom/callx/app/chat/ui/AttachChipView;
+HSPLcom/callx/app/conversation/controllers/MediaCellView;->**(**)**
+Lcom/callx/app/conversation/controllers/MediaCellView;

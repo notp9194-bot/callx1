@@ -4,6 +4,9 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.content.ContentResolver;
 import android.provider.MediaStore;
 import android.util.Log;
 
@@ -241,8 +244,8 @@ public final class RecentMediaLoader {
      */
     public static List<Folder> loadFolders(Context context, int mediaTypes) {
         Scan scan = new Scan();
-        if (mediaTypes != MEDIA_VIDEOS) scanTable(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, scan);
-        if (mediaTypes != MEDIA_IMAGES) scanTable(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, scan);
+        if (mediaTypes != MEDIA_VIDEOS) scanTableFast(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, scan);
+        if (mediaTypes != MEDIA_IMAGES) scanTableFast(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, scan);
 
         List<Folder> result = new ArrayList<>();
         if (scan.total == 0) {
@@ -313,6 +316,91 @@ public final class RecentMediaLoader {
         long newestDate = Long.MIN_VALUE, newestVideoDate = Long.MIN_VALUE;
         Uri newestUri, newestVideoUri;
         boolean newestIsVideo;
+    }
+
+    /**
+     * One row per bucket (COUNT + newest cover) via GROUP BY instead of walking every row of the
+     * table. Pre-Q: the classic selection GROUP BY hack. API 30+: ContentResolver query args.
+     * API 29 (and ANY failure / odd OEM provider): falls back to the full row scan below, so the
+     * result is identical, just slower.
+     */
+    private static void scanTableFast(Context context, Uri tableUri, boolean isVideo, Scan scan) {
+        boolean preQ = Build.VERSION.SDK_INT < 29;
+        boolean r30 = Build.VERSION.SDK_INT >= 30;
+        if ((preQ || r30) && scanTableGrouped(context, tableUri, isVideo, scan, preQ)) return;
+        scanTable(context, tableUri, isVideo, scan);
+    }
+
+    private static boolean scanTableGrouped(Context context, Uri tableUri, boolean isVideo, Scan scan, boolean preQ) {
+        final String dc = dateCol();
+        final String[] projection = {
+                MediaStore.MediaColumns._ID,                    // 0: bare column -> row holding MAX(date)
+                "MAX(" + dc + ")",                              // 1
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,    // 2
+                "COUNT(*)"                                      // 3
+        };
+        final java.util.ArrayList<Object[]> rows = new java.util.ArrayList<>();
+        try {
+            Cursor c;
+            if (preQ) {
+                c = context.getContentResolver().query(tableUri, projection,
+                        "1=1) GROUP BY (" + MediaStore.MediaColumns.BUCKET_DISPLAY_NAME, null, null);
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                Bundle args = new Bundle();
+                args.putString(ContentResolver.QUERY_ARG_SQL_GROUP_BY, MediaStore.MediaColumns.BUCKET_DISPLAY_NAME);
+                c = context.getContentResolver().query(tableUri, projection, args, null);
+            } else {
+                return false; // API 29: no supported GROUP BY route
+            }
+            if (c == null) return false;
+            try {
+                while (c.moveToNext()) {
+                    rows.add(new Object[]{c.getLong(0), c.getLong(1), c.getString(2), c.getInt(3)});
+                }
+            } finally {
+                c.close();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "grouped folder scan unsupported, falling back", t);
+            return false;
+        }
+        // Applied only after the whole cursor was read, so a failure above never leaves a half-filled Scan.
+        for (Object[] row : rows) {
+            long id = (Long) row[0];
+            long date = (Long) row[1];
+            String name = (String) row[2];
+            int count = (Integer) row[3];
+            if (count <= 0) continue;
+            scan.total += count;
+            Uri uri = null;
+            if (scan.newestUri == null || date > scan.newestDate) {
+                uri = ContentUris.withAppendedId(tableUri, id);
+                scan.newestDate = date; scan.newestUri = uri; scan.newestIsVideo = isVideo;
+            }
+            if (isVideo) {
+                scan.videoTotal += count;
+                if (scan.newestVideoUri == null || date > scan.newestVideoDate) {
+                    if (uri == null) uri = ContentUris.withAppendedId(tableUri, id);
+                    scan.newestVideoDate = date; scan.newestVideoUri = uri;
+                }
+            }
+            if (name == null) continue;
+            String trimmed = name.trim();
+            if (trimmed.isEmpty()) continue;
+            String key = trimmed.toLowerCase(Locale.US);
+            BucketAgg agg = scan.byBucket.get(key);
+            if (agg == null) {
+                if (uri == null) uri = ContentUris.withAppendedId(tableUri, id);
+                agg = new BucketAgg(trimmed, uri, isVideo);
+                agg.coverDateHint = date;
+                scan.byBucket.put(key, agg);
+            } else if (date > agg.coverDateHint) {
+                if (uri == null) uri = ContentUris.withAppendedId(tableUri, id);
+                agg.coverUri = uri; agg.coverIsVideo = isVideo; agg.coverDateHint = date;
+            }
+            agg.count += count;
+        }
+        return true;
     }
 
     private static void scanTable(Context context, Uri tableUri, boolean isVideo, Scan scan) {
