@@ -714,7 +714,13 @@ public class ChatMediaController {
     private void sendMediaItems(List<RecentMediaLoader.Item> items, String caption, boolean isHD, boolean isViewOnce) {
         if (items.isEmpty()) return;
         List<Uri> uris = new ArrayList<>();
-        for (RecentMediaLoader.Item item : items) uris.add(item.uri);
+        if (knownImageBounds.size() > 64) knownImageBounds.clear();
+        for (RecentMediaLoader.Item item : items) {
+            uris.add(item.uri);
+            if (!item.isVideo && item.width > 0 && item.height > 0) {
+                knownImageBounds.put(item.uri, new int[]{item.width, item.height});
+            }
+        }
         // Local-first bubble flow: each item gets its own bubble instantly
         // from the local file, then compress+upload runs in the background
         // with a per-bubble progress ring — same Pick→bubble→%→real URL
@@ -1595,7 +1601,12 @@ public class ChatMediaController {
      *  itself correctly on its very first layout pass. Returns {0,0} if the
      *  file can't be read (bubble falls back to a default ratio, same as any
      *  message sent before mediaWidth/mediaHeight existed). */
+    /** Pixel sizes the attach sheet already got from MediaStore (consumed once by decodeLocalImageBounds). */
+    private final java.util.Map<Uri, int[]> knownImageBounds = new java.util.concurrent.ConcurrentHashMap<>();
+
     private int[] decodeLocalImageBounds(Uri uri) {
+        int[] known = knownImageBounds.remove(uri);
+        if (known != null && known[0] > 0 && known[1] > 0) return known; // no stream open / decode on the send tap
         try (java.io.InputStream in = activity.getContentResolver().openInputStream(uri)) {
             android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
             opts.inJustDecodeBounds = true;

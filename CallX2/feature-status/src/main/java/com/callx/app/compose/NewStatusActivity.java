@@ -325,6 +325,8 @@ public class NewStatusActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Warm the attach sheet (inflate + recents + thumbnails) once the first frame is up, off the tap path.
+        getWindow().getDecorView().post(this::prewarmStatusAttachSheet);
         purgeStaleEditTemps();
         binding = ActivityNewStatusBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
@@ -3515,9 +3517,26 @@ public class NewStatusActivity extends AppCompatActivity {
                 .hdToggle(false);
     }
 
+    // Pre-inflated attach sheet + warmed Recents cache (same pool the 1-1 chat uses).
+    private com.callx.app.conversation.controllers.AttachSheetPrewarmPool statusAttachPool;
+
+    private void prewarmStatusAttachSheet() {
+        if (statusAttachPool != null || isFinishing() || isDestroyed()) return;
+        final com.callx.app.conversation.controllers.AttachSheetPrewarmPool p =
+                new com.callx.app.conversation.controllers.AttachSheetPrewarmPool();
+        statusAttachPool = p;
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (statusAttachPool == p && !isFinishing() && !isDestroyed()) p.start(this, statusAttachMediaExecutor);
+            return false; // one-shot
+        });
+    }
+
     private void showStatusAddSheet() {
-        BottomSheetDialog sheet = new BottomSheetDialog(this);
-        View v = getLayoutInflater().inflate(com.callx.app.chat.R.layout.bottom_sheet_attach, null);
+        final com.callx.app.conversation.controllers.AttachSheetPrewarmPool.Prebuilt pre =
+                statusAttachPool != null ? statusAttachPool.take() : null;
+        BottomSheetDialog sheet = pre != null ? pre.dialog : new BottomSheetDialog(this);
+        View v = pre != null ? pre.view
+                : getLayoutInflater().inflate(com.callx.app.chat.R.layout.bottom_sheet_attach, null);
 
         // Status has no poll/contact/location/document/payment/event
         // concepts, and its own AI-images entry point lives in the chip
@@ -3720,7 +3739,7 @@ public class NewStatusActivity extends AppCompatActivity {
                     }
                 });
 
-        sheet.setContentView(v);
+        if (pre == null) sheet.setContentView(v);   // prebuilt dialogs already hold the content
         sheet.show();
     }
 
@@ -7278,6 +7297,7 @@ public class NewStatusActivity extends AppCompatActivity {
         if (isFinishing()) deleteTplVideoCache();      // v768
         stopMusicPreview(); // (6a) release MediaPlayer + audio focus
         stopVideoPreview(); // v589: release the editor's VideoView player
+        if (statusAttachPool != null) { statusAttachPool.release(); statusAttachPool = null; }
         super.onDestroy();
     }
 }

@@ -2811,3 +2811,15 @@ Lcom/callx/app/conversation/controllers/RecentMediaGridAdapter**;
 Lcom/callx/app/chat/ui/AttachChipView;
 HSPLcom/callx/app/conversation/controllers/MediaCellView;->**(**)**
 Lcom/callx/app/conversation/controllers/MediaCellView;
+
+# ── v964: attach sheet — priority query thread, MediaStore thumbnails, pre-compress ──
+HSPLcom/callx/app/conversation/controllers/AttachMediaExecutors**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaThumb**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaLoader$Item;->**(**)**
+HSPLcom/callx/app/utils/ImageCompressor**;->**(**)**
+Lcom/callx/app/conversation/controllers/AttachMediaExecutors**;
+Lcom/callx/app/conversation/controllers/RecentMediaThumb**;
+Lcom/callx/app/conversation/controllers/RecentMediaLoader$Item;
+Lcom/callx/app/utils/ImageCompressor**;
+HSPLcom/callx/app/conversation/controllers/RecentMediaDiskCache**;->**(**)**
+Lcom/callx/app/conversation/controllers/RecentMediaDiskCache;

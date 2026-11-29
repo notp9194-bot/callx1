@@ -129,6 +129,27 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
     private static RequestOptions buildThumbOptions(int px) { return thumbOptions(px); }
 
     /**
+     * THE one way a grid thumbnail request is built (bind, RecyclerViewPreloader, prewarm pool) so
+     * their Glide cache keys match. Q+: MediaStore's own thumbnail (cheap, also for video), with the
+     * plain uri load as the error fallback; older: plain uri load.
+     */
+    static RequestBuilder<android.graphics.drawable.Drawable> thumbRequest(
+            RequestManager rm, Uri uri, int px, RequestOptions opts) {
+        RequestBuilder<android.graphics.drawable.Drawable> plain = rm.load(uri).apply(opts);
+        if (android.os.Build.VERSION.SDK_INT < 29) return plain;
+        return rm.load(new RecentMediaThumb(uri, Math.max(1, px))).apply(opts).error(plain);
+    }
+
+    /**
+     * Full-screen preview request (long-press preview). ONE builder shared by the preview dialog and the
+     * touch-down warm-up below so both hit the same Glide cache key.
+     */
+    static RequestBuilder<android.graphics.drawable.Drawable> previewRequest(
+            RequestManager rm, Uri uri, int w, int h) {
+        return rm.load(uri).override(w, h).fitCenter().dontAnimate();
+    }
+
+    /**
      * Column count / sheet width changed (rotation, tablet, split-screen): new square cell size.
      * Cell height is re-applied on every bind, so recycled holders pick it up too.
      */
@@ -245,6 +266,41 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
                 listener.onMediaToggled(h.boundItem);
             }
         });
+        // PERF: a finger that rests on a photo for ~120ms is probably a long-press -> decode the
+        // full-screen preview now (the long-press fires at ~400ms), so the preview opens already decoded.
+        // Cancelled on lift / move; never consumes the touch (click + long-click work as before).
+        final android.util.DisplayMetrics dm = parent.getResources().getDisplayMetrics();
+        final int slop = android.view.ViewConfiguration.get(parent.getContext()).getScaledTouchSlop();
+        h.previewWarm = () -> {
+            RecentMediaLoader.Item it = h.boundItem;
+            if (it == null || it.isVideo) return;
+            try {
+                previewRequest(Glide.with(context), it.uri, dm.widthPixels, dm.heightPixels)
+                        .preload(dm.widthPixels, dm.heightPixels);
+            } catch (Throwable ignored) { /* Glide not ready / low memory */ }
+        };
+        h.itemView.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    v.removeCallbacks(h.previewWarm);
+                    if (!h.isCamera && h.boundItem != null && !h.boundItem.isVideo && longPressListener != null) {
+                        h.downX = e.getX(); h.downY = e.getY();
+                        v.postDelayed(h.previewWarm, 120);
+                    }
+                    break;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    if (Math.abs(e.getX() - h.downX) > slop || Math.abs(e.getY() - h.downY) > slop) {
+                        v.removeCallbacks(h.previewWarm);
+                    }
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    v.removeCallbacks(h.previewWarm);
+                    break;
+                default: break;
+            }
+            return false;
+        });
         h.itemView.setOnLongClickListener(x -> {
             if (h.isCamera || h.boundItem == null || longPressListener == null) return false;
             longPressListener.onMediaLongPressed(h.boundItem);
@@ -283,7 +339,7 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
 
         if (!selectionOnly) {
             h.thumb.bindMedia(item.isVideo ? formatDuration(item.durationMs) : null);
-            Glide.with(h.thumb).load(item.uri).apply(thumbOptions).into(h.thumb);
+            thumbRequest(Glide.with(h.thumb), item.uri, cellSizePx, thumbOptions).into(h.thumb);
             if (item.isVideo) {
                 h.itemView.setContentDescription(h.itemView.getContext().getString(
                         R.string.attach_video_duration, formatDuration(item.durationMs)));
@@ -322,13 +378,14 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
 
     @Override
     public RequestBuilder<?> getPreloadRequestBuilder(@NonNull Uri uri) {
-        RequestManager rm = Glide.with(context);
-        return rm.load(uri).apply(thumbOptions);
+        return thumbRequest(Glide.with(context), uri, cellSizePx, thumbOptions);
     }
 
     static class VH extends RecyclerView.ViewHolder {
         final MediaCellView thumb;   // the whole cell (ImageView: Glide target + overlays)
         boolean isCamera;
+        Runnable previewWarm;
+        float downX, downY;
         RecentMediaLoader.Item boundItem;
         VH(@NonNull MediaCellView v) {
             super(v);

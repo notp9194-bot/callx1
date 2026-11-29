@@ -91,12 +91,12 @@ public final class AttachSheetPrewarmPool {
 
     private void preloadThumbs(Context app, List<RecentMediaLoader.Item> page, int cellPx) {
         if (released) return;
-        int n = Math.min(RecentMediaCache.PRELOAD_THUMBS, page.size());
+        int n = Math.min(RecentMediaCache.preloadThumbs(app), page.size());
         for (int i = 0; i < n; i++) {
             Uri u = page.get(i).uri;
             try {
-                Glide.with(app).load(u)
-                        .apply(RecentMediaGridAdapter.thumbOptions(cellPx))
+                RecentMediaGridAdapter.thumbRequest(Glide.with(app), u, cellPx,
+                        RecentMediaGridAdapter.thumbOptions(cellPx))
                         .preload(cellPx, cellPx);
             } catch (Throwable ignored) { /* Glide not ready / low memory — skip */ }
         }

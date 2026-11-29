@@ -74,7 +74,10 @@ public final class RecentMediaLoader {
      * most rows there (EXIF, else file time). Older versions keep DATE_ADDED (sec): DATE_TAKEN is
      * null for non-camera images there, which would bury them at the very end.
      */
-    private static final boolean USE_TAKEN = android.os.Build.VERSION.SDK_INT >= 29;
+    // Sorted by DATE_ADDED on every API level: DATE_TAKEN is NULL/0 (or in the wrong unit) for many
+    // app-saved / downloaded / edited images (Pictures/, Instagram/, ...), which then sank to the very
+    // end of the grid while the gallery (date added/modified) shows them on top. DATE_ADDED is always set.
+    private static final boolean USE_TAKEN = false;
     private static String dateCol() {
         return USE_TAKEN ? MediaStore.Images.Media.DATE_TAKEN : MediaStore.MediaColumns.DATE_ADDED;
     }
@@ -95,8 +98,17 @@ public final class RecentMediaLoader {
         public final String bucketName;
         /** MediaStore row id (parsed from uri) — the keyset-paging tie-breaker. */
         public final long id;
+        /** Raw pixel size from MediaStore (images only, 0 when unknown) — lets Send skip a main-thread bounds decode. */
+        public final int width, height;
 
         Item(Uri uri, boolean isVideo, long durationMs, long sortKey, long addedSec, String bucketName) {
+            this(uri, isVideo, durationMs, sortKey, addedSec, bucketName, 0, 0);
+        }
+
+        Item(Uri uri, boolean isVideo, long durationMs, long sortKey, long addedSec, String bucketName,
+             int width, int height) {
+            this.width = Math.max(0, width);
+            this.height = Math.max(0, height);
             this.uri = uri;
             this.isVideo = isVideo;
             this.durationMs = durationMs;
@@ -302,6 +314,21 @@ public final class RecentMediaLoader {
                     waCover, waCoverIsVideo, waCount));
         }
 
+        // Every other real folder (Pictures, Instagram, Telegram, ...), biggest first, so media that
+        // lives outside the fixed tiles above is reachable by folder like it is in the gallery.
+        java.util.Set<String> shown = new java.util.HashSet<>(java.util.Arrays.asList(
+                "camera", "screenshots", "screenshot", "download", "downloads"));
+        List<BucketAgg> others = new ArrayList<>();
+        for (Map.Entry<String, BucketAgg> e : byBucket.entrySet()) {
+            if (shown.contains(e.getKey()) || e.getKey().contains("whatsapp")) continue;
+            if (e.getValue().count > 0) others.add(e.getValue());
+        }
+        Collections.sort(others, (a, b) -> Integer.compare(b.count, a.count));
+        for (int i = 0; i < others.size() && i < 25; i++) {
+            BucketAgg o = others.get(i);
+            result.add(o.toFolder(o.displayName));
+        }
+
         // Static action rows — always last, exactly like the reference screenshot.
         result.add(Folder.action(ACTION_MORE_APPS, context.getString(R.string.attach_folder_more_apps)));
         result.add(Folder.action(ACTION_SEE_MORE, context.getString(R.string.attach_folder_see_more)));
@@ -475,7 +502,8 @@ public final class RecentMediaLoader {
         if (FILTER_WHATSAPP.equals(bucketFilter)) {
             return new String[]{"LOWER(" + column + ") LIKE ?", "%whatsapp%"};
         }
-        return new String[]{column + " = ?", bucketFilter};
+        // Case-insensitive: loadFolders() merges "Pictures"/"pictures" into one tile, so the filter must too.
+        return new String[]{"LOWER(" + column + ") = ?", bucketFilter.trim().toLowerCase(Locale.US)};
     }
 
     /** Mutable per-bucket accumulator used only while building loadFolders()'s result. */
@@ -549,13 +577,23 @@ public final class RecentMediaLoader {
         return queryImages(context, limit, bucketFilter, null);
     }
 
+    /** Set if a provider rejects WIDTH/HEIGHT in the projection: then we query without them (as before). */
+    private static volatile boolean sImgDimsUnsupported;
+
     private static List<Item> queryImages(Context context, int limit, String bucketFilter, Item after) {
         Uri uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        String[] projection = USE_TAKEN
+        final boolean dims = !sImgDimsUnsupported;
+        String[] baseProjection = USE_TAKEN
                 ? new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED,
                         dateCol(), MediaStore.Images.Media.BUCKET_DISPLAY_NAME}
                 : new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_ADDED,
                         MediaStore.Images.Media.BUCKET_DISPLAY_NAME};
+        String[] projection = baseProjection;
+        if (dims) {
+            projection = java.util.Arrays.copyOf(baseProjection, baseProjection.length + 2);
+            projection[baseProjection.length] = MediaStore.Images.Media.WIDTH;
+            projection[baseProjection.length + 1] = MediaStore.Images.Media.HEIGHT;
+        }
         String order = dateCol() + " DESC, " + MediaStore.Images.Media._ID + " DESC";
 
         String selection = null;
@@ -579,18 +617,26 @@ public final class RecentMediaLoader {
             int addedIdx = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED);
             int dateIdx = c.getColumnIndexOrThrow(dateCol());
             int bucketIdx = c.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME);
+            int wIdx = dims ? c.getColumnIndex(MediaStore.Images.Media.WIDTH) : -1;
+            int hIdx = dims ? c.getColumnIndex(MediaStore.Images.Media.HEIGHT) : -1;
             while (c.moveToNext() && out.size() < limit) {
                 long id = c.getLong(idIdx);
                 long sortKey = c.getLong(dateIdx);
                 long dateAdded = c.getLong(addedIdx);
                 String bucket = bucketIdx >= 0 ? c.getString(bucketIdx) : null;
-                out.add(new Item(ContentUris.withAppendedId(uri, id), false, 0L, sortKey, dateAdded, bucket));
+                int w = wIdx >= 0 ? c.getInt(wIdx) : 0;
+                int h = hIdx >= 0 ? c.getInt(hIdx) : 0;
+                out.add(new Item(ContentUris.withAppendedId(uri, id), false, 0L, sortKey, dateAdded, bucket, w, h));
             }
         } catch (SecurityException | IllegalArgumentException e) {
             // No permission yet, or a weird OEM cursor shape — caller just gets
             // an empty strip/grid instead of a crash; the icon-grid attach
             // options (Gallery/Camera/etc.) keep working regardless.
             Log.w(TAG, "queryImages failed", e);
+            if (dims && e instanceof IllegalArgumentException) {
+                sImgDimsUnsupported = true; // odd provider: retry once without WIDTH/HEIGHT
+                return queryImages(context, limit, bucketFilter, after);
+            }
         }
         return out;
     }

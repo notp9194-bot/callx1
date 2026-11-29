@@ -52,11 +52,39 @@ final class RecentMediaCache {
     private static final Map<Integer, Entry<List<RecentMediaLoader.Folder>>> folders = new HashMap<>();
     private static volatile long version = 1L;
     private static boolean observing;
+    private static volatile Context appCtx;
+    /** Bit per mediaTypes: disk snapshot already attempted this process (read at most once). */
+    private static int diskTried;
 
     private RecentMediaCache() {}
 
+    private static volatile int lowEnd = -1; // -1 unknown, 0 no, 1 yes
+
+    /**
+     * Low-RAM / small-heap device: the sheet then loads and pre-decodes less (shorter cascade, fewer
+     * preloaded thumbs, smaller view cache) so it never fights the rest of the app for memory/IO.
+     */
+    static boolean lowEnd(Context ctx) {
+        int v = lowEnd;
+        if (v < 0) {
+            boolean low = false;
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager)
+                        ctx.getApplicationContext().getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) low = am.isLowRamDevice() || am.getMemoryClass() <= 128;
+            } catch (Throwable ignored) { }
+            v = low ? 1 : 0;
+            lowEnd = v;
+        }
+        return v == 1;
+    }
+
+    /** How many thumbs the prewarm pool pre-decodes ahead of the first open. */
+    static int preloadThumbs(Context ctx) { return lowEnd(ctx) ? PRELOAD_THUMBS / 2 : PRELOAD_THUMBS; }
+
     /** Registers the single app-lifetime MediaStore observer (idempotent, cheap after the first call). */
     static void ensureObserver(Context ctx) {
+        if (appCtx == null && ctx != null) appCtx = ctx.getApplicationContext();
         synchronized (LOCK) {
             if (observing) return;
             Context app = ctx.getApplicationContext();
@@ -85,7 +113,37 @@ final class RecentMediaCache {
     static List<RecentMediaLoader.Item> firstPage(int mediaTypes) {
         synchronized (LOCK) {
             PageEntry e = pages.get(mediaTypes);
+            if (e != null) return e.items;
+        }
+        loadFromDisk(mediaTypes);
+        synchronized (LOCK) {
+            PageEntry e = pages.get(mediaTypes);
             return e != null ? e.items : null;
+        }
+    }
+
+    /**
+     * Cold start: seeds the in-memory cache from the on-disk snapshot ONCE per process. The seeded
+     * entries carry version 0 (always stale), so the normal revalidate query still runs and replaces
+     * them. Never overwrites an entry a live query already produced.
+     */
+    static void loadFromDisk(int mediaTypes) {
+        final Context c = appCtx;
+        if (c == null) return;
+        final int bit = 1 << (mediaTypes & 3);
+        synchronized (LOCK) {
+            if ((diskTried & bit) != 0) return;
+            diskTried |= bit;
+        }
+        List<RecentMediaLoader.Item> items = RecentMediaDiskCache.readPage(c, mediaTypes);
+        List<RecentMediaLoader.Folder> fl = RecentMediaDiskCache.readFolders(c, mediaTypes);
+        synchronized (LOCK) {
+            if (items != null && !items.isEmpty() && !pages.containsKey(mediaTypes)) {
+                pages.put(mediaTypes, new PageEntry(items, 0L, items.size() < FIRST_PAGE));
+            }
+            if (fl != null && !fl.isEmpty() && !folders.containsKey(mediaTypes)) {
+                folders.put(mediaTypes, new Entry<>(fl, 0L));
+            }
         }
     }
 
@@ -110,6 +168,14 @@ final class RecentMediaCache {
         synchronized (LOCK) {
             pages.put(mediaTypes, new PageEntry(items, versionAtLoad, items.size() < FIRST_PAGE));
         }
+        persistPage(mediaTypes, items);
+    }
+
+    private static void persistPage(int mediaTypes, List<RecentMediaLoader.Item> items) {
+        final Context c = appCtx;
+        if (c == null || items.isEmpty()) return;
+        try { RecentMediaDiskCache.writePage(c, mediaTypes, items.size() > FIRST_PAGE ? items.subList(0, FIRST_PAGE) : items); }
+        catch (Throwable ignored) { /* best effort */ }
     }
 
     /**
@@ -132,6 +198,7 @@ final class RecentMediaCache {
     }
 
     static List<RecentMediaLoader.Folder> folders(int mediaTypes) {
+        loadFromDisk(mediaTypes);
         synchronized (LOCK) {
             Entry<List<RecentMediaLoader.Folder>> e = folders.get(mediaTypes);
             return e != null ? e.value : null;
@@ -148,6 +215,10 @@ final class RecentMediaCache {
     static void putFolders(int mediaTypes, List<RecentMediaLoader.Folder> list, long versionAtLoad) {
         if (list == null) return;
         synchronized (LOCK) { folders.put(mediaTypes, new Entry<>(list, versionAtLoad)); }
+        final Context c = appCtx;
+        if (c != null) {
+            try { RecentMediaDiskCache.writeFolders(c, mediaTypes, list); } catch (Throwable ignored) { /* best effort */ }
+        }
     }
 
     /**
@@ -162,6 +233,7 @@ final class RecentMediaCache {
     /** First page only — run on the priority thread so it never waits behind the folder scan. */
     static void warmFirstPage(Context ctx, int mediaTypes) {
         ensureObserver(ctx);
+        loadFromDisk(mediaTypes); // off-main disk seed so the main-thread open path never reads the file
         try {
             if (!firstPageFresh(mediaTypes)) {
                 long v = version;

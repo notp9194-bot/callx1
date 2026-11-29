@@ -152,5 +152,8 @@ public final class CallxGlideModule extends AppGlideModule {
     public void registerComponents(@NonNull Context context, @NonNull Glide glide, @NonNull Registry registry) {
         OkHttpClient client = AvatarHttpCache.getClient(context);
         registry.replace(GlideUrl.class, InputStream.class, new OkHttpUrlLoader.Factory(client));
+        // Attach-sheet grid thumbnails from MediaStore's pre-built thumbnails (API 29+, see RecentMediaThumbLoader).
+        registry.prepend(com.callx.app.conversation.controllers.RecentMediaThumb.class, android.graphics.Bitmap.class,
+                new com.callx.app.conversation.controllers.RecentMediaThumbLoader.Factory(context));
     }
 }
