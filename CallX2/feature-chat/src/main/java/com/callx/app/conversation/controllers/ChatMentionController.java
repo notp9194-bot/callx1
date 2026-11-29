@@ -78,8 +78,15 @@ public class ChatMentionController {
         b.etMessage.addTextChangedListener(textWatcher);
     }
 
+    // v957: tracked here so the per-keystroke path never has to find the list (a whole-window
+    // findViewById) just to learn that nothing is showing.
+    private boolean suggestionsShown = false;
+    private boolean hiding = false;   // hide animation running (so a re-show can cancel it)
+
     /** Hides the suggestion list. Call on send, back press, or fragment stop. */
     public void dismissSuggestions() {
+        if (!suggestionsShown) return;
+        suggestionsShown = false;
         ActivityChatBinding b = delegate.getBinding();
         RecyclerView list = findMentionList(b);
         if (list != null && list.getVisibility() == View.VISIBLE) {
@@ -89,8 +96,7 @@ public class ChatMentionController {
 
     /** True if the suggestion dropdown is currently visible. */
     public boolean isShowing() {
-        RecyclerView list = findMentionList(delegate.getBinding());
-        return list != null && list.getVisibility() == View.VISIBLE;
+        return suggestionsShown;
     }
 
     public void onDestroy() {
@@ -135,16 +141,17 @@ public class ChatMentionController {
             @Override public void afterTextChanged(Editable s) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 int cursor = start + count;
-                int atIdx  = findAtBefore(s.toString(), cursor);
+                // v957: no s.toString() (full-text copy per keystroke) — scan the CharSequence in place.
+                int atIdx  = findAtBefore(s, cursor);
                 if (atIdx < 0) {
-                    dismissSuggestions();
+                    dismissSuggestions();   // O(1) no-op unless the list is actually showing
                     return;
                 }
                 String prefix = s.subSequence(atIdx + 1, cursor).toString();
                 suggestAdapter.filter(prefix);
                 if (suggestAdapter.getItemCount() > 0) {
                     RecyclerView list = ensureRecyclerView(b);
-                    if (list != null) animateShow(list);
+                    if (list != null) { animateShow(list); suggestionsShown = true; }
                 } else {
                     dismissSuggestions();
                 }
@@ -159,7 +166,7 @@ public class ChatMentionController {
      * Returns the index of {@code @}, or -1 if the cursor is not inside an @word.
      * Valid: @ is at start-of-string, or preceded by whitespace.
      */
-    private int findAtBefore(String text, int cursorPos) {
+    private int findAtBefore(CharSequence text, int cursorPos) {
         for (int i = cursorPos - 1; i >= 0; i--) {
             char c = text.charAt(i);
             if (c == '@') {
@@ -208,7 +215,17 @@ public class ChatMentionController {
     // ── Animation ─────────────────────────────────────────────────────────
 
     private void animateShow(View v) {
-        if (v.getVisibility() == View.VISIBLE) return;
+        if (v.getVisibility() == View.VISIBLE) {
+            // re-shown while the hide animation was still running: cancel it (its end-listener would
+            // set GONE) and snap back to fully visible.
+            if (hiding) {
+                hiding = false;
+                v.animate().setListener(null).cancel();
+                v.setAlpha(1f);
+                v.setTranslationY(0f);
+            }
+            return;
+        }
         v.setVisibility(View.VISIBLE);
         v.setAlpha(0f);
         v.setTranslationY(40f);
@@ -221,6 +238,7 @@ public class ChatMentionController {
     }
 
     private void animateHide(View v) {
+        hiding = true;
         v.animate()
                 .alpha(0f)
                 .translationY(40f)
@@ -228,6 +246,7 @@ public class ChatMentionController {
                 .setInterpolator(new DecelerateInterpolator())
                 .setListener(new AnimatorListenerAdapter() {
                     @Override public void onAnimationEnd(Animator animation) {
+                        hiding = false;
                         v.setVisibility(View.GONE);
                         v.setAlpha(1f);
                         v.setTranslationY(0f);

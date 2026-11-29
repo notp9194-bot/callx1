@@ -614,7 +614,8 @@ public class ChatMediaController {
                         if (items.isEmpty()) return;
                         // v956: stage above the input bar; the real send happens from the input bar's
                         // Send (text = caption) via dispatchMediaSend().
-                        if (pendingMedia != null) {
+                        // v959: only when the user typed something; empty input bar = send straight away.
+                        if (pendingMedia != null && pendingMedia.shouldStage()) {
                             pendingMedia.stage(items, caption, isHD, isViewOnce);
                             return;
                         }

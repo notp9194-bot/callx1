@@ -60,7 +60,12 @@ public final class AttachSheetRecentMediaBinder {
     private AttachSheetRecentMediaBinder() {}
 
     private static final int RECENT_MEDIA_LIMIT = 60;
-    private static final int GRID_PAGE_SIZE = 60;
+    private static final int GRID_PAGE_SIZE = 120;
+    // v963: after the first page lands, keep pulling pages in the background until this many items are loaded
+    // (then paging continues on scroll). The grid used to stop at 60 items until the user scrolled it.
+    private static final int PREFETCH_TARGET = 600;
+    // v963: start the next page this many rows BEFORE the end of what is loaded (was 2).
+    private static final int PAGE_AHEAD_ROWS = 6;
     // Sheet sizing now lives in Layouter (grid height = real available height,
     // not a fixed 560dp); this is only the pre-layout fallback.
     // Fraction of the sheet's collapsed→expanded drag distance over which the
@@ -172,8 +177,45 @@ public final class AttachSheetRecentMediaBinder {
          * sheet's bottom, which is off-screen while the sheet is collapsed; translation (no
          * relayout) lifts it by exactly the hidden part, so a tap can select without expanding.
          */
+        boolean barHosted;
+
+        /**
+         * v963 FIX (caption bar missing while the sheet is collapsed): the bar used to live INSIDE the sheet
+         * and was lifted by translationY to the visible edge, which depends on the sheet's laid-out geometry
+         * and failed to show it in the peek state. Now the bar is re-parented once into the dialog's own
+         * full-window FrameLayout (above the sheet), anchored to the window bottom — always on screen,
+         * in collapsed / dragging / expanded alike, independent of the sheet's size.
+         */
+        void hostBarInWindow() {
+            if (barHosted || selectionBar == null || sheetRoot == null) return;
+            android.view.ViewParent sheetContainer = sheetRoot.getParent();          // design_bottom_sheet
+            android.view.ViewParent coordinator = sheetContainer != null ? sheetContainer.getParent() : null;
+            android.view.ViewParent host = coordinator != null ? coordinator.getParent() : null;
+            if (!(host instanceof android.widget.FrameLayout)) return;              // unknown structure: keep pinBar()
+            if (!(selectionBar.getParent() instanceof ViewGroup)) return;
+            ViewGroup.LayoutParams old = selectionBar.getLayoutParams();
+            int ms = 0, me = 0, mt = 0;
+            if (old instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams m = (ViewGroup.MarginLayoutParams) old;
+                ms = m.leftMargin; me = m.rightMargin; mt = m.topMargin;
+            }
+            int w = sheetRoot.getWidth() > 0 ? sheetRoot.getWidth() - ms - me : ViewGroup.LayoutParams.MATCH_PARENT;
+            android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+                    w, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+            lp.leftMargin = ms; lp.rightMargin = me; lp.topMargin = mt;
+            lp.bottomMargin = dp(10) + bottomInset();
+            ((ViewGroup) selectionBar.getParent()).removeView(selectionBar);
+            ((android.widget.FrameLayout) host).addView(selectionBar, lp);
+            selectionBar.setTranslationY(0f);
+            selectionBar.bringToFront();
+            barHosted = true;
+            selectionBar.post(this::update);
+        }
+
         void pinBar() {
             if (selectionBar == null || sheetRoot == null) return;
+            if (barHosted) { if (selectionBar.getTranslationY() != 0f) selectionBar.setTranslationY(0f); return; }
             View container = (View) sheetRoot.getParent();
             if (container == null || !(container.getParent() instanceof View)) return;
             int parentH = ((View) container.getParent()).getHeight();
@@ -668,6 +710,7 @@ public final class AttachSheetRecentMediaBinder {
             if ((b2 - t2) != (ob2 - ot2) && (ob2 - ot2) > 0) topContent.post(layouter::update);
         });
         layouterHolder[0] = layouter;
+        if (selectionBar != null) sheetRoot.post(layouter::hostBarInWindow);   // v963: after the dialog is attached
         layouter.update();
         grid.setHasFixedSize(true);
         grid.setItemViewCacheSize(16);
@@ -844,6 +887,8 @@ public final class AttachSheetRecentMediaBinder {
         final String[] currentFilter = {RecentMediaLoader.FILTER_ALL};
 
         Runnable[] loadFirstPageHolder = new Runnable[1];
+        final Runnable[] loadMoreHolder = new Runnable[1];   // v963: next-page loader (scroll / prefetch / cascade)
+        final int[] pageGen = {0};                           // v963: bumps on every first-page (re)load; drops stale next-page results
         // De-dupe: track URI strings already submitted to the grid adapter so a
         // MediaStore update mid-session can't introduce duplicate items on re-load.
         final java.util.Set<String> submittedUriStrings = new java.util.LinkedHashSet<>();
@@ -857,10 +902,16 @@ public final class AttachSheetRecentMediaBinder {
                 }
                 loadingMore[0] = false;
                 noMorePages[0] = false;
+                pageGen[0]++;
                 String filterAtRequestTime = currentFilter[0];
                 mediaQueryExecutor.execute(() -> {
-                    List<RecentMediaLoader.Item> items =
-                            RecentMediaLoader.loadPageAfter(activity, null, RECENT_MEDIA_LIMIT, filterAtRequestTime, cfg.mediaTypes);
+                    List<RecentMediaLoader.Item> firstPage;
+                    try {
+                        firstPage = RecentMediaLoader.loadPageAfter(activity, null, RECENT_MEDIA_LIMIT, filterAtRequestTime, cfg.mediaTypes);
+                    } catch (Throwable t) { // odd OEM provider failure: show what we have (nothing) instead of crashing
+                        firstPage = new java.util.ArrayList<>();
+                    }
+                    final List<RecentMediaLoader.Item> items = firstPage;
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     activity.runOnUiThread(() -> {
                         if (activity.isFinishing() || activity.isDestroyed()) return;
@@ -884,57 +935,62 @@ public final class AttachSheetRecentMediaBinder {
                         if (items.size() < RECENT_MEDIA_LIMIT) noMorePages[0] = true;
                         refreshPartialBanner.run();
                         if (folderCache.get() == null || folderDirty.get()) warmFolders.run();
+                        // v963: don't wait for a scroll — keep loading the library in the background.
+                        if (!noMorePages[0] && loadMoreHolder[0] != null) loadMoreHolder[0].run();
                     });
                 });
             };
             loadFirstPageHolder[0].run();
 
-            // Infinite scroll: once the user has dragged the sheet up and is
-            // scrolling the grid itself, load the next page a few rows before
-            // hitting the bottom — same "keep paging MediaStore" pattern
-            // WhatsApp/Telegram use instead of loading everything up front.
+            // v963: paging, robust + eager.
+            //  - loadMoreHolder loads ONE next page (keyset cursor) and is safe against provider errors (a failed
+            //    page no longer leaves loadingMore stuck true, which used to freeze the grid at its last page).
+            //  - It cascades: while fewer than PREFETCH_TARGET items are loaded it immediately asks for the next
+            //    page (grid fills up on its own); beyond that it only continues when the user nears the end.
+            //  - Trigger distance is PAGE_AHEAD_ROWS rows from the end (was 2), so fast flings never hit the end.
+            loadMoreHolder[0] = () -> {
+                if (!hasAccess[0] || loadingMore[0] || noMorePages[0]) return;
+                loadingMore[0] = true;
+                final RecentMediaLoader.Item lastLoaded = finalGridAdapter.getLastItem();
+                final String filterAtRequestTime = currentFilter[0];
+                final int genAtRequest = pageGen[0];
+                mediaQueryExecutor.execute(() -> {
+                    List<RecentMediaLoader.Item> loaded;
+                    try {
+                        loaded = RecentMediaLoader.loadPageAfter(activity, lastLoaded, GRID_PAGE_SIZE, filterAtRequestTime, cfg.mediaTypes);
+                    } catch (Throwable t) {
+                        loaded = null; // transient failure -> retry on the next scroll, don't declare "no more"
+                    }
+                    final List<RecentMediaLoader.Item> more = loaded;
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    activity.runOnUiThread(() -> {
+                        if (activity.isFinishing() || activity.isDestroyed()) return;
+                        if (genAtRequest != pageGen[0]) return; // stale: the grid was reloaded (folder switch / permission)
+                        if (!java.util.Objects.equals(filterAtRequestTime, currentFilter[0])) return; // stale (folder switched)
+                        loadingMore[0] = false;
+                        if (more == null) return;
+                        if (more.isEmpty()) { noMorePages[0] = true; return; }
+                        List<RecentMediaLoader.Item> deduped = new java.util.ArrayList<>();
+                        for (RecentMediaLoader.Item item : more) {
+                            if (submittedUriStrings.add(item.uri.toString())) deduped.add(item);
+                        }
+                        if (!deduped.isEmpty()) finalGridAdapter.append(deduped);
+                        layouter.update();
+                        if (more.size() < GRID_PAGE_SIZE) { noMorePages[0] = true; return; }
+                        // Cascade: keep filling in the background, then fall back to scroll-driven paging.
+                        if (finalGridAdapter.getLoadedCount() < PREFETCH_TARGET) {
+                            grid.post(() -> { if (loadMoreHolder[0] != null) loadMoreHolder[0].run(); });
+                        } else {
+                            grid.post(() -> maybeLoadMoreNearEnd(grid, finalGridAdapter, layouter, loadMoreHolder[0]));
+                        }
+                    });
+                });
+            };
+
             grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
                 @Override public void onScrolled(@androidx.annotation.NonNull RecyclerView rv, int dx, int dy) {
                     if (dy <= 0 || !hasAccess[0] || loadingMore[0] || noMorePages[0]) return;
-                    GridLayoutManager lm = (GridLayoutManager) rv.getLayoutManager();
-                    if (lm == null) return;
-                    int lastVisible = lm.findLastVisibleItemPosition();
-                    int total = finalGridAdapter.getLoadedCount();
-                    if (lastVisible >= total - layouter.cols * 2) { // ~2 rows from the end
-                        loadingMore[0] = true;
-                        // Keyset cursor: continue strictly after the last loaded item
-                        // instead of re-reading an ever-growing offset prefix.
-                        final RecentMediaLoader.Item lastLoaded = finalGridAdapter.getLastItem();
-                        String filterAtRequestTime = currentFilter[0];
-                        mediaQueryExecutor.execute(() -> {
-                            List<RecentMediaLoader.Item> more =
-                                    RecentMediaLoader.loadPageAfter(activity, lastLoaded, GRID_PAGE_SIZE, filterAtRequestTime, cfg.mediaTypes);
-                            if (activity.isFinishing() || activity.isDestroyed()) return;
-                            activity.runOnUiThread(() -> {
-                                if (activity.isFinishing() || activity.isDestroyed()) return;
-                                if (!java.util.Objects.equals(filterAtRequestTime, currentFilter[0])) return; // stale
-                                loadingMore[0] = false;
-                                if (more.isEmpty()) {
-                                    noMorePages[0] = true;
-                                } else {
-                                    // De-dupe before appending
-                                    List<RecentMediaLoader.Item> deduped = new java.util.ArrayList<>();
-                                    for (RecentMediaLoader.Item item : more) {
-                                        if (submittedUriStrings.add(item.uri.toString())) deduped.add(item);
-                                    }
-                                    if (!deduped.isEmpty()) finalGridAdapter.append(deduped);
-                                    // ★ FIX: re-clamp as more pages load in —
-                                    // grows the grid's height to match the
-                                    // NEW total.
-                                    // getItemCount() (not getLoadedCount()) —
-                                    // includes the +1 camera-tile offset, same
-                                    // basis the other two call sites use.
-                                    layouter.update();
-                                    if (more.size() < GRID_PAGE_SIZE) noMorePages[0] = true;
-                                }
-                            });
-                        });
-                    }
+                    maybeLoadMoreNearEnd(rv, finalGridAdapter, layouter, loadMoreHolder[0]);
                 }
             });
         }
@@ -1216,6 +1272,20 @@ public final class AttachSheetRecentMediaBinder {
 
         d.setContentView(root);
         d.show();
+    }
+
+    /** v963: starts the next page when the last visible cell is within PAGE_AHEAD_ROWS rows of the loaded end. */
+    private static void maybeLoadMoreNearEnd(RecyclerView rv, RecentMediaGridAdapter adapter,
+                                             Layouter layouter, Runnable loadMore) {
+        if (loadMore == null) return;
+        GridLayoutManager lm = rv.getLayoutManager() instanceof GridLayoutManager
+                ? (GridLayoutManager) rv.getLayoutManager() : null;
+        if (lm == null) return;
+        int lastVisible = lm.findLastVisibleItemPosition();
+        int total = adapter.getLoadedCount();
+        if (lastVisible == RecyclerView.NO_POSITION || lastVisible >= total - layouter.cols * PAGE_AHEAD_ROWS) {
+            loadMore.run();
+        }
     }
 
     /** Fades the floating caption+send bar in when 1+ items are picked, out when none are.

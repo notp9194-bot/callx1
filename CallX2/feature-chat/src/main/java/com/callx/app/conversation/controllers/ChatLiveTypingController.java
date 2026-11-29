@@ -43,9 +43,14 @@ public class ChatLiveTypingController {
 
     private ValueEventListener partnerPreviewListener;
     private String lastWrittenValue = null;
-    private String latestText = null;
     private long lastWriteAtMs = 0L;
-    private Runnable pendingWrite;
+    // v958: trailing debounce WITHOUT a per-keystroke String copy / Runnable / remove+post: the caller hands us
+    // the live CharSequence, keystrokes only stamp a time, ONE tick re-posts itself for the remaining slack and
+    // only then (once per actual write) turns the text into a String.
+    private CharSequence latestSource = null;
+    private long lastEditMs = 0L;
+    private boolean tickPosted = false;
+    private final Runnable writeTick = this::onWriteTick;
 
     public ChatLiveTypingController(ChatActivityDelegate delegate) {
         this.delegate = delegate;
@@ -62,10 +67,7 @@ public class ChatLiveTypingController {
             contentRef().removeEventListener(partnerPreviewListener);
             partnerPreviewListener = null;
         }
-        if (pendingWrite != null) {
-            handler.removeCallbacks(pendingWrite);
-            pendingWrite = null;
-        }
+        cancelPendingWrite();
         // Best-effort clear so we don't leave a stale draft visible to the
         // partner after we leave the screen.
         clearOurPreview();
@@ -76,28 +78,47 @@ public class ChatLiveTypingController {
     /** Call this from the input bar's TextWatcher.onTextChanged, alongside
      *  the existing presenceController.setOurTypingStatus() call. */
     public void onOurTextChanged(String currentText) {
-        latestText = currentText;
-        if (pendingWrite != null) handler.removeCallbacks(pendingWrite);
-        // PERF: throttle + trailing debounce. If we're already inside the
-        // MIN_WRITE_INTERVAL_MS floor since the last actual write, push the
-        // next attempt out to when that floor expires (capped so it's never
-        // shorter than the normal trailing debounce) instead of firing
-        // right on the 150ms mark like before. A continuous fast-typing
-        // burst now writes at most once every ~400ms; a normal pause still
-        // reflects the latest text within 150ms, same as before.
-        long sinceLastWrite = SystemClock.elapsedRealtime() - lastWriteAtMs;
-        long delay = Math.max(TRAILING_DEBOUNCE_MS, MIN_WRITE_INTERVAL_MS - sinceLastWrite);
-        pendingWrite = () -> writeOurPreview(latestText);
-        handler.postDelayed(pendingWrite, delay);
+        onOurTextChanged((CharSequence) currentText);
+    }
+
+    /** v958: allocation-free variant — pass the EditText's live text; it is read only when a write is due. */
+    public void onOurTextChanged(CharSequence live) {
+        latestSource = live;
+        lastEditMs = SystemClock.elapsedRealtime();
+        if (!tickPosted) {
+            tickPosted = true;
+            handler.postDelayed(writeTick, requiredDelayMs());
+        }
+    }
+
+    // PERF: same throttle + trailing-debounce rule as before — wait max(150ms quiet, 400ms since last write),
+    // measured from the latest keystroke.
+    private long requiredDelayMs() {
+        return Math.max(TRAILING_DEBOUNCE_MS, MIN_WRITE_INTERVAL_MS - (lastEditMs - lastWriteAtMs));
+    }
+
+    private void onWriteTick() {
+        final long idle = SystemClock.elapsedRealtime() - lastEditMs;
+        final long required = requiredDelayMs();
+        if (idle < required) {
+            handler.postDelayed(writeTick, required - idle);
+            return;
+        }
+        tickPosted = false;
+        final CharSequence src = latestSource;
+        writeOurPreview(src == null ? "" : src.toString());
+    }
+
+    private void cancelPendingWrite() {
+        handler.removeCallbacks(writeTick);
+        tickPosted = false;
+        latestSource = null;
     }
 
     /** Call on send / clear-input so the partner's box empties immediately
      *  instead of lingering until the next debounce tick. */
     public void clearOurPreview() {
-        if (pendingWrite != null) {
-            handler.removeCallbacks(pendingWrite);
-            pendingWrite = null;
-        }
+        cancelPendingWrite();
         // Deliberately bypasses the throttle floor — clearing should always
         // be instant, never delayed behind MIN_WRITE_INTERVAL_MS.
         writeOurPreviewNow("");

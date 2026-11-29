@@ -406,6 +406,11 @@ public class GroupChatActivity extends AppCompatActivity
         // onCreate for the same call — no-ops after the first call per
         // process, background prune, safe unconditionally.
         com.callx.app.utils.LinkPreviewFetcher.init(this);
+        // v961: warm the drafts SharedPreferences file on IO while the layout inflates (restoreGroupDraft reads it sync).
+        {
+            final android.content.Context warmCtx = getApplicationContext();
+            new Thread(() -> com.callx.app.utils.DraftStore.get(warmCtx, "warm"), "draft-prefs-warm").start();
+        }
         binding = ActivityChatBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         // v817: capsule grows upward (reply row / extra lines) with the same reveal as 1:1 chat.
@@ -2552,7 +2557,7 @@ public class GroupChatActivity extends AppCompatActivity
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
-                boolean has = s.toString().trim().length() > 0;
+                boolean has = android.text.TextUtils.getTrimmedLength(s) > 0;   // v957: no String copy per keystroke
                 binding.chatIconBar.setHasText(has);
                 if (composeLinkPreview == null
                         && com.callx.app.chat.ui.ComposeLinkPreviewController
@@ -4974,7 +4979,8 @@ public class GroupChatActivity extends AppCompatActivity
                             String caption, boolean isHD, boolean isViewOnce) {
                         if (items.isEmpty()) return;
                         // v956: stage above the input bar; sent from the input bar's Send (text = caption).
-                        if (pendingMedia != null) {
+                        // v959: only when the user typed something; empty input bar = send straight away.
+                        if (pendingMedia != null && pendingMedia.shouldStage()) {
                             pendingMedia.stage(items, caption, isHD, isViewOnce);
                             return;
                         }

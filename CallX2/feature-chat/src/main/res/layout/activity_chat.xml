@@ -425,8 +425,9 @@
                             android:layout_width="34dp"
                             android:layout_height="34dp"
                             android:padding="6dp"
-                            android:contentDescription="View Once"
-                            android:background="?attr/selectableItemBackgroundBorderless"/>
+                            android:contentDescription="View Once"/>
+                        <!-- v962: borderless ripple background is attached AFTER the first frame (idle handler in
+                             ChatActivity.setupInputBar) — it used to be resolved + inflated on every chat open. -->
 
                         <!-- PERF (ultra-opt pass): et_message used to sit inside a
                              FrameLayout that existed only to hold its weight/
@@ -449,19 +450,11 @@
                             android:paddingEnd="10dp"
                             android:textSize="17sp"
                             android:maxLines="10"
+                            android:importantForAutofill="no"
+                            android:importantForContentCapture="no"
+                            android:breakStrategy="simple"
+                            android:hyphenationFrequency="none"
                             android:maxLength="4000"/>
-
-                        <!-- v955: opens the full-screen editor. GONE until the message passes 10 lines;
-                             shown/hidden by ChatInputBarContainer (MULTI mode bottom row, left of the icons). -->
-                        <ImageButton
-                            android:id="@+id/btn_expand_editor"
-                            android:layout_width="34dp"
-                            android:layout_height="34dp"
-                            android:padding="7dp"
-                            android:src="@drawable/ic_input_expand"
-                            android:visibility="gone"
-                            android:contentDescription="Expand editor"
-                            android:background="?attr/selectableItemBackgroundBorderless"/>
 
                         <!-- PERF (icon-bar merge pass): btn_attach, btn_camera,
                              btn_mic and btn_send used to be four separate

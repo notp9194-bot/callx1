@@ -49,6 +49,15 @@ public final class ChatInputBarContainer extends ViewGroup {
     private boolean multiMode = false;
     private ChatFullEditorDialog fullEditor;
 
+    /**
+     * v962: lets the host tell the FIRST measure that a restored draft is very likely multi-line, so onMeasure
+     * goes straight to the full-width measure (1 text-layout pass) instead of narrow -> wide (2 passes).
+     * Safe if the guess is wrong: the existing hysteresis (fitsSingleRow) flips back to single-row mode.
+     */
+    public void presetMultiMode(boolean multi) {
+        multiMode = multi;
+    }
+
     public ChatInputBarContainer(Context context) {
         this(context, null);
     }
@@ -94,7 +103,19 @@ public final class ChatInputBarContainer extends ViewGroup {
                 || id == R.id.stub_reply_bar || id == R.id.ll_reply_bar;
     }
 
+    // v957: the four static input children are looked up once (they never change after inflate) instead of
+    // a child scan on every measure/layout pass (~8 scans per keystroke-driven pass).
+    private View cViewOnce, cMessage, cIconBar, cExpand;
+
     private View directChild(int id) {
+        if (id == R.id.et_message) return cMessage != null ? cMessage : (cMessage = scanChild(id));
+        if (id == R.id.chat_icon_bar) return cIconBar != null ? cIconBar : (cIconBar = scanChild(id));
+        if (id == R.id.btn_view_once) return cViewOnce != null ? cViewOnce : (cViewOnce = scanChild(id));
+        if (id == R.id.btn_expand_editor) return cExpand;   // v960: created lazily by ensureExpandButton()
+        return scanChild(id);
+    }
+
+    private View scanChild(int id) {
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (child.getId() == id) return child;
@@ -102,22 +123,29 @@ public final class ChatInputBarContainer extends ViewGroup {
         return null;
     }
 
-    private View recordingChild() {
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            if (child.getId() == R.id.ll_recording_bar) return child;
-        }
-        return null;
+    // v958: the lazily inflated rows are captured when ViewStub.inflate() adds them (onViewAdded), so the
+    // per-pass lookup is a field read instead of a child scan.
+    private View cRecording, cReply;
+
+    @Override
+    public void onViewAdded(View child) {
+        super.onViewAdded(child);
+        final int id = child.getId();
+        if (id == R.id.ll_recording_bar) cRecording = child;
+        else if (id == R.id.ll_reply_bar) cReply = child;
     }
 
-    /** The inflated reply row, or null while its ViewStub has not been inflated. */
-    private View replyChild() {
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            if (child.getId() == R.id.ll_reply_bar) return child;
-        }
-        return null;
+    @Override
+    public void onViewRemoved(View child) {
+        super.onViewRemoved(child);
+        if (child == cRecording) cRecording = null;
+        else if (child == cReply) cReply = null;
     }
+
+    private View recordingChild() { return cRecording; }
+
+    /** The inflated reply row, or null while its ViewStub has not been inflated. */
+    private View replyChild() { return cReply; }
 
     /** Height the reply row takes (incl. its margins); 0 when hidden / not inflated. */
     private int measureReply(int width) {
@@ -142,11 +170,31 @@ public final class ChatInputBarContainer extends ViewGroup {
         return lp.topMargin + reply.getMeasuredHeight() + lp.bottomMargin;
     }
 
-    @Override
-    protected void onFinishInflate() {
-        super.onFinishInflate();
-        View expand = directChild(R.id.btn_expand_editor);
-        if (expand != null) expand.setOnClickListener(v -> openFullEditor());
+    /**
+     * v960: the expand button exists only once a message first passes MAX_CAPSULE_LINES lines — it used to be
+     * inflated (vector icon + ripple background) on EVERY chat open while permanently GONE for most chats.
+     */
+    private View ensureExpandButton() {
+        if (cExpand != null) return cExpand;
+        final android.content.Context ctx = getContext();
+        final float d = ctx.getResources().getDisplayMetrics().density;
+        android.widget.ImageButton b = new android.widget.ImageButton(ctx);
+        b.setId(R.id.btn_expand_editor);
+        b.setImageResource(R.drawable.ic_input_expand);
+        android.util.TypedValue tv = new android.util.TypedValue();
+        if (ctx.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)) {
+            b.setBackgroundResource(tv.resourceId);
+        } else {
+            b.setBackground(null);
+        }
+        int pad = Math.round(7 * d);
+        b.setPadding(pad, pad, pad, pad);
+        b.setContentDescription("Expand editor");
+        b.setVisibility(GONE);
+        b.setOnClickListener(v -> openFullEditor());
+        addView(b, new MarginLayoutParams(fixedIconSlotPx, fixedIconSlotPx));
+        cExpand = b;
+        return b;
     }
 
     @Override
@@ -255,9 +303,10 @@ public final class ChatInputBarContainer extends ViewGroup {
         }
         multiMode = multi;
 
-        View expand = directChild(R.id.btn_expand_editor);
+        final boolean wantExpand = showExpand && inputContentVisible;
+        View expand = wantExpand ? ensureExpandButton() : cExpand;   // never created until first needed
         if (expand != null) {
-            int want = (showExpand && inputContentVisible) ? VISIBLE : GONE;
+            int want = wantExpand ? VISIBLE : GONE;
             if (expand.getVisibility() != want) expand.setVisibility(want);
             if (want == VISIBLE) {
                 expand.measure(

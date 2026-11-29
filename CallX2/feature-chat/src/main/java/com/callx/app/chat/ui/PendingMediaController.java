@@ -61,6 +61,15 @@ public final class PendingMediaController {
 
     public boolean hasPending() { return !items.isEmpty(); }
 
+    /**
+     * v959: media from the attach sheet is staged above the input bar ONLY when the user has typed something
+     * (before or while picking) or media is already staged (adding more). With an empty input bar the sheet's
+     * own Send sends straight away, exactly like before.
+     */
+    public boolean shouldStage() {
+        return !items.isEmpty() || android.text.TextUtils.getTrimmedLength(input.getText()) > 0;
+    }
+
     /** Adds the sheet's picked items to the strip (de-duplicated by uri, capped). */
     public void stage(@NonNull List<RecentMediaLoader.Item> picked, @Nullable String sheetCaption,
                       boolean hd, boolean viewOnce) {

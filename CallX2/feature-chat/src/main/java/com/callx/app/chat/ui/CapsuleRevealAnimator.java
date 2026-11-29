@@ -21,10 +21,38 @@ import androidx.dynamicanimation.animation.SpringForce;
 public final class CapsuleRevealAnimator {
 
     private final View capsule;
+    // v960: the spring machinery is created on the FIRST grow only (most chat opens never grow the capsule),
+    // then reused for every later grow. Nothing but this object + the layout listener is allocated at open.
+    private FloatValueHolder holder;
     private SpringAnimation spring;
+    private Rect clip;
+    private int toHeight;
+    private int width;
     private boolean animating;
 
-    private CapsuleRevealAnimator(View capsule) { this.capsule = capsule; }
+    private CapsuleRevealAnimator(View capsule) {
+        this.capsule = capsule;
+    }
+
+    private void ensureSpring() {
+        if (spring != null) return;
+        holder = new FloatValueHolder();
+        clip = new Rect();
+        spring = new SpringAnimation(holder);
+        spring.setSpring(new SpringForce()
+                .setStiffness(SpringForce.STIFFNESS_MEDIUM)
+                .setDampingRatio(SpringForce.DAMPING_RATIO_NO_BOUNCY));
+        spring.setMinimumVisibleChange(DynamicAnimation.MIN_VISIBLE_CHANGE_PIXELS);
+        spring.addUpdateListener((animation, value, velocity) -> {
+            int h = Math.round(value);
+            clip.set(0, Math.max(0, toHeight - h), width, toHeight);
+            capsule.setClipBounds(clip);
+        });
+        spring.addEndListener((animation, canceled, value, velocity) -> {
+            animating = false;
+            capsule.setClipBounds(null);
+        });
+    }
 
     /** Attach to a capsule; call once after the view exists. */
     @NonNull
@@ -42,30 +70,21 @@ public final class CapsuleRevealAnimator {
     }
 
     private void revealTo(int fromHeight, int toHeight) {
-        final int width = capsule.getWidth();
-        if (width <= 0) return;
+        final int w = capsule.getWidth();
+        if (w <= 0) return;
 
-        if (spring != null) spring.cancel();
+        ensureSpring();
+        if (spring.isRunning()) spring.cancel();   // end listener resets clip/animating
         animating = true;
+        this.width = w;
+        this.toHeight = toHeight;
 
-        final Rect clip = new Rect(0, Math.max(0, toHeight - fromHeight), width, toHeight);
+        clip.set(0, Math.max(0, toHeight - fromHeight), w, toHeight);
         capsule.setClipBounds(clip);
 
-        FloatValueHolder holder = new FloatValueHolder(fromHeight);
-        spring = new SpringAnimation(holder);
-        spring.setSpring(new SpringForce(toHeight)
-                .setStiffness(SpringForce.STIFFNESS_MEDIUM)
-                .setDampingRatio(SpringForce.DAMPING_RATIO_NO_BOUNCY));
-        spring.setMinimumVisibleChange(DynamicAnimation.MIN_VISIBLE_CHANGE_PIXELS);
-        spring.addUpdateListener((animation, value, velocity) -> {
-            int h = Math.round(value);
-            clip.set(0, Math.max(0, toHeight - h), width, toHeight);
-            capsule.setClipBounds(clip);
-        });
-        spring.addEndListener((animation, canceled, value, velocity) -> {
-            animating = false;
-            capsule.setClipBounds(null);
-        });
+        holder.setValue(fromHeight);
+        spring.setStartValue(fromHeight);
+        spring.getSpring().setFinalPosition(toHeight);
         spring.start();
     }
 }

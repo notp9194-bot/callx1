@@ -59,6 +59,20 @@ public class ComposeLinkPreviewController {
         });
     }
 
+    /** v958: allocation-free entry — only copies to a String once the text actually looks URL-ish. */
+    public void onTextChanged(CharSequence text) {
+        if (text == null || !mayContainUrl(text)) {
+            if (pendingFetch != null) {
+                handler.removeCallbacks(pendingFetch);
+                pendingFetch = null;
+            }
+            dismissedUrl = null;
+            hide();
+            return;
+        }
+        onTextChanged(text.toString());
+    }
+
     /** Call this from the message EditText's TextWatcher on every change. */
     public void onTextChanged(String text) {
         if (pendingFetch != null) {
@@ -107,11 +121,21 @@ public class ComposeLinkPreviewController {
      * while calling the parser for ordinary prose on every keystroke is not.
      */
     public static boolean mayContainUrl(CharSequence text) {
-        if (text == null || text.length() == 0) return false;
-        for (int i = 0; i < text.length(); i++) {
-            if (text.charAt(i) == '.') return true;
+        if (text == null) return false;
+        // v958: ONE pass for '.', "http", "www" (was: a '.' scan + two substring scans per keystroke).
+        final int n = text.length();
+        for (int i = 0; i < n; i++) {
+            final char c = text.charAt(i);
+            if (c == '.') return true;
+            if ((c == 'h' || c == 'H') && i + 3 < n
+                    && Character.toLowerCase(text.charAt(i + 1)) == 't'
+                    && Character.toLowerCase(text.charAt(i + 2)) == 't'
+                    && Character.toLowerCase(text.charAt(i + 3)) == 'p') return true;
+            if ((c == 'w' || c == 'W') && i + 2 < n
+                    && Character.toLowerCase(text.charAt(i + 1)) == 'w'
+                    && Character.toLowerCase(text.charAt(i + 2)) == 'w') return true;
         }
-        return containsIgnoreCase(text, "http") || containsIgnoreCase(text, "www");
+        return false;
     }
 
     private static boolean containsIgnoreCase(CharSequence text, String needle) {
