@@ -483,6 +483,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     /** Set once the divider row was ever produced; lets later Paging generations skip pass 2 entirely
      *  for the (vast majority of) chats that opened with nothing unread. */
     private volatile boolean unreadDividerInserted = false;
+    /** Set once the open phase is over, the user is at the bottom and the divider is off-screen:
+     *  pass 2 (the extra insertSeparators sweep) is dropped from every later Paging generation, so
+     *  send/receive no longer pays for it. The divider row disappears on the next refresh (off-screen). */
+    private volatile boolean unreadDividerRetired = false;
     private boolean unreadAnchorApplied = false;   // one-shot: open-time scroll to the divider
     private boolean userTouchedList     = false;   // user took over -> never auto-anchor
     private long    unreadPhaseDeadlineMs = 0L;    // open burst window (uptime ms)
@@ -842,6 +846,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         //   ChatRepo#syncDelta   → Firebase query taking too long
         // Trace.endSection() is called at the very end of this method.
         android.os.Trace.beginSection("ChatActivity#onCreate");
+        // PERF: kick off the async XML parse of the scroll prefs NOW (non-blocking: SharedPreferencesImpl
+        // loads on its own thread). By the time unreadBoundaryTs() reads it, the file is already parsed.
+        getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE);
 
         // Controllers that register ActivityResultLaunchers MUST be created
         // before super.onCreate() or at least before onStart.
@@ -1476,6 +1483,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     protected void onResume() {
         mark("onResume begin");
         super.onResume();
+        registerDateChangeReceiver();
         com.callx.app.utils.BubbleColorStore.syncUiMode(getResources().getConfiguration().uiMode);   // v930
         applyBubbleColorChangeIfAny();
         mark("r1 super.onResume");
@@ -1708,9 +1716,51 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
     }
 
+    // ── Midnight / timezone rollover: re-resolve "Today"/"Yesterday" on visible date chips ──
+    private long dateRowsTodayKey = Long.MIN_VALUE;
+    private android.content.BroadcastReceiver dateChangeReceiver;
+
+    private void registerDateChangeReceiver() {
+        // Day may have rolled over while we were paused (receiver is only registered while resumed).
+        refreshDateRowsIfDayChanged(false);
+        if (dateChangeReceiver != null) return;
+        dateChangeReceiver = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                refreshDateRowsIfDayChanged(true);
+            }
+        };
+        android.content.IntentFilter f = new android.content.IntentFilter(android.content.Intent.ACTION_DATE_CHANGED);
+        f.addAction(android.content.Intent.ACTION_TIME_CHANGED);
+        f.addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED);
+        try { registerReceiver(dateChangeReceiver, f); } catch (Throwable ignored) { dateChangeReceiver = null; }
+    }
+
+    private void unregisterDateChangeReceiver() {
+        if (dateChangeReceiver == null) return;
+        try { unregisterReceiver(dateChangeReceiver); } catch (Throwable ignored) { }
+        dateChangeReceiver = null;
+    }
+
+    private void refreshDateRowsIfDayChanged(boolean force) {
+        PagingDateLabels.refreshNow();
+        final long today = PagingDateLabels.todayKey();
+        if (!force && today == dateRowsTodayKey) return;
+        final boolean first = dateRowsTodayKey == Long.MIN_VALUE;
+        dateRowsTodayKey = today;
+        if (first && !force) return; // initial resume: nothing was rendered under an older day
+        stickyDateLastPosition = RecyclerView.NO_POSITION;
+        stickyDateLastDayBucket = Long.MIN_VALUE;
+        stickyDateLastLabel = null;
+        if (binding != null && pagingAdapter != null) {
+            pagingAdapter.refreshVisibleDateRows(binding.rvMessages);
+            updateStickyDateHeaderLabel();
+        }
+    }
+
     @Override
     protected void onPause() {
         super.onPause();
+        unregisterDateChangeReceiver();
         persistLastMessagesSnapshotFromRoom();
         // v8: detach (not stop) the docked mini reel player before this
         // window goes away — playback continues invisibly; whichever
@@ -3321,6 +3371,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     // was removed entirely.
                     initialScrollDone = true;
                     firstPageRendered = true;
+                    // PERF: anchor on the unread divider NOW (inside the data observer, before the first
+                    // layout of this data) instead of after it: no bottom-first layout + jump + rebind.
+                    // No-op (phase stays open) when there is no unread / divider not loaded yet.
+                    applyUnreadAnchorIfNeeded();
                     binding.rvMessages.post(() -> restoreScrollOrGoToUnread());
                     return;
                 }
@@ -3643,8 +3697,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         java.util.List<Message> cached = LastMessagesCache.getInstance().get(chatId);
         if (cached.isEmpty()) return;
         seededFromCache = true;
-        pagingAdapter.submitData(getLifecycle(), PagingData.from(withDateSeparators(cached,
-                Math.max(0L, unreadBoundaryTs), unreadOpenMs, currentUid)));
+        final int[] unreadN = new int[1];
+        final java.util.List<Message> seeded = withDateSeparators(cached,
+                Math.max(0L, unreadBoundaryTs), unreadOpenMs, currentUid, unreadN);
+        // Count known up front -> the divider's first bind already shows "N unread messages".
+        if (unreadN[0] > 0) pagingAdapter.presetUnreadDividerCount(unreadN[0]);
+        pagingAdapter.submitData(getLifecycle(), PagingData.from(seeded));
     }
 
     /**
@@ -3754,6 +3812,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         currentPagingLiveSource = Transformations.map(
                 PagingLiveData.getLiveData(pager),
                 pagingData -> {
+                    PagingDateLabels.refresh(); // once per Paging generation (throttled), not per item
                     PagingData<Message> mapped =
                             PagingDataTransforms.map(pagingData, ioExecutor, ChatActivity::entityToModel);
                     // Insert date separators as synthetic Message rows (type="date_separator").
@@ -3764,17 +3823,19 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     PagingData<Message> withDates = PagingDataTransforms.insertSeparators(mapped, ioExecutor,
                             (before, after) -> {
                                 if (after == null) return null; // end of list — no separator needed
+                                // PERF: per-message day key is memoized (computed once at model build);
+                                // no Calendar / timezone math / per-pair recompute here.
+                                final long afterKey = after.timestamp != null
+                                        ? PagingDateLabels.dayKeyOf(after) : Long.MIN_VALUE;
                                 boolean differentDay = before == null  // first item
                                         || before.timestamp == null
                                         || after.timestamp == null
-                                        || !isSamePagingDay(before.timestamp, after.timestamp);
+                                        || PagingDateLabels.dayKeyOf(before) != afterKey;
                                 if (!differentDay) return null;
-                                Message sep = new Message();
-                                sep.type = "date_separator";
-                                sep.messageId = "sep_" + (after.timestamp != null ? after.timestamp : 0);
-                                sep.text = formatPagingDateLabel(after.timestamp != null ? after.timestamp : 0);
-                                sep.prevTimestamp = before != null ? before.timestamp : null;
-                                return sep;
+                                return PagingDateLabels.separatorFor(
+                                        afterKey != Long.MIN_VALUE ? afterKey : PagingDateLabels.dayKey(0L),
+                                        after.timestamp != null ? after.timestamp : 0L,
+                                        before != null ? before.timestamp : null);
                             });
                     // PASS 2 — "N unread messages" divider. Pure function of (before, after, T):
                     // no extra state, no invalidate/refresh, identical on every Paging generation.
@@ -3788,7 +3849,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     return PagingDataTransforms.insertSeparators(withDates, ioExecutor,
                             (before, after) -> {
                                 if (before == null || after == null) return null;
-                                Long beforeTs = "date_separator".equals(before.type)
+                                Long beforeTs = before.sepDayKey != Long.MIN_VALUE // date-separator row (no string compare)
                                         ? before.prevTimestamp : before.timestamp;
                                 if (!isUnreadBoundary(boundary, maxTs, currentUid, beforeTs, after)) return null;
                                 unreadDividerInserted = true;
@@ -3902,9 +3963,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // AppDatabase pehle se warm hai (app-start fix), seedha call karo —
         // koi gating ki zaroorat nahi.
         safeIoExecute(() -> {
-            unreadBoundaryTs(); // warm the unread-divider boundary off the main thread
             MessageCursor cursor = CacheManager.getInstance(this).getLastSyncCursor(chatId);
             runOnUiThread(() -> attachFirebaseListener(cursor));
+            // PERF: Firebase attach is queued FIRST; the unread-boundary prefs read (usually already
+            // parsed, see onCreate) happens after, still off the main thread. The main-thread Paging
+            // lambda falls back to the same synchronized loader if it ever gets there first.
+            unreadBoundaryTs();
         });
     }
 
@@ -4799,24 +4863,24 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     /** Lazily loads (once, ideally off the main thread) the last-seen timestamp of this chat. */
     private long unreadBoundaryTs() {
         long v = unreadBoundaryTs;
-        if (v >= 0L) return v;
-        unreadOpenMs = System.currentTimeMillis();
-        v = chatId == null ? 0L
-                : getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE).getLong("lastTs_" + chatId, 0L);
-        unreadBoundaryTs = v;
-        return v;
+        if (v >= 0L) return v; // hot path: volatile read, no lock
+        // IO thread (warm-up) and the main-thread Paging map lambda can race here: one load only,
+        // so unreadOpenMs / unreadBoundaryTs always come from the same read.
+        synchronized (this) {
+            v = unreadBoundaryTs;
+            if (v >= 0L) return v;
+            final long openMs = System.currentTimeMillis();
+            v = chatId == null ? 0L
+                    : getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE).getLong("lastTs_" + chatId, 0L);
+            unreadOpenMs = openMs;
+            unreadBoundaryTs = v; // published last (volatile) -> readers that see it also see unreadOpenMs
+            return v;
+        }
     }
 
     private static boolean isRealChatRow(@Nullable Message m) {
-        if (m == null) return false;
-        if (m.type == null) return true;
-        switch (m.type) {
-            case "date_separator": case "security_event": case "unread_divider":
-            case "status_seen": case "reel_seen": case "view_once": case "system":
-                return false;
-            default:
-                return true;
-        }
+        // Same 7-type "not a real message" set as the adapter's grouping check -> memoized field read.
+        return m != null && !MessagePagingAdapter.isNonGroupingRow(m);
     }
 
     /** First INCOMING real message strictly newer than T whose predecessor is not. */
@@ -4828,7 +4892,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 && isRealChatRow(after);
     }
 
-    private static Message newUnreadDividerRow() {
+    /** Single shared divider row (immutable): identical instance on every Paging generation / seed ->
+     *  no allocation, DiffUtil identity fast path, memoized view type computed once. */
+    private static final Message UNREAD_DIVIDER_ROW = buildUnreadDividerRow();
+
+    private static Message buildUnreadDividerRow() {
         Message d = new Message();
         d.type = "unread_divider";
         d.messageId = "unread_divider"; // stable id -> DiffUtil never re-inserts it
@@ -4836,7 +4904,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         return d;
     }
 
+    private static Message newUnreadDividerRow() {
+        return UNREAD_DIVIDER_ROW;
+    }
+
     private boolean unreadDividerPossible() {
+        if (unreadDividerRetired) return false;
         return unreadDividerInserted || unreadPhaseDeadlineMs == 0L
                 || android.os.SystemClock.uptimeMillis() < unreadPhaseDeadlineMs;
     }
@@ -4847,13 +4920,33 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     || android.os.SystemClock.uptimeMillis() < unreadPhaseDeadlineMs);
     }
 
+    /**
+     * Drops pass 2 for good once the open phase is over, the user is at the bottom and the divider is
+     * NOT on screen (so its removal on the next refresh is invisible). Called only from the at-bottom
+     * branch of the scroll listener; costs one boolean read per frame once retired / never inserted.
+     */
+    private void maybeRetireUnreadDivider(@NonNull RecyclerView rv) {
+        if (unreadDividerRetired || !unreadDividerInserted || unreadPhaseOpen()) return;
+        final RecyclerView.LayoutManager lm = rv.getLayoutManager();
+        if (!(lm instanceof LinearLayoutManager) || pagingAdapter == null) return;
+        final LinearLayoutManager llm = (LinearLayoutManager) lm;
+        final int first = llm.findFirstVisibleItemPosition();
+        final int last = llm.findLastVisibleItemPosition();
+        if (first == RecyclerView.NO_POSITION || last == RecyclerView.NO_POSITION) return;
+        final int hi = Math.min(last, first + 40); // visible window only
+        for (int i = first; i <= hi; i++) {
+            if (pagingAdapter.peek(i) == UNREAD_DIVIDER_ROW) return; // still on screen -> keep
+        }
+        unreadDividerRetired = true;
+    }
+
     /** True when any inserted row is an incoming real message newer than T (or the divider itself). */
     private boolean insertedRowsAreUnread(int from, int to) {
         final long t = unreadBoundaryTs;
         for (int i = from; i < to; i++) {
             Message m = pagingAdapter.peek(i);
             if (m == null) continue;
-            if ("unread_divider".equals(m.type)) return true;
+            if (m == UNREAD_DIVIDER_ROW) return true;
             if (m.timestamp != null && m.timestamp > t && m.timestamp <= unreadOpenMs && m.senderId != null
                     && !m.senderId.equals(currentUid) && isRealChatRow(m)) return true;
         }
@@ -4876,6 +4969,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private void applyUnreadAnchorIfNeeded() {
         if (binding == null || pagingAdapter == null || !unreadPhaseOpen()) return;
         final int total = pagingAdapter.getItemCount();
+        // PERF: newest row not newer than the last-seen boundary -> nothing can be unread; skip the scan
+        // (this runs on every insert of the open burst, also for chats with nothing unread).
+        if (total > 0) {
+            final Message tail = pagingAdapter.peek(total - 1);
+            if (tail != null && tail.timestamp != null && tail.timestamp <= unreadBoundaryTs) return;
+        }
         // PERF: ONE backward pass from the tail — counts incoming rows on the way and stops at
         // the divider, so the cost is O(unread block), not O(loaded window), and no 2nd scan.
         int divPos = -1;
@@ -4884,7 +4983,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         for (int i = total - 1; i >= lo; i--) {
             Message m = pagingAdapter.peek(i);
             if (m == null) continue;
-            if ("unread_divider".equals(m.type)) { divPos = i; break; }
+            if (m == UNREAD_DIVIDER_ROW) { divPos = i; break; }
             if (m.senderId != null && !m.senderId.equals(currentUid) && isRealChatRow(m)) n++;
         }
         if (divPos < 0) return; // boundary not loaded (yet) — phase stays open for the burst
@@ -5010,10 +5109,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // ─────────────────────────────────────────────────────────────────────
 
     // ── Date separator helpers — used by insertSeparators() in the paging pipeline ──
-    private static boolean isSamePagingDay(long ts1, long ts2) {
-        return (ts1 / 86_400_000L) == (ts2 / 86_400_000L);
-    }
-
     /**
      * PERF FIX: mirrors the date-separator logic from attachPagerWithKey()'s
      * insertSeparators() transform, but runs synchronously over an in-memory
@@ -5034,22 +5129,25 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      */
     private static java.util.List<Message> withDateSeparators(java.util.List<Message> ascMessages,
                                                               long unreadBoundary, long unreadMaxTs,
-                                                              @Nullable String myUid) {
+                                                              @Nullable String myUid,
+                                                              @Nullable int[] unreadCountOut) {
+        PagingDateLabels.refresh();
         java.util.List<Message> out = new java.util.ArrayList<>(ascMessages.size() + 4);
         Message prev = null;
+        long prevKey = Long.MIN_VALUE;
         boolean dividerAdded = false;
+        int unreadCount = 0;
         for (Message m : ascMessages) {
+            final long key = m.timestamp != null ? PagingDateLabels.dayKeyOf(m) : Long.MIN_VALUE;
             boolean differentDay = prev == null
                     || prev.timestamp == null
                     || m.timestamp == null
-                    || !isSamePagingDay(prev.timestamp, m.timestamp);
+                    || prevKey != key;
             if (differentDay) {
-                Message sep = new Message();
-                sep.type = "date_separator";
-                sep.messageId = "sep_" + (m.timestamp != null ? m.timestamp : 0);
-                sep.text = formatPagingDateLabel(m.timestamp != null ? m.timestamp : 0);
-                sep.prevTimestamp = prev != null ? prev.timestamp : null;
-                out.add(sep);
+                out.add(PagingDateLabels.separatorFor(
+                        key != Long.MIN_VALUE ? key : PagingDateLabels.dayKey(0L),
+                        m.timestamp != null ? m.timestamp : 0L,
+                        prev != null ? prev.timestamp : null)); // same cached instance as live pipeline
             }
             if (!dividerAdded && prev != null
                     && isUnreadBoundary(unreadBoundary, unreadMaxTs, myUid, prev.timestamp, m)) {
@@ -5057,27 +5155,17 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 dividerAdded = true;
             }
             out.add(m);
+            if (dividerAdded && m.senderId != null && !m.senderId.equals(myUid) && isRealChatRow(m)) unreadCount++;
             prev = m;
+            prevKey = key;
         }
+        if (unreadCountOut != null && unreadCountOut.length > 0) unreadCountOut[0] = dividerAdded ? unreadCount : 0;
         return out;
     }
 
+    /** Today / Yesterday / "d MMM[ yyyy]" — cached per day, no Calendar/SimpleDateFormat allocation. */
     private static String formatPagingDateLabel(long timestamp) {
-        java.util.Calendar msgCal = java.util.Calendar.getInstance();
-        msgCal.setTimeInMillis(timestamp);
-        java.util.Calendar today = java.util.Calendar.getInstance();
-        java.util.Calendar yesterday = java.util.Calendar.getInstance();
-        yesterday.add(java.util.Calendar.DAY_OF_YEAR, -1);
-        boolean isToday = msgCal.get(java.util.Calendar.YEAR) == today.get(java.util.Calendar.YEAR)
-                && msgCal.get(java.util.Calendar.DAY_OF_YEAR) == today.get(java.util.Calendar.DAY_OF_YEAR);
-        boolean isYesterday = msgCal.get(java.util.Calendar.YEAR) == yesterday.get(java.util.Calendar.YEAR)
-                && msgCal.get(java.util.Calendar.DAY_OF_YEAR) == yesterday.get(java.util.Calendar.DAY_OF_YEAR);
-        if (isToday) return "Today";
-        if (isYesterday) return "Yesterday";
-        boolean sameYear = msgCal.get(java.util.Calendar.YEAR) == today.get(java.util.Calendar.YEAR);
-        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
-                sameYear ? "d MMM" : "d MMM yyyy", java.util.Locale.getDefault());
-        return fmt.format(new java.util.Date(timestamp));
+        return PagingDateLabels.displayLabel(timestamp);
     }
 
     static Message entityToModel(MessageEntity e) {
@@ -5164,6 +5252,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // (disk-exists stat for received images, ThumbHash placeholder decode) now runs
         // here, off-main, together with the layout precompute above.
         MessagePagingAdapter.warmMediaBindCaches(m);
+        // PERF: local day key memoized on the model off-main, so the separator pass is a field read.
+        if (m != null && m.timestamp != null) PagingDateLabels.dayKeyOf(m);
         return m;
     }
 
@@ -7024,7 +7114,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private int stickyDateLastPosition = RecyclerView.NO_POSITION;
     private long stickyDateLastDayBucket = Long.MIN_VALUE;
     private String stickyDateLastLabel = null;
-    private final java.util.Calendar stickyDateScratchCal = java.util.Calendar.getInstance(); // UI-thread only, reused to avoid per-call allocation
     // v377 PERF: throttle for the hide-timer reset below — see
     // handleStickyDateScrolled()'s doc for why this exists.
     private long stickyDateLastHideResetAt = 0L;
@@ -7335,7 +7424,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (!(rawLm instanceof LinearLayoutManager)) return;
         int firstVisible = ((LinearLayoutManager) rawLm).findFirstVisibleItemPosition();
         if (firstVisible == RecyclerView.NO_POSITION) return;
-        if (firstVisible == stickyDateLastPosition) return; // top item hasn't moved — nothing to recompute
+        if (firstVisible == stickyDateLastPosition) return;
+        PagingDateLabels.refresh(); // throttled; only runs when the top item actually changed // top item hasn't moved — nothing to recompute
         stickyDateLastPosition = firstVisible;
 
         Message m = pagingAdapter.peek(firstVisible);
@@ -7346,7 +7436,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             // Already-formatted label sitting right on the row — cheapest
             // possible case, but still refresh the day-bucket cache so a
             // following non-separator row in the same day short-circuits too.
-            label = m.text;
+            label = PagingDateLabels.displayLabel(m);
             if (label == null || label.isEmpty()) return;
             stickyDateLastDayBucket = Long.MIN_VALUE; // separator text isn't bucket-keyed; force recompute on next plain message
             stickyDateLastLabel = label;
@@ -7372,12 +7462,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     /** Start-of-day millis for `timestamp`, using a single reused Calendar (UI-thread only) instead of allocating one per call. */
     private long stickyDateDayBucketOf(long timestamp) {
-        stickyDateScratchCal.setTimeInMillis(timestamp);
-        stickyDateScratchCal.set(java.util.Calendar.HOUR_OF_DAY, 0);
-        stickyDateScratchCal.set(java.util.Calendar.MINUTE, 0);
-        stickyDateScratchCal.set(java.util.Calendar.SECOND, 0);
-        stickyDateScratchCal.set(java.util.Calendar.MILLISECOND, 0);
-        return stickyDateScratchCal.getTimeInMillis();
+        return PagingDateLabels.dayKey(timestamp);
     }
 
     private void showStickyDateHeader() {
@@ -7503,6 +7588,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         boolean atBottom = (lastVis >= total - 3);
         isUserAtBottom = atBottom;
         if (atBottom) {
+            if (unreadDividerInserted && !unreadDividerRetired) maybeRetireUnreadDivider(rv);
             if (!historyPrependInProgress) {
                 historyViewportAnchorId = null;
                 historyViewportRestoreRequested = false;

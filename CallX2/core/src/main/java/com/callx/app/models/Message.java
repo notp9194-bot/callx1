@@ -105,6 +105,8 @@ public class Message {
     public transient Object cachedPollVoterBound;
     /** v988: memoized poll vote tally (adapter-private type) — see MessagePagingAdapter#pollCounts. */
     public transient Object cachedPollTally;
+    /** v989: per-message poll StaticLayouts + card geometry (canvas-package PollLayoutSet) — see its javadoc. */
+    public transient Object cachedPollLayouts;
 
     public String mediaUrl;
     /** Cloudinary URL for a low-res preview. Populated for video messages
@@ -269,6 +271,28 @@ public class Message {
      *  the "first unread" boundary across a day change. Never persisted/synced. */
     @Exclude
     public transient Long prevTimestamp;
+
+    /** Local-only, date_separator rows: LOCAL day number (see PagingDateLabels). Long.MIN_VALUE = not a day row.
+     *  Lets "Today"/"Yesterday" be resolved at bind time instead of being baked into {@link #text}. */
+    @Exclude
+    public transient long sepDayKey = Long.MIN_VALUE;
+
+    /** Local-only memo of this message's LOCAL day number (see PagingDateLabels#dayKeyOf); valid while
+     *  {@link #dayKeyEpoch} equals the current zone epoch. Never persisted/synced. */
+    @Exclude
+    public transient long dayKey = Long.MIN_VALUE;
+    @Exclude
+    public transient int dayKeyEpoch = -1;
+
+    /** Memo of the chip-row kind for TYPE_DATE_SEPARATOR rows (see MessagePagingAdapter#computeViewTypeOf):
+     *  0 = not computed / not a chip row, 1 = unread_divider, 2 = date_separator, 3 = security_event, 4 = system. */
+    @Exclude
+    public transient int chipKind = 0;
+
+    /** Memo for MessagePagingAdapter#isNonGroupingRow: 0 = not computed, 1 = groups normally, 2 = never groups
+     *  (date/system/status/reel/view-once rows). Reset whenever {@link #type} is mutated in place. */
+    @Exclude
+    public transient byte nonGroupingMemo = 0;
 
     /** Local-only upload resource type retained across Room round-trips. */
     @Exclude

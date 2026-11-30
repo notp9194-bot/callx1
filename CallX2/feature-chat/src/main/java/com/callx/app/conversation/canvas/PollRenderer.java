@@ -13,52 +13,82 @@ import android.text.StaticLayout;
  *   subtitle ("Select one/more answer")
  *   N option rows (fill bar + icon + text + pct%)
  *   total-votes footer
- *   timestamp/tick footer (drawn by host.drawFooter below)
+ *   timestamp/tick footer (anchor armed by {@link #armFooter()})
  *
- * Moved verbatim out of MessageBubbleCanvasView (feature-based file split,
- * no behavior change) — bind/measure/touch logic for the poll card stays
- * on the host view; this class only owns the draw() call.
+ * v989: the card is recorded as TWO child RenderNodes so a vote re-records only the small one.
+ *
+ *   STATIC node  ({@link #drawStatic}):  header (icon/label/chip), question, subtitle, option TEXT.
+ *                Never changes on a vote. These are the expensive ops (StaticLayout.draw = many glyph runs).
+ *   DYNAMIC node ({@link #drawDynamic}): option bg, fill bar, stroke, radio/check icon, pct text, votes footer,
+ *                + hit geometry (option rects, voters rect). Cheap rects/circles/short strings.
+ *
+ * Z-ORDER: the host replays DYNAMIC first and STATIC second. That keeps the original paint order where it
+ * matters - the translucent fill bar sits UNDER the option text (text was always painted after the fill).
+ * Nothing else in the two passes overlaps (header/question/subtitle are above the rows; the icon, the text
+ * and the pct label occupy disjoint horizontal bands inside a row), so the result is pixel-identical.
+ *
+ * All row geometry (row heights, first-row offset) is precomputed by the host's onMeasure (and memoized in
+ * PollLayoutSet), so neither pass measures anything.
  */
 final class PollRenderer {
 
     private final MessageBubbleCanvasView host;
 
-    // PERF (ultra-opt pass): reused every draw() instead of `new RectF()` —
-    // was one allocation per poll bubble, every single frame during scroll.
+    // PERF (ultra-opt pass): reused every draw() instead of `new RectF()`.
     private final RectF chipRect = new RectF();
 
     // v987: chip text is only "LIVE"/"CLOSED" -> measure once per distinct string instead of every record.
     private String chipTextCached;
     private float chipTxtWCached;
 
+    // Card content box for the current record (same formulas the single draw() used).
+    private float left, right, top;
+
     PollRenderer(MessageBubbleCanvasView host) {
         this.host = host;
     }
 
-    void draw(Canvas canvas) {
-        float padH   = MessageBubbleCanvasView.POLL_PADDING_H_DP * host.density;
-        float padTop = MessageBubbleCanvasView.POLL_PADDING_TOP_DP * host.density;
-        float vPad   = MessageBubbleCanvasView.V_PADDING_DP * host.density;
-        int   hPad   = Math.round(MessageBubbleCanvasView.H_PADDING_DP * host.density);
+    private void geom() {
+        final float padH = MessageBubbleCanvasView.POLL_PADDING_H_DP * host.density;
+        final float padTop = MessageBubbleCanvasView.POLL_PADDING_TOP_DP * host.density;
+        final float vPad = MessageBubbleCanvasView.V_PADDING_DP * host.density;
+        final int hPad = Math.round(MessageBubbleCanvasView.H_PADDING_DP * host.density);
+        left = host.bubbleLeft + hPad + padH;
+        right = host.bubbleLeft + host.bubbleRect.width() - hPad - padH;
+        top = host.bubbleTop + vPad + padTop;
+    }
 
-        float left  = host.bubbleLeft + hPad + padH;
-        float right = host.bubbleLeft + host.bubbleRect.width() - hPad - padH;
-        float top   = host.bubbleTop + vPad + padTop;
+    /** Inline (non-RenderNode) path: same visual order as the node replay (dynamic, then static). */
+    void draw(Canvas canvas) {
+        drawDynamic(canvas);
+        drawStatic(canvas);
+        armFooter();
+    }
+
+    /**
+     * Records where the timestamp/tick footer goes (drawFooter() paints nothing - the footer is live in the
+     * overlay layer). Called by the host on EVERY outer pass, because the outer pass resets footerLiveValid
+     * while the child nodes below may be reused without re-recording.
+     */
+    void armFooter() {
+        final int hPad = Math.round(MessageBubbleCanvasView.H_PADDING_DP * host.density);
+        final int fvPad = Math.round(MessageBubbleCanvasView.V_PADDING_DP * host.density);
+        host.drawFooter(null, host.bubbleRect.bottom - fvPad * 0.4f, host.bubbleRect.right - hPad);
+    }
+
+    // ═════════════════════════════ STATIC ═════════════════════════════════
+    void drawStatic(Canvas canvas) {
+        geom();
+        final float density = host.density;
 
         // ── Header row: poll icon dot + "POLL" label + status chip ──────────
-        float iconSz  = MessageBubbleCanvasView.POLL_HEADER_ICON_SIZE_DP * host.density;
-        float iconMar = MessageBubbleCanvasView.POLL_HEADER_ICON_MARGIN_DP * host.density;
+        float iconSz  = MessageBubbleCanvasView.POLL_HEADER_ICON_SIZE_DP * density;
+        float iconMar = MessageBubbleCanvasView.POLL_HEADER_ICON_MARGIN_DP * density;
 
-        // Draw a small filled circle as the poll icon
         host.pollOptionBgPaint.setColor(MessageBubbleCanvasView.POLL_HEADER_ICON_COLOR);
         canvas.drawCircle(left + iconSz / 2f, top + host.pollHeaderRowH / 2f, iconSz / 2f * 0.7f, host.pollOptionBgPaint);
 
-        // "POLL" label
-        // PERF: was host.pollHeaderLabelPaint.getFontMetrics() (no-arg) —
-        // allocates a fresh FontMetrics every draw() call, i.e. every scroll
-        // frame a poll bubble is on screen. Reuse the same scratch instance
-        // onMeasure() already populates for this Paint.
-        // v987: metrics are resolved once in the host's init block (paints never change) -> no JNI per record.
+        // v987: metrics are resolved once in the host's init block -> no JNI per record.
         Paint.FontMetrics hfm = host.pollHeaderFmScratch;
         float labelBaseline = top + host.pollHeaderRowH / 2f - (hfm.ascent + hfm.descent) / 2f;
         canvas.drawText(host.pollLabelText, left + iconSz + iconMar, labelBaseline, host.pollHeaderLabelPaint);
@@ -70,13 +100,9 @@ final class PollRenderer {
             chipTxtWCached = host.pollChipPaint.measureText(chipText);
         }
         float chipTxtW  = chipTxtWCached;
-        float chipPadH  = MessageBubbleCanvasView.POLL_CHIP_PAD_H_DP * host.density;
-        float chipPadV  = MessageBubbleCanvasView.POLL_CHIP_PAD_V_DP * host.density;
+        float chipPadH  = MessageBubbleCanvasView.POLL_CHIP_PAD_H_DP * density;
+        float chipPadV  = MessageBubbleCanvasView.POLL_CHIP_PAD_V_DP * density;
         float chipW     = chipTxtW + chipPadH * 2;
-        // PERF: was two separate host.pollChipPaint.getFontMetrics() calls
-        // (one for chipH, one below for chipBaseline) — 2 fresh allocations
-        // per frame for a single unchanging Paint. Fetched once into a
-        // scratch instance and read twice.
         Paint.FontMetrics cfm = host.pollChipFmScratch;
         float chipH     = cfm.descent - cfm.ascent + chipPadV * 2;
         float chipLeft  = right - chipW;
@@ -84,92 +110,97 @@ final class PollRenderer {
         host.pollOptionBgPaint.setColor(host.pollClosed ? MessageBubbleCanvasView.POLL_CHIP_CLOSED_BG : MessageBubbleCanvasView.POLL_CHIP_NEUTRAL_BG);
         RectF chipRect = this.chipRect;
         chipRect.set(chipLeft, chipTop, right, chipTop + chipH);
-        float chipR = MessageBubbleCanvasView.POLL_CHIP_CORNER_DP * host.density;
+        float chipR = MessageBubbleCanvasView.POLL_CHIP_CORNER_DP * density;
         canvas.drawRoundRect(chipRect, chipR, chipR, host.pollOptionBgPaint);
         float chipBaseline = chipTop + chipH / 2f - (cfm.ascent + cfm.descent) / 2f;
         canvas.drawText(chipText, chipLeft + chipPadH, chipBaseline, host.pollChipPaint);
 
         // ── Question ────────────────────────────────────────────────────────
-        float qTop = top + host.pollHeaderRowH + MessageBubbleCanvasView.POLL_QUESTION_GAP_DP * host.density;
+        float qTop = top + host.pollHeaderRowH + MessageBubbleCanvasView.POLL_QUESTION_GAP_DP * density;
+        float qHeight = 0f;
         if (host.pollQuestionLayout != null) {
+            qHeight = host.pollQuestionLayout.getHeight();
             canvas.translate(left, qTop);
             host.pollQuestionLayout.draw(canvas);
-            canvas.translate(-left, -qTop);   // v987: cheaper than save/restore (no clip is touched by Layout.draw)
+            canvas.translate(-left, -qTop);   // v987: cheaper than save/restore
         }
 
         // ── Subtitle ─────────────────────────────────────────────────────────
-        float qHeight = host.pollQuestionLayout != null ? host.pollQuestionLayout.getHeight() : 0f;
-        float subTop  = qTop + qHeight + MessageBubbleCanvasView.POLL_SUBTITLE_GAP_DP * host.density;
-        String subtitle = host.pollSubtitleText;
-        // PERF: was host.pollSubtitlePaint.getFontMetrics() (no-arg) —
-        // reuse the same scratch instance onMeasure() populates.
+        float subTop  = qTop + qHeight + MessageBubbleCanvasView.POLL_SUBTITLE_GAP_DP * density;
         Paint.FontMetrics sfm = host.pollSubtitleFmScratch;
-        float subBaseline = subTop - sfm.ascent;
-        canvas.drawText(subtitle, left, subBaseline, host.pollSubtitlePaint);
+        canvas.drawText(host.pollSubtitleText, left, subTop - sfm.ascent, host.pollSubtitlePaint);
 
-        // ── Option rows ──────────────────────────────────────────────────────
-        float optPadH  = MessageBubbleCanvasView.POLL_OPTION_PAD_H_DP * host.density;
-        float optPadV  = MessageBubbleCanvasView.POLL_OPTION_PAD_V_DP * host.density;
-        float optCorner = MessageBubbleCanvasView.POLL_OPTION_CORNER_DP * host.density;
-        float optIconSz = MessageBubbleCanvasView.POLL_OPTION_ICON_SIZE_DP * host.density;
-        float optIconMar = MessageBubbleCanvasView.POLL_OPTION_ICON_MARGIN_DP * host.density;
-        float optGap   = MessageBubbleCanvasView.POLL_OPTION_GAP_DP * host.density;
+        // ── Option TEXT only (rows/fill/pct are in the dynamic node) ─────────
+        final float optPadH   = MessageBubbleCanvasView.POLL_OPTION_PAD_H_DP * density;
+        final float optIconSz = MessageBubbleCanvasView.POLL_OPTION_ICON_SIZE_DP * density;
+        final float optIconMar = MessageBubbleCanvasView.POLL_OPTION_ICON_MARGIN_DP * density;
+        final float optGap    = MessageBubbleCanvasView.POLL_OPTION_GAP_DP * density;
+        final float tx = left + optPadH + optIconSz + optIconMar;
+        final int n = host.pollOptions.length;
+        final float[] rowHs = host.pollRowH;
+        final StaticLayout[] lays = host.pollOptionLayouts;
+        float rowTop = top + host.pollRowsTopRel;
+        for (int i = 0; i < n; i++) {
+            final float rowH = rowHs[i];                 // v989: precomputed in onMeasure (was recomputed per record)
+            final StaticLayout optLayout = (i < lays.length) ? lays[i] : null;
+            if (optLayout != null) {
+                float txtTop = rowTop + (rowH - optLayout.getHeight()) / 2f;
+                canvas.translate(tx, txtTop);
+                optLayout.draw(canvas);
+                canvas.translate(-tx, -txtTop);          // v987: no save/restore
+            }
+            rowTop += rowH + optGap;
+        }
+    }
+
+    // ═════════════════════════════ DYNAMIC ════════════════════════════════
+    void drawDynamic(Canvas canvas) {
+        geom();
+        final float density = host.density;
+
+        float optPadH  = MessageBubbleCanvasView.POLL_OPTION_PAD_H_DP * density;
+        float optCorner = MessageBubbleCanvasView.POLL_OPTION_CORNER_DP * density;
+        float optIconSz = MessageBubbleCanvasView.POLL_OPTION_ICON_SIZE_DP * density;
+        float optGap   = MessageBubbleCanvasView.POLL_OPTION_GAP_DP * density;
         float innerW   = right - left;
 
-        float rowTop = subTop + host.pollSubtitleH + MessageBubbleCanvasView.POLL_OPTIONS_GAP_DP * host.density;
-        int n = host.pollOptions.length;
+        float rowTop = top + host.pollRowsTopRel;
+        final int n = host.pollOptions.length;
 
-        // ── PERF: reuse RectF objects instead of clear()+new every draw() ──
-        // draw() runs on every onDraw() (i.e. every scroll frame a poll
-        // bubble is on-screen), not just on measure/bind. The old
-        // clear()+add(new RectF(...)) allocated n fresh RectF objects per
-        // frame per visible poll — real GC churn during a fling with
-        // several polls on screen. host.pollOptionRects now keeps one RectF
-        // per option and this just mutates them in place; the list is only
-        // grown/shrunk (never per-frame-reallocated) when the option count
-        // itself changes, which bindPoll() already gates behind a
-        // requestLayoutIfSizeChanged() check.
+        // One RectF per option, mutated in place (grown/shrunk only when the option count changes).
         while (host.pollOptionRects.size() < n) host.pollOptionRects.add(new RectF());
         while (host.pollOptionRects.size() > n) host.pollOptionRects.remove(host.pollOptionRects.size() - 1);
 
-        // PERF: pollOptionPctPaint's metrics are the same for every option
-        // row (same text size/typeface) — fetch once here instead of once
-        // per option inside the loop below (was n redundant calls, now 1).
-        Paint.FontMetrics pfm = host.pollOptionPctFmScratch;
-
-        // Compute fill widths
-        for (int i = 0; i < n; i++) {
-            float pct = (host.pollTotal > 0) ? Math.min(1f, host.pollCounts[i] * 1f / host.pollTotal) : 0f;
-            host.pollFillWidths[i] = innerW * pct;
-        }
+        final Paint.FontMetrics pfm = host.pollOptionPctFmScratch;
+        final float[] rowHs = host.pollRowH;
+        final int total = host.pollTotal;
+        final int[] counts = host.pollCounts;
+        final boolean[] myVotes = host.pollMyVote;
+        final boolean[] leaders = host.pollIsLeader;
+        final float[] fills = host.pollFillWidths;
 
         for (int i = 0; i < n; i++) {
-            StaticLayout optLayout = (i < host.pollOptionLayouts.length) ? host.pollOptionLayouts[i] : null;
-            float txtH = optLayout != null ? optLayout.getHeight() : 0f;
-            float rowH = Math.max(txtH, optIconSz) + optPadV * 2;
+            final float rowH = rowHs[i];
             RectF rowRect = host.pollOptionRects.get(i);
             rowRect.set(left, rowTop, right, rowTop + rowH);
 
-            boolean isMyVote = (i < host.pollMyVote.length) && host.pollMyVote[i];
-            boolean isLeader = (i < host.pollIsLeader.length) && host.pollIsLeader[i];
+            boolean isMyVote = (i < myVotes.length) && myVotes[i];
+            boolean isLeader = (i < leaders.length) && leaders[i];
 
-            // Option background (stroke)
+            final int cnt = (i < counts.length) ? counts[i] : 0;
+            final float fillW = total > 0 ? innerW * Math.min(1f, cnt * 1f / total) : 0f;
+            if (i < fills.length) fills[i] = fillW;
+
+            // Option background
             host.pollOptionBgPaint.setColor(isMyVote ? MessageBubbleCanvasView.POLL_OPTION_VOTED_BG : MessageBubbleCanvasView.POLL_OPTION_BG);
             canvas.drawRoundRect(rowRect, optCorner, optCorner, host.pollOptionBgPaint);
 
             // Fill bar (progress)
-            float fillW = (i < host.pollFillWidths.length) ? host.pollFillWidths[i] : 0f;
             if (fillW > 0f) {
-                // COLOR: leading option now always gets the accent fill (was
-                // only shown when it was also *your* vote — most votes were
-                // rendered in the same flat indigo as everything else, so
-                // the leader was invisible at a glance).
                 int fillColor = isLeader ? MessageBubbleCanvasView.POLL_OPTION_FILL_LEADER
                         : (isMyVote ? MessageBubbleCanvasView.POLL_OPTION_FILL_COLOR : MessageBubbleCanvasView.POLL_OPTION_FILL_NEUTRAL);
                 host.pollFillPaint.setColor(fillColor);
-                // v987: was Path.reset + addRoundRect + clipPath (AA path clip = stencil/mask on the GPU) + save/restore.
-                // Same shape now: a plain rect clip on the fill width, then the row's own round rect. The
-                // intersection is identical; only the straight right edge snaps to a whole pixel.
+                // v987: rect clip on the fill width + the row's own round rect (no AA path clip).
                 if (fillW >= rowRect.width() - 0.5f) {
                     canvas.drawRoundRect(rowRect, optCorner, optCorner, host.pollFillPaint);
                 } else {
@@ -180,10 +211,7 @@ final class PollRenderer {
                 }
             }
 
-            // Stroke — COLOR: leading option gets its own green accent
-            // border (still overridden by the voted-green when it's also
-            // your vote, so a mine+leading option isn't drawn twice-green
-            // in two slightly different shades).
+            // Stroke — leader gets gold, my vote overrides with green
             if (isMyVote) {
                 host.pollStrokePaint.setColor(MessageBubbleCanvasView.POLL_VOTED_STROKE_COLOR);
             } else if (isLeader) {
@@ -193,7 +221,7 @@ final class PollRenderer {
             }
             canvas.drawRoundRect(rowRect, optCorner, optCorner, host.pollStrokePaint);
 
-            // Radio / check icon (simple circle outline for radio, filled dot for selected)
+            // Radio / check icon
             float iconCx = left + optPadH + optIconSz / 2f;
             float iconCy = rowTop + rowH / 2f;
             host.pollOptionBgPaint.setColor(isMyVote ? MessageBubbleCanvasView.POLL_VOTED_STROKE_COLOR : MessageBubbleCanvasView.POLL_STROKE_COLOR);
@@ -206,48 +234,27 @@ final class PollRenderer {
                 canvas.drawCircle(iconCx, iconCy, optIconSz / 2f * 0.85f, host.pollStrokePaint);
             }
 
-            // Option text
-            if (optLayout != null) {
-                float txtTop = rowTop + (rowH - txtH) / 2f;
-                final float tx = left + optPadH + optIconSz + optIconMar;
-                canvas.translate(tx, txtTop);
-                optLayout.draw(canvas);
-                canvas.translate(-tx, -txtTop);   // v987: no save/restore
-            }
-
-            // Percentage label
-            int pct = host.pollTotal > 0 ? Math.min(100, Math.round(host.pollCounts[i] * 100f / host.pollTotal)) : 0;
-            String pctStr = MessageBubbleCanvasView.POLL_PCT_STRINGS[pct];   // v987: no per-record String alloc
-            // PERF: was host.pollOptionPctPaint.getFontMetrics() (no-arg)
-            // called fresh *inside* this loop — n allocations per draw()
-            // call for an n-option poll, every scroll frame. Now reuses
-            // `pfm`, fetched once above the loop.
+            // Percentage label (v987: no per-record String alloc)
+            int pct = total > 0 ? Math.min(100, Math.round(cnt * 100f / total)) : 0;
             float pctBaseline = rowTop + rowH / 2f - (pfm.ascent + pfm.descent) / 2f;
-            canvas.drawText(pctStr, right - optPadH, pctBaseline, host.pollOptionPctPaint);
+            canvas.drawText(MessageBubbleCanvasView.POLL_PCT_STRINGS[pct], right - optPadH, pctBaseline, host.pollOptionPctPaint);
 
             rowTop += rowH + optGap;
         }
 
         // ── Votes footer ─────────────────────────────────────────────────────
         rowTop -= optGap; // remove last gap
-        float footerGap = MessageBubbleCanvasView.POLL_FOOTER_GAP_DP * host.density;
+        float footerGap = MessageBubbleCanvasView.POLL_FOOTER_GAP_DP * density;
         String footerStr = host.pollFooterText;
-        // PERF: was host.pollFooterPaint.getFontMetrics() (no-arg) — reuse
-        // the same scratch instance onMeasure() populates.
         Paint.FontMetrics ffm = host.pollFooterFmScratch;
         float footerBaseline = rowTop + footerGap + (-ffm.ascent);
         canvas.drawText(footerStr, left, footerBaseline, host.pollFooterPaint);
-        // Voter avatars (group, non-anonymous) — right end of the same footer row.
-        // v987: geometry only here; the avatars are drawn live from the overlay layer.
+        // Voter avatars (group, non-anonymous): geometry only here; drawn live from the overlay layer.
         host.layoutPollVoters(right, footerBaseline + (ffm.ascent + ffm.descent) / 2f);
         if (host.pollFooterTappable && host.pollVotersRect.isEmpty()) {
             // 1:1: no avatar strip, the footer text itself is the tap target.
             host.pollVotersRect.set(left, footerBaseline + ffm.ascent,
                     left + host.pollFooterPaint.measureText(footerStr), footerBaseline + ffm.descent);
         }
-
-        // ── Timestamp / tick footer ─────────────────────────────────────────
-        int    fvPad = Math.round(MessageBubbleCanvasView.V_PADDING_DP * host.density);
-        host.drawFooter(canvas, host.bubbleRect.bottom - fvPad * 0.4f, host.bubbleRect.right - hPad);
     }
 }

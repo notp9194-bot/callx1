@@ -188,14 +188,33 @@ public class DateSeparatorCanvasView extends View {
         geomValid = false;
     }
 
+    /**
+     * Content changed (label / avatar / rules). Rebuilds content for the current width (all text
+     * widths are LRU-cached) and, when the chip height is unchanged — the normal case, e.g.
+     * "Today" -> "5 Mar" — only invalidates: no requestLayout, so the next measure pass is served
+     * from View's measure cache. onDraw() re-runs ensureContent() itself, so this is always safe.
+     */
+    private void onContentChanged() {
+        invalidateContent();
+        final int w = getMeasuredWidth();
+        final int h = getMeasuredHeight();
+        if (w > 0 && h > 0) {
+            ensureContent(w);
+            if (sOuterPadV + Math.round(chipH) + sOuterPadV == h) {
+                invalidate();
+                return;
+            }
+        }
+        requestLayout();
+        invalidate();
+    }
+
     /** @param text e.g. "Today", "Yesterday", or "MMM d". No-op (no relayout, no redraw) when unchanged. */
     public void setLabel(@Nullable String text) {
         String next = text != null ? text : "";
         if (next.equals(label)) return;
         label = next;
-        invalidateContent();
-        requestLayout();
-        invalidate();
+        onContentChanged();
     }
 
     /** Join/leave member avatar drawn left of the label; null hides it. No-op when unchanged. */
@@ -203,18 +222,14 @@ public class DateSeparatorCanvasView extends View {
         Bitmap next = (bitmap != null && !bitmap.isRecycled()) ? bitmap : null;
         if (next == avatarBitmap) return;
         avatarBitmap = next;
-        invalidateContent();
-        requestLayout();
-        invalidate();
+        onContentChanged();
     }
 
     /** Date rows only: pill + side rules. Must be set on every bind (rows are recycled); no-op when unchanged. */
     public void setShowRules(boolean show) {
         if (show == showRules) return;
         showRules = show;
-        invalidateContent();
-        requestLayout();
-        invalidate();
+        onContentChanged();
     }
 
     @Override

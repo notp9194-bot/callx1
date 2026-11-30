@@ -2912,10 +2912,18 @@ public class MessageBubbleCanvasView extends View {
     StaticLayout   pollQuestionLayout;
     StaticLayout[] pollOptionLayouts = new StaticLayout[0];
     float[]        pollFillWidths    = new float[0];
-    // v987: per-instance option cache keys (rebuilt only when option text / width changes)
-    String[]       pollOptKeys;
-    String[]       pollOptKeyTexts;
-    int            pollOptKeysW = -1;
+    // v989: per-message layout/geometry holder (replaces the v987 per-instance string keys + static-LRU lookups on
+    // the measure path) and the precomputed row geometry PollRenderer reads instead of re-deriving it per record.
+    PollLayoutSet  pollLayoutSet;
+    int            pollEnvKey;                 // density + scaledDensity fingerprint (0 = not yet computed)
+    float[]        pollRowH = new float[0];    // per-option row height (px)
+    float          pollRowsTopRel = 0f;        // first row top, relative to the card content top
+    // v989: poll card = TWO child RenderNodes (see PollRenderer). Dirty flags say what must be re-recorded.
+    private android.graphics.RenderNode pollStaticNode, pollVoteNode;
+    private boolean pollStaticDirty = true, pollDynDirty = true;
+    private boolean pollNodesInOuter;
+    private int   pollSnapW = -1, pollSnapH = -1;
+    private float pollSnapLeft, pollSnapTop, pollSnapBW, pollSnapCardH;
     // v987: "100%" width, chip text width cache (chip text is only "LIVE"/"CLOSED")
     float          pollPctMaxTextW = 0f;
     final java.util.ArrayList<RectF> pollOptionRects = new java.util.ArrayList<>();
@@ -3801,12 +3809,101 @@ public class MessageBubbleCanvasView extends View {
         recordCard(canvas, kind);
     }
 
+
+    // ── v989: poll card as TWO child nodes (static text / dynamic vote layer) ───────────────────────────
+    // Before (v894): ONE card node -> a single vote re-recorded header + question + subtitle + every option's
+    // StaticLayout text + rows + footer. Now a vote re-records only pollVoteNode (rects/circles/short strings);
+    // pollStaticNode (all the glyph-run work) is replayed untouched. Even an unrelated outer re-record
+    // (reaction added, reply press, ...) re-uses both nodes as long as the geometry snapshot still matches.
+    private boolean pollGeomMatches(int w, int h) {
+        return w == pollSnapW && h == pollSnapH
+                && bubbleLeft == pollSnapLeft && bubbleTop == pollSnapTop
+                && bubbleRect.width() == pollSnapBW && pollTotalCardH == pollSnapCardH;
+    }
+
+    private void pollSnapGeom(int w, int h) {
+        pollSnapW = w; pollSnapH = h;
+        pollSnapLeft = bubbleLeft; pollSnapTop = bubbleTop;
+        pollSnapBW = bubbleRect.width(); pollSnapCardH = pollTotalCardH;
+    }
+
+    private void recordPollStatic(int w, int h) {
+        pollStaticNode.setPosition(0, 0, w, h);
+        android.graphics.RecordingCanvas rc = pollStaticNode.beginRecording();
+        try {
+            pollRenderer.drawStatic(rc);
+        } finally {
+            pollStaticNode.endRecording();
+        }
+        pollStaticDirty = false;
+    }
+
+    private void recordPollDyn(int w, int h) {
+        pollVoteNode.setPosition(0, 0, w, h);
+        android.graphics.RecordingCanvas rc = pollVoteNode.beginRecording();
+        try {
+            pollRenderer.drawDynamic(rc);
+        } finally {
+            pollVoteNode.endRecording();
+        }
+        pollDynDirty = false;
+    }
+
+    /** Outer-pass poll draw: re-record only what is dirty / geometry-stale, then replay vote layer UNDER text. */
+    private void drawPollCard(Canvas canvas) {
+        pollRenderer.armFooter();   // footerLiveValid is reset every outer pass; the nodes below may be reused
+        final int w = getWidth(), h = getHeight();
+        if (!sharedRecording && SUPPORTS_RENDER_NODE && canvas.isHardwareAccelerated() && w > 0 && h > 0) {
+            if (pollStaticNode == null) pollStaticNode = new android.graphics.RenderNode("pollS");
+            if (pollVoteNode == null) pollVoteNode = new android.graphics.RenderNode("pollV");
+            final boolean geomStale = !pollGeomMatches(w, h);
+            if (geomStale || pollStaticDirty || !pollStaticNode.hasDisplayList()) recordPollStatic(w, h);
+            if (geomStale || pollDynDirty || !pollVoteNode.hasDisplayList()) recordPollDyn(w, h);
+            pollSnapGeom(w, h);
+            pollNodesInOuter = true;
+            cardInnerInOuter = false;
+            canvas.drawRenderNode(pollVoteNode);     // bg / fill / stroke / icon / pct / footer text
+            canvas.drawRenderNode(pollStaticNode);   // header / question / subtitle / option text (on top of fill)
+            return;
+        }
+        // Inline fallback (software canvas, shared recording, no RenderNode): nodes (if any) are now stale.
+        pollNodesInOuter = false;
+        cardInnerInOuter = false;
+        pollStaticDirty = true; pollDynDirty = true;
+        pollRenderer.drawDynamic(canvas);
+        pollRenderer.drawStatic(canvas);
+    }
+
+    /** Vote / voter-strip / footer change on a poll whose outer node is still valid: re-record the small node only. */
+    private boolean trySwapPollFast() {
+        if (!SUPPORTS_RENDER_NODE || !pollNodesInOuter || !isPoll) return false;
+        if (fullBubbleDirty || isLayoutRequested()) return false;
+        final int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0 || w != fullBubblePictureW || h != fullBubblePictureH) return false;
+        if (!pollGeomMatches(w, h)) return false;
+        if (fullBubbleRenderNode == null || fullBubbleEmptyRecord || !fullBubbleRenderNode.hasDisplayList()) return false;
+        if (pollStaticNode == null || pollVoteNode == null
+                || !pollStaticNode.hasDisplayList() || !pollVoteNode.hasDisplayList()) return false;
+        try {
+            if (pollStaticDirty) recordPollStatic(w, h);   // e.g. closed flipped without a size change
+            if (pollDynDirty) recordPollDyn(w, h);
+            pollRenderer.armFooter();                      // keeps the "edited" tap rect in sync, as v894 did
+        } catch (RuntimeException e) {
+            pollStaticDirty = true; pollDynDirty = true;
+            return false;
+        }
+        staticPictureDirty = false;
+        super.invalidate();   // bypass the override: outer node stays valid
+        return true;
+    }
+
     /**
      * v894: card-only change (bitmap arrival, vote, file/play state) on a bubble whose outer node is still valid:
      * re-record just the card child node and redraw, WITHOUT dirtying the whole bubble.
      * @return true if handled (caller must not invalidate()).
      */
     private boolean trySwapCardFast() {
+        if (isPoll && currentCardKind() == CARD_POLL) return trySwapPollFast();   // v989: poll has its own 2-node path
         if (!SUPPORTS_RENDER_NODE || !cardInnerInOuter) return false;
         final int kind = currentCardKind();
         if (kind == CARD_NONE || kind != cardInnerKind) return false;
@@ -4148,6 +4245,9 @@ public class MessageBubbleCanvasView extends View {
     public void releaseRenderCaches() {
         if (cachedMediaRenderNode != null) cachedMediaRenderNode.discardDisplayList();
         if (cardNode != null) cardNode.discardDisplayList();   // v894
+        if (pollStaticNode != null) pollStaticNode.discardDisplayList();   // v989
+        if (pollVoteNode != null) pollVoteNode.discardDisplayList();
+        pollStaticDirty = true; pollDynDirty = true; pollNodesInOuter = false;
         if (fullBubbleRenderNode != null) fullBubbleRenderNode.discardDisplayList();
         sharedNode = null; // v885: shared nodes live in SHARED_NODES, never discarded here
         if (stNode[0] != null) stNode[0].discardDisplayList();
@@ -6668,6 +6768,35 @@ public class MessageBubbleCanvasView extends View {
             String timeText,
             boolean isRead,
             boolean isDelivered) {
+        bindPoll(question, options, counts, myVote, total, closed, multiChoice, isSent, timeText, isRead,
+                isDelivered, null);
+    }
+
+    /**
+     * v989: same as above plus the per-message {@link PollLayoutSet} (from {@code PollLayoutSet.of(message)}).
+     * With it, measure reads the question/option StaticLayouts and the card geometry straight off the message.
+     */
+    public void bindPoll(
+            @Nullable String question,
+            @Nullable java.util.List<String> options,
+            int[] counts,
+            boolean[] myVote,
+            int total,
+            boolean closed,
+            boolean multiChoice,
+            boolean isSent,
+            String timeText,
+            boolean isRead,
+            boolean isDelivered,
+            @Nullable PollLayoutSet layouts) {
+        // v989: attach the holder BEFORE the same-state guard. sync() drops cached layouts if the text differs, so
+        // a holder can never serve layouts for other text. null => legacy static-cache path (never a stale holder).
+        pollLayoutSet = layouts;
+        if (layouts != null) layouts.sync(question, options);
+        final boolean wasPoll = isPoll && pollSigValid;
+        final boolean prevClosed = pollClosed, prevMulti = pollMultiChoice;
+        final String prevQuestion = pollQuestion;
+        final String prevLabel = pollLabelText, prevChip = pollChipText, prevSub = pollSubtitleText;
         // v859: same-state guard. A poll row is re-bound with identical content when e.g. a voter's avatar
         // changes (FLAG_POLL payload) or a vote lands for someone else with no visible effect. Without this
         // every such rebind re-recorded the whole poll card. Only taken when this view is ALREADY showing a
@@ -6739,6 +6868,13 @@ public class MessageBubbleCanvasView extends View {
             // tick several options, so percentages are shares of voters and can add up to > 100%).
             this.pollFooterText = pollFooterStr(res, multiChoice, total);
         }
+        // v989: what the STATIC node draws (header chip/label, question, subtitle, option text) changed?
+        // Option text is checked in the copy loop below. Vote layer is always re-recorded past the guard.
+        if (!wasPoll || prevClosed != closed || prevMulti != multiChoice || !pollQuestion.equals(prevQuestion)
+                || prevLabel != pollLabelText || prevChip != pollChipText || prevSub != pollSubtitleText) {
+            pollStaticDirty = true;
+        }
+        pollDynDirty = true;
         if (pollA11y == null) {
             pollA11y = new PollAccessibilityHelper(this);
             androidx.core.view.ViewCompat.setAccessibilityDelegate(this, pollA11y);
@@ -6753,7 +6889,7 @@ public class MessageBubbleCanvasView extends View {
         // changes between those calls, so reuse the existing array when the
         // size already matches and only allocate on an actual size change
         // (option added/removed, or first bind).
-        if (this.pollOptions == null || this.pollOptions.length != n) this.pollOptions = new String[n];
+        if (this.pollOptions == null || this.pollOptions.length != n) { this.pollOptions = new String[n]; pollStaticDirty = true; }
         this.pollCounts   = counts  != null && counts.length  >= n ? counts  : new int[n];
         this.pollMyVote   = myVote  != null && myVote.length  >= n ? myVote  : new boolean[n];
         if (pollSigCounts == null || pollSigCounts.length != n) pollSigCounts = new int[n];
@@ -6764,7 +6900,9 @@ public class MessageBubbleCanvasView extends View {
         if (this.pollIsLeader == null || this.pollIsLeader.length != n) this.pollIsLeader = new boolean[n];
         if (this.pollFillWidths == null || this.pollFillWidths.length != n) this.pollFillWidths = new float[n];
         for (int i = 0; i < n; i++) {
-            this.pollOptions[i] = options.get(i) != null ? options.get(i) : "";
+            final String nv = options.get(i) != null ? options.get(i) : "";
+            if (!nv.equals(this.pollOptions[i])) pollStaticDirty = true;   // v989: option text changed
+            this.pollOptions[i] = nv;
         }
 
         // Leader detection (same logic as bindPoll(VH) in adapter)
@@ -6824,6 +6962,68 @@ public class MessageBubbleCanvasView extends View {
         } else {
             invalidate();
         }
+    }
+
+    /** v989: question layout from the per-message holder, else static LRU (key + lock), else build. Stores to both. */
+    private StaticLayout resolvePollQuestionLayout(@Nullable PollLayoutSet ls, int innerW) {
+        if (ls != null && ls.qLayout != null && ls.qW == innerW && ls.envKey == pollEnvKey) return ls.qLayout;
+        String pollQKey = pollQuestion.length() + "_" + pollQuestion.hashCode() + "_" + innerW;
+        StaticLayout lay;
+        synchronized (sPollQuestionLayoutCacheLock) {
+            lay = sPollQuestionLayoutCache.get(pollQKey);
+        }
+        if (lay == null) {
+            // Shared builder (own paint) because the result goes into the STATIC cache.
+            lay = buildPollQuestionLayout(pollQuestion, innerW);
+            if (lay == null) {
+                // Never let a build failure affect anything - same uncached fallback as before.
+                pollQuestionPaint.setTextSize(spToPx(POLL_QUESTION_TEXT_SP));
+                lay = StaticLayout.Builder
+                        .obtain(pollQuestion, 0, pollQuestion.length(), pollQuestionPaint, innerW)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setMaxLines(3)
+                        .setEllipsize(TextUtils.TruncateAt.END)
+                        .setIncludePad(false)
+                        .build();
+            } else {
+                synchronized (sPollQuestionLayoutCacheLock) {
+                    sPollQuestionLayoutCache.put(pollQKey, lay);
+                }
+            }
+        }
+        if (ls != null) ls.putQuestion(innerW, lay);
+        return lay;
+    }
+
+    /** v989: option layout from the per-message holder, else static LRU, else build (miss is remembered). */
+    private StaticLayout resolvePollOptionLayout(@Nullable PollLayoutSet ls, int i, int n, String text, int optTextW) {
+        if (ls != null && ls.oW == optTextW && ls.envKey == pollEnvKey
+                && ls.oLayouts != null && ls.oLayouts.length == n && ls.oLayouts[i] != null) {
+            return ls.oLayouts[i];
+        }
+        final String optKey = pollOptionKey(text, optTextW);
+        StaticLayout lay;
+        synchronized (sPollOptionLayoutCacheLock) {
+            lay = sPollOptionLayoutCache.get(optKey);
+        }
+        if (lay == null) {
+            lay = buildPollOptionLayout(text, optTextW);
+            if (lay != null) {
+                synchronized (sPollOptionLayoutCacheLock) {
+                    sPollOptionLayoutCache.put(optKey, lay);
+                }
+            } else {
+                lay = StaticLayout.Builder
+                        .obtain(text, 0, text.length(), pollOptionTextPaint, optTextW)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setMaxLines(2)
+                        .setEllipsize(TextUtils.TruncateAt.END)
+                        .setIncludePad(false)
+                        .build();
+            }
+        }
+        if (ls != null) ls.putOption(i, n, optTextW, lay);
+        return lay;
     }
 
     /**
@@ -7601,6 +7801,7 @@ public class MessageBubbleCanvasView extends View {
      */
     public boolean setPollVoters(@NonNull String key, int count, int overflow) {
         boolean changed = pollVoterAvatars.set(key, count, overflow);
+        if (changed) pollDynDirty = true;   // v989: voters rect lives in the vote node
         if (changed && !trySwapCardFast()) invalidate(); // v894: poll card child node only
         return changed;
     }
@@ -7623,6 +7824,7 @@ public class MessageBubbleCanvasView extends View {
         pollFooterTappable = tappable;
         if (tappable && !pollFooterText.endsWith(" \u203A")) pollFooterText = pollFooterText + " \u203A";
         if (!tappable && pollVoterAvatars.isEmpty()) pollVotersRect.setEmpty();
+        pollDynDirty = true;             // v989: footer text / cue is in the vote node
         if (trySwapCardFast()) return;   // v894
         invalidate();
     }
@@ -7631,6 +7833,7 @@ public class MessageBubbleCanvasView extends View {
         if (pollVoterAvatars.isEmpty() && pollVotersRect.isEmpty()) return;
         pollVoterAvatars.clear();
         pollVotersRect.setEmpty();
+        pollDynDirty = true;             // v989
         if (trySwapCardFast()) return;   // v894
         invalidate();
     }
@@ -8745,142 +8948,101 @@ public class MessageBubbleCanvasView extends View {
             // ── Poll card — uses normal bubble bg (unlike contact/location).
             // Width = POLL_CARD_WIDTH_DP; height = padding + header row +
             // question + subtitle + options + footer + padding + timestamp row.
+            //
+            // v989 (#1 + #2): layouts AND derived geometry come from the per-message PollLayoutSet. A measure for
+            // an unchanged (width, text, density/fontScale) is a few field copies: no String key, no synchronized
+            // access-order LinkedHashMap.get(), no FontMetrics math, no row-height loop. The static LRUs remain
+            // the second level (the off-thread precompute fills them) and the only path when no holder is bound.
             float padH   = POLL_PADDING_H_DP * density;
             float padTop = POLL_PADDING_TOP_DP * density;
             float padBot = POLL_PADDING_BOTTOM_DP * density;
             int cardW    = Math.round(POLL_CARD_WIDTH_DP * density);
             int innerW   = Math.max(1, cardW - Math.round(padH * 2));
-
-            // Header row height (icon + label text, single line)
-            Paint.FontMetrics hfm = pollHeaderFmScratch;
-            float headerTxtH = hfm.descent - hfm.ascent;
-            pollHeaderRowH = Math.max(POLL_HEADER_ICON_SIZE_DP * density, headerTxtH);
-
-            // Question layout
-            // PERF: calibrate precomputePollQuestionLayoutIfPossible()'s
-            // target width — see that cache's javadoc above.
-            sLastKnownPollQuestionWidth = innerW;
-            String pollQKey = pollQuestion.length() + "_" + pollQuestion.hashCode() + "_" + innerW;
-            StaticLayout cachedPollQuestion;
-            synchronized (sPollQuestionLayoutCacheLock) {
-                cachedPollQuestion = sPollQuestionLayoutCache.get(pollQKey);
-            }
-            if (cachedPollQuestion != null) {
-                pollQuestionLayout = cachedPollQuestion;
-            } else {
-                // PERF: shared builder (see javadoc above) — not the
-                // instance's own pollQuestionPaint field, since this result
-                // gets stored in the static cache.
-                pollQuestionLayout = buildPollQuestionLayout(pollQuestion, innerW);
-                if (pollQuestionLayout == null) {
-                    // Never let a build failure affect anything — fall back
-                    // to a synchronous build exactly as before this cache.
-                    pollQuestionPaint.setTextSize(spToPx(POLL_QUESTION_TEXT_SP));
-                    pollQuestionLayout = StaticLayout.Builder
-                            .obtain(pollQuestion, 0, pollQuestion.length(), pollQuestionPaint, innerW)
-                            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                            .setMaxLines(3)
-                            .setEllipsize(TextUtils.TruncateAt.END)
-                            .setIncludePad(false)
-                            .build();
-                } else {
-                    synchronized (sPollQuestionLayoutCacheLock) {
-                        sPollQuestionLayoutCache.put(pollQKey, pollQuestionLayout);
-                    }
-                }
-            }
-
-            // Subtitle line height
-            Paint.FontMetrics sfm = pollSubtitleFmScratch;
-            pollSubtitleH = sfm.descent - sfm.ascent;
-
-            // Option text layouts
-            int n = pollOptions.length;
-            // v987: reuse the array (every slot is overwritten below) instead of `new StaticLayout[n]` per measure.
-            if (pollOptionLayouts == null || pollOptionLayouts.length != n) pollOptionLayouts = new StaticLayout[n];
             float iconSz   = POLL_OPTION_ICON_SIZE_DP * density;
             float iconMar  = POLL_OPTION_ICON_MARGIN_DP * density;
             // v987: "100%" width is constant for this view's paint -> computed once in init, not per measure.
             float pctW     = pollPctMaxTextW + iconMar;
             int optTextW   = Math.max(1, innerW - Math.round(POLL_OPTION_PAD_H_DP * density * 2 + iconSz + iconMar + pctW));
-            // PERF: keep the poll-option precompute cache's target width in
-            // sync with what's actually being measured — see the cache
-            // javadoc above.
+            // Keep the off-thread precompute caches' target widths in sync with what is really measured.
+            sLastKnownPollQuestionWidth = innerW;
             sLastKnownPollOptionWidth = optTextW;
-            // v987: cache keys are per-instance and rebuilt only when an option string or the width changed
-            // (was 1 concat of 3 parts per option per measure).
-            if (pollOptKeys == null || pollOptKeys.length != n) {
-                pollOptKeys = new String[n];
-                pollOptKeyTexts = new String[n];
-                pollOptKeysW = -1;
-            }
-            final boolean widthSame = pollOptKeysW == optTextW;
-            for (int i = 0; i < n; i++) {
-                final String optText = pollOptions[i];
-                String optKey = pollOptKeys[i];
-                if (!widthSame || optKey == null || pollOptKeyTexts[i] != optText) {
-                    optKey = pollOptionKey(optText, optTextW);
-                    pollOptKeys[i] = optKey;
-                    pollOptKeyTexts[i] = optText;
-                }
-                StaticLayout optLayout;
-                synchronized (sPollOptionLayoutCacheLock) {
-                    optLayout = sPollOptionLayoutCache.get(optKey);
-                }
-                if (optLayout == null) {
-                    optLayout = buildPollOptionLayout(optText, optTextW);
-                    if (optLayout != null) {
-                        // v987: the missing put() — a miss is now remembered for every later measure / rebind.
-                        synchronized (sPollOptionLayoutCacheLock) {
-                            sPollOptionLayoutCache.put(optKey, optLayout);
-                        }
-                    } else {
-                        // Never let a build failure break measure: same fallback as before this cache.
-                        optLayout = StaticLayout.Builder
-                                .obtain(optText, 0, optText.length(), pollOptionTextPaint, optTextW)
-                                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                                .setMaxLines(2)
-                                .setEllipsize(TextUtils.TruncateAt.END)
-                                .setIncludePad(false)
-                                .build();
-                    }
-                }
-                pollOptionLayouts[i] = optLayout;
-            }
-            pollOptKeysW = optTextW;
-
-            // Total height of option rows
-            float optPadV = POLL_OPTION_PAD_V_DP * density;
-            float optGap  = POLL_OPTION_GAP_DP * density;
-            float optionsH = 0f;
-            for (int i = 0; i < n; i++) {
-                float rowH = Math.max(pollOptionLayouts[i].getHeight(), iconSz) + optPadV * 2;
-                optionsH += rowH;
-                if (i < n - 1) optionsH += optGap;
+            if (pollEnvKey == 0) {
+                pollEnvKey = (Float.floatToIntBits(density) * 31
+                        + Float.floatToIntBits(getContext().getResources().getDisplayMetrics().scaledDensity)) | 1;
             }
 
-            // Footer text height
-            Paint.FontMetrics ffm = pollFooterFmScratch;
-            float footerTxtH = ffm.descent - ffm.ascent;
+            final int n = pollOptions.length;
+            if (pollOptionLayouts == null || pollOptionLayouts.length != n) pollOptionLayouts = new StaticLayout[n];
+            if (pollRowH == null || pollRowH.length != n) pollRowH = new float[n];
+            final PollLayoutSet ls = pollLayoutSet;
+            final StaticLayout prevQ = pollQuestionLayout;
 
-            // Footer (timestamp) reserved width/height
+            if (ls != null && ls.geomValid && ls.gInnerW == innerW && ls.gOptW == optTextW
+                    && ls.envKey == pollEnvKey && ls.qLayout != null
+                    && ls.rowH.length == n && ls.oLayouts != null && ls.oLayouts.length == n) {
+                // ── FAST: restore everything from the holder ──
+                pollHeaderRowH = ls.headerRowH;
+                pollSubtitleH = ls.subtitleH;
+                pollRowsTopRel = ls.rowsTopRel;
+                pollTotalCardH = ls.totalCardH;
+                pollQuestionLayout = ls.qLayout;
+                final StaticLayout[] hl = ls.oLayouts;
+                for (int i = 0; i < n; i++) {
+                    if (pollOptionLayouts[i] != hl[i]) { pollOptionLayouts[i] = hl[i]; pollStaticDirty = true; }
+                }
+                System.arraycopy(ls.rowH, 0, pollRowH, 0, n);
+            } else {
+                // ── SLOW: compute once, remember on the holder ──
+                if (ls != null && ls.envKey != pollEnvKey) ls.clearLayouts(pollEnvKey);
+                Paint.FontMetrics hfm = pollHeaderFmScratch;
+                float headerTxtH = hfm.descent - hfm.ascent;
+                pollHeaderRowH = Math.max(POLL_HEADER_ICON_SIZE_DP * density, headerTxtH);
+
+                pollQuestionLayout = resolvePollQuestionLayout(ls, innerW);
+
+                Paint.FontMetrics sfm = pollSubtitleFmScratch;
+                pollSubtitleH = sfm.descent - sfm.ascent;
+
+                float optPadV = POLL_OPTION_PAD_V_DP * density;
+                float optGap  = POLL_OPTION_GAP_DP * density;
+                float optionsH = 0f;
+                for (int i = 0; i < n; i++) {
+                    StaticLayout ol = resolvePollOptionLayout(ls, i, n, pollOptions[i], optTextW);
+                    pollOptionLayouts[i] = ol;
+                    float rowH = Math.max(ol.getHeight(), iconSz) + optPadV * 2;
+                    pollRowH[i] = rowH;
+                    optionsH += rowH;
+                    if (i < n - 1) optionsH += optGap;
+                }
+                Paint.FontMetrics ffm = pollFooterFmScratch;
+                float footerTxtH = ffm.descent - ffm.ascent;
+
+                pollRowsTopRel = pollHeaderRowH
+                        + POLL_QUESTION_GAP_DP * density
+                        + pollQuestionLayout.getHeight()
+                        + POLL_SUBTITLE_GAP_DP * density
+                        + pollSubtitleH
+                        + POLL_OPTIONS_GAP_DP * density;
+                pollTotalCardH = padTop
+                        + pollRowsTopRel
+                        + optionsH
+                        + POLL_FOOTER_GAP_DP * density
+                        + footerTxtH
+                        + padBot;
+                pollStaticDirty = true;   // layouts/geometry were (re)built
+                if (ls != null) {
+                    ls.storeGeom(innerW, optTextW, pollHeaderRowH, pollSubtitleH, pollRowsTopRel,
+                            pollTotalCardH, pollRowH);
+                }
+            }
+            if (prevQ != pollQuestionLayout) pollStaticDirty = true;
+
+            // Footer (timestamp) reserved width/height — depends on time/expiry text, never cached on the holder.
             footerReserveWidth = footerTimeTextWidth()
                     + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
             int footerRowH = Math.round(spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density);
-
-            pollTotalCardH = padTop
-                    + pollHeaderRowH
-                    + POLL_QUESTION_GAP_DP * density
-                    + pollQuestionLayout.getHeight()
-                    + POLL_SUBTITLE_GAP_DP * density
-                    + pollSubtitleH
-                    + POLL_OPTIONS_GAP_DP * density
-                    + optionsH
-                    + POLL_FOOTER_GAP_DP * density
-                    + footerTxtH
-                    + padBot;
 
             bubbleContentWidth = Math.min(Math.max(cardW - Math.round(padH * 2), replyBoxContentWidth), maxTextWidth);
             bubbleHeight = replyBoxHeight + replyGap + vPad
@@ -10126,7 +10288,7 @@ public class MessageBubbleCanvasView extends View {
         } else if (isCallEntry) {
             drawCallEntry(canvas);
         } else if (isPoll) {
-            drawCardInChild(canvas, CARD_POLL);          // v894
+            drawPollCard(canvas);                        // v989: static + vote child nodes
         } else if (isMediaGroup) {
             drawMediaGroupWithOptionalCache(canvas, vPad);
         } else if (isMedia) {

@@ -347,6 +347,12 @@ public class MessagePagingAdapter
 
             @Override
             public boolean areContentsTheSame(@NonNull Message a, @NonNull Message b) {
+                // PERF: same instance (cached date-separator rows, unchanged mapped models) -> nothing to compare.
+                if (a == b) return true;
+                // Date separator rows: identity is the day (messageId); only the label can differ.
+                if (a.sepDayKey != Long.MIN_VALUE && b.sepDayKey != Long.MIN_VALUE) {
+                    return java.util.Objects.equals(a.text, b.text);
+                }
                 // TELEGRAM+WHATSAPP HYBRID: Only compare CRITICAL fields.
                 // Removed: deliveredAt, readAt, pinned, broadcast, forwardedFrom, expiresAt
                 // These trigger full reblind but aren't shown during normal scroll.
@@ -3283,13 +3289,26 @@ public class MessagePagingAdapter
     /** Number shown in the "N unread messages" divider row (set once after chat open). */
     private int unreadDividerCount = 0;
     private String unreadDividerLabel;
+    /** True once a divider row was bound at least once: before that, a count change needs no notify
+     *  (the first bind formats the right label anyway). */
+    private boolean unreadDividerBound = false;
 
     /** Updates the divider count and rebinds the divider row if it is on screen / in the list. */
     public void setUnreadDividerCount(int n, int dividerPos) {
         if (n == unreadDividerCount) return;
         unreadDividerCount = n;
         unreadDividerLabel = null; // re-format lazily on next bind
-        if (dividerPos >= 0 && dividerPos < getItemCount()) notifyItemChanged(dividerPos);
+        // Payload -> no change-animation crossfade on the divider row. Never-bound row: nothing to refresh.
+        if (unreadDividerBound && dividerPos >= 0 && dividerPos < getItemCount()) {
+            notifyItemChanged(dividerPos, Boolean.TRUE);
+        }
+    }
+
+    /** Sets the count BEFORE the divider row is first bound (warm seed) — no notify, no relabel flash. */
+    public void presetUnreadDividerCount(int n) {
+        if (n == unreadDividerCount) return;
+        unreadDividerCount = n;
+        unreadDividerLabel = null;
     }
 
     public java.util.List<Message> getSelectedMessages() {
@@ -4208,8 +4227,9 @@ public class MessagePagingAdapter
         // same standalone pill-chip rendering as date separators — see
         // ChatMessageSender#insertSecurityEventIfPending. Both are
         // synthetic/local-only rows, never real messages.
-        if ("date_separator".equals(m.type) || "security_event".equals(m.type)
-                || "unread_divider".equals(m.type)) return TYPE_DATE_SEPARATOR;
+        if ("date_separator".equals(m.type)) { m.chipKind = 2; return TYPE_DATE_SEPARATOR; }
+        if ("security_event".equals(m.type)) { m.chipKind = 3; return TYPE_DATE_SEPARATOR; }
+        if ("unread_divider".equals(m.type)) { m.chipKind = 1; return TYPE_DATE_SEPARATOR; }
         // Feature 8: a "system" row that's ABOUT a single member (someone
         // joined/left — m.eventUid set at post time) reuses the same
         // standalone pill-chip rendering, now with a small avatar of that
@@ -4218,7 +4238,7 @@ public class MessagePagingAdapter
         // promote, settings change, add/remove — with or without eventUid)
         // is a centered chip, never a left-side "System" bubble. Rows with
         // no eventUid simply draw no avatar.
-        if ("system".equals(m.type)) return TYPE_DATE_SEPARATOR;
+        if ("system".equals(m.type)) { m.chipKind = 4; return TYPE_DATE_SEPARATOR; }
         // status_seen / reel_seen — now rendered on Canvas (always the
         // "received" shape, left-aligned) instead of item_status_seen_
         // bubble.xml / item_reel_seen_bubble.xml. TYPE_STATUS_SEEN/
@@ -4481,7 +4501,7 @@ public class MessagePagingAdapter
                                            @NonNull RecyclerView.RecycledViewPool pool) {
         final boolean low = com.callx.app.utils.DeviceTier.isLowRamDevice(ctx);
         final int hot  = low ? 10 : 18;
-        final int date = low ? 6 : 10;
+        final int date = low ? 4 : 6; // chip holders are lean now; ~3-5 chips fit on screen
         final int rare = low ? 3 : 6;
         raisePoolMax(pool, TYPE_SENT,                  hot);
         raisePoolMax(pool, TYPE_RECEIVED,              hot);
@@ -4550,6 +4570,13 @@ public class MessagePagingAdapter
             }
             pool.putRecycledView(vh);
         }
+        // Date/chip row: lean holder (plain custom View), so 2 are enough to cover the first screen's
+        // chips; also triggers DateSeparatorCanvasView's shared Paint/metrics init on this frame
+        // instead of inside the first fling.
+        final int haveDate = pool.getRecycledViewCount(TYPE_DATE_SEPARATOR);
+        for (int i = haveDate; i < Math.min(2, countPerType); i++) {
+            pool.putRecycledView(onCreateViewHolder(parent, TYPE_DATE_SEPARATOR));
+        }
     }
 
     /**
@@ -4599,7 +4626,7 @@ public class MessagePagingAdapter
         if (viewType == TYPE_HIDDEN) {
             View v = new View(parent.getContext());
             v.setLayoutParams(new ViewGroup.LayoutParams(0, 0));
-            return new VH(v);
+            return new VH(v, true);
         }
         if (viewType == TYPE_DATE_SEPARATOR) {
             // Canvas replacement for item_date_separator.xml — see
@@ -4610,7 +4637,7 @@ public class MessagePagingAdapter
                     new com.callx.app.conversation.canvas.DateSeparatorCanvasView(parent.getContext());
             dv.setLayoutParams(new RecyclerView.LayoutParams(
                     RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.WRAP_CONTENT));
-            VH vh = new VH(dv);
+            VH vh = new VH(dv, true); // lean: no findViewById / owned drawable for a plain custom View
             vh.dateSeparatorView = dv;
             return vh;
         }
@@ -5069,6 +5096,8 @@ public class MessagePagingAdapter
         // whenever this runs, or a deleted / retyped message would keep
         // rendering under its old (now-wrong) view type forever.
         current.cachedAdapterViewType = 0;
+        current.chipKind = 0;
+        current.nonGroupingMemo = 0;
         current.text = incoming.text;
         current.type = incoming.type;
         current.mediaUrl = incoming.mediaUrl;
@@ -5101,6 +5130,81 @@ public class MessagePagingAdapter
         // a receipt change here can move a face between the two strips.
         if (readByChanged && isGroup) refreshSeenByOwnRowAbove(position - 1);
         return true;
+    }
+
+    /**
+     * Midnight / timezone change: re-binds only the VISIBLE date-separator rows (payload bind, so no
+     * change animation) so "Today"/"Yesterday" re-resolve. Off-screen rows resolve when they bind.
+     */
+    public void refreshVisibleDateRows(@NonNull RecyclerView rv) {
+        final RecyclerView.LayoutManager lm = rv.getLayoutManager();
+        if (!(lm instanceof androidx.recyclerview.widget.LinearLayoutManager)) return;
+        final androidx.recyclerview.widget.LinearLayoutManager llm =
+                (androidx.recyclerview.widget.LinearLayoutManager) lm;
+        final int first = llm.findFirstVisibleItemPosition();
+        final int last = llm.findLastVisibleItemPosition();
+        if (first == RecyclerView.NO_POSITION || last == RecyclerView.NO_POSITION) return;
+        for (int i = first; i <= last; i++) {
+            final Message m = peek(i);
+            if (m != null && m.chipKind == 2) notifyItemChanged(i, Boolean.TRUE);
+        }
+    }
+
+    /**
+     * Chip rows (TYPE_DATE_SEPARATOR holders): date separator, security event, unread divider, system.
+     * Dispatches on the memoized int {@link Message#chipKind} instead of a string-equals chain.
+     * Date rows resolve "Today"/"Yesterday" here (bind time), so the label is never stale.
+     */
+    private void bindChipRow(@NonNull VH h, @NonNull Message m) {
+        final com.callx.app.conversation.canvas.DateSeparatorCanvasView dv = h.dateSeparatorView;
+        switch (m.chipKind) {
+            case 2: // date_separator
+                dv.setLabel(PagingDateLabels.displayLabel(m));
+                dv.setShowRules(true);
+                dv.setAvatar(null);
+                return;
+            case 3: // security_event
+                dv.setLabel(m.text);
+                dv.setShowRules(false);
+                dv.setAvatar(null);
+                return;
+            case 1: { // unread_divider
+                unreadDividerBound = true;
+                if (unreadDividerLabel == null) {
+                    int n = Math.max(1, unreadDividerCount);
+                    unreadDividerLabel = h.itemView.getResources()
+                            .getQuantityString(R.plurals.chat_unread_divider, n,
+                                    java.text.NumberFormat.getInstance().format(n));
+                }
+                dv.setLabel(unreadDividerLabel);
+                dv.setShowRules(true);
+                dv.setAvatar(null);
+                return;
+            }
+            default: { // 4 = system (join/leave etc.), same chip with optional member avatar
+                dv.setLabel(m.text);
+                dv.setShowRules(false);
+                String photo = (m.eventUid != null && !m.eventUid.isEmpty()) ? m.eventPhoto : null;
+                if (photo != null && !photo.isEmpty()) {
+                    final android.graphics.Bitmap l2 =
+                            com.callx.app.cache.ChatAvatarBinder.peekInline(h.itemView.getContext(), photo);
+                    if (l2 != null) {
+                        dv.setTag(null);
+                        dv.setAvatar(l2);
+                        return;
+                    }
+                }
+                dv.setAvatar(null); // clear any stale bitmap from a recycled holder first
+                if (photo != null && !photo.isEmpty()) {
+                    final String expectedTag = m.eventUid + "|" + m.messageId;
+                    dv.setTag(expectedTag);
+                    com.callx.app.cache.ChatAvatarBinder.bindBitmap(h.itemView.getContext(), photo, 0L, resource -> {
+                        if (!expectedTag.equals(dv.getTag())) return; // recycled/rebound since this fetch started
+                        dv.setAvatar(resource);
+                    });
+                }
+            }
+        }
     }
 
     @Override
@@ -5138,10 +5242,20 @@ public class MessagePagingAdapter
             if (h.linkPreviewTarget != null) gm.clear(h.linkPreviewTarget);
         }
 
-        indexMessagePosition(position, m);
+        // Date separators are never looked up by id -> skip the position-index map read/write for them.
+        if (m.sepDayKey == Long.MIN_VALUE) indexMessagePosition(position, m);
         
         // Store reference for height caching on recycle
         h.boundMessage = m;
+
+        // PERF: chip rows (date separator / security / unread divider / system) take a dedicated
+        // fast path keyed by the memoized int kind: no bitmap-target scan, no send-anim check,
+        // no listener check, no string-equals chain. These holders are lean (no bubble views).
+        if (h.dateSeparatorView != null) {
+            viewTypeOf(m); // memoizes m.chipKind (field read after the first call)
+            bindChipRow(h, m);
+            return;
+        }
 
         // PERF ADV: cross-adapter pool sharing safety net.
         // createBubbleClickListener() closes over THIS adapter instance
@@ -5183,7 +5297,7 @@ public class MessagePagingAdapter
         // v824: the old row-height pin (messagHeightCache -> lp.height) was removed: it forced EXACTLY
         // measures with a stale height (edit/reaction/expand/font-scale) and was never reset to WRAP_CONTENT.
         // ── DATE SEPARATOR / SECURITY EVENT — standalone chip row ────────
-        if ("unread_divider".equals(m.type)) {
+        if (m.chipKind == 1) { // unread_divider (memoized by viewTypeOf; no string compare per bind)
             // "N unread messages" divider above the first unread message (WhatsApp/Telegram
             // style). Count is owned by the adapter so it can change without a new row.
             if (h.dateSeparatorView != null) {
@@ -5201,9 +5315,9 @@ public class MessagePagingAdapter
             }
             return;
         }
-        if ("date_separator".equals(m.type) || "security_event".equals(m.type)) {
+        if (m.chipKind == 2 || m.chipKind == 3) { // date_separator / security_event
             if (h.dateSeparatorView != null) {
-                h.dateSeparatorView.setLabel(m.text);
+                h.dateSeparatorView.setLabel("date_separator".equals(m.type) ? PagingDateLabels.displayLabel(m) : m.text);
                 h.dateSeparatorView.setShowRules("date_separator".equals(m.type)); // rules on date rows only
                 h.dateSeparatorView.setAvatar(null); // no avatar on these — clears any stale recycled bitmap
             }
@@ -5211,7 +5325,7 @@ public class MessagePagingAdapter
         }
         // ── SYSTEM (join/leave) — same chip row, now with a small avatar of
         // the member the row is about (see viewTypeOf's Feature 8 comment). ──
-        if ("system".equals(m.type)) {
+        if (m.chipKind == 4) { // system chip
             if (h.dateSeparatorView != null) {
                 h.dateSeparatorView.setLabel(m.text);
                 h.dateSeparatorView.setShowRules(false);
@@ -5734,18 +5848,28 @@ public class MessagePagingAdapter
 
     /** True if `m` should visually group with the message immediately above it. */
     private boolean isGroupedWithPrevious(int position, @NonNull Message m) {
-        if (m.senderId == null || isNonGroupingRow(m.type)) return false;
+        if (m.senderId == null || isNonGroupingRow(m)) return false;
         if (position <= 0) return false;
         Message prev;
         // v866: peek(), not getItem(): getItem() fires a Paging load hint (loadAround) on every bind;
         // measured bind.spacing avg 561 us / 437 ms per 60 s. The row at `position` already hinted.
         try { prev = peek(position - 1); } catch (Exception e) { return false; }
-        if (prev == null || prev.senderId == null || isNonGroupingRow(prev.type)) return false;
+        if (prev == null || prev.senderId == null || isNonGroupingRow(prev)) return false;
         return prev.senderId.equals(m.senderId);
     }
 
+    /** Memoized on the Message (hot path: runs for every neighbor peek on every message bind). */
+    static boolean isNonGroupingRow(@NonNull Message m) {
+        byte memo = m.nonGroupingMemo;
+        if (memo == 0) {
+            memo = isNonGroupingType(m.type) ? (byte) 2 : (byte) 1;
+            m.nonGroupingMemo = memo;
+        }
+        return memo == 2;
+    }
+
     /** System/utility rows never group with their neighbors — always full gap. */
-    private boolean isNonGroupingRow(String type) {
+    private static boolean isNonGroupingType(String type) {
         return "date_separator".equals(type) || "security_event".equals(type)
                 || "unread_divider".equals(type) || "status_seen".equals(type) || "reel_seen".equals(type)
                 || "view_once".equals(type) || "system".equals(type);
@@ -5787,7 +5911,7 @@ public class MessagePagingAdapter
         Message prev = peek(position - 1);
         if (prev == null || prev.senderId == null || m.senderId == null) return true;
         if (!prev.senderId.equals(m.senderId)) return true;
-        if (isNonGroupingRow(prev.type)) return true;
+        if (isNonGroupingRow(prev)) return true;
         if (Boolean.TRUE.equals(prev.broadcast)) return true;
         return prev.senderName == null || prev.senderName.isEmpty();
     }
@@ -5804,7 +5928,7 @@ public class MessagePagingAdapter
         Message prev = peek(position - 1);
         if (prev == null || prev.senderId == null || m.senderId == null) return true;
         if (!prev.senderId.equals(m.senderId)) return true;
-        if (isNonGroupingRow(prev.type)) return true;
+        if (isNonGroupingRow(prev)) return true;
         // A previous row that draws NO tail-capable bubble (contact / location / reel card,
         // call entry, view-once, or a legacy non-canvas row) can't carry the run's tail,
         // so this row must — otherwise the whole run would end up without one.
@@ -8422,7 +8546,8 @@ public class MessagePagingAdapter
                     total,
                     Boolean.TRUE.equals(m.pollClosed),
                     Boolean.TRUE.equals(m.pollMultiChoice),
-                    sent, timeStr, isRead, isDelivered);
+                    sent, timeStr, isRead, isDelivered,
+                    com.callx.app.conversation.canvas.PollLayoutSet.of(m));   // v989: layouts + geometry live on the message
             bindPollVoters(cv, m, ctx, false); // group + non-anonymous only; clears itself otherwise
             cv.setDeletedStyle(false);
             // NOTE: poll-option tap → ActionListener.onPollVote() is wired
@@ -11702,7 +11827,8 @@ public class MessagePagingAdapter
                     m.pollQuestion, opts, counts, myVote, total,
                     Boolean.TRUE.equals(m.pollClosed),
                     Boolean.TRUE.equals(m.pollMultiChoice),
-                    sent, timeStr, isRead, isDelivered);
+                    sent, timeStr, isRead, isDelivered,
+                    com.callx.app.conversation.canvas.PollLayoutSet.of(m));   // v989
             bindPollVoters(h.canvasView, m, h.itemView.getContext(), true); // live-vote path: force recompute
             return;
         }
@@ -12441,7 +12567,7 @@ public class MessagePagingAdapter
     /** True for a row that can carry a strip: my own real, canvas-rendered group message. */
     private boolean canShowSeenBy(@NonNull Message m) {
         if (!isGroup || currentUid == null || !currentUid.equals(m.senderId)) return false;
-        if (isNonGroupingRow(m.type) || "call_entry".equals(m.type)) return false;
+        if (isNonGroupingRow(m) || "call_entry".equals(m.type)) return false;
         if (Boolean.TRUE.equals(m.viewOnce) || Boolean.TRUE.equals(m.deleted)) return false;
         return viewTypeOf(m) == TYPE_CANVAS_SENT;
     }
@@ -13136,8 +13262,8 @@ public class MessagePagingAdapter
         // lifetime, rebinding it is just setColor()+setCornerRadii() on
         // the existing object — zero allocation, on chat-open and on
         // every scroll-triggered rebind alike.
-        final android.graphics.drawable.GradientDrawable ownedBubbleDrawable =
-                com.callx.app.utils.ChatThemeManager.newOwnedBubbleDrawable();
+        // Assigned in the full VH(View) constructor only (null on lean date/hidden holders, which never use it).
+        android.graphics.drawable.GradientDrawable ownedBubbleDrawable;
 
         // ULTRA-OPT ("someone is replying to this" glow): same shared-vs-
         // owned issue as the bubble background above. The old code called
@@ -13248,8 +13374,14 @@ public class MessagePagingAdapter
         TextView  tvCallEntryIcon, tvCallEntryLabel, tvCallEntryTime;
         View      llCallEntryRoot, llCallEntryPill;
 
+        /** Lean holder for plain custom-View rows (date/system chip, hidden): nothing to look up. */
+        VH(@NonNull View v, boolean lean) {
+            super(v);
+        }
+
         VH(@NonNull View v) {
             super(v);
+            ownedBubbleDrawable = com.callx.app.utils.ChatThemeManager.newOwnedBubbleDrawable();
             tvMessage      = v.findViewById(R.id.tv_message);
             tvTime         = v.findViewById(R.id.tv_time);
             tvSenderName   = v.findViewById(R.id.tv_sender_name);
