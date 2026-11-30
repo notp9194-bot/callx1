@@ -60,6 +60,40 @@ public final class LastMessagesCache {
                 }
             };
 
+    /**
+     * v977: ids the user deleted-for-me, per chat. Firebase replays a hidden message on every chat open and the
+     * flush path upserts every replay into this cache + the disk snapshot - without this guard the warm frame
+     * would show it and the first Room generation (which excludes it) would then make it vanish. Tiny sets.
+     */
+    private final Map<String, java.util.HashSet<String>> hiddenIds = new java.util.HashMap<>();
+
+    /** Hide for me: drop the slot now and refuse any later upsert of the same id. */
+    public synchronized void markHidden(@Nullable String chatId, @Nullable java.util.Collection<String> ids) {
+        if (chatId == null || ids == null || ids.isEmpty()) return;
+        java.util.HashSet<String> set = hiddenIds.get(chatId);
+        if (set == null) { set = new java.util.HashSet<>(); hiddenIds.put(chatId, set); }
+        set.addAll(ids);
+        List<Message> list = cache.get(chatId);
+        if (list == null) return;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (set.contains(list.get(i).id)) list.remove(i);
+        }
+    }
+
+    /** Replaces the chat's hidden-id set with what Room has (call from the same background task that seeds). */
+    public synchronized void setHiddenIds(@Nullable String chatId, @Nullable java.util.Collection<String> ids) {
+        if (chatId == null) return;
+        if (ids == null || ids.isEmpty()) { hiddenIds.remove(chatId); return; }
+        hiddenIds.put(chatId, new java.util.HashSet<>(ids));
+        markHidden(chatId, ids);
+    }
+
+    public synchronized boolean isHidden(@Nullable String chatId, @Nullable String messageId) {
+        if (chatId == null || messageId == null) return false;
+        java.util.HashSet<String> set = hiddenIds.get(chatId);
+        return set != null && set.contains(messageId);
+    }
+
     private LastMessagesCache() {}
 
     /** True if we have any cached messages for this chat (used for the
@@ -150,6 +184,7 @@ public final class LastMessagesCache {
      */
     public synchronized void upsert(@Nullable String chatId, @Nullable Message m) {
         if (chatId == null || m == null || m.id == null) return;
+        if (isHidden(chatId, m.id)) return;   // v977: deleted-for-me - never re-enter the warm list
         normalizeIdentity(m);
         if (isHiddenFromWarmFrame(m, System.currentTimeMillis())) {
             removeMessage(chatId, m.id);   // expired: drop it instead of keeping a stale visible copy
@@ -256,6 +291,7 @@ public final class LastMessagesCache {
     public synchronized void clear() {
         cache.clear();
         savedAtMs.clear();
+        hiddenIds.clear();
     }
 
     /**

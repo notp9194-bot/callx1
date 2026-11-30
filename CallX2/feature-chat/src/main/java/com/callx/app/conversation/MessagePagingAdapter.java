@@ -672,11 +672,83 @@ public class MessagePagingAdapter
     // This computes the card's real density-scaled pixel size once and
     // decodes/caches at exactly that — sharp on every density, never
     // bigger than what's actually drawn.
-    private static int[] reelCardPx(android.content.Context ctx) {
-        float density = ctx.getResources().getDisplayMetrics().density;
+    // v986: card px is constant per density — computed once, shared read-only (no int[] alloc per bind).
+    private static volatile int[] sReelCardPx;
+    private static volatile float sReelCardPxDensity = -1f;
+
+    private static int[] reelCardPxForDensity(float density) {
+        int[] c = sReelCardPx;
+        if (c != null && sReelCardPxDensity == density) return c;
         int w = Math.round(com.callx.app.conversation.canvas.MessageBubbleCanvasView.REEL_CARD_WIDTH_DP * density);
         int h = Math.round(com.callx.app.conversation.canvas.MessageBubbleCanvasView.REEL_CARD_HEIGHT_DP * density);
-        return new int[]{w, h};
+        int[] n = new int[]{w, h};
+        sReelCardPx = n;
+        sReelCardPxDensity = density;
+        return n;
+    }
+
+    private static int[] reelCardPx(android.content.Context ctx) {
+        return reelCardPxForDensity(ctx.getResources().getDisplayMetrics().density);
+    }
+
+    /** v986: single source of truth for the embedded-b64 reel thumb pool key (bind path + off-main prewarm). */
+    private static String reelB64PoolKey(String msgId, String b64, int[] px) {
+        final String idPart = msgId != null ? msgId : String.valueOf(b64.hashCode());
+        return poolKey("b64:" + idPart + ':' + b64.length(), px[0], px[1]);
+    }
+
+    private static volatile android.content.Context sReelAppCtx;
+    private static final java.util.Set<String> REEL_NET_WARMED =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /**
+     * v986: OFF-MAIN prewarm for a reel-share message, called from ChatActivity's model-mapping
+     * precompute (already on ioExecutor, before the row ever reaches the adapter). Puts the decoded
+     * embedded thumbnail into the media pool under the exact bind key (first bind = sync pool hit,
+     * no main-thread decode, no placeholder frame) and warms Glide for the URL thumb + owner avatar.
+     */
+    public static void prewarmReelShare(@Nullable Message m) {
+        if (m == null) return;
+        if (!"reel_share".equals(m.type) && !"reel_link".equals(m.type)) return;
+        try {
+            final String id = m.messageId != null ? m.messageId : m.id;
+            final android.content.Context ctx = sReelAppCtx;
+            final float density = ctx != null ? ctx.getResources().getDisplayMetrics().density
+                    : android.content.res.Resources.getSystem().getDisplayMetrics().density;
+            final int[] px = reelCardPxForDensity(density);
+            final String b64 = m.reelShareThumbBase64;
+            final boolean hasB64 = b64 != null && !b64.isEmpty();
+            if (hasB64) {
+                final String key = reelB64PoolKey(id, b64, px);
+                android.graphics.Bitmap hit = MEDIA_BITMAP_CACHE.get(key);
+                if (hit == null || hit.isRecycled()) {
+                    android.graphics.Bitmap d = decodeReplyThumbBounded(b64);
+                    if (d != null) putBitmapSafely(MEDIA_BITMAP_CACHE, key, d);
+                }
+            }
+            final String thumbUrl = m.reelShareThumb;
+            final String photo = m.reelShareOwnerPhoto;
+            final boolean needThumb = !hasB64 && thumbUrl != null && !thumbUrl.isEmpty();
+            final boolean needAvatar = photo != null && !photo.isEmpty();
+            if (ctx != null && id != null && (needThumb || needAvatar)) {
+                if (REEL_NET_WARMED.size() > 1024) REEL_NET_WARMED.clear();
+                if (REEL_NET_WARMED.add(id)) {
+                    BubbleBitmapPipeline.postMain(() -> {
+                        try {
+                            if (needThumb) {
+                                com.bumptech.glide.Glide.with(ctx).asBitmap().load(thumbUrl)
+                                        .apply(THUMB_RGB565).override(px[0], px[1]).centerCrop()
+                                        .preload(px[0], px[1]);
+                            }
+                            if (needAvatar) {
+                                com.callx.app.cache.ChatAvatarBinder.prefetchBatch(ctx,
+                                        java.util.Collections.singletonList(photo));
+                            }
+                        } catch (Throwable ignored) { /* best effort */ }
+                    });
+                }
+            }
+        } catch (Throwable ignored) { /* best effort */ }
     }
 
     // ── PERF: in-memory "already on disk" File cache ──────────────────────
@@ -714,6 +786,25 @@ public class MessagePagingAdapter
         if (url == null || url.isEmpty()) return null;
         if (com.callx.app.utils.MediaCache.generation() != cachedFileGenSeen) return null; // stale memo -> verify off-thread
         return CACHED_FILE_CHECK.get(url);
+    }
+
+    // v979: voice-note warm-up (disk-stat + E2E key decrypt + partial preload) used to re-run on EVERY bind of a
+    // not-yet-downloaded voice note - i.e. for every visible one on every chat open / scroll-back / rebind - incl. a
+    // main-thread File stat and a task on the ratchet-serial E2eeDecryptExecutor. It only needs to happen once per
+    // URL (per MediaCache generation); tapping play still works through the normal path regardless.
+    private static final java.util.Set<String> AUDIO_WARM_DONE =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private static volatile int audioWarmGenSeen = -1;
+
+    private static boolean audioWarmDone(String url) {
+        final int gen = com.callx.app.utils.MediaCache.generation();
+        if (gen != audioWarmGenSeen) { AUDIO_WARM_DONE.clear(); audioWarmGenSeen = gen; }
+        return AUDIO_WARM_DONE.contains(url);
+    }
+
+    private static void markAudioWarm(String url) {
+        if (AUDIO_WARM_DONE.size() > 600) AUDIO_WARM_DONE.clear();
+        AUDIO_WARM_DONE.add(url);
     }
 
     private static java.io.File getCachedFileFast(android.content.Context ctx, String url) {
@@ -908,6 +999,30 @@ public class MessagePagingAdapter
     private static final boolean VIDEO_SKIP_REAL_FRAME_WHEN_POSTER = true;
     private static final android.os.Handler VIDEO_FRAME_LAZY_HANDLER =
             new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** v985: embedded reel-card thumbs at/under this many base64 chars (~12KB JPEG) decode inline (<1ms). */
+    private static final int REEL_B64_SYNC_DECODE_MAX_CHARS = 16384;
+    private static final java.util.concurrent.ExecutorService REEL_PERSIST_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    /**
+     * v985: write the Firebase-resolved reel-share fields (thumb URL / owner photo / username / caption)
+     * back to Room (only fills columns that are still empty), so the next chat open resolves
+     * everything locally with zero network round-trips.
+     */
+    private static void persistReelShareResolved(android.content.Context appCtx, String msgId,
+                                                 String thumb, String ownerPhoto, String username, String caption) {
+        if (appCtx == null || msgId == null || msgId.isEmpty()) return;
+        final boolean any = (thumb != null && !thumb.isEmpty()) || (ownerPhoto != null && !ownerPhoto.isEmpty())
+                || (username != null && !username.isEmpty()) || (caption != null && !caption.isEmpty());
+        if (!any) return;
+        REEL_PERSIST_EXECUTOR.execute(() -> {
+            try {
+                com.callx.app.db.AppDatabase.getInstance(appCtx).messageDao()
+                        .updateReelShareResolved(msgId, thumb, ownerPhoto, username, caption);
+            } catch (Throwable ignored) { /* best effort */ }
+        });
+    }
 
     /** Callback for {@link #decodeB64ThumbAsync}; bitmap is null on decode failure. */
     private interface B64ThumbCallback {
@@ -3699,6 +3814,25 @@ public class MessagePagingAdapter
         try {
             final boolean image = "image".equals(m.type);
             final boolean video = "video".equals(m.type);
+            // v982: voice notes — do the disk stat HERE (IO thread) so bindAudio's getCachedFileFast is a memo hit
+            // and an already-downloaded voice note never needs the main-thread stat / warm path at all.
+            if ("audio".equals(m.type)) {
+                final String au = m.mediaUrl != null ? m.mediaUrl : m.text;
+                if (au != null && !au.isEmpty() && !audioWarmDone(au)) {
+                    if (getCachedFileFast(ctx, au) != null) markAudioWarm(au);
+                }
+                return;
+            }
+            // v983: GIF / sticker — stat + first-frame decode off the main thread, so bind finds the pool warm and the
+            // aspect ratio cached (no placeholder -> real-bitmap relayout + 2nd record on chat open).
+            if ("gif".equals(m.type) || "sticker".equals(m.type)) {
+                final String gu = m.mediaUrl != null ? m.mediaUrl : "";
+                if (!gu.isEmpty() && !Boolean.TRUE.equals(m.deleted)) {
+                    final java.io.File gf = getCachedFileFast(ctx, gu);
+                    if (gf != null) warmDecodeGifSticker(ctx, gu, gf, "gif".equals(m.type));
+                }
+                return;
+            }
             if (!image && !video) return;
             if (image) {
                 String url = m.mediaUrl != null ? m.mediaUrl : m.text;
@@ -3973,6 +4107,32 @@ public class MessagePagingAdapter
                     return;
                 }
                 MEDIA_BITMAP_CACHE.put(url, b);
+                if (b.getHeight() > 0) {
+                    com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                            .cacheAspectRatio(url, (float) b.getWidth() / b.getHeight());
+                }
+            });
+        });
+    }
+
+    /** v983: warms GIF_/STICKER_BITMAP_CACHE[file path] (the exact key the bind path uses) + the aspect ratio. */
+    private static void warmDecodeGifSticker(final Context ctx, final String url, final java.io.File f,
+                                             final boolean gif) {
+        final android.util.LruCache<String, Bitmap> pool = gif ? GIF_BITMAP_CACHE : STICKER_BITMAP_CACHE;
+        final String key = f.getAbsolutePath();
+        if (pool.get(key) != null) return;
+        final int px = gifStickerPx(ctx);
+        BubbleBitmapPipeline.runPreload(key, () -> {
+            if (pool.get(key) != null) return;
+            final Bitmap b = BubbleBitmapPipeline.decodeBlocking(f, px, px);
+            if (b == null) return;
+            BubbleBitmapPipeline.postMain(() -> {
+                final Bitmap existing = pool.get(key);
+                if (existing != null && !existing.isRecycled()) {
+                    BubbleBitmapPipeline.recycleUnused(b);
+                    return;
+                }
+                putBitmapSafely(pool, key, b);
                 if (b.getHeight() > 0) {
                     com.callx.app.conversation.canvas.MessageBubbleCanvasView
                             .cacheAspectRatio(url, (float) b.getWidth() / b.getHeight());
@@ -6428,10 +6588,7 @@ public class MessagePagingAdapter
                 // player.seekTo() call, just resolved dynamically here
                 // since the canvas click callback doesn't capture durationMs.
                 if (playingPos == h.getAdapterPosition() && player != null) {
-                    try {
-                        int durationMs = player.getDuration();
-                        if (durationMs > 0) player.seekTo((int) (fraction * durationMs));
-                    } catch (Exception ignored) {}
+                    seekPlayerThrottled(fraction);   // v981: scrubbing fires a MOVE event per frame
                 }
             }
 
@@ -7516,34 +7673,72 @@ public class MessagePagingAdapter
             }
             }
         } else if (isReelShare) {
-            // Mirrors the legacy ViewHolder's "reel_share"/"reel_link"
-            // case (bindReelShareBubble) — same in-memory caches
-            // (reelOwnerAvatarCache/reelThumbCache) and Firebase
-            // "reels/{id}" fallback, just pushed through the canvas
-            // setters instead of ImageView/TextView calls.
+            // v985 (reel-share ultra-opt): everything that is already in memory
+            // (avatar L1/L2, thumbnail pool, tiny embedded b64 thumb) is resolved
+            // SYNCHRONOUSLY here and handed straight to bindReelShare(), so the
+            // card's first record is its final one — no placeholder record
+            // followed by 2-3 re-records (thumb / avatar / username) per bubble
+            // every time a chat opens. Async work below runs only on a true miss.
             final String rUsername = m.reelShareUsername != null ? m.reelShareUsername : "";
-            cv.bindReelShare(null, null, rUsername.isEmpty() ? null : rUsername,
-                    m.reelShareCaption, timeStr, sent, isRead, isDelivered);
-            cv.setDeletedStyle(false);
+            final String persistMsgId = m.messageId != null ? m.messageId : m.id;
+            final int[] cardPx = reelCardPx(ctx);
+            if (sReelAppCtx == null) sReelAppCtx = ctx.getApplicationContext();
 
-            // Avatar — FIX (advance avatar optimization): reused/connected
-            // to the same pipeline FollowConnectionsActivity's avatar rows
-            // use (see ChatAvatarBinder.bindBitmap's doc) instead of a flat
-            // un-tiered Glide load into a plain LruCache — responsive/
-            // version-tagged URL, L2+L3 tier reuse (shared with the
-            // legacy non-canvas reel-share row below), and CDN/cache-tier
-            // analytics.
+            // ── Avatar: sync peek ──
             String avatarUrl = m.reelShareOwnerPhoto != null ? m.reelShareOwnerPhoto : "";
             if (avatarUrl.isEmpty() && !rUsername.isEmpty()) {
                 String cachedAvatar = reelOwnerAvatarCache.get(rUsername);
                 if (cachedAvatar != null) avatarUrl = cachedAvatar;
             }
+            android.graphics.Bitmap avatarHit = null;
             if (!avatarUrl.isEmpty()) {
+                try { avatarHit = com.callx.app.cache.ChatAvatarBinder.peekInline(ctx, avatarUrl); }
+                catch (Throwable ignored) { avatarHit = null; }
+                if (avatarHit != null && avatarHit.isRecycled()) avatarHit = null;
+            }
+
+            // ── Thumbnail: sync pool / tiny-b64 decode ──
+            final String thumbB64 = m.reelShareThumbBase64;
+            String thumb = m.reelShareThumb != null ? m.reelShareThumb : "";
+            final String rKey = m.reelId != null ? m.reelId : "";
+            if (thumb.isEmpty() && (thumbB64 == null || thumbB64.isEmpty()) && !rKey.isEmpty()) {
+                String cachedThumb = reelThumbCache.get(rKey);
+                if (cachedThumb != null) thumb = cachedThumb;
+            }
+            android.graphics.Bitmap thumbHit = null;
+            String b64PoolKey = null;
+            if (thumbB64 != null && !thumbB64.isEmpty()) {
+                // Key by message id (not thumbB64.hashCode(): String.hashCode() is O(n) on
+                // every bind whenever Paging hands over a fresh String instance).
+                b64PoolKey = reelB64PoolKey(persistMsgId, thumbB64, cardPx);
+                thumbHit = MEDIA_BITMAP_CACHE.get(b64PoolKey);
+                if (thumbHit != null && thumbHit.isRecycled()) thumbHit = null;
+                if (thumbHit == null && thumbB64.length() <= REEL_B64_SYNC_DECODE_MAX_CHARS) {
+                    // Embedded card thumbs are ~160px (a few KB): <1ms, decoded once per
+                    // message, then served from the pool. Removes the blank first frame.
+                    android.graphics.Bitmap decodedB64 = decodeReplyThumbBounded(thumbB64);
+                    if (decodedB64 != null) {
+                        putBitmapSafely(MEDIA_BITMAP_CACHE, b64PoolKey, decodedB64);
+                        thumbHit = decodedB64;
+                    }
+                }
+            } else if (!thumb.isEmpty()) {
+                thumbHit = MEDIA_BITMAP_CACHE.get(poolKey(thumb, cardPx[0], cardPx[1]));
+                if (thumbHit != null && thumbHit.isRecycled()) thumbHit = null;
+                if (thumbHit != null) dashboardRecordHit(ctx, thumb);
+            }
+
+            cv.bindReelShare(thumbHit, avatarHit, rUsername.isEmpty() ? null : rUsername,
+                    m.reelShareCaption, timeStr, sent, isRead, isDelivered);
+            cv.setDeletedStyle(false);
+
+            // ── Avatar: async only on miss ──
+            if (avatarHit == null && !avatarUrl.isEmpty()) {
                 com.callx.app.cache.ChatAvatarBinder.bindBitmap(ctx, avatarUrl, 0L, resource -> {
                     if (h.canvasBindToken != myToken) return;
                     cv.setReelShareAvatarBitmap(resource);
                 });
-            } else if (!rUsername.isEmpty() && reelAvatarFetchInFlight.add(rUsername)) {
+            } else if (avatarUrl.isEmpty() && !rUsername.isEmpty() && reelAvatarFetchInFlight.add(rUsername)) {
                 final String fUKey = rUsername;
                 final android.content.Context fCtxA = ctx.getApplicationContext();
                 com.google.firebase.database.FirebaseDatabase.getInstance()
@@ -7555,12 +7750,15 @@ public class MessagePagingAdapter
                                     .getReference("users").child(fUid).get()
                                     .addOnSuccessListener(child -> {
                                 reelAvatarFetchInFlight.remove(fUKey);
-                                if (!child.exists() || h.canvasBindToken != myToken) return;
+                                if (!child.exists()) return;
                                 String photo = child.child("profileImage").getValue(String.class);
                                 if (photo == null || photo.isEmpty()) photo = child.child("photoUrl").getValue(String.class);
                                 if (photo == null || photo.isEmpty()) photo = child.child("profilePhoto").getValue(String.class);
                                 if (photo == null || photo.isEmpty()) return;
                                 reelOwnerAvatarCache.put(fUKey, photo);
+                                // v985: persist so the next chat open needs zero network.
+                                persistReelShareResolved(fCtxA, persistMsgId, null, photo, null, null);
+                                if (h.canvasBindToken != myToken) return;
                                 com.callx.app.cache.ChatAvatarBinder.bindBitmap(fCtxA, photo, 0L, resource -> {
                                     if (h.canvasBindToken != myToken) return;
                                     cv.setReelShareAvatarBitmap(resource);
@@ -7570,101 +7768,79 @@ public class MessagePagingAdapter
                         .addOnFailureListener(e -> reelAvatarFetchInFlight.remove(fUKey));
             }
 
-            // Thumbnail
-            // FIX: unlike the avatar block right above (which checks
-            // AVATAR_BITMAP_CACHE synchronously first), this thumbnail had
-            // NO cache check at all — every single bind (including a plain
-            // scroll-recycle, and every rebind of an on-screen row that a
-            // new message insert elsewhere triggers) unconditionally
-            // re-fired an async Glide load, guaranteeing at least one blank
-            // frame on this big 330×474 card before the image popped back
-            // in. Same root cause as the reply/status-reply thumb flicker —
-            // now fixed the same way: check the media pool first.
-            String thumbB64 = m.reelShareThumbBase64;
-            String thumb = m.reelShareThumb != null ? m.reelShareThumb : "";
-            final String rKey = m.reelId != null ? m.reelId : "";
-            if (thumb.isEmpty() && (thumbB64 == null || thumbB64.isEmpty()) && !rKey.isEmpty()) {
-                String cachedThumb = reelThumbCache.get(rKey);
-                if (cachedThumb != null) thumb = cachedThumb;
-            }
-            if (thumbB64 != null && !thumbB64.isEmpty()) {
-                // WhatsApp-level: this card carries its own copy of the
-                // thumbnail (embedded at send time — see
-                // ReelShareSheetFragment via ThumbnailEmbedder), so it
-                // renders straight from local bytes: no network call,
-                // unaffected by the original reel later being deleted.
-                // Same in-memory pool as the URL path so repeat rebinds
-                // don't re-decode the same JPEG.
-                final int[] cardPxB64 = reelCardPx(ctx);
-                String b64PoolKey = poolKey("b64:" + thumbB64.hashCode(), cardPxB64[0], cardPxB64[1]);
-                decodeB64ThumbAsync(thumbB64, b64PoolKey, MEDIA_BITMAP_CACHE, decoded -> {
-                    if (h.canvasBindToken != myToken) return;
-                    cv.setReelShareThumbBitmap(decoded);
-                });
-            } else if (!thumb.isEmpty()) {
-                final String finalThumbUrl = thumb;
-                final int[] cardPx = reelCardPx(ctx);
-                android.graphics.Bitmap reelThumbHit = MEDIA_BITMAP_CACHE.get(poolKey(finalThumbUrl, cardPx[0], cardPx[1]));
-                if (reelThumbHit != null && !reelThumbHit.isRecycled()) {
-                    dashboardRecordHit(ctx, finalThumbUrl);
-                    cv.setReelShareThumbBitmap(reelThumbHit);
-                } else {
-                glide(ctx).asBitmap().load(finalThumbUrl).apply(THUMB_RGB565).override(cardPx[0], cardPx[1]).centerCrop()
-                        .into(h.prepareBitmapTarget(glide(ctx), TARGET_REEL_THUMB,
-                                new BitmapReadyCallback() {
-                            @Override public void onReady(@NonNull Bitmap resource) {
-                                putBitmapSafely(MEDIA_BITMAP_CACHE, poolKey(finalThumbUrl, cardPx[0], cardPx[1]), resource);
-                                dashboardRecordDecoded(ctx, finalThumbUrl, resource);
-                                if (h.canvasBindToken != myToken) return;
-                                cv.setReelShareThumbBitmap(resource);
-                            }
-                        }, null));
+            // ── Thumbnail: async only on miss ──
+            if (thumbHit == null) {
+                if (thumbB64 != null && !thumbB64.isEmpty()) {
+                    final String fB64Key = b64PoolKey;
+                    decodeB64ThumbAsync(thumbB64, fB64Key, MEDIA_BITMAP_CACHE, decoded -> {
+                        if (h.canvasBindToken != myToken) return;
+                        cv.setReelShareThumbBitmap(decoded);
+                    });
+                } else if (!thumb.isEmpty()) {
+                    final String finalThumbUrl = thumb;
+                    glide(ctx).asBitmap().load(finalThumbUrl).apply(THUMB_RGB565).override(cardPx[0], cardPx[1]).centerCrop()
+                            .into(h.prepareBitmapTarget(glide(ctx), TARGET_REEL_THUMB,
+                                    new BitmapReadyCallback() {
+                                @Override public void onReady(@NonNull Bitmap resource) {
+                                    // v985: pre-upload to GPU off the first-draw path.
+                                    try { resource.prepareToDraw(); } catch (Throwable ignored) { }
+                                    putBitmapSafely(MEDIA_BITMAP_CACHE, poolKey(finalThumbUrl, cardPx[0], cardPx[1]), resource);
+                                    dashboardRecordDecoded(ctx, finalThumbUrl, resource);
+                                    if (h.canvasBindToken != myToken) return;
+                                    cv.setReelShareThumbBitmap(resource);
+                                }
+                            }, null));
+                } else if (!rKey.isEmpty() && reelThumbFetchInFlight.add(rKey)) {
+                    final android.content.Context fCtxT = ctx.getApplicationContext();
+                    com.google.firebase.database.FirebaseDatabase.getInstance()
+                            .getReference("reels").child(rKey)
+                            .addListenerForSingleValueEvent(new com.google.firebase.database.ValueEventListener() {
+                                @Override public void onDataChange(@androidx.annotation.NonNull com.google.firebase.database.DataSnapshot snap) {
+                                    reelThumbFetchInFlight.remove(rKey);
+                                    if (!snap.exists()) return;
+                                    String t = snap.child("thumbUrl").getValue(String.class);
+                                    if (t == null || t.isEmpty()) t = snap.child("thumbnailUrl").getValue(String.class);
+                                    String u = snap.child("ownerName").getValue(String.class);
+                                    if (u == null || u.isEmpty()) u = snap.child("username").getValue(String.class);
+                                    String ap = snap.child("ownerPhoto").getValue(String.class);
+                                    if (ap == null || ap.isEmpty()) ap = snap.child("profileImage").getValue(String.class);
+                                    String c = snap.child("caption").getValue(String.class);
+                                    if (t != null && !t.isEmpty()) reelThumbCache.put(rKey, t);
+                                    if (u != null && !u.isEmpty() && ap != null && !ap.isEmpty()) reelOwnerAvatarCache.put(u, ap);
+                                    // v985: persist everything resolved so the next chat open needs zero network.
+                                    persistReelShareResolved(fCtxT, persistMsgId, t, ap, u, c);
+                                    if (h.canvasBindToken != myToken) return;
+                                    if (t != null && !t.isEmpty()) {
+                                        final String ft = t;
+                                        glide(fCtxT).asBitmap().load(ft).apply(THUMB_RGB565).override(cardPx[0], cardPx[1]).centerCrop()
+                                                .into(h.prepareBitmapTarget(glide(fCtxT), TARGET_REEL_THUMB,
+                                                        new BitmapReadyCallback() {
+                                                    @Override public void onReady(@NonNull Bitmap resource) {
+                                                        try { resource.prepareToDraw(); } catch (Throwable ignored) { }
+                                                        putBitmapSafely(MEDIA_BITMAP_CACHE, poolKey(ft, cardPx[0], cardPx[1]), resource);
+                                                        if (h.canvasBindToken != myToken) return;
+                                                        cv.setReelShareThumbBitmap(resource);
+                                                    }
+                                                }, null));
+                                    }
+                                    if (u != null && !u.isEmpty()) cv.setReelShareUsername(u);
+                                    if (ap != null && !ap.isEmpty()) {
+                                        glide(fCtxT).asBitmap().load(ap).apply(THUMB_RGB565).override(96, 96).circleCrop()
+                                                .into(h.prepareBitmapTarget(glide(fCtxT), TARGET_REEL_AVATAR,
+                                                        new BitmapReadyCallback() {
+                                                    @Override public void onReady(@NonNull Bitmap resource) {
+                                                        if (h.canvasBindToken != myToken) return;
+                                                        cv.setReelShareAvatarBitmap(resource);
+                                                    }
+                                                }, null));
+                                    }
+                                    if (c != null && !c.isEmpty()) cv.setReelShareCaption(c);
+                                }
+                                @Override public void onCancelled(@androidx.annotation.NonNull com.google.firebase.database.DatabaseError e) {
+                                    reelThumbFetchInFlight.remove(rKey);
+                                }
+                            });
                 }
-            } else if (!rKey.isEmpty() && reelThumbFetchInFlight.add(rKey)) {
-                final android.content.Context fCtxT = ctx.getApplicationContext();
-                final int[] cardPxFb = reelCardPx(ctx);
-                com.google.firebase.database.FirebaseDatabase.getInstance()
-                        .getReference("reels").child(rKey)
-                        .addListenerForSingleValueEvent(new com.google.firebase.database.ValueEventListener() {
-                            @Override public void onDataChange(@androidx.annotation.NonNull com.google.firebase.database.DataSnapshot snap) {
-                                reelThumbFetchInFlight.remove(rKey);
-                                if (!snap.exists() || h.canvasBindToken != myToken) return;
-                                String t = snap.child("thumbUrl").getValue(String.class);
-                                if (t == null || t.isEmpty()) t = snap.child("thumbnailUrl").getValue(String.class);
-                                if (t != null && !t.isEmpty()) {
-                                    reelThumbCache.put(rKey, t);
-                                    glide(fCtxT).asBitmap().load(t).apply(THUMB_RGB565).override(cardPxFb[0], cardPxFb[1]).centerCrop()
-                                            .into(h.prepareBitmapTarget(glide(fCtxT), TARGET_REEL_THUMB,
-                                                    new BitmapReadyCallback() {
-                                                @Override public void onReady(@NonNull Bitmap resource) {
-                                                    if (h.canvasBindToken != myToken) return;
-                                                    cv.setReelShareThumbBitmap(resource);
-                                                }
-                                            }, null));
-                                }
-                                String u = snap.child("ownerName").getValue(String.class);
-                                if (u == null || u.isEmpty()) u = snap.child("username").getValue(String.class);
-                                if (u != null && !u.isEmpty()) cv.setReelShareUsername(u);
-                                String ap = snap.child("ownerPhoto").getValue(String.class);
-                                if (ap == null || ap.isEmpty()) ap = snap.child("profileImage").getValue(String.class);
-                                if (ap != null && !ap.isEmpty()) {
-                                    if (u != null && !u.isEmpty()) reelOwnerAvatarCache.put(u, ap);
-                                    glide(fCtxT).asBitmap().load(ap).apply(THUMB_RGB565).override(96, 96).circleCrop()
-                                            .into(h.prepareBitmapTarget(glide(fCtxT), TARGET_REEL_AVATAR,
-                                                    new BitmapReadyCallback() {
-                                                @Override public void onReady(@NonNull Bitmap resource) {
-                                                    if (h.canvasBindToken != myToken) return;
-                                                    cv.setReelShareAvatarBitmap(resource);
-                                                }
-                                            }, null));
-                                }
-                                String c = snap.child("caption").getValue(String.class);
-                                if (c != null && !c.isEmpty()) cv.setReelShareCaption(c);
-                            }
-                            @Override public void onCancelled(@androidx.annotation.NonNull com.google.firebase.database.DatabaseError e) {
-                                reelThumbFetchInFlight.remove(rKey);
-                            }
-                        });
             }
         } else if (isVideo) {
             // Mirrors the legacy "video" case (fl_video/iv_video_thumb) —
@@ -8020,8 +8196,13 @@ public class MessagePagingAdapter
             final String aUrl = m.mediaUrl != null ? m.mediaUrl : m.text;
             cv.bindAudio(aUrl, timeStr, sent, isRead, isDelivered);
             cv.setDeletedStyle(false);
-            java.io.File cachedAudio = getCachedFileFast(ctx, aUrl);
-            if (cachedAudio == null && aUrl != null && !aUrl.isEmpty()) {
+            java.io.File cachedAudio = null;
+            final boolean audioNeedsWarmCheck = aUrl != null && !aUrl.isEmpty() && !audioWarmDone(aUrl);
+            if (audioNeedsWarmCheck) {
+                cachedAudio = getCachedFileFast(ctx, aUrl);
+                if (cachedAudio != null) markAudioWarm(aUrl);   // already local: nothing to warm, never stat again
+            }
+            if (audioNeedsWarmCheck && cachedAudio == null) {
                 // Media E2E (audio): MediaStreamCache doesn't know how to
                 // decrypt, so an E2E voice note skips the "stream first
                 // 512KB while downloading" fast-start trick and instead
@@ -8032,12 +8213,14 @@ public class MessagePagingAdapter
                 // v375: moved off the main thread — see resolveFullMediaKeyOnlyAsync's javadoc.
                 resolveFullMediaKeyOnlyAsync(ctx, m, sent, h, myToken, aWarmKey -> {
                 if (aWarmKey != null) {
+                    markAudioWarm(aUrl);
                     com.callx.app.utils.MediaCache.get(ctx, aUrl, aWarmKey,
                             new com.callx.app.utils.MediaCache.Callback() {
                         @Override public void onReady(java.io.File file) {}
                         @Override public void onError(String reason) {}
                     });
                 } else {
+                    markAudioWarm(aUrl);
                     com.callx.app.cache.MediaStreamCache.getInstance(ctx)
                         .preloadPartial(aUrl, new com.callx.app.cache.MediaStreamCache.DownloadCallback() {
                             @Override public void onComplete(java.io.File file) {}
@@ -8052,7 +8235,9 @@ public class MessagePagingAdapter
             // Reuses the single-image slot (same 180dp square, same download-gate)
             // with a "GIF" badge pill. Mirrors the legacy GifDrawable/Glide path.
             final String gifUrl = m.mediaUrl != null ? m.mediaUrl : "";
-            cv.bindGif(gifUrl, timeStr, sent, isRead, isDelivered);
+            final float gifKnownRatio = (m.mediaWidth != null && m.mediaHeight != null
+                    && m.mediaWidth > 0 && m.mediaHeight > 0) ? (float) m.mediaWidth / m.mediaHeight : 0f;
+            cv.bindGif(gifUrl, timeStr, sent, isRead, isDelivered, gifKnownRatio);
             cv.setDeletedStyle(false);
 
             java.io.File gifCached = getCachedFileFast(ctx, gifUrl);
@@ -8218,7 +8403,7 @@ public class MessagePagingAdapter
             } else {
                 java.util.Arrays.fill(h.pollMyVoteScratch, false);
             }
-            int[] counts = com.callx.app.utils.PollJsonUtil.countVotes(votesMap, pollN, h.pollCountsScratch);
+            int[] counts = pollCounts(m, votesMap, pollN, h.pollCountsScratch, false);
             int total    = com.callx.app.utils.PollJsonUtil.totalVotes(votesMap);
             boolean[] myVote = h.pollMyVoteScratch;
             if (currentUid != null) {
@@ -10460,6 +10645,49 @@ public class MessagePagingAdapter
         }
     }
 
+    // v981: waveform scrubbing delivers onAudioSeek() on every MOVE event (60-120 Hz) and each used to call
+    // MediaPlayer.seekTo() + getDuration() (binder/JNI + decoder flush) -> stutter. Now: at most one seek per
+    // 80 ms, with a guaranteed trailing seek to the LAST finger position, and getDuration() cached at prepare time.
+    private static final long AUDIO_SEEK_MIN_INTERVAL_MS = 80L;
+    private long lastAudioSeekAtMs = 0L;
+    private float pendingAudioSeekFraction = -1f;
+    private boolean audioSeekFlushPosted = false;
+    private int playingDurationMs = 0;
+    private final Runnable audioSeekFlush = new Runnable() {
+        @Override public void run() {
+            audioSeekFlushPosted = false;
+            final float f = pendingAudioSeekFraction;
+            pendingAudioSeekFraction = -1f;
+            if (f >= 0f) applyPlayerSeek(f);
+        }
+    };
+
+    private void seekPlayerThrottled(float fraction) {
+        final long now = android.os.SystemClock.uptimeMillis();
+        final long since = now - lastAudioSeekAtMs;
+        if (since >= AUDIO_SEEK_MIN_INTERVAL_MS && !audioSeekFlushPosted) {
+            applyPlayerSeek(fraction);
+            return;
+        }
+        pendingAudioSeekFraction = fraction;
+        if (!audioSeekFlushPosted) {
+            audioSeekFlushPosted = true;
+            seekHandler.postDelayed(audioSeekFlush, Math.max(1L, AUDIO_SEEK_MIN_INTERVAL_MS - since));
+        }
+    }
+
+    private void applyPlayerSeek(float fraction) {
+        final MediaPlayer p = player;
+        if (p == null) return;
+        try {
+            int durationMs = playingDurationMs > 0 ? playingDurationMs : p.getDuration();
+            if (durationMs > 0) {
+                p.seekTo((int) (fraction * durationMs));
+                lastAudioSeekAtMs = android.os.SystemClock.uptimeMillis();
+            }
+        } catch (Exception ignored) {}
+    }
+
     private void playAudioFromPath(@NonNull VH h, String path, int position) {
         try {
             // Feature: "downloading…" badge state — clear it here (single
@@ -10474,6 +10702,8 @@ public class MessagePagingAdapter
             }
             if (player != null) { releasePlayerAsync(player); }
             player = new MediaPlayer();
+            playingDurationMs = 0;            // v981: new clip - never seek with the previous clip's duration
+            pendingAudioSeekFraction = -1f;
             playingVH = h;
 
             // Snapshot of who/what this clip belongs to — handed to
@@ -10526,7 +10756,9 @@ public class MessagePagingAdapter
                 isPlayerPlaying = true;
                 // Apply initial speed (API 23+) — usually 1x, but applied
                 // to match any speed set before prepare completed.
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                // v981: currentPlaybackSpeed was just reset to 1.0 above, so this was a no-op PlaybackParams alloc +
+                // JNI call (+ possible audio-track reconfigure) on EVERY play; only apply a non-default speed.
+                if (currentPlaybackSpeed != 1.0f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                     try {
                         android.media.PlaybackParams pp = new android.media.PlaybackParams();
                         pp.setSpeed(currentPlaybackSpeed);
@@ -10543,13 +10775,22 @@ public class MessagePagingAdapter
                 // FIX: SeekBar live progress update — runs every 250ms while playing
                 if (h.seekAudio != null || h.canvasView != null) {
                     final int durationMs = mp.getDuration();
+                    playingDurationMs = durationMs;
                     seekHandler.removeCallbacks(seekUpdater);
                     seekUpdater = new Runnable() {
+                        // v980: the label only changes once per second - format it once per second, not per 250ms tick
+                        private int lastSec = -1;
+                        private String lastElapsed = "0:00";
                         @Override public void run() {
                             if (player != null && isPlayerPlaying) {
                                 int cur = player.getCurrentPosition();
-                                String elapsed = String.format(java.util.Locale.getDefault(),
-                                        "%d:%02d", (cur / 1000) / 60, (cur / 1000) % 60);
+                                final int curSec = cur / 1000;
+                                if (curSec != lastSec) {
+                                    lastSec = curSec;
+                                    lastElapsed = String.format(java.util.Locale.getDefault(),
+                                            "%d:%02d", curSec / 60, curSec % 60);
+                                }
+                                String elapsed = lastElapsed;
                                 if (h.canvasView != null) {
                                     if (__isVoiceCaptionOnPhoto) {
                                         // No waveform/seek-progress modeled for
@@ -11442,7 +11683,7 @@ public class MessagePagingAdapter
             } else {
                 java.util.Arrays.fill(h.pollMyVoteScratch, false);
             }
-            int[] counts = com.callx.app.utils.PollJsonUtil.countVotes(votesMap, n, h.pollCountsScratch);
+            int[] counts = pollCounts(m, votesMap, n, h.pollCountsScratch, true); // live vote: map may be mutated in place
             int total    = com.callx.app.utils.PollJsonUtil.totalVotes(votesMap);
             boolean[] myVote = h.pollMyVoteScratch;
             if (currentUid != null) {
@@ -12412,6 +12653,36 @@ public class MessagePagingAdapter
             this.src = src; this.size = size; this.photosEpoch = photosEpoch;
             this.text = text; this.key = key; this.urls = urls; this.n = n;
         }
+    }
+
+    /** v988: memoized per-option tick counts for a poll message (identity + size keyed, like PollVoterBound). */
+    private static final class PollTally {
+        final java.util.Map<String, java.util.List<Integer>> src;
+        final int size;
+        final int[] counts;
+        PollTally(java.util.Map<String, java.util.List<Integer>> src, int size, int[] counts) {
+            this.src = src; this.size = size; this.counts = counts;
+        }
+    }
+
+    /**
+     * v988: tally without re-walking the votes Map (boxed Integer iteration) on every recycle/scroll-back bind.
+     * {@code force} (live-vote path, map may be mutated in place with the same size) always recounts.
+     */
+    private static int[] pollCounts(@NonNull Message m,
+                                    @NonNull java.util.Map<String, java.util.List<Integer>> votes,
+                                    int n, @NonNull int[] scratch, boolean force) {
+        final Object c = m.cachedPollTally;
+        if (!force && c != null) {
+            final PollTally t = (PollTally) c;
+            if (t.src == votes && t.size == votes.size() && t.counts.length == n && scratch.length == n) {
+                System.arraycopy(t.counts, 0, scratch, 0, n);
+                return scratch;
+            }
+        }
+        final int[] out = com.callx.app.utils.PollJsonUtil.countVotes(votes, n, scratch);
+        m.cachedPollTally = new PollTally(votes, votes.size(), java.util.Arrays.copyOf(out, n));
+        return out;
     }
 
     private static final class PollVoterBound {

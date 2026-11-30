@@ -1,9 +1,10 @@
 package com.callx.app.conversation.canvas;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RectF;
+import android.graphics.Shader;
 import android.text.TextUtils;
 
 /**
@@ -31,18 +32,16 @@ final class ReelShareRenderer {
     private float lastUsernameMaxW = -1f;
     private String cachedUsernameDisplay;
 
-    // Rounded-rect clip path for the whole card — mirrors the legacy XML's
-    // android:clipToOutline="true" on ll_reel_share, which clipped every
-    // child (including the top/bottom gradient Views) to the card's rounded
-    // outline. The gradients here are plain rectangular Drawables, so
-    // without this clip they paint square corners on top of the already-
-    // rounded thumbnail underneath — that's what made the card's corners
-    // look "cut"/un-rounded even after the background-bubble mismatch was
-    // fixed. Rebuilt only when reelCardRect's bounds actually change (same
-    // recompute-on-change pattern as the username cache above), not on
-    // every draw().
-    private final Path clipPath = new Path();
-    private float lastClipLeft = Float.NaN, lastClipTop, lastClipRight, lastClipBottom;
+    // PERF (v985): BitmapShaders are cached per bitmap + rect. Before, every
+    // record (late avatar/username/caption swap, rebind) allocated two new
+    // BitmapShaders and re-uploaded them; now a shader is rebuilt only when the
+    // bitmap instance or the target rect actually changes.
+    private BitmapShader thumbShader;
+    private Bitmap thumbShaderBmp;
+    private float tsL = Float.NaN, tsT, tsR, tsB;
+    private BitmapShader avatarShader;
+    private Bitmap avatarShaderBmp;
+    private float asL = Float.NaN, asT, asR, asB;
 
     // PERF: reused across every draw() instead of the no-arg
     // paint.getFontMetrics(), which allocates a new FontMetrics object
@@ -56,79 +55,127 @@ final class ReelShareRenderer {
         this.host = host;
     }
 
-    private void ensureClipPath(float r) {
-        RectF cardRect = host.reelCardRect;
-        if (cardRect.left == lastClipLeft && cardRect.top == lastClipTop
-                && cardRect.right == lastClipRight && cardRect.bottom == lastClipBottom) {
-            return;
+    // ── v986: shared static overlay (see draw()) ──────────────────────────
+    private static final Object OVERLAY_LOCK = new Object();
+    private static Bitmap sOverlay;
+    private static int sOverlayW = -1, sOverlayH = -1;
+    private static float sOverlayDensity = -1f;
+    private final Paint overlayPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    private Bitmap staticOverlay(int w, int h) {
+        if (w <= 0 || h <= 0) return null;
+        synchronized (OVERLAY_LOCK) {
+            Bitmap b = sOverlay;
+            if (b != null && !b.isRecycled() && sOverlayW == w && sOverlayH == h
+                    && sOverlayDensity == host.density) {
+                return b;
+            }
+            try {
+                Bitmap nb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(nb);
+                drawStaticOverlay(c, 0f, 0f, w, h);
+                try { nb.prepareToDraw(); } catch (Throwable ignored) { }
+                sOverlay = nb;
+                sOverlayW = w;
+                sOverlayH = h;
+                sOverlayDensity = host.density;
+                return nb;
+            } catch (Throwable t) { // OOM etc. -> caller draws the layers directly
+                return null;
+            }
         }
-        clipPath.reset();
-        clipPath.addRoundRect(cardRect, r, r, Path.Direction.CW);
-        lastClipLeft = cardRect.left;
-        lastClipTop = cardRect.top;
-        lastClipRight = cardRect.right;
-        lastClipBottom = cardRect.bottom;
+    }
+
+    /** Top gradient, bottom gradient, centered play glyph and "Reels" label inside the given card bounds. */
+    private void drawStaticOverlay(Canvas canvas, float left, float top, float right, float bottom) {
+        host.reelTopGradient.setBounds((int) left, (int) top, (int) right,
+                (int) (top + MessageBubbleCanvasView.REEL_TOP_GRADIENT_DP * host.density));
+        host.reelTopGradient.draw(canvas);
+        host.reelBottomGradient.setBounds((int) left,
+                (int) (bottom - MessageBubbleCanvasView.REEL_BOTTOM_GRADIENT_DP * host.density),
+                (int) right, (int) bottom);
+        host.reelBottomGradient.draw(canvas);
+
+        host.reelPlayIconPaint.getFontMetrics(playIconFm);
+        float playBaselineY = (top + bottom) / 2f - (playIconFm.ascent + playIconFm.descent) / 2f;
+        canvas.drawText(MessageBubbleCanvasView.REEL_PLAY_GLYPH, (left + right) / 2f, playBaselineY, host.reelPlayIconPaint);
+
+        host.reelLabelPaint.getFontMetrics(labelFm);
+        float labelBaselineY = bottom - MessageBubbleCanvasView.REEL_BOTTOM_PAD_BOTTOM_DP * host.density - labelFm.descent;
+        canvas.drawText(MessageBubbleCanvasView.REEL_LABEL_TEXT,
+                left + MessageBubbleCanvasView.REEL_BOTTOM_PAD_H_DP * host.density, labelBaselineY, host.reelLabelPaint);
     }
 
     void draw(Canvas canvas) {
         float r = MessageBubbleCanvasView.REEL_CORNER_RADIUS_DP * host.density;
 
-        // Clip everything about the card (thumbnail, both gradients, the
-        // avatar/username header, play glyph, caption + label) to the
-        // card's rounded outline so none of it can paint past the rounded
-        // corners. The timestamp/tick pill is drawn after restore() below,
-        // outside this clip — it has its own separate rounded-pill shape
-        // and sits well inside the card, away from the outer corners.
-        canvas.save();
-        ensureClipPath(r);
-        canvas.clipPath(clipPath);
+        // PERF (v985): no canvas.clipPath() any more. A non-rect AA clip on a
+        // 165x348dp card forces a stencil/mask pass on every GPU replay frame.
+        // Rounding now comes from the single rounded-rect thumbnail draw plus
+        // the two gradients carrying their own corner radii (set in the host's
+        // init), so nothing paints past the card's rounded outline.
 
         // ── Thumbnail (or placeholder) ──
-        if (host.reelThumbBitmap != null) {
-            float scale = Math.max(host.reelCardRect.width() / host.reelThumbBitmap.getWidth(),
-                    host.reelCardRect.height() / host.reelThumbBitmap.getHeight());
-            float dx = host.reelCardRect.left - (host.reelThumbBitmap.getWidth() * scale - host.reelCardRect.width()) / 2f;
-            float dy = host.reelCardRect.top - (host.reelThumbBitmap.getHeight() * scale - host.reelCardRect.height()) / 2f;
-            host.reelShaderMatrix.reset();
-            host.reelShaderMatrix.setScale(scale, scale);
-            host.reelShaderMatrix.postTranslate(dx, dy);
-
-            android.graphics.BitmapShader shader = new android.graphics.BitmapShader(
-                    host.reelThumbBitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
-            shader.setLocalMatrix(host.reelShaderMatrix);
-            host.reelThumbPaint.setShader(shader);
-            canvas.drawRoundRect(host.reelCardRect, r, r, host.reelThumbPaint);
+        final Bitmap thumb = host.reelThumbBitmap;
+        if (thumb != null && !thumb.isRecycled()) {
+            final android.graphics.RectF cr = host.reelCardRect;
+            if (thumbShader == null || thumbShaderBmp != thumb
+                    || cr.left != tsL || cr.top != tsT || cr.right != tsR || cr.bottom != tsB) {
+                float scale = Math.max(cr.width() / thumb.getWidth(), cr.height() / thumb.getHeight());
+                float dx = cr.left - (thumb.getWidth() * scale - cr.width()) / 2f;
+                float dy = cr.top - (thumb.getHeight() * scale - cr.height()) / 2f;
+                host.reelShaderMatrix.reset();
+                host.reelShaderMatrix.setScale(scale, scale);
+                host.reelShaderMatrix.postTranslate(dx, dy);
+                if (thumbShader == null || thumbShaderBmp != thumb) {
+                    thumbShader = new BitmapShader(thumb, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    thumbShaderBmp = thumb;
+                }
+                thumbShader.setLocalMatrix(host.reelShaderMatrix);
+                host.reelThumbPaint.setShader(thumbShader);
+                tsL = cr.left; tsT = cr.top; tsR = cr.right; tsB = cr.bottom;
+            }
+            canvas.drawRoundRect(cr, r, r, host.reelThumbPaint);
         } else {
             canvas.drawRoundRect(host.reelCardRect, r, r, host.reelCardBgPaint);
         }
 
-        // ── Top gradient (fades thumbnail so the header reads clearly) ──
-        host.reelTopGradient.setBounds(
-                (int) host.reelCardRect.left, (int) host.reelCardRect.top,
-                (int) host.reelCardRect.right, (int) (host.reelCardRect.top + MessageBubbleCanvasView.REEL_TOP_GRADIENT_DP * host.density));
-        host.reelTopGradient.draw(canvas);
-
-        // ── Bottom gradient (fades thumbnail so caption/label reads clearly) ──
-        host.reelBottomGradient.setBounds(
-                (int) host.reelCardRect.left, (int) (host.reelCardRect.bottom - MessageBubbleCanvasView.REEL_BOTTOM_GRADIENT_DP * host.density),
-                (int) host.reelCardRect.right, (int) host.reelCardRect.bottom);
-        host.reelBottomGradient.draw(canvas);
+        // ── Static overlay: top gradient + bottom gradient + play glyph + "Reels" label ──
+        // PERF (v986): these four layers are identical for EVERY reel card (same size,
+        // same constants), yet two of them are text draws with setShadowLayer() (a
+        // blurred shadow pass each) re-played every GPU frame for every visible card.
+        // They are baked ONCE into one shared bitmap and drawn with a single
+        // drawBitmap(). Falls back to the direct draws if the bitmap can't be built.
+        final android.graphics.RectF card = host.reelCardRect;
+        final Bitmap overlay = staticOverlay(Math.round(card.width()), Math.round(card.height()));
+        final boolean overlayDrawn = overlay != null;
+        if (overlayDrawn) {
+            canvas.drawBitmap(overlay, null, card, overlayPaint);
+        } else {
+            drawStaticOverlay(canvas, card.left, card.top, card.right, card.bottom);
+        }
 
         // ── Header: avatar + username ──
-        if (host.reelAvatarBitmap != null) {
-            float scale = Math.max(host.reelAvatarRect.width() / host.reelAvatarBitmap.getWidth(),
-                    host.reelAvatarRect.height() / host.reelAvatarBitmap.getHeight());
-            float dx = host.reelAvatarRect.left - (host.reelAvatarBitmap.getWidth() * scale - host.reelAvatarRect.width()) / 2f;
-            float dy = host.reelAvatarRect.top - (host.reelAvatarBitmap.getHeight() * scale - host.reelAvatarRect.height()) / 2f;
-            host.reelAvatarShaderMatrix.reset();
-            host.reelAvatarShaderMatrix.setScale(scale, scale);
-            host.reelAvatarShaderMatrix.postTranslate(dx, dy);
-
-            android.graphics.BitmapShader shader = new android.graphics.BitmapShader(
-                    host.reelAvatarBitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
-            shader.setLocalMatrix(host.reelAvatarShaderMatrix);
-            host.reelAvatarPaint.setShader(shader);
-            canvas.drawOval(host.reelAvatarRect, host.reelAvatarPaint);
+        final Bitmap av = host.reelAvatarBitmap;
+        if (av != null && !av.isRecycled()) {
+            final android.graphics.RectF ar = host.reelAvatarRect;
+            if (avatarShader == null || avatarShaderBmp != av
+                    || ar.left != asL || ar.top != asT || ar.right != asR || ar.bottom != asB) {
+                float scale = Math.max(ar.width() / av.getWidth(), ar.height() / av.getHeight());
+                float dx = ar.left - (av.getWidth() * scale - ar.width()) / 2f;
+                float dy = ar.top - (av.getHeight() * scale - ar.height()) / 2f;
+                host.reelAvatarShaderMatrix.reset();
+                host.reelAvatarShaderMatrix.setScale(scale, scale);
+                host.reelAvatarShaderMatrix.postTranslate(dx, dy);
+                if (avatarShader == null || avatarShaderBmp != av) {
+                    avatarShader = new BitmapShader(av, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    avatarShaderBmp = av;
+                }
+                avatarShader.setLocalMatrix(host.reelAvatarShaderMatrix);
+                host.reelAvatarPaint.setShader(avatarShader);
+                asL = ar.left; asT = ar.top; asR = ar.right; asB = ar.bottom;
+            }
+            canvas.drawOval(ar, host.reelAvatarPaint);
         } else {
             canvas.drawOval(host.reelAvatarRect, host.reelAvatarPlaceholderPaint);
         }
@@ -151,19 +198,12 @@ final class ReelShareRenderer {
         }
         canvas.drawText(usernameToDraw, usernameX, usernameBaselineY, host.reelUsernamePaint);
 
-        // ── Centered play glyph ──
-        host.reelPlayIconPaint.getFontMetrics(playIconFm);
-        Paint.FontMetrics pfm = playIconFm;
-        float playBaselineY = host.reelCardRect.centerY() - (pfm.ascent + pfm.descent) / 2f;
-        canvas.drawText(MessageBubbleCanvasView.REEL_PLAY_GLYPH, host.reelCardRect.centerX(), playBaselineY, host.reelPlayIconPaint);
-
         // ── Bottom: caption + "⬡ Reels" label ──
         float bottomPadH = MessageBubbleCanvasView.REEL_BOTTOM_PAD_H_DP * host.density;
         float bottomPadBottom = MessageBubbleCanvasView.REEL_BOTTOM_PAD_BOTTOM_DP * host.density;
         host.reelLabelPaint.getFontMetrics(labelFm);
         Paint.FontMetrics lfm = labelFm;
         float labelBaselineY = host.reelCardRect.bottom - bottomPadBottom - lfm.descent;
-        canvas.drawText(MessageBubbleCanvasView.REEL_LABEL_TEXT, host.reelCardRect.left + bottomPadH, labelBaselineY, host.reelLabelPaint);
 
         if (host.reelHasCaption && host.reelCaptionLayout != null) {
             float captionBottom = labelBaselineY + lfm.ascent - MessageBubbleCanvasView.REEL_LABEL_GAP_TOP_DP * host.density;
@@ -173,22 +213,35 @@ final class ReelShareRenderer {
             canvas.restore();
         }
 
-        canvas.restore();
-
         // v853: timestamp/tick pill is drawn LIVE from the overlay layer (drawPill()).
     }
 
     /** v853: reel-card time/tick pill — called from the host's dynamic overlay layer. */
+    // v986: drawPill() runs from the live overlay layer (every frame while visible), so the
+    // text width / baseline are cached instead of re-measured per frame.
+    private String pillTimeCached;
+    private float pillTimeW;
+    private float pillBaseCachedBottom = Float.NaN, pillBaseCachedH = Float.NaN, pillBaseCachedY;
+
     void drawPill(Canvas canvas) {
         // ── Timestamp/tick pill — always shown, bottom-end corner ──
         float rr = MessageBubbleCanvasView.MEDIA_PILL_CORNER_DP * host.density;
         canvas.drawRoundRect(host.mediaPillRect, rr, rr, host.mediaPillBgPaint);
         float pillPadH = MessageBubbleCanvasView.MEDIA_PILL_PADDING_H_DP * host.density;
-        float textBaselineY = host.mediaPillRect.bottom - (host.mediaPillRect.height()
-                - (host.mediaPillTextPaint.descent() - host.mediaPillTextPaint.ascent())) / 2f
-                - host.mediaPillTextPaint.descent();
+        float pb = host.mediaPillRect.bottom, ph = host.mediaPillRect.height();
+        if (pb != pillBaseCachedBottom || ph != pillBaseCachedH) {
+            pillBaseCachedY = pb - (ph - (host.mediaPillTextPaint.descent() - host.mediaPillTextPaint.ascent())) / 2f
+                    - host.mediaPillTextPaint.descent();
+            pillBaseCachedBottom = pb;
+            pillBaseCachedH = ph;
+        }
+        final float textBaselineY = pillBaseCachedY;
         float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0;
-        float timeX = host.mediaPillRect.right - pillPadH - tickReserve - host.mediaPillTextPaint.measureText(host.footerTimeText);
+        if (pillTimeCached == null || !pillTimeCached.equals(host.footerTimeText)) {
+            pillTimeCached = host.footerTimeText;
+            pillTimeW = host.mediaPillTextPaint.measureText(host.footerTimeText);
+        }
+        float timeX = host.mediaPillRect.right - pillPadH - tickReserve - pillTimeW;
         canvas.drawText(host.footerTimeText, timeX, textBaselineY, host.mediaPillTextPaint);
         if (host.hasExpiry) {
             canvas.drawText(host.expiryText, timeX - host.expiryReserveWidth(), textBaselineY, host.expiryPaint);

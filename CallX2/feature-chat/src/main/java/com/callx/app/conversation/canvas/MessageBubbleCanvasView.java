@@ -1282,6 +1282,15 @@ public class MessageBubbleCanvasView extends View {
             int maxBubbleWidth = Math.round(dm.widthPixels * MAX_BUBBLE_WIDTH_FRACTION);
             int hPad = Math.round(H_PADDING_DP * dm.density);
             sLastKnownMaxTextWidth = Math.max(1, maxBubbleWidth - hPad * 2);
+            // v979: same for the voice-note waveform. onMeasure sizes an idle audio row to
+            // round(AUDIO_CONTENT_WIDTH_DP*d) and lays the waveform out as
+            // contentWidth - btn - 2*gap - durSlot (layout branch: audioWaveformRect), height AUDIO_WAVEFORM_HEIGHT_DP.
+            // Seeding it here lets precomputeAudioWaveformBitmapsIfPossible() bake the mask off the UI thread from
+            // the very first message of a cold start (it used to wait for a real audio bubble to be laid out ->
+            // the first voice note per process always built its mask synchronously inside the first draw).
+            sLastKnownAudioWaveformWidthPx = Math.round(Math.round(AUDIO_CONTENT_WIDTH_DP * dm.density)
+                    - (AUDIO_BTN_SIZE_DP + 2f * AUDIO_ROW_GAP_DP + AUDIO_DUR_WIDTH_DP) * dm.density);
+            sLastKnownAudioWaveformHeightPx = Math.round(AUDIO_WAVEFORM_HEIGHT_DP * dm.density);
         } catch (Exception ignored) {
             // Leave at -1 — precompute simply stays disabled until the
             // first real bind, exactly like before this fix.
@@ -1385,33 +1394,53 @@ public class MessageBubbleCanvasView extends View {
             };
     private static volatile int sLastKnownPollOptionWidth = -1;
 
-    /** Call off the UI thread, same contract as precomputeTextLayoutIfPossible(). */
-    public static void precomputePollOptionLayoutIfPossible(String optionText) {
-        if (optionText == null || optionText.isEmpty()) return;
-        int width = sLastKnownPollOptionWidth;
-        if (width <= 0) return;
-        String key = optionText.length() + "_" + optionText.hashCode() + "_" + width;
-        synchronized (sPollOptionLayoutCacheLock) {
-            if (sPollOptionLayoutCache.containsKey(key)) return;
-        }
-        TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(POLL_OPTION_TEXT_COLOR);
-        paint.setTextSize(sp2pxStatic(POLL_OPTION_TEXT_SP));
-        StaticLayout layout;
+    /** Cache key shared by precompute + onMeasure (same format as before). */
+    private static String pollOptionKey(String text, int width) {
+        return text.length() + "_" + text.hashCode() + "_" + width;
+    }
+
+    /**
+     * v987: shared option-label builder (own fresh TextPaint, never the instance paint, because the
+     * result goes into the STATIC cache). Used by the off-UI-thread precompute AND onMeasure()'s
+     * miss path, so a miss is now stored and the next measure/rebind/scroll-back is a pure hit.
+     */
+    private static StaticLayout buildPollOptionLayout(String text, int width) {
         try {
-            layout = StaticLayout.Builder
-                    .obtain(optionText, 0, optionText.length(), paint, width)
+            TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(POLL_OPTION_TEXT_COLOR);
+            paint.setTextSize(sp2pxStatic(POLL_OPTION_TEXT_SP));
+            return StaticLayout.Builder
+                    .obtain(text, 0, text.length(), paint, width)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                     .setMaxLines(2)
                     .setEllipsize(TextUtils.TruncateAt.END)
                     .setIncludePad(false)
                     .build();
         } catch (Exception ex) {
-            return;
+            return null;
         }
+    }
+
+    /** Call off the UI thread, same contract as precomputeTextLayoutIfPossible(). */
+    public static void precomputePollOptionLayoutIfPossible(String optionText) {
+        if (optionText == null || optionText.isEmpty()) return;
+        int width = sLastKnownPollOptionWidth;
+        if (width <= 0) return;
+        String key = pollOptionKey(optionText, width);
+        synchronized (sPollOptionLayoutCacheLock) {
+            if (sPollOptionLayoutCache.containsKey(key)) return;
+        }
+        StaticLayout layout = buildPollOptionLayout(optionText, width);
+        if (layout == null) return;
         synchronized (sPollOptionLayoutCacheLock) {
             sPollOptionLayoutCache.put(key, layout);
         }
+    }
+
+    // v987: "0%".."100%" built once; PollRenderer used to allocate `pct + "%"` per option per record.
+    static final String[] POLL_PCT_STRINGS = new String[101];
+    static {
+        for (int i = 0; i <= 100; i++) POLL_PCT_STRINGS[i] = i + "%";
     }
 
     // ── PERF ADV: background-precomputed reply-preview StaticLayout cache ──
@@ -2883,6 +2912,12 @@ public class MessageBubbleCanvasView extends View {
     StaticLayout   pollQuestionLayout;
     StaticLayout[] pollOptionLayouts = new StaticLayout[0];
     float[]        pollFillWidths    = new float[0];
+    // v987: per-instance option cache keys (rebuilt only when option text / width changes)
+    String[]       pollOptKeys;
+    String[]       pollOptKeyTexts;
+    int            pollOptKeysW = -1;
+    // v987: "100%" width, chip text width cache (chip text is only "LIVE"/"CLOSED")
+    float          pollPctMaxTextW = 0f;
     final java.util.ArrayList<RectF> pollOptionRects = new java.util.ArrayList<>();
     float pollHeaderRowH  = 0f;
     float pollSubtitleH   = 0f;
@@ -3183,7 +3218,7 @@ public class MessageBubbleCanvasView extends View {
     private static final java.util.LinkedHashMap<SharedKey, android.graphics.RenderNode> SHARED_NODES =
             new java.util.LinkedHashMap<SharedKey, android.graphics.RenderNode>(256, 0.75f, true);
     /** Call from Application.onTrimMemory(>= TRIM_MEMORY_BACKGROUND) / theme change. */
-    public static void clearSharedBubbleNodes() { SHARED_NODES.clear(); sSharedWeight = 0; }
+    public static void clearSharedBubbleNodes() { SHARED_NODES.clear(); AUDIO_NODES.clear(); MEDIA_NODES.clear(); sSharedWeight = 0; MediaRenderer.clearShaderCache(); }
 
     /** Main thread only: publish a node, then evict LRU entries until under both budgets. */
     private static void putSharedNode(SharedKey key, android.graphics.RenderNode n) {
@@ -3207,7 +3242,7 @@ public class MessageBubbleCanvasView extends View {
     private static void trimSharedNodesOnMain(final boolean all) {
         Runnable r = () -> {
             if (all) clearSharedBubbleNodes();
-            else trimSharedNodes(sSharedNodeMax / 4, sSharedNodeMaxWeight / 4, null);
+            else { trimSharedNodes(sSharedNodeMax / 4, sSharedNodeMaxWeight / 4, null); if (AUDIO_NODES.size() > 16) AUDIO_NODES.clear(); MEDIA_NODES.clear(); MediaRenderer.clearShaderCache(); }
         };
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) r.run();
         else new android.os.Handler(android.os.Looper.getMainLooper()).post(r);
@@ -3274,6 +3309,12 @@ public class MessageBubbleCanvasView extends View {
 
     /** Only the simplest text bubbles: nothing baked into the node besides bubble bg + glyphs. */
     private boolean isSharedNodeEligible() {
+        // v982: idle voice notes share nodes too (see AUDIO_NODES) — reopen / recycle / scroll-back = lookup, not record.
+        if (isAudio) {
+            return SHARED_TEXT_NODE_ENABLED && SUPPORTS_RENDER_NODE && !audioPlaying && audioProgress == 0f
+                    && audioElapsedText.isEmpty() && bubbleDrawable != null && sharedDecorStable();
+        }
+        if (isMedia) return mediaShareable();   // v983/v984: GIF / sticker / photo
         return SHARED_TEXT_NODE_ENABLED && isPlainTextBubble() && textLayout != null && bubbleDrawable != null
                 && sharedDecorStable();   // v891 long bubbles; v893 pinned/group-sender/forwarded/reply/link-preview included
     }
@@ -3396,6 +3437,216 @@ public class MessageBubbleCanvasView extends View {
         }
     }
 
+    // ── v982: process-wide RenderNode cache for IDLE voice-note bubbles ──────────────────────────────────
+    // Baked content = bubble bg + (optional) decor rows + play button + waveform mask draws; footer text/ticks, pin,
+    // reactions etc. are live overlay. Recorded with sharedRecording=true so the card body goes INLINE (no per-view
+    // cardNode child that trySwapCardFast() could later mutate under other views). Nodes are immutable once put.
+    // Playing / seeking bubbles are not eligible (isSharedNodeEligible) and use the per-view path as before.
+    private static boolean sharedRecording;
+    private static final class AudioKey {
+        final String seed;
+        final int w, h, bl, bt, br, bb, idle, played, btnBg, btnIcon, hash;
+        final boolean sent, tail;
+        final Object drawable, r1, r2, r3, r4, r5;
+        final long decor;
+        AudioKey(String seed, int w, int h, android.graphics.RectF r, boolean sent, boolean tail, Object drawable,
+                 int idle, int played, int btnBg, int btnIcon, long decor,
+                 Object r1, Object r2, Object r3, Object r4, Object r5) {
+            this.seed = seed; this.w = w; this.h = h;
+            this.bl = Float.floatToIntBits(r.left); this.bt = Float.floatToIntBits(r.top);
+            this.br = Float.floatToIntBits(r.right); this.bb = Float.floatToIntBits(r.bottom);
+            this.sent = sent; this.tail = tail; this.drawable = drawable;
+            this.idle = idle; this.played = played; this.btnBg = btnBg; this.btnIcon = btnIcon;
+            this.decor = decor; this.r1 = r1; this.r2 = r2; this.r3 = r3; this.r4 = r4; this.r5 = r5;
+            int hh = seed.hashCode();
+            hh = 31 * hh + w; hh = 31 * hh + h; hh = 31 * hh + bl; hh = 31 * hh + bt; hh = 31 * hh + br; hh = 31 * hh + bb;
+            hh = 31 * hh + idle; hh = 31 * hh + played; hh = 31 * hh + btnBg; hh = 31 * hh + btnIcon;
+            hh = 31 * hh + (sent ? 1 : 0) + (tail ? 2 : 0);
+            hh = 31 * hh + System.identityHashCode(drawable);
+            hh = 31 * hh + (int) (decor ^ (decor >>> 32));
+            hh = 31 * hh + System.identityHashCode(r1); hh = 31 * hh + System.identityHashCode(r2);
+            hh = 31 * hh + System.identityHashCode(r3); hh = 31 * hh + System.identityHashCode(r4);
+            hh = 31 * hh + System.identityHashCode(r5);
+            this.hash = hh;
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof AudioKey)) return false;
+            AudioKey k = (AudioKey) o;
+            return hash == k.hash && w == k.w && h == k.h && bl == k.bl && bt == k.bt && br == k.br && bb == k.bb
+                    && idle == k.idle && played == k.played && btnBg == k.btnBg && btnIcon == k.btnIcon
+                    && sent == k.sent && tail == k.tail && drawable == k.drawable && decor == k.decor
+                    && r1 == k.r1 && r2 == k.r2 && r3 == k.r3 && r4 == k.r4 && r5 == k.r5
+                    && seed.equals(k.seed);
+        }
+    }
+    private static final java.util.LinkedHashMap<AudioKey, android.graphics.RenderNode> AUDIO_NODES =
+            new java.util.LinkedHashMap<AudioKey, android.graphics.RenderNode>(128, 0.75f, true);
+
+    private static void putAudioNode(AudioKey key, android.graphics.RenderNode n) {
+        AUDIO_NODES.put(key, n);
+        final int max = Math.max(48, sSharedNodeMax / 2);
+        if (AUDIO_NODES.size() > max) {
+            java.util.Iterator<java.util.Map.Entry<AudioKey, android.graphics.RenderNode>> it =
+                    AUDIO_NODES.entrySet().iterator();
+            while (AUDIO_NODES.size() > max && it.hasNext()) {
+                if (it.next().getKey() == key) continue;
+                it.remove();
+            }
+        }
+    }
+
+    // ── v983/v984: process-wide RenderNode cache for captionless, ungated GIF / sticker / photo bubbles ───────────────
+    // Baked = bubble bg + decor + rounded bitmap (shader) + hairline border + "GIF" badge. Footer strip, download
+    // gate, pin, reactions... are live overlay. Recorded INLINE (sharedRecording) — no per-view media child node.
+    private boolean mediaShareable() {
+        return SHARED_TEXT_NODE_ENABLED && SUPPORTS_RENDER_NODE && isMedia && !isMediaGroup && !isVideoMedia
+                && !mediaGated && !mediaHasCaption && !hasVoiceStrip()
+                && voiceStripRect.isEmpty() && mediaBitmap != null && !mediaBitmapIsPlaceholder
+                && !mediaBitmap.isRecycled() && bubbleDrawable != null && sharedDecorStable();
+    }
+    private static final class MediaKey {
+        final Object bmp, drawable, r1, r2, r3, r4, r5;
+        final int w, h, bl, bt, br, bb, ml, mt, mr, mb, border, hash;
+        final boolean sent, tail, gif;
+        final long decor;
+        MediaKey(Object bmp, int w, int h, android.graphics.RectF b, android.graphics.RectF m, int border,
+                 boolean sent, boolean tail, boolean gif, Object drawable, long decor,
+                 Object r1, Object r2, Object r3, Object r4, Object r5) {
+            this.bmp = bmp; this.w = w; this.h = h;
+            this.bl = Float.floatToIntBits(b.left); this.bt = Float.floatToIntBits(b.top);
+            this.br = Float.floatToIntBits(b.right); this.bb = Float.floatToIntBits(b.bottom);
+            this.ml = Float.floatToIntBits(m.left); this.mt = Float.floatToIntBits(m.top);
+            this.mr = Float.floatToIntBits(m.right); this.mb = Float.floatToIntBits(m.bottom);
+            this.border = border; this.sent = sent; this.tail = tail; this.gif = gif; this.drawable = drawable;
+            this.decor = decor; this.r1 = r1; this.r2 = r2; this.r3 = r3; this.r4 = r4; this.r5 = r5;
+            int hh = System.identityHashCode(bmp);
+            hh = 31 * hh + w; hh = 31 * hh + h;
+            hh = 31 * hh + bl; hh = 31 * hh + bt; hh = 31 * hh + br; hh = 31 * hh + bb;
+            hh = 31 * hh + ml; hh = 31 * hh + mt; hh = 31 * hh + mr; hh = 31 * hh + mb;
+            hh = 31 * hh + border;
+            hh = 31 * hh + (sent ? 1 : 0) + (tail ? 2 : 0) + (gif ? 4 : 0);
+            hh = 31 * hh + System.identityHashCode(drawable);
+            hh = 31 * hh + (int) (decor ^ (decor >>> 32));
+            hh = 31 * hh + System.identityHashCode(r1); hh = 31 * hh + System.identityHashCode(r2);
+            hh = 31 * hh + System.identityHashCode(r3); hh = 31 * hh + System.identityHashCode(r4);
+            hh = 31 * hh + System.identityHashCode(r5);
+            this.hash = hh;
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof MediaKey)) return false;
+            MediaKey k = (MediaKey) o;
+            return hash == k.hash && bmp == k.bmp && w == k.w && h == k.h && bl == k.bl && bt == k.bt
+                    && br == k.br && bb == k.bb && ml == k.ml && mt == k.mt && mr == k.mr && mb == k.mb
+                    && border == k.border && sent == k.sent && tail == k.tail && gif == k.gif
+                    && drawable == k.drawable && decor == k.decor
+                    && r1 == k.r1 && r2 == k.r2 && r3 == k.r3 && r4 == k.r4 && r5 == k.r5;
+        }
+    }
+    private static final java.util.LinkedHashMap<MediaKey, android.graphics.RenderNode> MEDIA_NODES =
+            new java.util.LinkedHashMap<MediaKey, android.graphics.RenderNode>(48, 0.75f, true);
+
+    private static void putMediaNode(MediaKey key, android.graphics.RenderNode n) {
+        MEDIA_NODES.put(key, n);
+        // nodes pin their bitmap -> keep the cap small (bounded decoded-bitmap memory)
+        final int max = Math.max(16, Math.min(32, sSharedNodeMax / 8));
+        if (MEDIA_NODES.size() > max) {
+            java.util.Iterator<java.util.Map.Entry<MediaKey, android.graphics.RenderNode>> it =
+                    MEDIA_NODES.entrySet().iterator();
+            while (MEDIA_NODES.size() > max && it.hasNext()) {
+                if (it.next().getKey() == key) continue;
+                it.remove();
+            }
+        }
+    }
+
+    private boolean acquireMediaSharedNode(int w, int h) {
+        computeSharedDecor();
+        final MediaKey key = new MediaKey(mediaBitmap, w, h, bubbleRect, mediaRect, mediaBorderPaint.getColor(),
+                sent, bubbleTailShown, isGifBubble, bubbleDrawable, dHash, dR1, dR2, dR3, dR4, dR5);
+        android.graphics.RenderNode n = MEDIA_NODES.get(key);
+        if (n != null && n.hasDisplayList()) {
+            // hit: re-arm the per-view state MediaRenderer.draw()/drawMediaWithOptionalCache() would have produced
+            footerLiveValid = false;
+            mediaInnerInOuter = false;
+            staticPictureDirty = false;
+            readMoreRect.setEmpty();
+            voiceBadgeRect.setEmpty(); voiceSpeedRect.setEmpty(); voiceDownloadRect.setEmpty();
+            if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();
+            sRenderCacheHits++;
+            if (com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.hit();
+        } else {
+            final long _pt = com.callx.app.debug.BubblePerfStats.on ? System.nanoTime() : 0L;
+            android.os.Trace.beginSection("Bubble.record");
+            if (n == null) n = new android.graphics.RenderNode("mb");
+            n.setPosition(0, 0, w, h);
+            android.graphics.RecordingCanvas rc = n.beginRecording();
+            sharedRecording = true;
+            try {
+                drawBubbleContent(rc);
+            } finally {
+                sharedRecording = false;
+                n.endRecording();
+                android.os.Trace.endSection();
+            }
+            if (!n.hasDisplayList()) return false;
+            putMediaNode(key, n);
+            sRenderCacheMisses++;
+            if (_pt != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt);
+        }
+        sharedNode = n;
+        sharedNodeW = w; sharedNodeH = h;
+        fullBubbleDirty = false;
+        fullBubblePictureW = w; fullBubblePictureH = h;
+        return true;
+    }
+
+    private boolean acquireAudioSharedNode(int w, int h) {
+        computeSharedDecor();
+        final AudioKey key = new AudioKey(audioSeed, w, h, bubbleRect, sent, bubbleTailShown, bubbleDrawable,
+                audioWaveformIdlePaint.getColor(), audioWaveformPlayedPaint.getColor(),
+                audioBtnBgPaint.getColor(), audioBtnIconPaint.getColor(),
+                dHash, dR1, dR2, dR3, dR4, dR5);
+        android.graphics.RenderNode n = AUDIO_NODES.get(key);
+        if (n != null && n.hasDisplayList()) {
+            // hit: re-arm the per-view live state drawBubbleContent() would have produced
+            footerLiveValid = false;
+            cardInnerInOuter = false;
+            final int hPad = Math.round(H_PADDING_DP * density);
+            final int vPad = Math.round(V_PADDING_DP * density);
+            if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();
+            drawFooter(null, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
+            sRenderCacheHits++;
+            if (com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.hit();
+        } else {
+            final long _pt = com.callx.app.debug.BubblePerfStats.on ? System.nanoTime() : 0L;
+            android.os.Trace.beginSection("Bubble.record");
+            if (n == null) n = new android.graphics.RenderNode("ab");
+            n.setPosition(0, 0, w, h);
+            android.graphics.RecordingCanvas rc = n.beginRecording();
+            sharedRecording = true;
+            try {
+                drawBubbleContent(rc);
+            } finally {
+                sharedRecording = false;
+                n.endRecording();
+                android.os.Trace.endSection();
+            }
+            if (!n.hasDisplayList()) return false;
+            putAudioNode(key, n);
+            sRenderCacheMisses++;
+            if (_pt != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt);
+        }
+        sharedNode = n;
+        sharedNodeW = w; sharedNodeH = h;
+        fullBubbleDirty = false;
+        fullBubblePictureW = w; fullBubblePictureH = h;
+        return true;
+    }
+
     /**
      * Attach a shared node for the current content (lookup, else record once and publish).
      * @return false -> caller falls back to the per-view path.
@@ -3407,6 +3658,8 @@ public class MessageBubbleCanvasView extends View {
         // Always verify hasDisplayList(); if lost, re-record the same node in place (same key => same content).
         if (sharedNode != null && !fullBubbleDirty && w == sharedNodeW && h == sharedNodeH
                 && sharedNode.hasDisplayList()) return true;
+        if (isAudio) return acquireAudioSharedNode(w, h);   // v982
+        if (isMedia) return acquireMediaSharedNode(w, h);   // v983
         final SharedKey key = buildSharedKey(w, h);
         android.graphics.RenderNode n = SHARED_NODES.get(key);
         if (n != null && n.hasDisplayList()) {
@@ -3530,7 +3783,7 @@ public class MessageBubbleCanvasView extends View {
     /** Records the card body into its own child node and replays it into {@code canvas}. */
     private void drawCardInChild(Canvas canvas, int kind) {
         final int w = getWidth(), h = getHeight();
-        if (SUPPORTS_RENDER_NODE && canvas.isHardwareAccelerated() && w > 0 && h > 0) {
+        if (!sharedRecording && SUPPORTS_RENDER_NODE && canvas.isHardwareAccelerated() && w > 0 && h > 0) {
             if (cardNode == null) cardNode = new android.graphics.RenderNode("card");
             cardNode.setPosition(0, 0, w, h);
             android.graphics.RecordingCanvas rc = cardNode.beginRecording();
@@ -3614,6 +3867,12 @@ public class MessageBubbleCanvasView extends View {
     }
 
     private void drawMediaWithOptionalCache(Canvas canvas, int hPad, int vPad) {
+        if (sharedRecording) {   // v983: shared GIF/sticker node -> inline, no per-view child node
+            mediaInnerInOuter = false;
+            mediaRenderer.draw(canvas, hPad, vPad);
+            staticPictureDirty = false;
+            return;
+        }
         // v853: gate pill (bg + ring + %) is live in the overlay layer, so the outer cache stays valid
         // for the whole download and no inner cache is needed.
         boolean indeterminateSpinnerActive = false;
@@ -4080,6 +4339,13 @@ public class MessageBubbleCanvasView extends View {
                 new int[]{0x99000000, 0x00000000});
         reelBottomGradient = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0x00000000, 0x99000000});
+        // v985: gradients carry the card's corner radii themselves so the renderer
+        // needs no canvas.clipPath() (per-frame GPU stencil cost) to stay rounded.
+        {
+            final float reelCr = REEL_CORNER_RADIUS_DP * density;
+            reelTopGradient.setCornerRadii(new float[]{reelCr, reelCr, reelCr, reelCr, 0f, 0f, 0f, 0f});
+            reelBottomGradient.setCornerRadii(new float[]{0f, 0f, 0f, 0f, reelCr, reelCr, reelCr, reelCr});
+        }
 
         contactCardBgPaint.setColor(CONTACT_BG_COLOR);
         contactDividerPaint.setColor(CONTACT_DIVIDER_COLOR);
@@ -4143,6 +4409,14 @@ public class MessageBubbleCanvasView extends View {
         pollOptionPctPaint.setFakeBoldText(true);
         pollFooterPaint.setColor(POLL_FOOTER_TEXT_COLOR);
         pollFooterPaint.setTextSize(POLL_FOOTER_TEXT_SP * density);
+        // v987: poll paints are fixed after this point, so their FontMetrics + the "100%" width are
+        // resolved ONCE here (were 5 getFontMetrics JNI calls per record + measureText per measure).
+        pollHeaderLabelPaint.getFontMetrics(pollHeaderFmScratch);
+        pollChipPaint.getFontMetrics(pollChipFmScratch);
+        pollSubtitlePaint.getFontMetrics(pollSubtitleFmScratch);
+        pollOptionPctPaint.getFontMetrics(pollOptionPctFmScratch);
+        pollFooterPaint.getFontMetrics(pollFooterFmScratch);
+        pollPctMaxTextW = pollOptionPctPaint.measureText("100%");
 
         // ── View-once bubble paints ──
         viewOnceIconPaint.setTextSize(VO_ICON_TEXT_SP * density);
@@ -4841,6 +5115,18 @@ public class MessageBubbleCanvasView extends View {
      */
     public void bindAudio(@Nullable String seed, String timeText,
                            boolean isSent, boolean isRead, boolean isDelivered) {
+        // v979: identical-rebind fast path (the plain-text bubble has had one since v829; audio always re-ran this
+        // whole method and ended with an unconditional invalidate() that discards the RenderNode -> full re-record
+        // on every status/payload/scroll-back rebind). Every bind*() resets isAudio, so isAudio==true here means the
+        // previous bind on this view WAS this audio bubble. Idle only: a playing/seeking bubble takes the full path.
+        if (isAudio && !audioPlaying && audioProgress == 0f && audioElapsedText.isEmpty()
+                && this.sent == isSent && this.read == isRead && this.delivered == isDelivered
+                && (seed != null ? seed : "").equals(this.audioSeed)
+                && (timeText != null ? timeText : "").equals(this.footerTimeText)
+                && textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)
+                && audioBtnBgPaint.getColor() == com.callx.app.utils.BubbleColorStore.goldAccent(isSent, AUDIO_BTN_BG_COLOR)) {
+            return;
+        }
         lastBindWasPlainText = false;
         this.isMedia = false;
         this.isMediaGroup = false;
@@ -4868,6 +5154,8 @@ public class MessageBubbleCanvasView extends View {
         this.audioProgress = 0f;
         this.audioPlaying = false;
         this.audioElapsedText = "";
+        this.audioPlayedPx = -1;
+        this.audioScrubUntilMs = 0L;
 
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
@@ -4965,15 +5253,42 @@ public class MessageBubbleCanvasView extends View {
 
     /** Cheap path — called every playback tick (e.g. every 250ms). No layout/measure work, draw-only, same precedent as AudioWaveformView.setProgress(). */
     public void setAudioProgress(float fraction) {
+        // v981: while the finger is scrubbing the waveform it OWNS the progress - the 250 ms playback tick used to
+        // overwrite it with the player's (not yet seeked) position -> the played fill jittered back and forth.
+        if (audioScrubUntilMs != 0L) {
+            if (android.os.SystemClock.uptimeMillis() < audioScrubUntilMs) return;
+            audioScrubUntilMs = 0L;
+        }
+        applyAudioProgress(fraction);
+    }
+
+    /** v981: end of the window (uptimeMillis) in which the finger owns audioProgress; 0 = not scrubbing. */
+    private long audioScrubUntilMs = 0L;
+
+    private void applyAudioProgress(float fraction) {
         float clamped = Math.max(0f, Math.min(1f, fraction));
         if (clamped == audioProgress) return;
         audioProgress = clamped;
+        // v980: while playing, a long voice note advances well under 1px per 250ms tick - skip the row redraw
+        // unless the played width in WHOLE pixels actually changed (pixel-identical result, ~4 fewer draws/s).
+        if (isAudio && audioPlaying && !audioWaveformRect.isEmpty()) {
+            final int px = (int) (audioWaveformRect.width() * clamped);
+            if (px == audioPlayedPx) return;
+            audioPlayedPx = px;
+        } else {
+            audioPlayedPx = -1;
+        }
         invalidateAudioRow();
     }
 
+    /** v980: last whole-pixel played width drawn while playing (-1 = unknown) - see setAudioProgress(). */
+    private int audioPlayedPx = -1;
+
     /** Elapsed "m:ss" label shown next to the waveform while playing; pass "" to clear it back to idle (mirrors legacy tv_audio_dur, which never shows a total duration upfront — only the live elapsed time once playback starts). */
     public void setAudioElapsedText(@Nullable String text) {
-        this.audioElapsedText = text != null ? text : "";
+        final String next = text != null ? text : "";
+        if (next.equals(this.audioElapsedText)) return;   // v980: the tick fires 4x/s but the m:ss label changes 1x/s
+        this.audioElapsedText = next;
         invalidateAudioRow();
     }
 
@@ -4996,6 +5311,8 @@ public class MessageBubbleCanvasView extends View {
         this.audioPlaying = false;
         this.audioProgress = 0f;
         this.audioElapsedText = "";
+        this.audioPlayedPx = -1;
+        this.audioScrubUntilMs = 0L;
         if (isAudio || audioStateWasSet) { // v853: a photo/text bubble has no audio row — nothing to redraw
             markBubbleDirty();   // v828
             invalidateAudioRow();
@@ -5147,7 +5464,10 @@ public class MessageBubbleCanvasView extends View {
 
     /** Same bar-height generation AudioWaveformView.generateLevels() uses — a stable seed always produces the same "waveform" shape. Cached by (seed, count) so scroll-back reuses the array instead of regenerating it. */
     private static float[] generateAudioLevels(@Nullable String seed, int count) {
-        String key = (seed == null ? "" : seed) + "_" + count;
+        // v979: no String concat on the hot path - AUDIO_BAR_COUNT is the only count ever requested, so the seed
+        // itself is the key (a URL-length concat per bind was pure garbage).
+        final String s0 = seed == null ? "" : seed;
+        final String key = count == AUDIO_BAR_COUNT ? s0 : s0 + "_" + count;
         synchronized (sAudioLevelsCacheLock) {
             float[] hit = sAudioLevelsCache.get(key);
             if (hit != null) return hit;
@@ -5209,11 +5529,26 @@ public class MessageBubbleCanvasView extends View {
     // non-hardware bitmaps are cached in this app.
     private static final int AUDIO_WAVEFORM_MASK_CACHE_CAPACITY = 160;
     private static final Object sAudioWaveformMaskCacheLock = new Object();
-    private static final java.util.LinkedHashMap<String, android.graphics.Bitmap> sAudioWaveformMaskCache =
-            new java.util.LinkedHashMap<String, android.graphics.Bitmap>(64, 0.75f, true) {
+    // v982: value-key object instead of a seed+"_"+n+"_"+w+"_"+h String concat (a URL-length garbage String per lookup).
+    private static final class MaskKey {
+        final String seed; final int n, w, h, hash;
+        MaskKey(String seed, int n, int w, int h) {
+            this.seed = seed; this.n = n; this.w = w; this.h = h;
+            this.hash = ((seed.hashCode() * 31 + n) * 31 + w) * 31 + h;
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof MaskKey)) return false;
+            MaskKey k = (MaskKey) o;
+            return hash == k.hash && n == k.n && w == k.w && h == k.h && seed.equals(k.seed);
+        }
+    }
+    private static final java.util.LinkedHashMap<MaskKey, android.graphics.Bitmap> sAudioWaveformMaskCache =
+            new java.util.LinkedHashMap<MaskKey, android.graphics.Bitmap>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(
-                        java.util.Map.Entry<String, android.graphics.Bitmap> eldest) {
+                        java.util.Map.Entry<MaskKey, android.graphics.Bitmap> eldest) {
                     return size() > AUDIO_WAVEFORM_MASK_CACHE_CAPACITY;
                 }
             };
@@ -5230,7 +5565,7 @@ public class MessageBubbleCanvasView extends View {
      */
     static android.graphics.Bitmap getOrBuildAudioWaveformMask(
             String seed, float[] levels, int w, int h) {
-        String key = (seed == null ? "" : seed) + "_" + levels.length + "_" + w + "_" + h;
+        final MaskKey key = new MaskKey(seed == null ? "" : seed, levels.length, w, h);
         synchronized (sAudioWaveformMaskCacheLock) {
             android.graphics.Bitmap hit = sAudioWaveformMaskCache.get(key);
             if (hit != null) return hit;
@@ -6031,10 +6366,16 @@ public class MessageBubbleCanvasView extends View {
      * sets isGifBubble so drawMedia() adds the "GIF" badge.
      */
     public void bindGif(@Nullable String gifUrl, String timeText, boolean isSent, boolean isRead, boolean isDelivered) {
+        bindGif(gifUrl, timeText, isSent, isRead, isDelivered, 0f);
+    }
+
+    /** v983: known width/height ratio (Message.mediaWidth/Height) -> correct first measure, no placeholder relayout. */
+    public void bindGif(@Nullable String gifUrl, String timeText, boolean isSent, boolean isRead, boolean isDelivered,
+                        float knownAspectRatio) {
         lastBindWasPlainText = false;
         isGifBubble = true;
         isFileBubble = false;
-        bindMedia(null, null, timeText != null ? timeText : "", isSent, isRead, isDelivered, gifUrl, 0f);
+        bindMedia(null, null, timeText != null ? timeText : "", isSent, isRead, isDelivered, gifUrl, knownAspectRatio);
     }
 
     /** Swaps in the decoded GIF first-frame bitmap. Same pattern as setMediaBitmap(). */
@@ -6270,6 +6611,51 @@ public class MessageBubbleCanvasView extends View {
      * @param isRead      read-tick colour
      * @param isDelivered delivered-tick colour
      */
+    // ── v988: poll string cache (static, per locale) ────────────────────────
+    private static java.util.Locale sPollStrLocale;
+    private static String[] sPollFixedStr = new String[6];
+    private static String[][] sPollFooterStr = new String[2][100];
+
+    private static void pollStrCheckLocale(android.content.res.Resources res) {
+        final java.util.Locale l = res.getConfiguration().getLocales().get(0);
+        if (!l.equals(sPollStrLocale)) {
+            sPollFixedStr = new String[6];
+            sPollFooterStr = new String[2][100];
+            sPollStrLocale = l;
+        }
+    }
+
+    private static String pollStr(android.content.res.Resources res, int idx, int resId) {
+        String v = sPollFixedStr[idx];
+        if (v == null) { v = res.getString(resId); sPollFixedStr[idx] = v; }
+        return v;
+    }
+
+    private static String pollFooterStr(android.content.res.Resources res, boolean multi, int total) {
+        if (total == 1) {
+            final int mi1 = multi ? 1 : 0;
+            String v1 = sPollFooterStr[mi1][1];
+            if (v1 == null) {
+                v1 = res.getString(multi ? com.callx.app.chat.R.string.poll_footer_voter_one
+                                         : com.callx.app.chat.R.string.poll_footer_vote_one);
+                sPollFooterStr[mi1][1] = v1;
+            }
+            return v1;
+        }
+        final int mi = multi ? 1 : 0;
+        if (total >= 0 && total < 100) {
+            String v = sPollFooterStr[mi][total];
+            if (v == null) {
+                v = res.getString(multi ? com.callx.app.chat.R.string.poll_footer_voters_n
+                                        : com.callx.app.chat.R.string.poll_footer_votes_n, total);
+                sPollFooterStr[mi][total] = v;
+            }
+            return v;
+        }
+        return res.getString(multi ? com.callx.app.chat.R.string.poll_footer_voters_n
+                                   : com.callx.app.chat.R.string.poll_footer_votes_n, total);
+    }
+
     public void bindPoll(
             @Nullable String question,
             @Nullable java.util.List<String> options,
@@ -6339,22 +6725,19 @@ public class MessageBubbleCanvasView extends View {
         this.pollMultiChoice = multiChoice;
         this.pollTotal      = total;
         {
+            // v988: poll strings come from a static per-locale cache (was 3-4 res.getString + a Formatter
+            // alloc for the footer on EVERY bind/recycle). Footer cached per (multi, total<100).
             final android.content.res.Resources res = getContext().getResources();
-            this.pollLabelText = res.getString(com.callx.app.chat.R.string.poll_label);
-            this.pollChipText  = res.getString(closed ? com.callx.app.chat.R.string.poll_chip_closed
-                                                      : com.callx.app.chat.R.string.poll_chip_live);
-            this.pollSubtitleText = res.getString(closed ? com.callx.app.chat.R.string.poll_subtitle_closed
-                    : (multiChoice ? com.callx.app.chat.R.string.poll_subtitle_multi
-                                   : com.callx.app.chat.R.string.poll_subtitle_single));
+            pollStrCheckLocale(res);
+            this.pollLabelText = pollStr(res, 0, com.callx.app.chat.R.string.poll_label);
+            this.pollChipText  = closed ? pollStr(res, 2, com.callx.app.chat.R.string.poll_chip_closed)
+                                        : pollStr(res, 1, com.callx.app.chat.R.string.poll_chip_live);
+            this.pollSubtitleText = closed ? pollStr(res, 3, com.callx.app.chat.R.string.poll_subtitle_closed)
+                    : (multiChoice ? pollStr(res, 4, com.callx.app.chat.R.string.poll_subtitle_multi)
+                                   : pollStr(res, 5, com.callx.app.chat.R.string.poll_subtitle_single));
             // N is the number of people who voted. For multi-choice polls say "voters" (a person can
             // tick several options, so percentages are shares of voters and can add up to > 100%).
-            if (multiChoice) {
-                this.pollFooterText = total == 1 ? res.getString(com.callx.app.chat.R.string.poll_footer_voter_one)
-                        : res.getString(com.callx.app.chat.R.string.poll_footer_voters_n, total);
-            } else {
-                this.pollFooterText = total == 1 ? res.getString(com.callx.app.chat.R.string.poll_footer_vote_one)
-                        : res.getString(com.callx.app.chat.R.string.poll_footer_votes_n, total);
-            }
+            this.pollFooterText = pollFooterStr(res, multiChoice, total);
         }
         if (pollA11y == null) {
             pollA11y = new PollAccessibilityHelper(this);
@@ -7223,7 +7606,9 @@ public class MessageBubbleCanvasView extends View {
     }
 
     public void setPollVoterBitmap(@NonNull String key, int slot, @Nullable Bitmap bitmap) {
-        if (pollVoterAvatars.setBitmap(key, slot, bitmap) && !trySwapCardFast()) invalidate();   // v894
+        // v987: avatars are drawn LIVE in drawDynamicOverlayLayer(), so a late bitmap never re-records the
+        // card node (was one card re-record per voter slot). Redraw only; the node/display list stays valid.
+        if (pollVoterAvatars.setBitmap(key, slot, bitmap)) invalidateOverlay();
     }
 
     /** 1:1 polls: makes the "N votes" footer tappable (shows a "›" cue) → onPollVotersClick(). */
@@ -7250,8 +7635,12 @@ public class MessageBubbleCanvasView extends View {
         invalidate();
     }
 
-    /** Called by PollRenderer inside the footer row. {@code right} = strip's right edge, {@code cy} = footer text's vertical centre. */
-    void drawPollVoters(Canvas canvas, float right, float cy) {
+    /**
+     * Called by PollRenderer while recording the card: geometry only (sets pollVotersRect for hit-testing and
+     * for the live overlay). v987: the avatars themselves are NOT recorded into the card node any more.
+     * {@code right} = strip's right edge, {@code cy} = footer text's vertical centre.
+     */
+    void layoutPollVoters(float right, float cy) {
         if (pollVoterAvatars.isEmpty()) { pollVotersRect.setEmpty(); return; }
         float size = POLL_VOTER_AVATAR_SIZE_DP * density;
         float overlap = POLL_VOTER_AVATAR_OVERLAP_DP * density;
@@ -7259,7 +7648,14 @@ public class MessageBubbleCanvasView extends View {
         float left = right - w;
         float top = cy - size / 2f;
         pollVotersRect.set(left, top, right, top + size);
-        pollVoterAvatars.draw(canvas, left, top, size, overlap);
+    }
+
+    /** v987: live avatar strip, drawn from the overlay layer at the rect the last card record laid out. */
+    private void drawPollVotersLive(Canvas canvas) {
+        if (pollVoterAvatars.isEmpty() || pollVotersRect.isEmpty()) return;
+        float size = POLL_VOTER_AVATAR_SIZE_DP * density;
+        float overlap = POLL_VOTER_AVATAR_OVERLAP_DP * density;
+        pollVoterAvatars.draw(canvas, pollVotersRect.left, pollVotersRect.top, size, overlap);
     }
 
     /**
@@ -8356,7 +8752,6 @@ public class MessageBubbleCanvasView extends View {
             int innerW   = Math.max(1, cardW - Math.round(padH * 2));
 
             // Header row height (icon + label text, single line)
-            pollHeaderLabelPaint.getFontMetrics(pollHeaderFmScratch);
             Paint.FontMetrics hfm = pollHeaderFmScratch;
             float headerTxtH = hfm.descent - hfm.ascent;
             pollHeaderRowH = Math.max(POLL_HEADER_ICON_SIZE_DP * density, headerTxtH);
@@ -8396,39 +8791,63 @@ public class MessageBubbleCanvasView extends View {
             }
 
             // Subtitle line height
-            pollSubtitlePaint.getFontMetrics(pollSubtitleFmScratch);
             Paint.FontMetrics sfm = pollSubtitleFmScratch;
             pollSubtitleH = sfm.descent - sfm.ascent;
 
             // Option text layouts
             int n = pollOptions.length;
-            pollOptionLayouts = new StaticLayout[n];
+            // v987: reuse the array (every slot is overwritten below) instead of `new StaticLayout[n]` per measure.
+            if (pollOptionLayouts == null || pollOptionLayouts.length != n) pollOptionLayouts = new StaticLayout[n];
             float iconSz   = POLL_OPTION_ICON_SIZE_DP * density;
             float iconMar  = POLL_OPTION_ICON_MARGIN_DP * density;
-            float pctW     = pollOptionPctPaint.measureText("100%") + iconMar;
+            // v987: "100%" width is constant for this view's paint -> computed once in init, not per measure.
+            float pctW     = pollPctMaxTextW + iconMar;
             int optTextW   = Math.max(1, innerW - Math.round(POLL_OPTION_PAD_H_DP * density * 2 + iconSz + iconMar + pctW));
             // PERF: keep the poll-option precompute cache's target width in
             // sync with what's actually being measured — see the cache
             // javadoc above.
             sLastKnownPollOptionWidth = optTextW;
-            for (int i = 0; i < n; i++) {
-                StaticLayout cachedOption;
-                String optKey = pollOptions[i].length() + "_" + pollOptions[i].hashCode() + "_" + optTextW;
-                synchronized (sPollOptionLayoutCacheLock) {
-                    cachedOption = sPollOptionLayoutCache.get(optKey);
-                }
-                if (cachedOption != null) {
-                    pollOptionLayouts[i] = cachedOption;
-                } else {
-                    pollOptionLayouts[i] = StaticLayout.Builder
-                            .obtain(pollOptions[i], 0, pollOptions[i].length(), pollOptionTextPaint, optTextW)
-                            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                            .setMaxLines(2)
-                            .setEllipsize(TextUtils.TruncateAt.END)
-                            .setIncludePad(false)
-                            .build();
-                }
+            // v987: cache keys are per-instance and rebuilt only when an option string or the width changed
+            // (was 1 concat of 3 parts per option per measure).
+            if (pollOptKeys == null || pollOptKeys.length != n) {
+                pollOptKeys = new String[n];
+                pollOptKeyTexts = new String[n];
+                pollOptKeysW = -1;
             }
+            final boolean widthSame = pollOptKeysW == optTextW;
+            for (int i = 0; i < n; i++) {
+                final String optText = pollOptions[i];
+                String optKey = pollOptKeys[i];
+                if (!widthSame || optKey == null || pollOptKeyTexts[i] != optText) {
+                    optKey = pollOptionKey(optText, optTextW);
+                    pollOptKeys[i] = optKey;
+                    pollOptKeyTexts[i] = optText;
+                }
+                StaticLayout optLayout;
+                synchronized (sPollOptionLayoutCacheLock) {
+                    optLayout = sPollOptionLayoutCache.get(optKey);
+                }
+                if (optLayout == null) {
+                    optLayout = buildPollOptionLayout(optText, optTextW);
+                    if (optLayout != null) {
+                        // v987: the missing put() — a miss is now remembered for every later measure / rebind.
+                        synchronized (sPollOptionLayoutCacheLock) {
+                            sPollOptionLayoutCache.put(optKey, optLayout);
+                        }
+                    } else {
+                        // Never let a build failure break measure: same fallback as before this cache.
+                        optLayout = StaticLayout.Builder
+                                .obtain(optText, 0, optText.length(), pollOptionTextPaint, optTextW)
+                                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                                .setMaxLines(2)
+                                .setEllipsize(TextUtils.TruncateAt.END)
+                                .setIncludePad(false)
+                                .build();
+                    }
+                }
+                pollOptionLayouts[i] = optLayout;
+            }
+            pollOptKeysW = optTextW;
 
             // Total height of option rows
             float optPadV = POLL_OPTION_PAD_V_DP * density;
@@ -8441,7 +8860,6 @@ public class MessageBubbleCanvasView extends View {
             }
 
             // Footer text height
-            pollFooterPaint.getFontMetrics(pollFooterFmScratch);
             Paint.FontMetrics ffm = pollFooterFmScratch;
             float footerTxtH = ffm.descent - ffm.ascent;
 
@@ -8848,6 +9266,15 @@ public class MessageBubbleCanvasView extends View {
             // sLastKnownMaxTextWidth for text (see its javadoc above).
             sLastKnownAudioWaveformWidthPx = Math.round(audioWaveformRect.width());
             sLastKnownAudioWaveformHeightPx = Math.round(audioWaveformRect.height());
+            // v979: the play triangle only depends on the button rect -> build it once per layout pass instead of
+            // reset()+4 path ops on every re-record (AudioRenderer.drawRow just draws it now).
+            final float tcx = audioBtnRect.centerX(), tcy = audioBtnRect.centerY();
+            final float triR = (AUDIO_PLAY_TRIANGLE_DP * density) / 2f;
+            audioPlayTrianglePath.reset();
+            audioPlayTrianglePath.moveTo(tcx - triR * 0.5f, tcy - triR * 0.85f);
+            audioPlayTrianglePath.lineTo(tcx - triR * 0.5f, tcy + triR * 0.85f);
+            audioPlayTrianglePath.lineTo(tcx + triR * 0.95f, tcy);
+            audioPlayTrianglePath.close();
         }
 
         if (isMedia) {
@@ -9424,7 +9851,7 @@ public class MessageBubbleCanvasView extends View {
     private void runOtherStatePreRecord() {
         otherPreQueued = false;
         if (!isAttachedToWindow() || !hasLastSpec || !hasLongText || isLayoutRequested() || fullBubbleDirty
-                || getWidth() <= 0 || !isSharedNodeEligible() || revealStartMs != 0L) return;
+                || getWidth() <= 0 || isAudio || isMedia || !isSharedNodeEligible() || revealStartMs != 0L) return;
         final boolean was = isTextExpanded;
         final CharSequence src = sharedKeySrc;
         try {
@@ -9792,6 +10219,7 @@ public class MessageBubbleCanvasView extends View {
             if (isContact) drawCornerExpiryPill(canvas, contactCardRect);
             else if (isLocation) drawCornerExpiryPill(canvas, locationMapRect);
         }
+        if (isPoll) drawPollVotersLive(canvas);   // v987: voter avatars are live, never baked into the card node
         if (isAudio && audioPlaying) {
             audioRenderer.drawRow(canvas, Math.round(H_PADDING_DP * density),
                     Math.round(V_PADDING_DP * density));
@@ -11104,7 +11532,8 @@ public class MessageBubbleCanvasView extends View {
                 cancelPendingLongPress(event);
                 float fraction = Math.max(0f, Math.min(1f,
                         (event.getX() - audioWaveformRect.left) / audioWaveformRect.width()));
-                setAudioProgress(fraction);
+                audioScrubUntilMs = android.os.SystemClock.uptimeMillis() + 450L;   // v981: finger owns progress
+                applyAudioProgress(fraction);
                 if (clickListener != null) clickListener.onAudioSeek(fraction);
                 return true;
             }

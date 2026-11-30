@@ -2836,3 +2836,9 @@ HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->buildDeletedEntr
 HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->textLayoutKey(**)J
 HSPLcom/callx/app/sync/OfflineOutbox;->enqueueDeleteForEveryoneBatch(**)V
 HSPLcom/callx/app/db/dao/MessageDao;->softDeleteAll(**)V
+# v977 delete-for-me
+HSPLcom/callx/app/db/dao/MessageDao;->hideForMeAll(**)V
+HSPLcom/callx/app/db/dao/MessageDao;->getHiddenMessageIds(**)**
+HSPLcom/callx/app/cache/LastMessagesCache;->markHidden(**)V
+HSPLcom/callx/app/cache/LastMessagesCache;->isHidden(**)Z
+HSPLcom/callx/app/cache/LastMessagesCache;->setHiddenIds(**)V

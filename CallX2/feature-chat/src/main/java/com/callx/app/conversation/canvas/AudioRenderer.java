@@ -44,6 +44,10 @@ final class AudioRenderer {
     private final Paint idleMaskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint playedMaskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean maskPaintsInited = false;
+    // v979: last mask this renderer drew (see drawRow)
+    private Bitmap memoMask;
+    private String memoSeed;
+    private int memoW, memoH;
     private int lastIdleColor;
     private int lastPlayedColor;
 
@@ -76,12 +80,7 @@ final class AudioRenderer {
             canvas.drawRoundRect(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f,
                     barW / 3f, barW / 3f, host.audioBtnIconPaint);
         } else {
-            float triR = (MessageBubbleCanvasView.AUDIO_PLAY_TRIANGLE_DP * host.density) / 2f;
-            host.audioPlayTrianglePath.reset();
-            host.audioPlayTrianglePath.moveTo(cx - triR * 0.5f, cy - triR * 0.85f);
-            host.audioPlayTrianglePath.lineTo(cx - triR * 0.5f, cy + triR * 0.85f);
-            host.audioPlayTrianglePath.lineTo(cx + triR * 0.95f, cy);
-            host.audioPlayTrianglePath.close();
+            // v979: path is built once per layout pass (MessageBubbleCanvasView layout, isAudio branch)
             canvas.drawPath(host.audioPlayTrianglePath, host.audioBtnIconPaint);
         }
 
@@ -99,8 +98,16 @@ final class AudioRenderer {
             int h = Math.round(host.audioWaveformRect.height());
             Bitmap mask = null;
             if (w > 0 && h > 0) {
-                mask = MessageBubbleCanvasView.getOrBuildAudioWaveformMask(
-                        host.audioSeed, host.audioLevels, w, h);
+                // v979: per-renderer last-mask memo -> zero allocation and zero synchronized map lookup per draw
+                // (the shared-cache key was a seed+_+n+_+w+_+h String built on EVERY drawRow, incl. each
+                // playback tick). Holding the Bitmap is safe: the cache never recycles, it only drops references.
+                if (memoMask != null && memoW == w && memoH == h && host.audioSeed.equals(memoSeed)) {
+                    mask = memoMask;
+                } else {
+                    mask = MessageBubbleCanvasView.getOrBuildAudioWaveformMask(
+                            host.audioSeed, host.audioLevels, w, h);
+                    memoMask = mask; memoSeed = host.audioSeed; memoW = w; memoH = h;
+                }
             }
             float left = host.audioWaveformRect.left;
             float top = host.audioWaveformRect.top;

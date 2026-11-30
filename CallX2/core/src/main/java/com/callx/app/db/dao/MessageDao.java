@@ -41,7 +41,7 @@ public interface MessageDao {
     // ─────────────────────────────────────────────────────────────
 
     /** LiveData stream — UI auto-updates when DB changes. ASC = oldest → newest. */
-    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp ASC")
     LiveData<List<MessageEntity>> getMessages(String chatId);
 
     /**
@@ -49,7 +49,7 @@ public interface MessageDao {
      * ASC order: messages load oldest → newest (standard chat layout).
      * PagingSource auto-invalidates when Room detects DB changes.
      */
-    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp ASC")
     PagingSource<Integer, MessageEntity> getMessagesPagingSource(String chatId);
 
     /**
@@ -61,7 +61,7 @@ public interface MessageDao {
      * Result: preloaded cache matches what the pager shows → no reorder surprise.
      */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp ASC LIMIT :limit OFFSET :offset")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp ASC LIMIT :limit OFFSET :offset")
     List<MessageEntity> getMessagesPaged(String chatId, int limit, int offset);
 
     /** Topic/thread messages — local-first group topic chat window. */
@@ -72,7 +72,7 @@ public interface MessageDao {
 
     /** Export Chat feature: full synchronous fetch of every message in a chat, oldest first. */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp ASC")
     List<MessageEntity> getAllMessagesForExport(String chatId);
 
     /**
@@ -195,7 +195,7 @@ public interface MessageDao {
      * those few rows ASC — no full-table scan, no large offset math.
      */
     @WorkerThread
-    @Query("SELECT * FROM (SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp DESC LIMIT :limit) ORDER BY timestamp ASC")
+    @Query("SELECT * FROM (SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp DESC LIMIT :limit) ORDER BY timestamp ASC")
     List<MessageEntity> getLastMessagesAsc(String chatId, int limit);
 
     // ─────────────────────────────────────────────────────────────
@@ -235,7 +235,7 @@ public interface MessageDao {
      *  looking like it "shuffled" same-timestamp rows across repeated
      *  REFRESH calls. */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp DESC, id DESC LIMIT :limit")
     List<MessageEntity> getMessagesLatestDesc(String chatId, int limit);
 
     /**
@@ -247,7 +247,7 @@ public interface MessageDao {
      * repeated across pages.
      */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId AND " +
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND " +
            "(timestamp < :beforeTimestamp OR (timestamp = :beforeTimestamp AND id < :beforeId)) " +
            "ORDER BY timestamp DESC, id DESC LIMIT :limit")
     List<MessageEntity> getMessagesBeforeDesc(String chatId, long beforeTimestamp, String beforeId, int limit);
@@ -258,7 +258,7 @@ public interface MessageDao {
      * reasoning as getMessagesBeforeDesc, mirrored for the ASC direction.
      */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId AND " +
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND " +
            "(timestamp > :afterTimestamp OR (timestamp = :afterTimestamp AND id > :afterId)) " +
            "ORDER BY timestamp ASC, id ASC LIMIT :limit")
     List<MessageEntity> getMessagesAfterAsc(String chatId, long afterTimestamp, String afterId, int limit);
@@ -273,7 +273,7 @@ public interface MessageDao {
      * timestamp, which another message in the same chat may share.
      */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId AND " +
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND " +
            "(timestamp > :fromTimestamp OR (timestamp = :fromTimestamp AND id >= :fromId)) " +
            "ORDER BY timestamp ASC, id ASC LIMIT :limit")
     List<MessageEntity> getMessagesFromAsc(String chatId, long fromTimestamp, String fromId, int limit);
@@ -287,7 +287,7 @@ public interface MessageDao {
      * unlike the 1:1 chat's timestamp-keyset Pager).
      */
     @WorkerThread
-    @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chatId AND timestamp <= :timestamp")
+    @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND timestamp <= :timestamp")
     int getRankAsc(String chatId, long timestamp);
 
     // ─────────────────────────────────────────────────────────────
@@ -296,7 +296,7 @@ public interface MessageDao {
 
     /** Delta sync: only messages newer than lastTimestamp. */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId AND timestamp > :lastTimestamp ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND timestamp > :lastTimestamp ORDER BY timestamp ASC")
     List<MessageEntity> getMessagesSince(String chatId, long lastTimestamp);
 
     /** Most recent message timestamp per chat — used for delta sync range. */
@@ -306,7 +306,7 @@ public interface MessageDao {
 
     /** Last message row — used for chat list preview. */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY timestamp DESC LIMIT 1")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp DESC LIMIT 1")
     MessageEntity getLastMessage(String chatId);
 
     // ─────────────────────────────────────────────────────────────
@@ -314,17 +314,17 @@ public interface MessageDao {
     // ─────────────────────────────────────────────────────────────
 
     /** Starred messages — newest first (correct for starred list screen). */
-    @Query("SELECT * FROM messages WHERE starred = 1 ORDER BY timestamp DESC")
+    @Query("SELECT * FROM messages WHERE starred = 1 AND (deleted IS NULL OR deleted = 0) ORDER BY timestamp DESC")
     LiveData<List<MessageEntity>> getStarredMessages();
 
     /** Starred messages sync version — for offline background thread use. */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE starred = 1 ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE starred = 1 AND (deleted IS NULL OR deleted = 0) ORDER BY timestamp ASC")
     List<MessageEntity> getStarredMessagesSync();
 
     /** Chat-scoped variant used by StarredMessagesActivity. */
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE chatId = :chatId AND starred = 1 ORDER BY timestamp ASC")
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND starred = 1 AND (deleted IS NULL OR deleted = 0) ORDER BY timestamp ASC")
     List<MessageEntity> getStarredMessagesSync(String chatId);
 
     // ─────────────────────────────────────────────────────────────
@@ -360,7 +360,7 @@ public interface MessageDao {
      * Used by navigateToOriginal() to calculate approximate adapter position.
      */
     @WorkerThread
-    @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chatId AND timestamp > :timestamp")
+    @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND timestamp > :timestamp")
     int countMessagesAfterTimestamp(String chatId, long timestamp);
 
     /** v18 IMPROVEMENT 5: Failed media uploads — SyncWorker retry karega. */
@@ -409,6 +409,7 @@ public interface MessageDao {
            "senderId, mediaKeyEnc, fileSize " +
            "FROM messages WHERE chatId = :chatId " +
            "AND (type = 'image' OR type = 'video' OR type = 'multi_media') " +
+           "AND (deleted IS NULL OR deleted = 0) " +
            "ORDER BY timestamp ASC")
     List<com.callx.app.db.ChatMediaRow> getChatMediaRows(String chatId);
 
@@ -434,7 +435,7 @@ public interface MessageDao {
      */
     @WorkerThread
     @Query("SELECT COUNT(*) as cnt, MAX(timestamp) as maxTs FROM messages WHERE chatId = :chatId " +
-           "AND (type = 'image' OR type = 'video' OR type = 'multi_media')")
+           "AND (type = 'image' OR type = 'video' OR type = 'multi_media') AND (deleted IS NULL OR deleted = 0)")
     com.callx.app.db.ChatMediaFreshness getChatMediaFreshness(String chatId);
 
     /**
@@ -447,6 +448,18 @@ public interface MessageDao {
     void updateStatusTicks(String messageId, String status, Long deliveredAt, Long readAt);
 
     @WorkerThread
+
+    /**
+     * v985: persists reel-share fields resolved from Firebase at bind time. Only fills columns that are
+     * still empty, so it never overwrites sender-embedded data. No-op if the row doesn't exist.
+     */
+    @Query("UPDATE messages SET "
+            + "reelShareThumb = CASE WHEN reelShareThumb IS NULL OR reelShareThumb = '' THEN :thumb ELSE reelShareThumb END, "
+            + "reelShareOwnerPhoto = CASE WHEN reelShareOwnerPhoto IS NULL OR reelShareOwnerPhoto = '' THEN :ownerPhoto ELSE reelShareOwnerPhoto END, "
+            + "reelShareUsername = CASE WHEN reelShareUsername IS NULL OR reelShareUsername = '' THEN :username ELSE reelShareUsername END, "
+            + "reelShareCaption = CASE WHEN reelShareCaption IS NULL OR reelShareCaption = '' THEN :caption ELSE reelShareCaption END "
+            + "WHERE id = :messageId")
+    void updateReelShareResolved(String messageId, String thumb, String ownerPhoto, String username, String caption);
 
     // ── Feature 13: View Once ─────────────────────────────────────────────
 
@@ -546,6 +559,28 @@ public interface MessageDao {
     @WorkerThread
     @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, caption = NULL, thumbInlineData = NULL, blurHash = NULL, mediaItemsJson = NULL, reactionsJson = NULL, editHistoryJson = NULL, voiceUrl = NULL, voiceKeyEnc = NULL, mediaKeyEnc = NULL, replyToText = NULL, replyToMediaUrl = NULL, replyToThumbBase64 = NULL, viewOnceState = 'deleted' WHERE id IN (:ids) AND (deleted IS NULL OR deleted = 0)")
     void softDeleteAll(List<String> ids);
+
+    /**
+     * v977 DELETE FOR ME. The message must simply DISAPPEAR from this user's chat (no "You deleted this message"
+     * tombstone - that look is delete-for-EVERYONE only). The row is kept as a hidden marker
+     * (viewOnceState = 'hidden_me', deleted = 1, content wiped) so a Firebase replay / delta sync can never
+     * resurrect it (MessageMergePolicy ignores replays for hidden rows), while every message-list query above
+     * excludes it - it is never loaded, mapped, bound or drawn. Also applies to a row that is already a
+     * delete-for-everyone tombstone (user removes the "This message was deleted" bubble from their view).
+     */
+    @WorkerThread
+    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, caption = NULL, thumbInlineData = NULL, blurHash = NULL, mediaItemsJson = NULL, reactionsJson = NULL, editHistoryJson = NULL, voiceUrl = NULL, voiceKeyEnc = NULL, mediaKeyEnc = NULL, replyToText = NULL, replyToMediaUrl = NULL, replyToThumbBase64 = NULL, starred = 0, pinned = 0, viewOnceState = 'hidden_me' WHERE id = :messageId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me')")
+    void hideForMe(String messageId);
+
+    /** Bulk delete-for-me: ONE UPDATE = ONE Paging invalidation. */
+    @WorkerThread
+    @Query("UPDATE messages SET deleted = 1, text = '', mediaUrl = NULL, thumbnailUrl = NULL, fileName = NULL, caption = NULL, thumbInlineData = NULL, blurHash = NULL, mediaItemsJson = NULL, reactionsJson = NULL, editHistoryJson = NULL, voiceUrl = NULL, voiceKeyEnc = NULL, mediaKeyEnc = NULL, replyToText = NULL, replyToMediaUrl = NULL, replyToThumbBase64 = NULL, starred = 0, pinned = 0, viewOnceState = 'hidden_me' WHERE id IN (:ids) AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me')")
+    void hideForMeAll(List<String> ids);
+
+    /** Ids this user deleted-for-me in a chat (primes LastMessagesCache's resurrection guard). */
+    @WorkerThread
+    @Query("SELECT id FROM messages WHERE chatId = :chatId AND viewOnceState = 'hidden_me'")
+    List<String> getHiddenMessageIds(String chatId);
 
     @WorkerThread
     @Query("UPDATE messages SET status = :status WHERE id = :messageId")

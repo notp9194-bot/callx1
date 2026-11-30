@@ -11,6 +11,9 @@ import com.callx.app.db.entity.MessageEntity;
 public final class MessageMergePolicy {
     private MessageMergePolicy() {}
 
+    /** MessageEntity.viewOnceState sentinel written by MessageDao.hideForMe()/hideForMeAll(). */
+    public static final String HIDDEN_FOR_ME = "hidden_me";
+
     public static int statusRank(@Nullable String status) {
         if ("read".equals(status)) return 4;
         if ("delivered".equals(status)) return 3;
@@ -27,6 +30,8 @@ public final class MessageMergePolicy {
     @Nullable
     public static MessageEntity merge(@Nullable MessageEntity local, MessageEntity incoming) {
         if (local == null) return incoming;
+        // v977: delete-for-me marker is final - no server/cache replay may resurrect or rewrite the hidden row.
+        if (HIDDEN_FOR_ME.equals(local.viewOnceState)) return null;
         // Local delete-for-me is a durable tombstone. A later cached snapshot must never make that message visible again.
         if (Boolean.TRUE.equals(local.deleted) && !Boolean.TRUE.equals(incoming.deleted)) return null;
         // v974: a deleted (non view-once) row is a FINAL tombstone - softDelete() already wiped its content and

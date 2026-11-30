@@ -27,6 +27,10 @@ final class PollRenderer {
     // was one allocation per poll bubble, every single frame during scroll.
     private final RectF chipRect = new RectF();
 
+    // v987: chip text is only "LIVE"/"CLOSED" -> measure once per distinct string instead of every record.
+    private String chipTextCached;
+    private float chipTxtWCached;
+
     PollRenderer(MessageBubbleCanvasView host) {
         this.host = host;
     }
@@ -54,14 +58,18 @@ final class PollRenderer {
         // allocates a fresh FontMetrics every draw() call, i.e. every scroll
         // frame a poll bubble is on screen. Reuse the same scratch instance
         // onMeasure() already populates for this Paint.
-        host.pollHeaderLabelPaint.getFontMetrics(host.pollHeaderFmScratch);
+        // v987: metrics are resolved once in the host's init block (paints never change) -> no JNI per record.
         Paint.FontMetrics hfm = host.pollHeaderFmScratch;
         float labelBaseline = top + host.pollHeaderRowH / 2f - (hfm.ascent + hfm.descent) / 2f;
         canvas.drawText(host.pollLabelText, left + iconSz + iconMar, labelBaseline, host.pollHeaderLabelPaint);
 
         // Status chip (CLOSED or LIVE)
         String chipText = host.pollChipText;
-        float chipTxtW  = host.pollChipPaint.measureText(chipText);
+        if (chipText != chipTextCached) {
+            chipTextCached = chipText;
+            chipTxtWCached = host.pollChipPaint.measureText(chipText);
+        }
+        float chipTxtW  = chipTxtWCached;
         float chipPadH  = MessageBubbleCanvasView.POLL_CHIP_PAD_H_DP * host.density;
         float chipPadV  = MessageBubbleCanvasView.POLL_CHIP_PAD_V_DP * host.density;
         float chipW     = chipTxtW + chipPadH * 2;
@@ -69,7 +77,6 @@ final class PollRenderer {
         // (one for chipH, one below for chipBaseline) — 2 fresh allocations
         // per frame for a single unchanging Paint. Fetched once into a
         // scratch instance and read twice.
-        host.pollChipPaint.getFontMetrics(host.pollChipFmScratch);
         Paint.FontMetrics cfm = host.pollChipFmScratch;
         float chipH     = cfm.descent - cfm.ascent + chipPadV * 2;
         float chipLeft  = right - chipW;
@@ -85,10 +92,9 @@ final class PollRenderer {
         // ── Question ────────────────────────────────────────────────────────
         float qTop = top + host.pollHeaderRowH + MessageBubbleCanvasView.POLL_QUESTION_GAP_DP * host.density;
         if (host.pollQuestionLayout != null) {
-            canvas.save();
             canvas.translate(left, qTop);
             host.pollQuestionLayout.draw(canvas);
-            canvas.restore();
+            canvas.translate(-left, -qTop);   // v987: cheaper than save/restore (no clip is touched by Layout.draw)
         }
 
         // ── Subtitle ─────────────────────────────────────────────────────────
@@ -97,7 +103,6 @@ final class PollRenderer {
         String subtitle = host.pollSubtitleText;
         // PERF: was host.pollSubtitlePaint.getFontMetrics() (no-arg) —
         // reuse the same scratch instance onMeasure() populates.
-        host.pollSubtitlePaint.getFontMetrics(host.pollSubtitleFmScratch);
         Paint.FontMetrics sfm = host.pollSubtitleFmScratch;
         float subBaseline = subTop - sfm.ascent;
         canvas.drawText(subtitle, left, subBaseline, host.pollSubtitlePaint);
@@ -130,7 +135,6 @@ final class PollRenderer {
         // PERF: pollOptionPctPaint's metrics are the same for every option
         // row (same text size/typeface) — fetch once here instead of once
         // per option inside the loop below (was n redundant calls, now 1).
-        host.pollOptionPctPaint.getFontMetrics(host.pollOptionPctFmScratch);
         Paint.FontMetrics pfm = host.pollOptionPctFmScratch;
 
         // Compute fill widths
@@ -163,16 +167,17 @@ final class PollRenderer {
                 int fillColor = isLeader ? MessageBubbleCanvasView.POLL_OPTION_FILL_LEADER
                         : (isMyVote ? MessageBubbleCanvasView.POLL_OPTION_FILL_COLOR : MessageBubbleCanvasView.POLL_OPTION_FILL_NEUTRAL);
                 host.pollFillPaint.setColor(fillColor);
-                // PERF: reuse host's scratch RectF/Path instead of `new` per
-                // option per frame (was 2 allocations × option-count × every
-                // draw() call while any poll bubble was on screen/fling).
-                host.pollFillRectScratch.set(left, rowTop, left + fillW, rowTop + rowH);
-                canvas.save();
-                host.pollFillClipPath.reset();
-                host.pollFillClipPath.addRoundRect(rowRect, optCorner, optCorner, android.graphics.Path.Direction.CW);
-                canvas.clipPath(host.pollFillClipPath);
-                canvas.drawRect(host.pollFillRectScratch, host.pollFillPaint);
-                canvas.restore();
+                // v987: was Path.reset + addRoundRect + clipPath (AA path clip = stencil/mask on the GPU) + save/restore.
+                // Same shape now: a plain rect clip on the fill width, then the row's own round rect. The
+                // intersection is identical; only the straight right edge snaps to a whole pixel.
+                if (fillW >= rowRect.width() - 0.5f) {
+                    canvas.drawRoundRect(rowRect, optCorner, optCorner, host.pollFillPaint);
+                } else {
+                    canvas.save();
+                    canvas.clipRect(left, rowTop, left + fillW, rowTop + rowH);
+                    canvas.drawRoundRect(rowRect, optCorner, optCorner, host.pollFillPaint);
+                    canvas.restore();
+                }
             }
 
             // Stroke — COLOR: leading option gets its own green accent
@@ -204,15 +209,15 @@ final class PollRenderer {
             // Option text
             if (optLayout != null) {
                 float txtTop = rowTop + (rowH - txtH) / 2f;
-                canvas.save();
-                canvas.translate(left + optPadH + optIconSz + optIconMar, txtTop);
+                final float tx = left + optPadH + optIconSz + optIconMar;
+                canvas.translate(tx, txtTop);
                 optLayout.draw(canvas);
-                canvas.restore();
+                canvas.translate(-tx, -txtTop);   // v987: no save/restore
             }
 
             // Percentage label
             int pct = host.pollTotal > 0 ? Math.min(100, Math.round(host.pollCounts[i] * 100f / host.pollTotal)) : 0;
-            String pctStr = pct + "%";
+            String pctStr = MessageBubbleCanvasView.POLL_PCT_STRINGS[pct];   // v987: no per-record String alloc
             // PERF: was host.pollOptionPctPaint.getFontMetrics() (no-arg)
             // called fresh *inside* this loop — n allocations per draw()
             // call for an n-option poll, every scroll frame. Now reuses
@@ -229,12 +234,12 @@ final class PollRenderer {
         String footerStr = host.pollFooterText;
         // PERF: was host.pollFooterPaint.getFontMetrics() (no-arg) — reuse
         // the same scratch instance onMeasure() populates.
-        host.pollFooterPaint.getFontMetrics(host.pollFooterFmScratch);
         Paint.FontMetrics ffm = host.pollFooterFmScratch;
         float footerBaseline = rowTop + footerGap + (-ffm.ascent);
         canvas.drawText(footerStr, left, footerBaseline, host.pollFooterPaint);
         // Voter avatars (group, non-anonymous) — right end of the same footer row.
-        host.drawPollVoters(canvas, right, footerBaseline + (ffm.ascent + ffm.descent) / 2f);
+        // v987: geometry only here; the avatars are drawn live from the overlay layer.
+        host.layoutPollVoters(right, footerBaseline + (ffm.ascent + ffm.descent) / 2f);
         if (host.pollFooterTappable && host.pollVotersRect.isEmpty()) {
             // 1:1: no avatar strip, the footer text itself is the tap target.
             host.pollVotersRect.set(left, footerBaseline + ffm.ascent,

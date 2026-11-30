@@ -103,6 +103,8 @@ public class Message {
     /** v444: memoized reaction badge/reactor strip + poll-voter strip (adapter-private types). */
     public transient Object cachedReactionBound;
     public transient Object cachedPollVoterBound;
+    /** v988: memoized poll vote tally (adapter-private type) — see MessagePagingAdapter#pollCounts. */
+    public transient Object cachedPollTally;
 
     public String mediaUrl;
     /** Cloudinary URL for a low-res preview. Populated for video messages

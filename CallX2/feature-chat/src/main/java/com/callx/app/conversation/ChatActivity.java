@@ -1286,6 +1286,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             java.util.List<MessageEntity> entities = db.messageDao().getLastMessagesAsc(chatId, INITIAL_LOAD);
             java.util.List<Message> models = new java.util.ArrayList<>(entities.size());
             for (MessageEntity e : entities) models.add(entityToModel(e));
+            LastMessagesCache.getInstance().setHiddenIds(chatId, db.messageDao().getHiddenMessageIds(chatId)); // v977
             LastMessagesCache.getInstance().seed(chatId, models);
             LastMessagesDiskCache.saveAsync(this, currentUid, chatId, models);
         });
@@ -1782,6 +1783,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         db.messageDao().getLastMessagesAsc(chatId, INITIAL_LOAD);
                 java.util.List<Message> models = new java.util.ArrayList<>(entities.size());
                 for (MessageEntity e : entities) models.add(entityToModel(e));
+                LastMessagesCache.getInstance().setHiddenIds(chatId, db.messageDao().getHiddenMessageIds(chatId)); // v977
                 if (!models.isEmpty()) {
                     LastMessagesCache.getInstance().seed(chatId, models);
                     LastMessagesDiskCache.saveAsync(
@@ -4622,6 +4624,23 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         writeFlushHandler.postDelayed(writeFlushRunnable, WRITE_FLUSH_DEBOUNCE_MS);
     }
 
+    /**
+     * v977 DELETE FOR ME: drop the bubble's warm-cache slot, block any later Firebase-replay upsert of the same id
+     * (LastMessagesCache.markHidden), refresh the disk snapshot (a stale snapshot would repaint the message in the
+     * next cold open's warm frame, then Room would make it vanish) and write ONE Room UPDATE (hideForMeAll).
+     */
+    private void hideMessagesForMe(@Nullable final java.util.List<String> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        LastMessagesCache.getInstance().markHidden(chatId, ids);
+        persistWarmCacheAfterDelete();
+        safeIoExecute(() -> db.messageDao().hideForMeAll(ids));
+    }
+
+    /** Re-snapshots the warm list to disk after a delete changed it (coalesced/async inside saveAsync). */
+    private void persistWarmCacheAfterDelete() {
+        LastMessagesDiskCache.saveAsync(this, currentUid, chatId, LastMessagesCache.getInstance().get(chatId));
+    }
+
     /** Applies every buffered Firebase event since the last flush in ONE Room transaction. */
     private void flushPendingRoomWrites() {
         flushPendingRoomWrites(null);
@@ -5110,6 +5129,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (m != null && "reel_share".equals(m.type) && m.reelShareCaption != null) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
                     .precomputeReelCaptionLayoutIfPossible(m.reelShareCaption);
+        }
+        // v986: off-main reel-share prewarm (embedded thumb decode into the media pool + Glide
+        // warm for URL thumb/avatar) so the first bind is a sync pool hit.
+        if (m != null && ("reel_share".equals(m.type) || "reel_link".equals(m.type))) {
+            MessagePagingAdapter.prewarmReelShare(m);
         }
         if (m != null && "location".equals(m.type) && m.locationAddress != null) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
@@ -6185,10 +6209,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                                 ChatActivity.this, chatId, m.id, false);
                         safeIoExecute(() -> db.messageDao().softDelete(m.id));
                         LastMessagesCache.getInstance().markDeleted(chatId, m.id);
+                        persistWarmCacheAfterDelete();
                     },
                     "Delete for me", () -> {
-                        safeIoExecute(() -> db.messageDao().softDelete(m.id));
-                        LastMessagesCache.getInstance().markDeleted(chatId, m.id);
+                        // v977: delete-for-me = the bubble DISAPPEARS (no "You deleted this message" tombstone)
+                        hideMessagesForMe(java.util.Collections.singletonList(m.id));
                     },
                     "Cancel");
         } else {
@@ -6196,8 +6221,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     "delete_message_single_other", com.callx.app.utils.AlertDialogStyler.DialogSize.WIDE,
                     "Delete message", "Delete this message for you only?",
                     "Delete for me", () -> {
-                        safeIoExecute(() -> db.messageDao().softDelete(m.id));
-                        LastMessagesCache.getInstance().markDeleted(chatId, m.id);
+                        // v977: was a "This message was deleted" tombstone, which wrongly implied the SENDER deleted it
+                        hideMessagesForMe(java.util.Collections.singletonList(m.id));
                     },
                     null, null,
                     "Cancel");
@@ -6476,18 +6501,17 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryoneBatch(
                                     ChatActivity.this, chatId, delIds, false);
                             safeIoExecute(() -> db.messageDao().softDeleteAll(delIds));
+                            persistWarmCacheAfterDelete();
                         }
                         pagingAdapter.exitMultiSelectMode(); hideMultiSelectBar();
                     },
                     "Delete for me", () -> {
-                        // v973: one Room UPDATE for the whole selection (see "Delete for everyone" above)
+                        // v977: delete-for-me = bubbles DISAPPEAR; ONE Room UPDATE for the whole selection
                         final java.util.List<String> delIds = new java.util.ArrayList<>(sel.size());
                         for (Message m : sel) {
-                            if (m.id == null) continue;
-                            delIds.add(m.id);
-                            LastMessagesCache.getInstance().markDeleted(chatId, m.id);
+                            if (m.id != null) delIds.add(m.id);
                         }
-                        if (!delIds.isEmpty()) safeIoExecute(() -> db.messageDao().softDeleteAll(delIds));
+                        hideMessagesForMe(delIds);
                         pagingAdapter.exitMultiSelectMode(); hideMultiSelectBar();
                     },
                     "Cancel");

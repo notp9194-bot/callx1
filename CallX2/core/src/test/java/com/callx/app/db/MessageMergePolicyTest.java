@@ -31,6 +31,18 @@ public class MessageMergePolicyTest {
         assertNull(MessageMergePolicy.merge(local, in));
     }
 
+    @Test public void hiddenForMe_replay_isNeverResurrected() {
+        MessageEntity local = row("a");
+        local.deleted = true;
+        local.viewOnceState = MessageMergePolicy.HIDDEN_FOR_ME;
+        MessageEntity in = row("a");
+        in.text = "server copy still has it";
+        assertNull(MessageMergePolicy.merge(local, in));
+        MessageEntity inDeleted = row("a");
+        inDeleted.deleted = true;
+        assertNull(MessageMergePolicy.merge(local, inDeleted));
+    }
+
     @Test public void deletedTombstone_replay_isIgnored() {
         MessageEntity local = row("a");
         local.deleted = true;

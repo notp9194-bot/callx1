@@ -75,6 +75,21 @@ public class LastMessagesCacheTest {
         assertEquals(1L, (long) out.get(0).timestamp);
     }
 
+    @Test public void markHidden_removesTheSlot_andBlocksAFirebaseReplayUpsert() {
+        LastMessagesCache c = LastMessagesCache.getInstance();
+        c.upsert("c", msg("a", 1));
+        c.upsert("c", msg("b", 2));
+        c.markHidden("c", java.util.Collections.singletonList("a"));
+        assertEquals(1, c.get("c").size());
+        c.upsert("c", msg("a", 1));              // Firebase replays the message on the next chat open
+        List<Message> out = c.get("c");
+        assertEquals(1, out.size());
+        assertEquals("b", out.get(0).id);
+        assertTrue(c.isHidden("c", "a"));
+        c.setHiddenIds("c", java.util.Collections.<String>emptyList());
+        assertFalse(c.isHidden("c", "a"));
+    }
+
     @Test public void has_isFalseWhenEverythingIsHidden() {
         Message e = msg("a", 1);
         e.expiresAt = System.currentTimeMillis() - 1000L;

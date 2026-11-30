@@ -82,6 +82,40 @@ final class MediaRenderer {
     // in this codebase (pre-allocated Paint/Path/RectF out of draw()).
     // Reused via .set() instead — zero allocation on the hot path.
     private final RectF gifBadgeRectF = new RectF();
+    // v983: cached GIF badge paint + geometry (density-only inputs)
+    private android.text.TextPaint gifBadgeTextPaint;
+    private float gifBadgeDensity = -1f, gifBadgePad, gifBadgeR, gifBadgeTsz, gifBadgeW, gifBadgeH;
+
+    // v983: process-wide BitmapShader cache (real, non-placeholder bitmaps only). A recycled/re-opened holder
+    // showing the same bitmap in the same rect reuses the shader (+ its local matrix) instead of building new
+    // BitmapShader + Matrix objects. Main thread only; small cap because shaders pin their bitmap.
+    private static final class ShaderKey {
+        final android.graphics.Bitmap bmp; final int l, t, r, b, hash;
+        ShaderKey(android.graphics.Bitmap bmp, RectF m) {
+            this.bmp = bmp;
+            l = Float.floatToIntBits(m.left); t = Float.floatToIntBits(m.top);
+            r = Float.floatToIntBits(m.right); b = Float.floatToIntBits(m.bottom);
+            int h = System.identityHashCode(bmp);
+            h = 31 * h + l; h = 31 * h + t; h = 31 * h + r; h = 31 * h + b;
+            hash = h;
+        }
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof ShaderKey)) return false;
+            ShaderKey k = (ShaderKey) o;
+            return hash == k.hash && bmp == k.bmp && l == k.l && t == k.t && r == k.r && b == k.b;
+        }
+    }
+    private static final int SHADER_CACHE_MAX = 24;
+    private static final java.util.LinkedHashMap<ShaderKey, android.graphics.BitmapShader> SHADERS =
+            new java.util.LinkedHashMap<ShaderKey, android.graphics.BitmapShader>(32, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(
+                        java.util.Map.Entry<ShaderKey, android.graphics.BitmapShader> e) {
+                    return size() > SHADER_CACHE_MAX;
+                }
+            };
+    static void clearShaderCache() { SHADERS.clear(); }
     private final RectF durationBadgeRectF = new RectF();
 
     // ── Feature: Voice Caption on Photo (Canvas) ───────────────────────
@@ -208,6 +242,18 @@ final class MediaRenderer {
                 // on a miss, computed on a background thread — see
                 // resolvePlaceholderShaderSource(). A miss returns the raw (already
                 // soft) 32x32 placeholder for this frame and re-draws when the blur lands.
+                final boolean shareShader = !host.mediaBitmapIsPlaceholder;
+                final ShaderKey sk = shareShader ? new ShaderKey(host.mediaBitmap, host.mediaRect) : null;
+                final android.graphics.BitmapShader sharedShader = sk != null ? SHADERS.get(sk) : null;
+                if (sharedShader != null) {
+                    host.mediaBitmapPaint.setShader(sharedShader);
+                    cachedShader = sharedShader;
+                    cachedShaderBitmap = host.mediaBitmap;
+                    cachedRectLeft = host.mediaRect.left;
+                    cachedRectTop = host.mediaRect.top;
+                    cachedRectRight = host.mediaRect.right;
+                    cachedRectBottom = host.mediaRect.bottom;
+                } else {
                 android.graphics.Bitmap shaderSourceBitmap = host.mediaBitmapIsPlaceholder
                         ? resolvePlaceholderShaderSource(host.mediaBitmap, host.mediaRect.width(), host.mediaRect.height(), host.density)
                         : host.mediaBitmap;
@@ -236,6 +282,8 @@ final class MediaRenderer {
                 cachedRectTop = host.mediaRect.top;
                 cachedRectRight = host.mediaRect.right;
                 cachedRectBottom = host.mediaRect.bottom;
+                if (sk != null) SHADERS.put(sk, shader);
+                }
             }
             canvas.drawRoundRect(host.mediaRect, r, r, host.mediaBitmapPaint);
             squareTailCorner(canvas, host.mediaBitmapPaint, r);
@@ -260,21 +308,26 @@ final class MediaRenderer {
 
         // ── GIF badge — "GIF" pill in top-start corner, WhatsApp/Telegram style ──
         if (host.isGifBubble) {
-            float badgePad = 4f * host.density;
-            float badgeR   = 4f * host.density;
-            float badgeTsz = host.spToPx(10f);
-            host.textPaint.setTextSize(badgeTsz);
-            host.textPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            float tw = host.textPaint.measureText(gifBadgeLabel());
-            float bw = tw + badgePad * 2f;
-            float bh = badgeTsz + badgePad * 2f;
+            // v983: dedicated paint + geometry computed once per density (was: mutate host.textPaint size/typeface/
+            // colour + measureText + font switch on EVERY record, and the white colour was never restored).
+            if (gifBadgeTextPaint == null || gifBadgeDensity != host.density) {
+                gifBadgePad = 4f * host.density;
+                gifBadgeR = 4f * host.density;
+                gifBadgeTsz = host.spToPx(10f);
+                android.text.TextPaint tp = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+                tp.setTextSize(gifBadgeTsz);
+                tp.setTypeface(Typeface.DEFAULT_BOLD);
+                tp.setColor(0xFFFFFFFF);
+                gifBadgeW = tp.measureText(gifBadgeLabel()) + gifBadgePad * 2f;
+                gifBadgeH = gifBadgeTsz + gifBadgePad * 2f;
+                gifBadgeDensity = host.density;
+                gifBadgeTextPaint = tp;
+            }
             float bx = host.mediaRect.left + 6f * host.density;
             float by = host.mediaRect.top  + 6f * host.density;
-            gifBadgeRectF.set(bx, by, bx + bw, by + bh);
-            canvas.drawRoundRect(gifBadgeRectF, badgeR, badgeR, gifBadgeBgPaint);
-            host.textPaint.setColor(0xFFFFFFFF);
-            canvas.drawText(gifBadgeLabel(), bx + badgePad, by + badgePad + badgeTsz * 0.85f, host.textPaint);
-            host.textPaint.setTypeface(Typeface.DEFAULT); // restore
+            gifBadgeRectF.set(bx, by, bx + gifBadgeW, by + gifBadgeH);
+            canvas.drawRoundRect(gifBadgeRectF, gifBadgeR, gifBadgeR, gifBadgeBgPaint);
+            canvas.drawText(gifBadgeLabel(), bx + gifBadgePad, by + gifBadgePad + gifBadgeTsz * 0.85f, gifBadgeTextPaint);
         }
 
         if (host.isVideoMedia) {
