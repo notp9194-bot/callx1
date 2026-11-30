@@ -6184,11 +6184,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryone(
                                 ChatActivity.this, chatId, m.id, false);
                         safeIoExecute(() -> db.messageDao().softDelete(m.id));
-                        LastMessagesCache.getInstance().removeMessage(chatId, m.id);
+                        LastMessagesCache.getInstance().markDeleted(chatId, m.id);
                     },
                     "Delete for me", () -> {
                         safeIoExecute(() -> db.messageDao().softDelete(m.id));
-                        LastMessagesCache.getInstance().removeMessage(chatId, m.id);
+                        LastMessagesCache.getInstance().markDeleted(chatId, m.id);
                     },
                     "Cancel");
         } else {
@@ -6197,7 +6197,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     "Delete message", "Delete this message for you only?",
                     "Delete for me", () -> {
                         safeIoExecute(() -> db.messageDao().softDelete(m.id));
-                        LastMessagesCache.getInstance().removeMessage(chatId, m.id);
+                        LastMessagesCache.getInstance().markDeleted(chatId, m.id);
                     },
                     null, null,
                     "Cancel");
@@ -6469,7 +6469,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             delIds.add(m.id);
                             delUpd.put(m.id + "/deleted", true);
                             delUpd.put(m.id + "/text", "");
-                            LastMessagesCache.getInstance().removeMessage(chatId, m.id);
+                            LastMessagesCache.getInstance().markDeleted(chatId, m.id);
                         }
                         if (!delIds.isEmpty()) {
                             messagesRef.updateChildren(delUpd);
@@ -6485,7 +6485,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         for (Message m : sel) {
                             if (m.id == null) continue;
                             delIds.add(m.id);
-                            LastMessagesCache.getInstance().removeMessage(chatId, m.id);
+                            LastMessagesCache.getInstance().markDeleted(chatId, m.id);
                         }
                         if (!delIds.isEmpty()) safeIoExecute(() -> db.messageDao().softDeleteAll(delIds));
                         pagingAdapter.exitMultiSelectMode(); hideMultiSelectBar();

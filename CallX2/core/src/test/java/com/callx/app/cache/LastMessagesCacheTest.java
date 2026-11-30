@@ -24,7 +24,7 @@ public class LastMessagesCacheTest {
 
     @Before public void reset() { LastMessagesCache.getInstance().clear(); }
 
-    @Test public void deletedAndExpiredRows_neverShowInWarmFrame() {
+    @Test public void expiredRowsAreHidden_deletedTombstonesStayInWarmFrame() {
         long now = System.currentTimeMillis();
         Message ok = msg("ok", 1);
         Message deleted = msg("del", 2);
@@ -37,12 +37,15 @@ public class LastMessagesCacheTest {
         in.add(ok); in.add(deleted); in.add(expired); in.add(future);
         LastMessagesCache.getInstance().seed("c", in);
         List<Message> out = LastMessagesCache.getInstance().get("c");
-        assertEquals(2, out.size());
+        // v976: the Paging query returns deleted rows (rendered as a tombstone), so the warm frame must too -
+        // otherwise the first Room generation inserts the tombstone mid-list and the neighbours shift.
+        assertEquals(3, out.size());
         assertEquals("ok", out.get(0).id);
-        assertEquals("fut", out.get(1).id);
+        assertEquals("del", out.get(1).id);
+        assertEquals("fut", out.get(2).id);
     }
 
-    @Test public void upsertOfDeletedMessage_removesTheVisibleCopy() {
+    @Test public void upsertOfDeletedMessage_keepsTheTombstoneInPlace() {
         LastMessagesCache c = LastMessagesCache.getInstance();
         c.upsert("c", msg("a", 1));
         c.upsert("c", msg("b", 2));
@@ -50,15 +53,33 @@ public class LastMessagesCacheTest {
         d.deleted = true;
         c.upsert("c", d);
         List<Message> out = c.get("c");
-        assertEquals(1, out.size());
-        assertEquals("b", out.get(0).id);
+        assertEquals(2, out.size());
+        assertEquals("a", out.get(0).id);
+        assertTrue(Boolean.TRUE.equals(out.get(0).deleted));
+        assertEquals("b", out.get(1).id);
+    }
+
+    @Test public void markDeleted_keepsTheSlotAsATombstone() {
+        LastMessagesCache c = LastMessagesCache.getInstance();
+        Message a = msg("a", 1);
+        a.text = "secret";
+        c.upsert("c", a);
+        c.upsert("c", msg("b", 2));
+        c.markDeleted("c", "a");
+        List<Message> out = c.get("c");
+        assertEquals(2, out.size());
+        assertEquals("a", out.get(0).id);
+        assertEquals("a", out.get(0).messageId);
+        assertTrue(Boolean.TRUE.equals(out.get(0).deleted));
+        assertEquals("", out.get(0).text);
+        assertEquals(1L, (long) out.get(0).timestamp);
     }
 
     @Test public void has_isFalseWhenEverythingIsHidden() {
-        Message d = msg("a", 1);
-        d.deleted = true;
+        Message e = msg("a", 1);
+        e.expiresAt = System.currentTimeMillis() - 1000L;
         List<Message> in = new ArrayList<>();
-        in.add(d);
+        in.add(e);
         LastMessagesCache.getInstance().seed("c", in);
         assertFalse(LastMessagesCache.getInstance().has("c"));
     }

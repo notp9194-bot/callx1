@@ -88,7 +88,7 @@ public final class LastMessagesCache {
         long now = System.currentTimeMillis();
         List<Message> out = new ArrayList<>(list.size());
         for (Message m : list) {
-            if (isHiddenFromWarmFrame(m, now)) continue;   // same rule the Paging query uses (deleted rows never show)
+            if (isHiddenFromWarmFrame(m, now)) continue;   // v976: only expired disappearing msgs; deleted tombstones stay (Paging shows them too)
             normalizeIdentity(m);
             out.add(m);
         }
@@ -102,12 +102,17 @@ public final class LastMessagesCache {
      * Input is trimmed to the last MAX_PER_CHAT entries, kept oldest→newest.
      */
     /**
-     * True for rows the chat list must never show in the warm first frame: soft-deleted rows (the Paging
-     * query excludes them too) and disappearing messages whose timer already ran out.
+     * True for rows the chat list must never show in the warm first frame: disappearing messages whose timer
+     * already ran out.
+     *
+     * v976 BUG FIX: this used to hide soft-deleted rows too, on the (wrong) belief that the Paging query excludes
+     * them. It does NOT - getMessagesPagingSource() has no deleted filter and MessagePagingAdapter renders a
+     * "You deleted this message" tombstone. So every chat open painted the warm frame WITHOUT the tombstone and
+     * the first Room generation then INSERTED it mid-list (neighbours animating up/down). The warm frame must
+     * contain exactly the rows Room will deliver.
      */
     public static boolean isHiddenFromWarmFrame(@Nullable Message m, long nowMs) {
         if (m == null) return true;
-        if (Boolean.TRUE.equals(m.deleted)) return true;
         return m.expiresAt != null && m.expiresAt > 0L && m.expiresAt <= nowMs;
     }
 
@@ -147,7 +152,7 @@ public final class LastMessagesCache {
         if (chatId == null || m == null || m.id == null) return;
         normalizeIdentity(m);
         if (isHiddenFromWarmFrame(m, System.currentTimeMillis())) {
-            removeMessage(chatId, m.id);   // deleted / expired: drop it instead of keeping a stale visible copy
+            removeMessage(chatId, m.id);   // expired: drop it instead of keeping a stale visible copy
             return;
         }
         savedAtMs.put(chatId, System.currentTimeMillis());
@@ -195,6 +200,36 @@ public final class LastMessagesCache {
         }
         if (m.messageId == null || m.messageId.isEmpty()) {
             m.messageId = m.id;
+        }
+    }
+
+    /**
+     * v976: delete (for me / for everyone) keeps the row's slot in the warm list as a minimal tombstone instead of
+     * removing it, so the next chat open's warm frame already contains the "This message was deleted" bubble at the
+     * same position Room will put it (no pop-in, no neighbour shift). Fresh object: never mutates a Message the
+     * adapter may currently hold.
+     */
+    public synchronized void markDeleted(@Nullable String chatId, @Nullable String messageId) {
+        if (chatId == null || messageId == null) return;
+        List<Message> list = cache.get(chatId);
+        if (list == null) return;
+        for (int i = 0; i < list.size(); i++) {
+            Message o = list.get(i);
+            if (messageId.equals(o.id)) {
+                Message t = new Message();
+                t.id = o.id;
+                t.messageId = (o.messageId != null && !o.messageId.isEmpty()) ? o.messageId : o.id;
+                t.senderId = o.senderId;
+                t.senderName = o.senderName;
+                t.timestamp = o.timestamp;
+                t.status = o.status;
+                t.edited = o.edited;
+                t.type = o.type;
+                t.text = "";
+                t.deleted = Boolean.TRUE;
+                list.set(i, t);
+                return;
+            }
         }
     }
 

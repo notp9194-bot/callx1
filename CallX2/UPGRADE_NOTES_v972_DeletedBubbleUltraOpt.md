@@ -39,3 +39,16 @@ cache hit (prewarmed layout, shared RenderNode, no Room re-write). v975 removes 
    editHistoryJson, voiceUrl, voiceKeyEnc, mediaKeyEnc, replyToText/MediaUrl/ThumbBase64 -> smaller rows to load/map, and a deleted
    message no longer keeps its caption / edit history / inline thumbnail on disk. MessageMergePolicy does the same for a remote delete
    (and no longer re-fills editHistoryJson / thumbInlineData from the local row for a deleted incoming copy). Unit test added.
+
+# v976 - deleted bubble "pops in after the others, neighbours shift" on every chat open (REAL BUG)
+Cause: the instant "warm frame" (LastMessagesCache -> PagingData.from) HID deleted rows (isHiddenFromWarmFrame: deleted==true) on the wrong
+assumption that the Paging query excludes them. It does not (getMessagesLatestDesc/Before/After/From have no deleted filter) and the adapter renders a
+"You deleted this message" tombstone. So: warm frame = every bubble EXCEPT the tombstone; first Room generation = tombstone INSERTED mid-list ->
+item-insert animation -> bubbles above move up / below move down. Every open. Other bubbles never did it because they are in both generations.
+Fix:
+- LastMessagesCache.isHiddenFromWarmFrame: only expired disappearing messages are hidden; deleted tombstones stay (warm frame == Room frame).
+- LastMessagesCache.markDeleted(chatId, id): delete-for-me/everyone (single + bulk, ChatActivity) replace the cached slot with a minimal tombstone
+  (fresh Message: id/messageId/sender/timestamp/status/type, text "", deleted=true) instead of removing it. The disk snapshot follows automatically.
+- upsert() of a deleted Message now keeps the tombstone in place (was: removed).
+- Tests updated/added in LastMessagesCacheTest. Existing installs: old disk snapshots simply lack the tombstone once; the first open after update
+  reconciles from Room and re-seeds the cache with it, from then on the warm frame matches.
