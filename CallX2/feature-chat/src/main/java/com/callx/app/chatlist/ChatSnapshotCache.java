@@ -59,9 +59,9 @@ public final class ChatSnapshotCache {
     private static final int WARM_AVATARS = 14;
     private static final int MAX_TEXT = 300;
     /** Per-row avatar files (circle-cropped PNG, the same bitmap the row draws) restored at cold start. */
-    private static final String AV_DIR = "chat_row_avatars_v1";
+    private static final String AV_DIR = "chat_row_avatars_v2";
     /** Max decoded bytes seeded into the strong hot cache at cold start (hot cache is 2 MB / 1 MB low-RAM). */
-    private static final int AV_SEED_BUDGET_BYTES = 1024 * 1024;
+    private static final int AV_SEED_BUDGET_BYTES = 1280 * 1024;
 
     private static final Object IO = new Object();
     /** Parsed snapshot (immutable entries; callers get copies). null = not loaded yet. */

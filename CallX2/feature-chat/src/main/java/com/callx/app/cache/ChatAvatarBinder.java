@@ -45,6 +45,26 @@ public final class ChatAvatarBinder {
 
     private ChatAvatarBinder() {}
 
+    /**
+     * Decode size for this module's avatar bitmaps. AvatarUrlBuilder#tierPx() computes
+     * dpToPx(dp) * densityBucket, i.e. it applies the density TWICE (64dp tier at 2.75 density = 528 px) while the
+     * CDN image behind the URL is only dp * bucket (w_64, dpr_3 = 192 px). Glide's circleCrop then UPSCALES to the
+     * override, so every row avatar was a ~1.1 MB bitmap: the 2 MB hot cache held 1-2 of them and the weak L2
+     * entries were GC'd, which is why only the first row(s) had their avatar on the first frame. Here the decode size
+     * is the real CDN pixel size (same bucket the URL's dpr_ uses) = identical sharpness, ~7x fewer bytes.
+     */
+    private static int cdnPx(Context ctx, AvatarSizeTier tier) {
+        final AvatarSizeTier e = AvatarSizeTier.effectiveTier(ctx, tier);
+        final float d = ctx.getResources().getDisplayMetrics().density;
+        final float bucket = d <= 1.0f ? 1.5f : (d <= 2.0f ? 2.0f : 3.0f);
+        return Math.max(1, Math.round(e.dp * bucket));
+    }
+
+    /** Chat-list row avatar decode size = the 50dp view itself (ChatListAdapter.getAvatarSizePx): ~75 KB at 2.75x. */
+    private static int rowPx(Context ctx) {
+        return Math.max(1, Math.round(50f * ctx.getResources().getDisplayMetrics().density));
+    }
+
     /** Chat list row avatar (~50dp, item_chat row) -- SMALL(48) under-resolves it, so this rounds up to MEDIUM(64). */
     private static final AvatarSizeTier TIER = AvatarSizeTier.forViewSizeDp(50);
 
@@ -209,7 +229,7 @@ public final class ChatAvatarBinder {
                 ? resolveInlineUrl(ctx, photo)
                 : AvatarUrlBuilder.buildResponsive(ctx, photo, tier, avatarVersion);
         if (url == null) return AvatarBitmapPipeline.NOOP;
-        return PIPELINE.bind(ctx, url, AvatarUrlBuilder.tierPx(ctx, tier), callback);
+        return PIPELINE.bind(ctx, url, cdnPx(ctx, tier), callback);
     }
 
     /**
@@ -246,7 +266,7 @@ public final class ChatAvatarBinder {
      */
     public static void prefetchBatch(Context ctx, java.util.Collection<String> photos) {
         if (ctx == null || photos == null || photos.isEmpty()) return;
-        int px = AvatarUrlBuilder.tierPx(ctx, TIER_INLINE);
+        int px = cdnPx(ctx, TIER_INLINE);
         for (String photo : photos) {
             if (photo == null || photo.isEmpty()) continue;
             String url = AvatarUrlBuilder.buildResponsive(ctx, photo, TIER_INLINE, 0L);
@@ -327,7 +347,7 @@ public final class ChatAvatarBinder {
         final Context app = ctx.getApplicationContext();
         final String url = rowUrl(app, photo, avatarVersion);
         if (url == null || url.isEmpty()) return;
-        PIPELINE.bind(app, url, AvatarUrlBuilder.tierPx(app, TIER), WARM_CB);
+        PIPELINE.bind(app, url, rowPx(app), WARM_CB);
     }
 
     /** Synchronous L1/L2 peek for a row URL — null on miss (never decodes, never blocks). */
@@ -339,7 +359,7 @@ public final class ChatAvatarBinder {
     /** Async load of a row URL (L2 hit is delivered synchronously). Cancel via the returned handle. */
     public static AvatarBitmapPipeline.Cancelable bindRow(Context ctx, String url, AvatarBitmapPipeline.Callback cb) {
         if (url == null || url.isEmpty()) return AvatarBitmapPipeline.NOOP;
-        return PIPELINE.bind(ctx, url, AvatarUrlBuilder.tierPx(ctx, TIER), cb);
+        return PIPELINE.bind(ctx, url, rowPx(ctx), cb);
     }
 
     public static void bind(Context ctx, ImageView iv, String photo, long avatarVersion, int placeholderRes) {
