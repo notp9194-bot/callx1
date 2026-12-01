@@ -95,7 +95,10 @@ public final class AvatarUrlBuilder {
      */
     public static int tierPx(Context ctx, AvatarSizeTier tier) {
         AvatarSizeTier effective = AvatarSizeTier.effectiveTier(ctx, tier); // FIX: low-RAM devices drop one tier
-        return Math.round(dpToPx(ctx, effective.dp) * densityMultiplier(ctx));
+        // v1003: density was applied TWICE (dpToPx already * density, then * bucket) -> 64dp @2.75 = 528 px while the CDN
+        // image (w_64, dpr_3) is only 192 px; Glide upscaled every avatar ~7x (~1.1 MB each). Now dp * bucket ONLY =
+        // exactly the CDN pixel size, same sharpness, ~7x fewer bytes/decode time on every screen.
+        return Math.max(1, Math.round(effective.dp * densityMultiplier(ctx)));
     }
 
     /**

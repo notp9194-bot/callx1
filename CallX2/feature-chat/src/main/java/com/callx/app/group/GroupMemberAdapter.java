@@ -393,7 +393,8 @@ public class GroupMemberAdapter extends RecyclerView.Adapter<GroupMemberAdapter.
      * scroll warms several members ahead via DiskCacheStrategy.DATA.
      */
     public void prefetchAvatarsFrom(Context ctx, int fromIndex, float velocityPxPerMs) {
-        ChatAvatarBinder.prefetch(ctx, avatarSource(ctx), fromIndex, velocityPxPerMs);
+        // v1003: rows bind via ChatAvatarBinder.bind(ImageView) -> warm with that bind's exact request (RESOURCE key)
+        ChatAvatarBinder.prefetchImageRows(ctx, avatarSource(ctx), fromIndex, velocityPxPerMs);
     }
 
     /** "just now" / "1 min ago" / "1 hour ago" / "yesterday at 3:45 PM" / "12 Sep". */

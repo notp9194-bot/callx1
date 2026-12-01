@@ -12,6 +12,7 @@ import android.widget.ImageView;
 
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.Priority;
+import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
@@ -422,6 +423,18 @@ public final class AvatarBinderCore {
      */
     public static void prefetch(Context context, AvatarSource source, int fromIndex,
                                  float velocityPxPerMs, AvatarSizeTier tier, CacheProvider cache) {
+        prefetch(context, source, fromIndex, velocityPxPerMs, tier, cache, null);
+    }
+
+    /**
+     * v1003: same as above, but when {@code opts} (the SAME BindOptions the list's {@link #bind} uses) is given, the
+     * look-ahead rows are warmed with the bind's exact request (override px, format, circle-crop, RESOURCE disk
+     * strategy), so a row scrolling in is a Glide memory/RESOURCE-disk hit instead of network + decode. The legacy
+     * overload (opts == null) keeps the old bytes-only DATA warm, which a RESOURCE bind never reads.
+     */
+    public static void prefetch(Context context, AvatarSource source, int fromIndex,
+                                 float velocityPxPerMs, AvatarSizeTier tier, CacheProvider cache,
+                                 BindOptions opts) {
         if (context == null || source == null) return;
         Context appCtx = context.getApplicationContext();
         Map<String, Target<Drawable>> inFlight = prefetchMap(cache);
@@ -458,19 +471,20 @@ public final class AvatarBinderCore {
             int backDepth = Math.max(1, depth / 2);
             int backStart = Math.max(0, fromIndex - backDepth);
             AvatarColdStartQueue.runStaggered(() ->
-                    prefetchRange(appCtx, source, backStart, fromIndex, size, tier, cache, inFlight));
+                    prefetchRange(appCtx, source, backStart, fromIndex, size, tier, cache, inFlight, opts));
         }
         int forwardStart = Math.max(0, fromIndex);
         int forwardEnd = fromIndex + depth;
         AvatarColdStartQueue.runStaggered(() ->
-                prefetchRange(appCtx, source, forwardStart, forwardEnd, size, tier, cache, inFlight));
+                prefetchRange(appCtx, source, forwardStart, forwardEnd, size, tier, cache, inFlight, opts));
     }
 
     /** Issues LOW-priority, bytes-only preload() calls for [start, end) —
      *  shared by prefetch()'s forward window and its FIX #9 backward window. */
     private static void prefetchRange(Context appCtx, AvatarSource source, int start, int end,
                                        int size, AvatarSizeTier tier, CacheProvider cache,
-                                       Map<String, Target<Drawable>> inFlight) {
+                                       Map<String, Target<Drawable>> inFlight, BindOptions opts) {
+        final int px = AvatarUrlBuilder.tierPx(appCtx, tier);
         for (int i = Math.max(0, start); i < end && i < size; i++) {
             String photo = source.photo(i);
             if (photo == null || photo.isEmpty()) continue;
@@ -479,9 +493,18 @@ public final class AvatarBinderCore {
             if (cache.l2(appCtx).get(url) != null) continue; // already decoded, nothing to prefetch
             if (inFlight.containsKey(url)) continue;          // already being fetched from an earlier window
 
-            Target<Drawable> target = Glide.with(appCtx)
-                .load(url)
-                .diskCacheStrategy(DiskCacheStrategy.DATA) // bytes only — decode deferred to a real bind
+            RequestBuilder<Drawable> rb = Glide.with(appCtx).load(url);
+            if (opts != null) {
+                // identical to bind(): same override / format / transform / RESOURCE strategy -> same Glide cache key
+                if (opts.dontAnimate) rb = rb.dontAnimate();
+                rb = rb.apply((opts.circleCrop ? RequestOptions.circleCropTransform() : new RequestOptions())
+                        .override(px, px)
+                        .format(opts.format)
+                        .diskCacheStrategy(DiskCacheStrategy.RESOURCE));
+            } else {
+                rb = rb.diskCacheStrategy(DiskCacheStrategy.DATA); // legacy: bytes only
+            }
+            Target<Drawable> target = rb
                 .priority(Priority.LOW)                    // never competes with a visible row's own request
                 .listener(new RequestListener<Drawable>() {
                     @Override

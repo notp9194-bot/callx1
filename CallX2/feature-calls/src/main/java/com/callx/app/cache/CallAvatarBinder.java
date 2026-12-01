@@ -93,10 +93,25 @@ public final class CallAvatarBinder {
                     ? DecodeFormat.PREFER_ARGB_8888
                     : DecodeFormat.PREFER_RGB_565;
 
-    /** v951: built once — circle crop + format + RESOURCE cache. */
-    private static final RequestOptions AVATAR_OPTIONS = RequestOptions.circleCropTransform()
-            .format(AVATAR_FORMAT)
-            .diskCacheStrategy(DiskCacheStrategy.RESOURCE);
+    /**
+     * v951: built once per tier — circle crop + format + RESOURCE cache. v1003: now with override(tierPx): the bind
+     * had no override (Glide sized to the ImageView) while prefetch had none either, so the two never shared a key.
+     * Both use this, so a prefetched row is a real cache hit; decode = the CDN image's own pixel size.
+     */
+    private static final RequestOptions[] OPTIONS_BY_TIER = new RequestOptions[AvatarSizeTier.values().length];
+
+    private static RequestOptions avatarOptions(Context ctx, AvatarSizeTier tier) {
+        RequestOptions o = OPTIONS_BY_TIER[tier.ordinal()];
+        if (o == null) {
+            final int px = AvatarUrlBuilder.tierPx(ctx, tier);
+            o = RequestOptions.circleCropTransform()
+                    .override(px, px)
+                    .format(AVATAR_FORMAT)
+                    .diskCacheStrategy(DiskCacheStrategy.RESOURCE);
+            OPTIONS_BY_TIER[tier.ordinal()] = o; // benign race: identical value
+        }
+        return o;
+    }
 
     /** Read-only view over whatever list a screen is scrolling — same shape as ChatAvatarBinder.AvatarSource. */
     public interface AvatarSource {
@@ -136,7 +151,7 @@ public final class CallAvatarBinder {
         Glide.with(ctx)
             .load(url)
             .dontAnimate()
-            .apply(AVATAR_OPTIONS)   // v951: ONE shared options object (was 3 allocations per bind)
+            .apply(avatarOptions(ctx, tier))   // v951: shared options object per tier (was 3 allocations per bind)
             .placeholder(placeholderRes)
             .error(placeholderRes)
             .listener(new com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable>() {
@@ -199,9 +214,12 @@ public final class CallAvatarBinder {
             String photo = source.photo(i);
             if (photo == null || photo.isEmpty()) continue;
             String url = url(appCtx, photo, source.avatarVersion(i), LIST_TIER);
+            if (url == null || CallAvatarL2Cache.get(appCtx).get(url) != null) continue; // already decoded
+            // v1003: bind()'s exact request (dontAnimate + shared options incl. override/RESOURCE) -> real cache hit
             Glide.with(appCtx)
                 .load(url)
-                .diskCacheStrategy(DiskCacheStrategy.DATA) // bytes only — decode deferred to a real bind
+                .dontAnimate()
+                .apply(avatarOptions(appCtx, LIST_TIER))
                 .priority(Priority.LOW)                    // never competes with a visible row's own request
                 .preload();
         }

@@ -99,7 +99,14 @@ public final class FollowAvatarBinder {
      * CPU decode cost speculatively, only the (cheap, disk-cached) network
      * fetch.
      */
+    /** Built once (prefetch runs on every scroll tick): bind()'s exact options, so the warm shares its Glide cache key. */
+    private static final com.callx.app.cache.AvatarBinderCore.BindOptions PREFETCH_OPTS =
+            new com.callx.app.cache.AvatarBinderCore.BindOptions(
+                    TIER, DecodeFormat.PREFER_RGB_565, /*circleCrop=*/false, /*dontAnimate=*/false,
+                    /*recordDashboardStats=*/false, 0);
+
     public static void prefetch(Context context, AvatarSource source, int fromIndex, float velocityPxPerMs) {
-        com.callx.app.cache.AvatarBinderCore.prefetch(context, source, fromIndex, velocityPxPerMs, TIER, CACHE);
+        // v1003: warm with bind()'s exact BindOptions (RESOURCE key) — the old DATA-only warm was never read by bind().
+        com.callx.app.cache.AvatarBinderCore.prefetch(context, source, fromIndex, velocityPxPerMs, TIER, CACHE, PREFETCH_OPTS);
     }
 }

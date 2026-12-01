@@ -120,6 +120,11 @@ public class TemplateUsesActivity extends AppCompatActivity {
     private static final AvatarSizeTier AVATAR_TIER = AvatarSizeTier.forViewSizeDp(30);   // TINY (32dp)
     private static final DecodeFormat AVATAR_FORMAT = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
             ? DecodeFormat.PREFER_ARGB_8888 : DecodeFormat.PREFER_RGB_565;
+
+    /** v1003: bind()'s exact options, built once — scroll-ahead warm shares the bind's Glide (RESOURCE) cache key. */
+    private static final AvatarBinderCore.BindOptions AVATAR_PREFETCH_OPTS =
+            new AvatarBinderCore.BindOptions(AVATAR_TIER, AVATAR_FORMAT, /*circleCrop=*/true,
+                    /*dontAnimate=*/true, /*recordDashboardStats=*/true, 0);
     /** Same L2/L3 pair the Status tab avatars use, handed to the core pipeline (AvatarBinderCore). */
     private static final AvatarBinderCore.CacheProvider AVATAR_CACHE = new AvatarBinderCore.CacheProvider() {
         @Override public AvatarL2MemoryCache l2(Context c) { return StatusAvatarL2Cache.get(c); }
@@ -223,7 +228,7 @@ public class TemplateUsesActivity extends AppCompatActivity {
                 final RecyclerView.LayoutManager lm = r.getLayoutManager();
                 if (!(lm instanceof LinearLayoutManager) || dy == 0) return;
                 final int last = ((LinearLayoutManager) lm).findLastVisibleItemPosition();
-                AvatarBinderCore.prefetch(TemplateUsesActivity.this, src, last + 1, Math.abs(dy) / 16f, AVATAR_TIER, AVATAR_CACHE);   // ~px/ms at 60fps
+                AvatarBinderCore.prefetch(TemplateUsesActivity.this, src, last + 1, Math.abs(dy) / 16f, AVATAR_TIER, AVATAR_CACHE, AVATAR_PREFETCH_OPTS);   // ~px/ms at 60fps
                 maybeLoadMore();
             }
         });

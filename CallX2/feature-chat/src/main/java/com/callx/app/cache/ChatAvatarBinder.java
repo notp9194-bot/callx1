@@ -46,18 +46,12 @@ public final class ChatAvatarBinder {
     private ChatAvatarBinder() {}
 
     /**
-     * Decode size for this module's avatar bitmaps. AvatarUrlBuilder#tierPx() computes
-     * dpToPx(dp) * densityBucket, i.e. it applies the density TWICE (64dp tier at 2.75 density = 528 px) while the
-     * CDN image behind the URL is only dp * bucket (w_64, dpr_3 = 192 px). Glide's circleCrop then UPSCALES to the
-     * override, so every row avatar was a ~1.1 MB bitmap: the 2 MB hot cache held 1-2 of them and the weak L2
-     * entries were GC'd, which is why only the first row(s) had their avatar on the first frame. Here the decode size
-     * is the real CDN pixel size (same bucket the URL's dpr_ uses) = identical sharpness, ~7x fewer bytes.
+     * Decode size for this module's avatar bitmaps = AvatarUrlBuilder#tierPx() = tier dp * density bucket = the CDN
+     * image's real pixel size (w_<dp>, dpr_<bucket>). v1003: tierPx() itself no longer applies density twice (that
+     * made every avatar ~7x too big app-wide), so this just delegates and the whole app shares one definition.
      */
     private static int cdnPx(Context ctx, AvatarSizeTier tier) {
-        final AvatarSizeTier e = AvatarSizeTier.effectiveTier(ctx, tier);
-        final float d = ctx.getResources().getDisplayMetrics().density;
-        final float bucket = d <= 1.0f ? 1.5f : (d <= 2.0f ? 2.0f : 3.0f);
-        return Math.max(1, Math.round(e.dp * bucket));
+        return AvatarUrlBuilder.tierPx(ctx, tier);
     }
 
     /** Chat-list row avatar decode size = the 50dp view itself (ChatListAdapter.getAvatarSizePx): ~75 KB at 2.75x. */
@@ -118,11 +112,12 @@ public final class ChatAvatarBinder {
      * v821: the shared canvas-bitmap pipeline (hot strong cache + one request per url + cancel) —
      * lives in :core now; CommunityAvatarBinder uses this same instance (same ChatAvatarL2Cache),
      * so a member shown as a post author / in the member list / as a bubble sender shares entries.
-     * 2 MB hot (~55 avatars at 96x96 ARGB), 1 MB on RAM-constrained devices.
+     * v1003: 4 MB hot (~55 row avatars at ~137px ARGB: visible rows + 8-row look-ahead + inline avatars fit),
+     * 1.5 MB on RAM-constrained devices.
      */
     static final AvatarBitmapPipeline PIPELINE = new AvatarBitmapPipeline(
             CACHE, AVATAR_FORMAT, /*writeL3=*/false,
-            /*hotBytes=*/2 * 1024 * 1024, /*hotBytesLowRam=*/1024 * 1024);
+            /*hotBytes=*/4 * 1024 * 1024, /*hotBytesLowRam=*/1536 * 1024);
 
     /** Server-side responsive, version-tagged URL for one row -- thumbUrl-equivalent input, same as the reel owner avatar. */
     public static String url(Context ctx, String photo, long avatarVersion) {
@@ -364,6 +359,23 @@ public final class ChatAvatarBinder {
 
     public static void bind(Context ctx, ImageView iv, String photo, long avatarVersion, int placeholderRes) {
         bind(ctx, iv, photo, avatarVersion, placeholderRes, TIER);
+    }
+
+    /** Built once (prefetch runs per scroll tick): exactly bind()'s options, minus the per-call placeholder. */
+    private static final com.callx.app.cache.AvatarBinderCore.BindOptions IMAGEVIEW_PREFETCH_OPTS =
+            new com.callx.app.cache.AvatarBinderCore.BindOptions(
+                    TIER, AVATAR_FORMAT, /*circleCrop=*/true, /*dontAnimate=*/true,
+                    /*recordDashboardStats=*/true, 0);
+
+    /**
+     * Scroll-ahead warm for lists whose rows bind through {@link #bind(Context, ImageView, String, long, int)}
+     * (e.g. GroupMemberAdapter): same TIER url + tierPx override + circle-crop + RESOURCE as that bind, so the Glide
+     * key matches. {@link #prefetch} is only for the chat list, whose rows draw via the bitmap pipeline at rowPx.
+     */
+    public static void prefetchImageRows(Context context, AvatarSource source, int fromIndex, float velocityPxPerMs) {
+        if (context == null || source == null) return;
+        com.callx.app.cache.AvatarBinderCore.prefetch(context, source, fromIndex, velocityPxPerMs, TIER, CACHE,
+                IMAGEVIEW_PREFETCH_OPTS);
     }
 
     /** Same as {@link #bind(Context, ImageView, String, long, int)} but for
