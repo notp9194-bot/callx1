@@ -400,6 +400,21 @@ public final class ChatAvatarBinder {
      * cost speculatively, only the (cheap, disk-cached) network fetch.
      */
     public static void prefetch(Context context, AvatarSource source, int fromIndex, float velocityPxPerMs) {
-        com.callx.app.cache.AvatarBinderCore.prefetch(context, source, fromIndex, velocityPxPerMs, TIER, CACHE);
+        // The old implementation (AvatarBinderCore.prefetch) warmed raw BYTES (DiskCacheStrategy.DATA) under the
+        // TIER url. The row bind loads with DiskCacheStrategy.RESOURCE, which never reads the DATA cache, so that
+        // prefetch only burned bandwidth: a row scrolled into view still did network + decode at bind time and its
+        // avatar popped in late. Now the look-ahead rows are decoded through the SAME pipeline/url/size/caches the
+        // row bind uses, so they are hot-cache hits (synchronous peek) by the time they scroll in.
+        if (context == null || source == null) return;
+        final int depth = velocityPxPerMs < 1.0f ? 8 : (velocityPxPerMs < 2.5f ? 4 : 0); // fast fling: skip
+        if (depth == 0) return;
+        final Context app = context.getApplicationContext();
+        if (!com.callx.app.utils.AppThermalManager.get(app).canBackgroundPreload()) return;
+        final int size = source.size();
+        final int from = Math.max(0, fromIndex);
+        final int end = Math.min(size, from + depth);
+        for (int i = from; i < end; i++) {
+            warmRow(app, source.photo(i), source.avatarVersion(i));
+        }
     }
 }

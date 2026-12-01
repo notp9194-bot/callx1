@@ -174,6 +174,7 @@ public final class AvatarBitmapPipeline {
      */
     public void seed(Context ctx, @Nullable String url, @Nullable Bitmap bmp) {
         if (url == null || bmp == null || bmp.isRecycled()) return;
+        bmp.prepareToDraw();   // hint: upload the texture to the GPU now (off the first draw)
         cache.l2(ctx).put(url, bmp);
         hotPut(ctx, url, bmp);
     }
@@ -265,6 +266,7 @@ public final class AvatarBitmapPipeline {
                 public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> transition) {
                     final Bitmap owned = ownedCopy(resource);
                     if (owned != null) {
+                        owned.prepareToDraw(); // GPU upload hint: the first draw of a fresh avatar does no texture upload
                         // Cache even when every waiter already left: the decode is paid for, keep it.
                         cache.l2(appCtx).put(url, owned);
                         if (writeL3) cache.l3(appCtx).put(url, owned);

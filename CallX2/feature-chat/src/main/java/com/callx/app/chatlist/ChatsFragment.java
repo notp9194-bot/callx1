@@ -1292,9 +1292,13 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
      *  so a prefetched row's cache key matches whatever bind() will actually key on. */
     private ChatAvatarBinder.AvatarSource chatAvatarSource() {
         return new ChatAvatarBinder.AvatarSource() {
-            @Override public String photo(int index) { return contacts.get(index).thumbUrl; }
+            @Override public String photo(int index) {
+                com.callx.app.models.User c = contacts.get(index);
+                return c.isGroup ? c.photoUrl : c.thumbUrl;   // same rule as ChatListAdapter's row bind
+            }
             @Override public long avatarVersion(int index) {
                 com.callx.app.models.User c = contacts.get(index);
+                if (c.isGroup) return 0L;
                 if (c.avatarVersion > 0) return c.avatarVersion;
                 if (c.uid == null || c.uid.isEmpty()) return 0L;
                 return AvatarVersionSyncManager.getInstance(requireContext()).getCachedVersion(c.uid);

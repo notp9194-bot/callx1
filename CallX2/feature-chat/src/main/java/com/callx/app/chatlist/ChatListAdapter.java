@@ -1006,14 +1006,12 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
      * mismatched cache keys for the same row.
      */
     private void preloadAdjacentAvatar(Context ctx, User adj) {
-        if (adj != null && adj.isGroup) return;
         if (adj == null) return;
-        String url = ChatAvatarBinder.url(ctx, adj.thumbUrl, resolveAvatarVersion(ctx, adj.uid, adj.avatarVersion));
-        if (url == null || url.isEmpty()) return;
-        Glide.with(ctx)
-                .load(url)
-                .diskCacheStrategy(DiskCacheStrategy.DATA)
-                .preload();
+        // Decode the next row's avatar into the row caches (same pipeline/url/size as its real bind). The old
+        // DATA-bytes preload was never read by the RESOURCE-strategy row load, so it warmed nothing useful.
+        final String photo = adj.isGroup ? adj.photoUrl : adj.thumbUrl;
+        final long ver = adj.isGroup ? 0L : resolveAvatarVersion(ctx, adj.uid, adj.avatarVersion);
+        ChatAvatarBinder.warmRow(ctx, photo, ver);
     }
 
     /**
