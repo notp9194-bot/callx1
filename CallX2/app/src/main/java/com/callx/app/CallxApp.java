@@ -424,6 +424,10 @@ public class CallxApp extends Application implements Configuration.Provider {
                     "androidx.viewpager2.widget.ViewPager2",
                     "com.callx.app.databinding.ActivityMainBinding"
             };
+            // PERF: avatar warm-up FIRST (async Glide decode into the row caches) so the decodes overlap with the
+            // class preloads below instead of starting after all ~19 of them. Parse + text precompute are cheap.
+            try { com.callx.app.chatlist.ChatSnapshotCache.prewarm(CallxApp.this); }
+            catch (Throwable t) { Log.w(TAG, "chats snapshot prewarm skipped: " + t); }
             for (String n : init) {
                 try { Class.forName(n, true, cl); }
                 catch (Throwable t) { Log.w(TAG, "chats class preload skipped: " + n + " (" + t + ")"); }
@@ -432,8 +436,6 @@ public class CallxApp extends Application implements Configuration.Provider {
             catch (Throwable ignored) { }
             // v967: parse the Chats snapshot into memory + pre-compute its row text + warm its avatars,
             // so ChatsFragment.onCreateView's first paint does no disk read / JSON parse / ellipsize.
-            try { com.callx.app.chatlist.ChatSnapshotCache.prewarm(CallxApp.this); }
-            catch (Throwable t) { Log.w(TAG, "chats snapshot prewarm skipped: " + t); }
             com.callx.app.debug.TabOpenPerfLog.mark("chats class preload done");
         }, "chats-class-preload").start();
 

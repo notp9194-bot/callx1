@@ -2,6 +2,8 @@ package com.callx.app.chatlist;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.util.Log;
 
 import com.bumptech.glide.Glide;
@@ -54,8 +56,12 @@ public final class ChatSnapshotCache {
     /** Only the first screenful — this is a first-paint placeholder, not a cache replacement. */
     private static final int SNAPSHOT_SIZE = 30;
     /** Avatars warmed ahead of the first frame. */
-    private static final int WARM_AVATARS = 10;
+    private static final int WARM_AVATARS = 14;
     private static final int MAX_TEXT = 300;
+    /** Per-row avatar files (circle-cropped PNG, the same bitmap the row draws) restored at cold start. */
+    private static final String AV_DIR = "chat_row_avatars_v1";
+    /** Max decoded bytes seeded into the strong hot cache at cold start (hot cache is 2 MB / 1 MB low-RAM). */
+    private static final int AV_SEED_BUDGET_BYTES = 1024 * 1024;
 
     private static final Object IO = new Object();
     /** Parsed snapshot (immutable entries; callers get copies). null = not loaded yet. */
@@ -106,21 +112,44 @@ public final class ChatSnapshotCache {
             ChatListTextPrecompute.precompute(copies, FirebaseUtils.getCurrentUid(), res, false);
         } catch (Throwable t) { Log.w(TAG, "text prewarm skipped: " + t); }
         try {
-            if (!AppThermalManager.get(app).canBackgroundPreload()) return;
-            int n = Math.min(WARM_AVATARS, list.size());
+            final int n = Math.min(WARM_AVATARS, list.size());
+            // 1) Restore the top avatars from the tiny PNG files saved with the snapshot straight into the row
+            //    caches: no Glide init / disk-cache open / decode executor on the cold-start critical path.
+            final String[] urls = new String[n];
+            final String[] photos = new String[n];
+            final long[] versions = new long[n];
+            final Bitmap[] restored = new Bitmap[n];
+            final File dir = avDir(app);
+            int usedBytes = 0;
             for (int i = 0; i < n; i++) {
                 User u = list.get(i);
-                long version = u.avatarVersion > 0 ? u.avatarVersion
-                        : (u.uid != null && !u.uid.isEmpty()
-                            ? AvatarVersionSyncManager.getInstance(app).getCachedVersion(u.uid) : 0L);
-                String url = ChatAvatarBinder.url(app, u.thumbUrl, version);
-                if (url == null || url.isEmpty()) continue;
-                // Same request shape as ChatsFragment#preloadAvatarsForPage -> same Glide cache key.
-                Glide.with(app).asBitmap().load(url)
-                        .apply(RequestOptions.circleCropTransform()
-                                .format(ChatAvatarBinder.AVATAR_FORMAT)
-                                .diskCacheStrategy(DiskCacheStrategy.RESOURCE))
-                        .preload();
+                // Exactly the adapter's rule: groups use photoUrl + version 0, DMs thumbUrl + resolved version.
+                photos[i] = u.isGroup ? u.photoUrl : u.thumbUrl;
+                versions[i] = u.isGroup ? 0L
+                        : (u.avatarVersion > 0 ? u.avatarVersion
+                            : (u.uid != null && !u.uid.isEmpty()
+                                ? AvatarVersionSyncManager.getInstance(app).getCachedVersion(u.uid) : 0L));
+                urls[i] = rowUrlFor(app, photos[i], versions[i]);
+                if (urls[i] == null) continue;
+                final File f = new File(dir, avName(urls[i]));
+                if (!f.isFile()) continue;
+                final BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                final Bitmap bmp = BitmapFactory.decodeFile(f.getPath(), o);
+                if (bmp == null) { //noinspection ResultOfMethodCallIgnored
+                    f.delete(); continue; }
+                if (usedBytes + bmp.getByteCount() > AV_SEED_BUDGET_BYTES) continue; // keep the strong hot cache from thrashing
+                usedBytes += bmp.getByteCount();
+                restored[i] = bmp;
+            }
+            // Seed bottom-up so the TOP rows are the most recently used entries of the hot LRU.
+            for (int i = n - 1; i >= 0; i--) {
+                if (restored[i] != null) ChatAvatarBinder.seedRow(app, urls[i], restored[i]);
+            }
+            // 2) Rows with no stored avatar yet: async decode through the same pipeline (thermal-gated).
+            if (!AppThermalManager.get(app).canBackgroundPreload()) return;
+            for (int i = 0; i < n; i++) {
+                if (restored[i] == null && urls[i] != null) ChatAvatarBinder.warmRow(app, photos[i], versions[i]);
             }
         } catch (Throwable t) { Log.w(TAG, "avatar prewarm skipped: " + t); }
     }
@@ -148,6 +177,7 @@ public final class ChatSnapshotCache {
                     sig = sig * 31 + (c.name == null ? 0 : c.name.hashCode());
                 }
                 if (keep.isEmpty()) return;
+                saveAvatars(appCtx, keep);   // cheap when nothing is new: one exists() per row
                 synchronized (IO) {
                     sMem = keep;
                     sMemOwnerChecked = true;
@@ -188,6 +218,87 @@ public final class ChatSnapshotCache {
 
     // ───────────────────────── internals ─────────────────────────
 
+    private static File avDir(Context app) {
+        File d = new File(app.getCacheDir(), AV_DIR);
+        if (!d.exists()) //noinspection ResultOfMethodCallIgnored
+            d.mkdirs();
+        return d;
+    }
+
+    /** SHA-1 based file name: a collision would show someone else's avatar, so no 32-bit hashCode here. */
+    private static String avName(String url) {
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-1")
+                    .digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(24);
+            for (int i = 0; i < 10; i++) sb.append(String.format("%02x", h[i]));
+            return sb.append(".png").toString();
+        } catch (Exception e) {
+            return Integer.toHexString(url.hashCode()) + "_" + url.length() + ".png";
+        }
+    }
+
+    private static String rowUrlFor(Context app, String photo, long version) {
+        if (photo == null || photo.isEmpty()) return null;
+        String url = ChatAvatarBinder.rowUrl(app, photo, version);
+        return (url == null || url.isEmpty()) ? null : url;
+    }
+
+    /**
+     * Background thread: persist the avatars the rows currently show (taken from the row caches — nothing is
+     * decoded or downloaded here) so the next cold start can restore them without Glide. Files are keyed by the
+     * versioned row url; an avatar change = new url = new file. Files of rows no longer in the top set are pruned.
+     */
+    private static void saveAvatars(Context app, List<User> keep) {
+        try {
+            final File dir = avDir(app);
+            final java.util.HashSet<String> live = new java.util.HashSet<>();
+            final int n = Math.min(WARM_AVATARS, keep.size());
+            for (int i = 0; i < n; i++) {
+                User u = keep.get(i);
+                final String photo = u.isGroup ? u.photoUrl : u.thumbUrl;
+                final long ver = u.isGroup ? 0L
+                        : (u.avatarVersion > 0 ? u.avatarVersion
+                            : (u.uid != null && !u.uid.isEmpty()
+                                ? AvatarVersionSyncManager.getInstance(app).getCachedVersion(u.uid) : 0L));
+                final String url = rowUrlFor(app, photo, ver);
+                if (url == null) continue;
+                final String name = avName(url);
+                live.add(name);
+                final File f = new File(dir, name);
+                if (f.exists()) continue;
+                Bitmap b = ChatAvatarBinder.peekRow(app, url);
+                if (b == null || b.isRecycled()) continue;              // not decoded yet: a later save picks it up
+                if (b.getConfig() == Bitmap.Config.HARDWARE) b = b.copy(Bitmap.Config.ARGB_8888, false);
+                if (b == null) continue;
+                final File tmp = new File(f.getPath() + ".tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    if (!b.compress(Bitmap.CompressFormat.PNG, 100, out)) { tmp.delete(); continue; }
+                } catch (Throwable t) { tmp.delete(); continue; }
+                if (!tmp.renameTo(f)) tmp.delete();
+            }
+            final File[] all = dir.listFiles();
+            if (all != null) {
+                for (File f : all) {
+                    if (f.getName().endsWith(".png") && live.contains(f.getName())) continue;
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Throwable t) { Log.w(TAG, "avatar save skipped: " + t); }
+    }
+
+    /** Group rows are stored with uid "g:"+groupId but isGroup/groupId are @Exclude (never persisted):
+     *  re-derive them so a snapshot group row binds as a GROUP (group icon / group photo), not as a DM with
+     *  the person placeholder that is swapped a moment later. */
+    private static void inferGroup(User u) {
+        final String id = u.uid;
+        if (id != null && id.length() > 2 && id.startsWith("g:")) {
+            u.isGroup = true;
+            u.groupId = id.substring(2);
+        }
+    }
+
     private static User copyOf(User s) {
         User u = new User();
         u.uid = s.uid;
@@ -201,6 +312,7 @@ public final class ChatSnapshotCache {
         u.lastMessageType = s.lastMessageType;
         u.lastMessageStatus = s.lastMessageStatus;
         u.lastMessageSenderUid = s.lastMessageSenderUid;
+        inferGroup(u);
         return u;
     }
 
@@ -284,6 +396,7 @@ public final class ChatSnapshotCache {
                 u.lastMessageType = readStr(in);
                 u.lastMessageStatus = readStr(in);
                 u.lastMessageSenderUid = readStr(in);
+                inferGroup(u);
                 if (u.uid != null && !u.uid.isEmpty()) out.add(u);
             }
             return out;
@@ -313,6 +426,7 @@ public final class ChatSnapshotCache {
                 u.lastMessageType       = o.optString("lastMessageType", null);
                 u.lastMessageStatus     = o.optString("lastMessageStatus", null);
                 u.lastMessageSenderUid  = o.optString("lastMessageSenderUid", null);
+                inferGroup(u);
                 if (u.uid != null && !u.uid.isEmpty()) out.add(u);
             }
             return out;

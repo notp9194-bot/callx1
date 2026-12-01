@@ -168,6 +168,17 @@ public final class AvatarBitmapPipeline {
     }
 
     /**
+     * Cold-start seed: put an already-decoded, circle-cropped, SOFTWARE bitmap (e.g. restored from the chat-list
+     * snapshot's avatar files) straight into module L2 + the strong hot cache, so the first synchronous
+     * {@link #peek} hits without Glide having been initialised at all. Caller must own the bitmap.
+     */
+    public void seed(Context ctx, @Nullable String url, @Nullable Bitmap bmp) {
+        if (url == null || bmp == null || bmp.isRecycled()) return;
+        cache.l2(ctx).put(url, bmp);
+        hotPut(ctx, url, bmp);
+    }
+
+    /**
      * Resolves {@code url} (already tier-bucketed by the caller; {@code px} is that tier's pixel size)
      * and delivers the bitmap to {@code callback} — synchronously on a hot/L2 hit, else on the main
      * thread when the shared load finishes. A failed load delivers nothing.

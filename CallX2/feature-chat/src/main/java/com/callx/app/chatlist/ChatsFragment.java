@@ -1204,15 +1204,9 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             long version = u.avatarVersion > 0 ? u.avatarVersion
                     : (u.uid != null && !u.uid.isEmpty()
                         ? AvatarVersionSyncManager.getInstance(appCtx).getCachedVersion(u.uid) : 0L);
-            String url = ChatAvatarBinder.url(appCtx, u.thumbUrl, version);
-            if (url == null || url.isEmpty()) continue;
-            Glide.with(appCtx)
-                    .asBitmap()
-                    .load(url)
-                    .apply(RequestOptions.circleCropTransform()
-                            .format(ChatAvatarBinder.AVATAR_FORMAT)
-                            .diskCacheStrategy(DiskCacheStrategy.RESOURCE))
-                    .preload();
+            // Same pipeline / url / size / caches as the row bind (hot LRU + L2), so the row's synchronous
+            // peek hits. The old Glide preload() used a different cache key (no override) and never matched.
+            ChatAvatarBinder.warmRow(appCtx, u.thumbUrl, version);
         }
     }
 

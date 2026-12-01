@@ -307,6 +307,29 @@ public final class ChatAvatarBinder {
         return com.callx.app.cache.AvatarBinderCore.url(ctx, photo, avatarVersion, TIER);
     }
 
+    /** Cold-start seed of a row avatar decoded from disk (no Glide). See {@link AvatarBitmapPipeline#seed}. */
+    public static void seedRow(Context ctx, @Nullable String url, @Nullable Bitmap bmp) {
+        if (ctx == null) return;
+        PIPELINE.seed(ctx.getApplicationContext(), url, bmp);
+    }
+
+    private static final AvatarBitmapPipeline.Callback WARM_CB = bmp -> { };
+
+    /**
+     * Cold-open warm-up for a chat-list row: decodes the avatar through the SAME pipeline, url, size and
+     * caches the row bind uses (hot LRU + ChatAvatarL2Cache), so ChatRowAvatarView.setAvatar()'s synchronous
+     * peekRow() hits on the very first frame instead of drawing the placeholder and popping the photo in later.
+     * (The old Glide preload() warmed a DIFFERENT key — no override(px,px), original-size decode — so the row
+     * bind never hit it.) Safe from any thread; results land in the caches on the main thread.
+     */
+    public static void warmRow(Context ctx, @Nullable String photo, long avatarVersion) {
+        if (ctx == null || photo == null || photo.isEmpty()) return;
+        final Context app = ctx.getApplicationContext();
+        final String url = rowUrl(app, photo, avatarVersion);
+        if (url == null || url.isEmpty()) return;
+        PIPELINE.bind(app, url, AvatarUrlBuilder.tierPx(app, TIER), WARM_CB);
+    }
+
     /** Synchronous L1/L2 peek for a row URL — null on miss (never decodes, never blocks). */
     @Nullable
     public static Bitmap peekRow(Context ctx, String url) {
