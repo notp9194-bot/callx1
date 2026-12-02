@@ -6217,6 +6217,12 @@ public class MessagePagingAdapter
                 final boolean isVideo = "video".equals(type);
                 final boolean isReelShare = "reel_share".equals(type) || "reel_link".equals(type);
                 final int myToken = h.canvasBindToken;
+                // Circular video note: grow-in-place player instead of the full-screen viewer / action sheet.
+                if (isVideo && !multiSelectMode && com.callx.app.utils.VideoNote.isNote(m)
+                        && com.callx.app.videonote.VideoNotePlayerOverlay.play(
+                                ctx, m, cv.getMediaRectOnScreen(), cv.getMediaBitmapForOverlay())) {
+                    return;
+                }
                 if (isReelShare) {
                     // Shared reel cards open the full reel on a normal tap.
                     // A 3-second hold is handled separately by
@@ -7994,7 +8000,12 @@ public class MessagePagingAdapter
                     : (m.mediaWidth != null && m.mediaHeight != null
                             && m.mediaWidth > 0 && m.mediaHeight > 0)
                     ? (float) m.mediaWidth / m.mediaHeight : 0f;
-            cv.bindVideo(null, m.caption, durText, timeStr, sent, isRead, isDelivered, vThumbUrl, vKnownRatio);
+            if (com.callx.app.utils.VideoNote.isNote(m)) {
+                // circular video message: square slot + circle clip, no bubble frame
+                cv.bindVideoNote(null, m.caption, durText, timeStr, sent, isRead, isDelivered, vThumbUrl);
+            } else {
+                cv.bindVideo(null, m.caption, durText, timeStr, sent, isRead, isDelivered, vThumbUrl, vKnownRatio);
+            }
             cv.setDeletedStyle(false);
             wireCaptionReadMore(h, cv, m.messageId); // caption read-more/read-less
 

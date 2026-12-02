@@ -199,6 +199,10 @@ final class MediaRenderer {
 
     void draw(Canvas canvas, int hPad, int vPad, boolean spinnerHandledSeparately) {
         float r = MessageBubbleCanvasView.mediaCornerPx(host.density);
+        // Circular video note: radius = half the (square) slot -> drawRoundRect draws a true circle,
+        // same BitmapShader path as every other media bubble (no clipPath, no extra layer).
+        final boolean note = host.isVideoNote;
+        if (note) r = Math.min(host.mediaRect.width(), host.mediaRect.height()) / 2f;
         // BUG FIX: defense-in-depth alongside MessagePagingAdapter's
         // safeCacheCopy()/putBitmapSafely() — this is the last line of
         // defense right at the point BitmapShader construction previously
@@ -286,7 +290,7 @@ final class MediaRenderer {
                 }
             }
             canvas.drawRoundRect(host.mediaRect, r, r, host.mediaBitmapPaint);
-            squareTailCorner(canvas, host.mediaBitmapPaint, r);
+            if (!note) squareTailCorner(canvas, host.mediaBitmapPaint, r);
         } else {
             // Not decoded yet — plain placeholder box, same rounded shape.
             // Also drop any stale cached shader so a bitmap arriving later
@@ -296,7 +300,7 @@ final class MediaRenderer {
             cachedShader = null;
             cachedShaderBitmap = null;
             canvas.drawRoundRect(host.mediaRect, r, r, host.mediaPlaceholderPaint);
-            squareTailCorner(canvas, host.mediaPlaceholderPaint, r);
+            if (!note) squareTailCorner(canvas, host.mediaPlaceholderPaint, r);
         }
 
         // PREMIUM REDESIGN (v32): hairline glass edge traced around the
@@ -486,6 +490,10 @@ final class MediaRenderer {
             float textH = host.groupDurationTextPaint.descent() - host.groupDurationTextPaint.ascent();
             float left = host.mediaRect.left + 6 * host.density;
             float bottom = host.mediaRect.bottom - 6 * host.density;
+            if (host.isVideoNote) {   // circle: badge sits inside the circle, bottom-centre
+                left = host.mediaRect.centerX() - (textW + durPadH * 2) / 2f;
+                bottom = host.mediaRect.bottom - 18 * host.density;
+            }
             durationBadgeRectF.set(left, bottom - textH - durPadV * 2, left + textW + durPadH * 2, bottom);
             float durR = MessageBubbleCanvasView.GROUP_DURATION_CORNER_DP * host.density;
             canvas.drawRoundRect(durationBadgeRectF, durR, durR, host.groupDurationBgPaint);

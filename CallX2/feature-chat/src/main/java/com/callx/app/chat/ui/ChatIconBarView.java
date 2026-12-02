@@ -103,8 +103,9 @@ public class ChatIconBarView extends View {
 
     private Runnable onAttachClick;
     private Runnable onCameraClick;
+    /** Video note: swipe up on the camera slot (>= ~36dp) starts a circular recording. */
     private Runnable onCameraSwipeUp;
-    private boolean cameraSwipeTriggered = false;
+    private boolean swipeFired;
     private Runnable onScheduleClick;
     private Runnable onSendClick;
     private Runnable onSendLongClick;
@@ -287,21 +288,22 @@ public class ChatIconBarView extends View {
                 downY = y;
                 longPressFired = false;
                 downSlot = slotAt(x, y);
-                cameraSwipeTriggered = false;
+                swipeFired = false;
+                if (downSlot == 2 && onCameraSwipeUp != null && getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
                 if (downSlot != 0) {
                     postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout());
                     invalidate();
                 }
                 return downSlot != 0;
             case MotionEvent.ACTION_MOVE:
-                if (downSlot == 2 && !cameraSwipeTriggered
-                        && downY - y > Math.max(touchSlopPx * 3, getResources().getDisplayMetrics().density * 42f)
-                        && downY - y > Math.abs(x - downX) * 1.25f) {
-                    cameraSwipeTriggered = true;
-                    removeCallbacks(longPressRunnable);
-                    performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START);
-                    if (onCameraSwipeUp != null) onCameraSwipeUp.run();
-                    invalidate();
+                if (downSlot == 2 && !swipeFired && onCameraSwipeUp != null
+                        && (downY - y) > 36f * density && Math.abs(x - downX) < (downY - y)) {
+                    swipeFired = true;
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+                    cancelPress();
+                    onCameraSwipeUp.run();
                     return true;
                 }
                 if (downSlot != 0 && (Math.abs(x - downX) > touchSlopPx || Math.abs(y - downY) > touchSlopPx)) {
@@ -309,7 +311,7 @@ public class ChatIconBarView extends View {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
-                if (downSlot != 0 && !longPressFired && !cameraSwipeTriggered) {
+                if (downSlot != 0 && !longPressFired) {
                     fireClick(downSlot);
                 }
                 cancelPress();
@@ -373,7 +375,7 @@ public class ChatIconBarView extends View {
 
     public void setOnAttachClickListener(Runnable r) { this.onAttachClick = r; }
     public void setOnCameraClickListener(Runnable r) { this.onCameraClick = r; }
-    /** Fires only when the camera slot receives a deliberate upward swipe. */
+
     public void setOnCameraSwipeUpListener(Runnable r) { this.onCameraSwipeUp = r; }
     public void setOnScheduleClickListener(Runnable r) { this.onScheduleClick = r; }
     public void setOnSendClickListener(Runnable r) { this.onSendClick = r; }

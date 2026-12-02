@@ -1275,21 +1275,14 @@ public class ChatMediaController {
      * comment above for why: staying in-app avoids the process-death window
      * that used to silently drop the photo.
      */
-    public void launchCamera() { launchCamera(false); }
-
-    /** Swipe-up camera shortcut: opens the same warmed CameraX pipeline in quick-record mode. */
-    public void launchVideoNoteCamera() { launchCamera(true); }
-
-    private void launchCamera(boolean quickRecord) {
+    public void launchCamera() {
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(activity,
                     new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
             return;
         }
-        Intent cameraIntent = new Intent(activity, ChatCameraActivity.class);
-        if (quickRecord) cameraIntent.putExtra(ChatCameraActivity.EXTRA_QUICK_RECORD, true);
-        chatCameraLauncher.launch(cameraIntent);
+        chatCameraLauncher.launch(new Intent(activity, ChatCameraActivity.class));
     }
 
     /** Builds a single-item MediaEditActivity intent straight from a fresh
@@ -1461,6 +1454,24 @@ public class ChatMediaController {
 
     public void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName) {
         uploadAndSend(uri, msgType, resourceType, fileName, null, 0);
+    }
+
+    /**
+     * Circular video message. It is a normal local-first "video" message (same bubble insert,
+     * upload queue, offline outbox, thumbnail + E2E thumb envelope) tagged with
+     * VideoNote.MARKER in the already-persisted fileName field - so there is no new schema,
+     * no Room migration and no new upload code. The file is already 480p / ~1.5 Mbps from the
+     * recorder, so doStartVideoUploadWork() sends it as an ORIGINAL passthrough (no transcode).
+     */
+    public void sendVideoNote(Uri uri, long durationMs) {
+        final Message pending = delegate.buildOutgoing();
+        pending.type           = "video";
+        pending.fileName       = com.callx.app.utils.VideoNote.MARKER;
+        pending.mediaLocalPath = uri.toString();
+        pending.mediaWidth     = 1;     // square slot; real pixels are filled by sendVideoLocalFirst
+        pending.mediaHeight    = 1;
+        if (durationMs > 0) pending.duration = durationMs;
+        sendVideoLocalFirst(uri, pending, true);
     }
 
     /**
@@ -2259,7 +2270,8 @@ public class ChatMediaController {
     }
 
     private void doStartVideoUploadWork(Uri uri, Message pending) {
-        VideoQualityPreferences.Quality qual = isBakedOverlayVideo(uri)
+        VideoQualityPreferences.Quality qual = (isBakedOverlayVideo(uri)
+                || com.callx.app.utils.VideoNote.isNote(pending))
                 ? VideoQualityPreferences.Quality.ORIGINAL
                 : VideoQualityPreferences.Quality.STANDARD;
         VideoCompressor.compress(activity, uri, qual, new VideoCompressor.Callback() {

@@ -77,9 +77,6 @@ public class ChatCameraActivity extends AppCompatActivity {
 
     public static final String RESULT_URI      = "chat_camera_result_uri";
     public static final String RESULT_IS_VIDEO = "chat_camera_result_is_video";
-    public static final String EXTRA_QUICK_RECORD = "chat_camera_quick_record";
-    private boolean quickRecordMode = false;
-    private boolean quickRecordStartRequested = false;
 
     private static final int REQ_AUDIO_FOR_VIDEO = 771;
 
@@ -131,7 +128,6 @@ public class ChatCameraActivity extends AppCompatActivity {
         @Override public void run() {
             if (!isRecording) return;
             long secs = (System.currentTimeMillis() - recordStartMs) / 1000;
-            if (quickRecordMode && secs >= 60) { stopRecording(); return; }
             tvRecordTimer.setText(String.format(Locale.US, "%d:%02d", secs / 60, secs % 60));
             handler.postDelayed(this, 500);
         }
@@ -140,7 +136,6 @@ public class ChatCameraActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        quickRecordMode = getIntent() != null && getIntent().getBooleanExtra(EXTRA_QUICK_RECORD, false);
         setContentView(R.layout.activity_chat_camera);
 
         previewView   = findViewById(R.id.camera_preview);
@@ -174,7 +169,7 @@ public class ChatCameraActivity extends AppCompatActivity {
         tvHint        = findViewById(R.id.tv_camera_hint);
         tvRecordTimer = findViewById(R.id.tv_record_timer);
 
-        btnClose.setOnClickListener(v -> { if (isRecording) stopRecording(); else { setResult(RESULT_CANCELED); finish(); } });
+        btnClose.setOnClickListener(v -> { setResult(RESULT_CANCELED); finish(); });
         btnFlash.setOnClickListener(v -> toggleFlash());
         btnFlip.setOnClickListener(v -> { lensFacing = (lensFacing == CameraSelector.LENS_FACING_BACK)
                 ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
@@ -186,10 +181,6 @@ public class ChatCameraActivity extends AppCompatActivity {
             bindCameraUseCases(); });
 
         setupShutterTouch();
-        if (quickRecordMode) {
-            tvHint.setText("Recording video · tap the stop button when finished");
-            btnShutter.setOnClickListener(v -> { if (isRecording) stopRecording(); });
-        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED) {
@@ -223,7 +214,6 @@ public class ChatCameraActivity extends AppCompatActivity {
         btnShutter.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (quickRecordMode) return true;
                     longPressFired = false;
                     // PERF (advanced optimization #6): see pendingRecording's
                     // field doc — only actually builds anything if
@@ -246,10 +236,6 @@ public class ChatCameraActivity extends AppCompatActivity {
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (quickRecordMode) {
-                        if (event.getActionMasked() == MotionEvent.ACTION_UP && isRecording) stopRecording();
-                        return true;
-                    }
                     handler.removeCallbacks(longPressRunnable);
                     if (isRecording) {
                         stopRecording();
@@ -411,16 +397,6 @@ public class ChatCameraActivity extends AppCompatActivity {
         try {
             cameraProvider.unbindAll();
             camera = cameraProvider.bindToLifecycle(this, selector, preview, imageCapture, videoCapture);
-            if (quickRecordMode && !quickRecordStartRequested) {
-                quickRecordStartRequested = true;
-                btnShutter.post(() -> {
-                    if (isFinishing() || isDestroyed() || isRecording) return;
-                    if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                            == PackageManager.PERMISSION_GRANTED) startRecording();
-                    else ActivityCompat.requestPermissions(this,
-                            new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO_FOR_VIDEO);
-                });
-            }
             // Front camera has no torch/flash on almost every device — hide the toggle for it.
             boolean hasFlashUnit = camera.getCameraInfo().hasFlashUnit();
             btnFlash.setVisibility(hasFlashUnit ? View.VISIBLE : View.GONE);

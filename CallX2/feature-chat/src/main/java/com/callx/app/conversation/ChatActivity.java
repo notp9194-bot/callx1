@@ -645,6 +645,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private ChatThemeController    themeController;
     private ChatExportController   exportController;
     private ChatMediaController    mediaController;
+    private com.callx.app.videonote.VideoNoteController videoNoteController;
     private ChatMessageSender      messageSender;
 
     // ── WhatsApp-style aggressive lazy init ──────────────────────────────
@@ -854,6 +855,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // before super.onCreate() or at least before onStart.
         mediaController = new ChatMediaController(this, this);
         mediaController.registerPickers();   // Must happen early
+        // Circular video message: registers a permission launcher, so it must exist before STARTED.
+        videoNoteController = new com.callx.app.videonote.VideoNoteController(this,
+                (uri, ms) -> mediaController.sendVideoNote(uri, ms));
 
         super.onCreate(savedInstanceState);
         com.callx.app.sync.MessageDecryptor.replyThumbHook = MessagePagingAdapter::prewarmReplyThumb; // v923
@@ -5445,7 +5449,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             });
         }
         binding.chatIconBar.setOnCameraClickListener(() -> mediaController.launchCamera());
-        binding.chatIconBar.setOnCameraSwipeUpListener(() -> mediaController.launchVideoNoteCamera());
+        // Circular video message: swipe up on the camera icon -> instant in-chat recorder overlay.
+        binding.chatIconBar.setOnCameraSwipeUpListener(() -> videoNoteController.startFromSwipe());
+        videoNoteController.prewarmWhenIdle();
 
         if (binding.etMessage instanceof GifAwareEditText) {
             ((GifAwareEditText) binding.etMessage).setGifReceivedListener(contentInfo -> {

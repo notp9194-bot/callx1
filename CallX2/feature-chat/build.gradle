@@ -81,6 +81,14 @@ dependencies {
     implementation 'androidx.camera:camera-view:1.3.1'
     implementation 'androidx.camera:camera-video:1.3.1'
 
+    // Circular video note playback (VideoNotePlayerOverlay / preview in VideoNoteOverlay).
+    // Same versions as :core; the pooled ExoPlayer comes from core's ExoPlayerPool.
+    implementation 'androidx.media3:media3-exoplayer:1.2.1'
+    implementation 'androidx.media3:media3-datasource:1.2.1'
+    implementation 'androidx.media3:media3-database:1.2.1'
+    implementation 'androidx.media3:media3-common:1.2.1'
+    implementation 'androidx.media3:media3-extractor:1.2.1'
+
     // PERF (advanced optimization #7): AppCompat-aware async layout inflater
     // used by MediaEditPreloadCache to pre-inflate activity_media_edit.xml
     // off the main thread right after a camera capture finishes, so

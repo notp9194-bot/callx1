@@ -2214,6 +2214,8 @@ public class MessageBubbleCanvasView extends View {
     // groupPlayTrianglePath from the media-GROUP state below — same visual,
     // no need to duplicate paints/constants.
     boolean isVideoMedia = false;
+    /** Circular video message: square slot, circle-clipped media, no bubble frame. See VideoNote. */
+    boolean isVideoNote = false;
     String videoDuration;
     final Paint mediaBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     final Paint mediaPlaceholderPaint = new Paint();
@@ -4853,6 +4855,7 @@ public class MessageBubbleCanvasView extends View {
                            @Nullable String aspectKey, float knownAspectRatio) {
         lastBindWasPlainText = false;
         this.isMedia = true;
+        this.isVideoNote = bindingVideoNote;   // true only inside bindVideoNote(); every other media bind clears it
         // PERF: a recycled view must never replay a Picture cached for
         // whatever message it showed before this bind — see the field
         // javadoc near cachedMediaPicture.
@@ -5187,6 +5190,31 @@ public class MessageBubbleCanvasView extends View {
      * manual download gate — same "streams directly" precedent as video
      * cells inside a media group (see setMediaDownloadGate() doc).
      */
+    /**
+     * Binds a circular video note: square slot, media clipped to a circle, no bubble frame.
+     * The flag is set before bindMedia() builds the size signature, so rebinding the same note
+     * (recycle / status tick) never triggers an extra relayout.
+     */
+    private boolean bindingVideoNote = false;
+
+    public void bindVideoNote(@Nullable Bitmap thumb, @Nullable String caption, @Nullable String duration,
+                              String timeText, boolean isSent, boolean isRead, boolean isDelivered,
+                              @Nullable String aspectKey) {
+        bindingVideoNote = true;   // bindMedia() reads this BEFORE it computes the size signature -> no extra relayout
+        try {
+            bindVideo(thumb, caption, duration, timeText, isSent, isRead, isDelivered, aspectKey, 1f);
+        } finally {
+            bindingVideoNote = false;
+        }
+    }
+
+    /** Decoded thumbnail of this bubble (reused as the first frame of the in-place player). */
+    @Nullable
+    public Bitmap getMediaBitmapForOverlay() {
+        Bitmap b = mediaBitmap;
+        return (b != null && !b.isRecycled() && !mediaBitmapIsPlaceholder) ? b : null;
+    }
+
     public void bindVideo(@Nullable Bitmap thumb, @Nullable String caption, @Nullable String duration,
                           String timeText, boolean isSent, boolean isRead, boolean isDelivered,
                           @Nullable String aspectKey, float knownAspectRatio) {
@@ -8359,6 +8387,12 @@ public class MessageBubbleCanvasView extends View {
     private static final float FALLBACK_ASPECT_RATIO = 4f / 3f;
 
     private void computeMediaSize(int maxWidthPx, int[] outWH) {
+        if (isVideoNote) {   // circular video message: fixed square slot (the circle's bounding box)
+            int s = Math.max(1, Math.min(Math.round(com.callx.app.utils.VideoNote.BUBBLE_DP * density), maxWidthPx));
+            outWH[0] = s;
+            outWH[1] = s;
+            return;
+        }
         computeMediaSizeStatic(mediaAspectRatio, density, maxWidthPx, outWH);
     }
 
@@ -10238,7 +10272,8 @@ public class MessageBubbleCanvasView extends View {
      *  into either a Picture-recording canvas or the real canvas. */
     private void drawBubbleContent(Canvas canvas) {
         footerLiveValid = false; // v853: re-armed by drawFooter() only if this bind really has a footer row
-        if (!isContact && !isLocation && !isReelShare && !isViewOnce && !isSeenBubble && !isCallEntry) {
+        if (!isContact && !isLocation && !isReelShare && !isViewOnce && !isSeenBubble && !isCallEntry
+                && !(isMedia && isVideoNote)) {
             // Contact, location, and reel-share cards are bubbleless
             // (matches WhatsApp/Instagram — the card itself is the full
             // visual, an extra bubble frame just adds wasted padding, and
@@ -10866,7 +10901,8 @@ public class MessageBubbleCanvasView extends View {
             // from the placeholder square to its real WhatsApp-style size.
             sb.append("|M"); appendTextKey(sb, mediaHasCaption ? messageText : "");
             sb
-                    .append('\u0001').append(Math.round(mediaAspectRatio * 1000));
+                    .append('\u0001').append(Math.round(mediaAspectRatio * 1000))
+                    .append(isVideoNote ? "|VN1" : "|VN0");
             // BUG FIX: same "Read more" expand-state omission the plain-text
             // branch already guards against below — without this, tapping
             // Read more on a long image/video caption flips isTextExpanded
