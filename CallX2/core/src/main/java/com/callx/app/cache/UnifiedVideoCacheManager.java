@@ -249,12 +249,27 @@ public class UnifiedVideoCacheManager {
                                       @Nullable String videoUrl,
                                       @NonNull Module module,
                                       boolean isDuetOriginal) {
-        if (videoUrl == null || videoUrl.isEmpty()) return;
+        preloadBytes(ctx, videoUrl, module,
+                isDuetOriginal ? PARTIAL_BYTES_DUET : partialBytes(module));
+    }
+
+    /**
+     * Prefetch only the first {@code bytes} of a video into the module cache.
+     * Used for tiny head-start prefetches (e.g. circular video notes: ~300KB is
+     * enough for the first GOP, so the first tap plays without a cold network
+     * round trip). CacheWriter skips ranges that are already cached, so calling
+     * this again on every bind is cheap.
+     */
+    public static void preloadBytes(@NonNull Context ctx,
+                                    @Nullable String videoUrl,
+                                    @NonNull Module module,
+                                    final long bytes) {
+        if (videoUrl == null || videoUrl.isEmpty() || bytes <= 0) return;
         if (!sInitialized) init(ctx);
         if (sPreloading.contains(videoUrl)) return;
 
         sPreloading.add(videoUrl);
-        final long bytes = isDuetOriginal ? PARTIAL_BYTES_DUET : partialBytes(module);
+        final boolean isDuetOriginal = false;
 
         Future<?> task = sPreloadExecutor.submit(() -> {
             try {
@@ -265,8 +280,8 @@ public class UnifiedVideoCacheManager {
                     .setLength(bytes)
                     .build();
                 new CacheWriter(cds, spec, null, null).cache();
-                Log.d(TAG, "[" + module + (isDuetOriginal ? "/duet" : "") + "] preloaded "
-                    + bytes / (1024 * 1024) + "MB: " + shortUrl(videoUrl));
+                Log.d(TAG, "[" + module + "] preloaded "
+                    + bytes / 1024 + "KB: " + shortUrl(videoUrl));
             } catch (Exception e) {
                 Log.w(TAG, "[" + module + "] preload failed: " + e.getMessage());
             } finally {

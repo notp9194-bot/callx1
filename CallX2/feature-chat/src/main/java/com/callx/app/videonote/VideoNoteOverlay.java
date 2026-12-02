@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.Choreographer;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.TextureView;
@@ -104,7 +105,10 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
     private int dp(float v) { return Math.round(v * d); }
 
     // ── build ───────────────────────────────────────────────────────────
-    public void prewarm() { ensureBuilt(); }
+    public void prewarm() {
+        ensureBuilt();
+        VideoNoteRecorder.prewarmKit();   // Preview/Recorder/VideoCapture built before the first swipe
+    }
 
     private void ensureBuilt() {
         if (root != null) return;
@@ -355,7 +359,7 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
         if (state == State.HIDDEN) return;
         final State was = state;
         state = State.HIDDEN;
-        main.removeCallbacks(tick);
+        Choreographer.getInstance().removeFrameCallback(tick);
         releasePlayer();
         if (recorder != null) {
             if (was == State.RECORDING) recorder.cancelRecording();
@@ -472,7 +476,7 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
 
         trimStrip.setDuration(durationMs);
         trimStrip.setTrimRange(0, durationMs);
-        trimStrip.loadThumbnails(act, file.getAbsolutePath(), true, durationMs);
+        trimStrip.loadThumbnails(act, file.getAbsolutePath(), true, durationMs, 6, true);   // 6 small frames: 480p note
         updateDurPill(0);
 
         player = ExoPlayerPool.acquire(act);
@@ -489,8 +493,8 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
             }
             @Override public void onIsPlayingChanged(boolean playing) {
                 playGlyph.setVisibility(playing ? View.GONE : View.VISIBLE);
-                main.removeCallbacks(tick);
-                if (playing) main.post(tick);
+                Choreographer.getInstance().removeFrameCallback(tick);
+                if (playing) Choreographer.getInstance().postFrameCallback(tick);
             }
         };
         player.addListener(playerListener);
@@ -509,8 +513,8 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
         }
     }
 
-    private final Runnable tick = new Runnable() {
-        @Override public void run() {
+    private final Choreographer.FrameCallback tick = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long frameTimeNanos) {
             if (player == null || state != State.PREVIEW) return;
             long pos = player.getCurrentPosition();
             if (pos >= trimEnd) {
@@ -521,7 +525,7 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
             ring.setProgress((pos - trimStart) / (float) span);
             trimStrip.setPlayheadPosition(pos);
             updateDurPill(Math.max(0, pos - trimStart));
-            if (player.isPlaying()) main.postDelayed(this, 60);
+            if (player.isPlaying()) Choreographer.getInstance().postFrameCallback(this);
         }
     };
 
@@ -574,14 +578,32 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
         playerListener = null;
     }
 
+    /** Process-wide: stale-clip sweep runs once per app process, not on every swipe. */
+    private static final java.util.concurrent.atomic.AtomicBoolean CLEANED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private void cleanOldClips() {
+        if (!CLEANED.compareAndSet(false, true)) return;
         final File dir = new File(act.getCacheDir(), "videonote");
         AppBgExecutor.execute(() -> {
             File[] fs = dir.listFiles();
             if (fs == null) return;
             long cutoff = System.currentTimeMillis() - 24L * 3600_000L;
-            for (File f : fs) if (f.lastModified() < cutoff) //noinspection ResultOfMethodCallIgnored
-                f.delete();
+            // Clips still queued in the offline outbox must survive: the worker uploads this very file.
+            java.util.List<String> keep = null;
+            try {
+                keep = com.callx.app.db.AppDatabase.getInstance(act.getApplicationContext())
+                        .outboxOperationDao().activeMediaLocalPaths();
+            } catch (Exception ignored) {}
+            for (File f : fs) {
+                if (f.lastModified() >= cutoff) continue;
+                boolean pinned = false;
+                if (keep != null) for (String k : keep) {
+                    if (k != null && k.endsWith(f.getName())) { pinned = true; break; }
+                }
+                if (!pinned) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+            }
         });
     }
 

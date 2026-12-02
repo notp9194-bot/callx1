@@ -182,17 +182,30 @@ public class VideoTrimFilmstripView extends View {
      * laid out — waits for a non-zero width.
      */
     public void loadThumbnails(Context context, String videoUriOrPath, boolean isFilePath, long durationMs) {
+        loadThumbnails(context, videoUriOrPath, isFilePath, durationMs, 14, false);
+    }
+
+    /**
+     * Lean variant. {@code maxThumbs} caps the frame count (a 480p note needs ~6),
+     * {@code scaledDecode} decodes each frame straight at tile size instead of
+     * full video resolution (much less CPU + memory when the preview opens).
+     */
+    public void loadThumbnails(Context context, String videoUriOrPath, boolean isFilePath, long durationMs,
+                               int maxThumbs, boolean scaledDecode) {
         setDuration(durationMs);
         final int token = ++thumbLoadToken;
         if (thumbExecutor == null) thumbExecutor = Executors.newSingleThreadExecutor();
+        final int cap = Math.max(4, maxThumbs);
 
         post(() -> {
             int viewWidth = getWidth();
             if (viewWidth <= 0) viewWidth = 320; // reasonable fallback
-            final int thumbCount = Math.max(4, Math.min(14, viewWidth / (int) (36 * density)));
+            final int thumbCount = Math.max(4, Math.min(cap, viewWidth / (int) (36 * density)));
+            final int targetPx = scaledDecode ? Math.max(48, getHeight() > 0 ? getHeight() : (int) (56 * density)) : 0;
 
             thumbExecutor.execute(() -> {
-                List<Bitmap> frames = extractFrames(context, videoUriOrPath, isFilePath, durationMs, thumbCount);
+                if (token != thumbLoadToken) return; // superseded before we even started
+                List<Bitmap> frames = extractFrames(context, videoUriOrPath, isFilePath, durationMs, thumbCount, targetPx);
                 if (token != thumbLoadToken) return; // superseded by a newer load
                 mainHandler.post(() -> {
                     thumbnails.clear();
@@ -204,7 +217,7 @@ public class VideoTrimFilmstripView extends View {
     }
 
     private List<Bitmap> extractFrames(Context context, String uriOrPath, boolean isFilePath,
-                                        long durationMs, int count) {
+                                        long durationMs, int count, int targetPx) {
         List<Bitmap> out = new ArrayList<>();
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
@@ -216,7 +229,24 @@ public class VideoTrimFilmstripView extends View {
                 long timeUs = (safeDuration * i / count) * 1000L;
                 Bitmap frame = null;
                 try {
-                    frame = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (targetPx > 0 && android.os.Build.VERSION.SDK_INT >= 27) {
+                        // decoder scales while decoding: no full-res bitmap is ever allocated
+                        frame = mmr.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                targetPx, targetPx);
+                    } else {
+                        frame = mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                        if (frame != null && targetPx > 0) {
+                            int fw = frame.getWidth(), fh = frame.getHeight();
+                            int longest = Math.max(fw, fh);
+                            if (longest > targetPx * 2) {
+                                float sc = (targetPx * 2f) / longest;
+                                Bitmap sm = Bitmap.createScaledBitmap(frame,
+                                        Math.max(1, Math.round(fw * sc)), Math.max(1, Math.round(fh * sc)), true);
+                                if (sm != frame) frame.recycle();
+                                frame = sm;
+                            }
+                        }
+                    }
                 } catch (Exception ignored) {}
                 if (frame != null) out.add(frame);
             }

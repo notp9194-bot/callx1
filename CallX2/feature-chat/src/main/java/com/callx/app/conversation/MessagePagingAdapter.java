@@ -8003,6 +8003,16 @@ public class MessagePagingAdapter
             if (com.callx.app.utils.VideoNote.isNote(m)) {
                 // circular video message: square slot + circle clip, no bubble frame
                 cv.bindVideoNote(null, m.caption, durText, timeStr, sent, isRead, isDelivered, vThumbUrl);
+                // PERF: receiver's first play. Prefetch only the head (~300KB = first GOP of a
+                // 480p note) so the tap starts instantly instead of a cold network open.
+                // Skipped for own notes and when a local file already exists.
+                if (!sent && m.mediaUrl != null && !m.mediaUrl.isEmpty()
+                        && m.mediaUrl.startsWith("http")
+                        && (m.mediaLocalPath == null || m.mediaLocalPath.isEmpty())) {
+                    com.callx.app.cache.UnifiedVideoCacheManager.preloadBytes(
+                            h.itemView.getContext().getApplicationContext(), m.mediaUrl,
+                            com.callx.app.cache.UnifiedVideoCacheManager.Module.CHAT, 300L * 1024L);
+                }
             } else {
                 cv.bindVideo(null, m.caption, durText, timeStr, sent, isRead, isDelivered, vThumbUrl, vKnownRatio);
             }

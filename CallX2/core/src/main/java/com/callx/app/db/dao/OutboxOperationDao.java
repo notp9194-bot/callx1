@@ -51,6 +51,11 @@ public interface OutboxOperationDao {
     int countPendingSendFor(String messageId);
 
     @WorkerThread
+    /** Local files still owned by queued/failed media uploads (used to protect them from cache cleanup). */
+    @Query("SELECT mediaLocalPath FROM outbox_operations " +
+            "WHERE operationType = 'media_upload' AND mediaLocalPath IS NOT NULL")
+    java.util.List<String> activeMediaLocalPaths();
+
     @Query("SELECT * FROM outbox_operations WHERE id = :id LIMIT 1")
     OutboxOperationEntity get(String id);
 

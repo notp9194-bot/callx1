@@ -47,6 +47,54 @@ public final class VideoNoteRecorder {
     private static final String TAG = "VideoNoteRecorder";
     private static final int TARGET_BITRATE = 1_500_000;
 
+    /**
+     * Pre-built CameraX use cases. Building Preview/Recorder/VideoCapture is the
+     * slow part of the first swipe, so the overlay builds ONE kit at prewarm and
+     * bind() just takes it. A kit is single-use (taken, then replaced in the
+     * background after release()), so no use case is ever shared between sessions.
+     */
+    private static final class Kit {
+        final Preview preview;
+        final Recorder recorder;
+        final VideoCapture<Recorder> videoCapture;
+        Kit(Preview p, Recorder r, VideoCapture<Recorder> vc) { preview = p; recorder = r; videoCapture = vc; }
+    }
+
+    private static final Object KIT_LOCK = new Object();
+    private static Kit spareKit;
+    private static boolean kitBuilding;
+
+    private static Kit buildKit() {
+        final Preview p = new Preview.Builder().build();
+        final Recorder r = new Recorder.Builder()
+                .setQualitySelector(QualitySelector.from(Quality.SD,
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                .setTargetVideoEncodingBitRate(TARGET_BITRATE)
+                .build();
+        return new Kit(p, r, VideoCapture.withOutput(r));
+    }
+
+    /** Build the spare kit off the main thread (no-op if one is ready / being built). */
+    public static void prewarmKit() {
+        synchronized (KIT_LOCK) {
+            if (spareKit != null || kitBuilding) return;
+            kitBuilding = true;
+        }
+        AppBgExecutor.execute(() -> {
+            Kit k = null;
+            try { k = buildKit(); } catch (Throwable t) { Log.w(TAG, "kit prewarm failed", t); }
+            synchronized (KIT_LOCK) { spareKit = k; kitBuilding = false; }
+        });
+    }
+
+    private static Kit takeKit() {
+        synchronized (KIT_LOCK) {
+            Kit k = spareKit;
+            spareKit = null;
+            return k;
+        }
+    }
+
     public interface Callback {
         void onCameraReady(boolean hasFlash);
         void onRecordingStarted();
@@ -98,32 +146,34 @@ public final class VideoNoteRecorder {
         f.addListener(() -> {
             if (released || token != bindToken) return;
             try { provider = f.get(); } catch (Exception e) { cb.onError("Camera start nahi hua"); return; }
-            // build use cases off the UI thread (same trick as ChatCameraActivity)
+            final Kit ready = takeKit();
+            if (ready != null) {
+                // FAST PATH: use cases were built at prewarm -> only bindToLifecycle is left.
+                bindKit(ready, token);
+                return;
+            }
+            // cold path (no spare kit yet / flip): build use cases off the UI thread, bind on main
             AppBgExecutor.execute(() -> {
-                final Preview p = new Preview.Builder().build();
-                final Recorder r = new Recorder.Builder()
-                        .setQualitySelector(QualitySelector.from(Quality.SD,
-                                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
-                        .setTargetVideoEncodingBitRate(TARGET_BITRATE)
-                        .build();
-                final VideoCapture<Recorder> vc = VideoCapture.withOutput(r);
-                final CameraSelector sel = new CameraSelector.Builder().requireLensFacing(lens).build();
-                main.post(() -> {
-                    if (released || token != bindToken) return;
-                    try {
-                        provider.unbindAll();
-                        p.setSurfaceProvider(previewView.getSurfaceProvider());
-                        camera = provider.bindToLifecycle(owner, sel, p, vc);
-                        preview = p; recorder = r; videoCapture = vc;
-                        torch = false;
-                        cb.onCameraReady(camera.getCameraInfo().hasFlashUnit());
-                    } catch (Exception e) {
-                        Log.e(TAG, "bind failed", e);
-                        cb.onError("Camera start nahi hua");
-                    }
-                });
+                final Kit k = buildKit();
+                main.post(() -> bindKit(k, token));
             });
         }, ContextCompat.getMainExecutor(app));
+    }
+
+    private void bindKit(@NonNull Kit k, int token) {
+        if (released || token != bindToken) return;
+        try {
+            final CameraSelector sel = new CameraSelector.Builder().requireLensFacing(lens).build();
+            provider.unbindAll();
+            k.preview.setSurfaceProvider(previewView.getSurfaceProvider());
+            camera = provider.bindToLifecycle(owner, sel, k.preview, k.videoCapture);
+            preview = k.preview; recorder = k.recorder; videoCapture = k.videoCapture;
+            torch = false;
+            cb.onCameraReady(camera.getCameraInfo().hasFlashUnit());
+        } catch (Exception e) {
+            Log.e(TAG, "bind failed", e);
+            cb.onError("Camera start nahi hua");
+        }
     }
 
     // ── recording ───────────────────────────────────────────────────────
@@ -250,6 +300,7 @@ public final class VideoNoteRecorder {
             }
         } catch (Exception ignored) {}
         preview = null; videoCapture = null; recorder = null; camera = null;
+        prewarmKit();   // next swipe gets a fresh pre-built kit too
     }
 
     @Nullable
