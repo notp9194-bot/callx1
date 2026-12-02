@@ -39,3 +39,31 @@ Root cause: group rows come only from GroupChatListSource, which starts AFTER th
   doesn't send listen/unlisten per row; re-attached rows get the last state instantly.
 - GroupChatListSource: emit signature dedupe (no callback if nothing the list shows changed; archived set included).
 - ChatSnapshotCache: save debounced 400 ms (latest wins; logout clear cancels a pending save); merge keeps pinned tier.
+
+## v1007 — media viewer "Couldn't load · Tap to retry" did nothing (GalleryPagerAdapter)
+- Retry only did notifyItemChanged() = rebind through the SAME failing source; it failed again instantly and the pill
+  re-appeared identical (and a retried video re-prepared paused with the pill hidden).
+- Now retryLoad(): instant "Retrying…" feedback, offline detection ("No connection"), received media -> proper download
+  path (E2E key decrypt + real progress, damaged cache copy dropped), sent media -> bypass failing cache copy and try the
+  remote, Glide memory cleared (OOM recovery), retried active video autoplays, "Still can't load" on repeat.
+- startGateDownload: a download entry whose callbacks never returned no longer blocks every later tap (45 s stale guard).
+
+## v1008 — media viewer polish
+- mayPrefetch(): never key-less-prefetch a Media-E2E image (its remote url is ciphertext; MediaCache.get() saved it as if
+  it were the photo -> undecodable "cached" copy -> "Couldn't load", never auto-deleted for sent items). Likely root of the
+  sporadic failure; only the keyed download path fetches such items now.
+- holderForItem (identity map): async download progress/error update the holder that shows the item NOW, not a recycled one.
+- Glide.clearMemory() on retry only after an OOM-type failure (it dropped every avatar/thumb the chat needs again).
+
+## v1009 — media viewer: no more double downloads
+- Image (no thumb, not cached): Glide AND MediaCache.get() both fetched the same url at once (bytes twice, competing).
+  Now one download via MediaCache, then the file is shown (bindCachedImage). Media-E2E items (ciphertext url) are never
+  fetched key-less here (also removes another source of ciphertext-as-photo cache poisoning).
+- Remote video: ExoPlayer streams the url; MediaCache.get() of the same file started at the same moment and fought it for
+  bandwidth. File download now starts from onRenderedFirstFrame.
+- HighResImageDecoder.isOversized() (file header read on the MAIN thread each bind) memoized; crossfade 400 -> 150 ms.
+
+## v1010 — media viewer Firebase touchpoint
+- MediaViewerActivity: chatPlayback presence is skipped when chatId doesn't contain the uid (group viewer opens with the
+  groupId; the rule rejects it -> wasted write + onDisconnect round trip ending in PERMISSION_DENIED).
+- Rules: no change needed for the viewer (gallery = Room/MediaCache; chatPlayback rule is already O(1), no root lookups).

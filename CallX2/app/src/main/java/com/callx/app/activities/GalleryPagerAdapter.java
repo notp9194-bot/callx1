@@ -115,6 +115,18 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
     // URLs the user explicitly opted into: the item the viewer was opened on
     // (they tapped it) plus anything they've tapped "Download" on in here.
     private final Set<String> allowedUrls = new HashSet<>();
+    /** v1007: urls whose local/cached copy failed to decode — retry must go to the remote source, not the same copy. */
+    private final Set<String> bypassCacheUrls = new HashSet<>();
+    /** v1007: item (identity) -> the holder it is bound to NOW. A download started on one holder used to keep updating
+     *  that (possibly recycled / re-bound) holder, leaving the page that really shows the item stuck on "Downloading". */
+    private final java.util.IdentityHashMap<Map<String, Object>, PageVH> holderForItem = new java.util.IdentityHashMap<>();
+    /** v1007: urls that failed with an OOM-type error (only those justify dropping Glide's memory cache on retry). */
+    private final Set<String> memoryFailedUrls = new HashSet<>();
+    /** v1007: how many times the user retried a url (drives the feedback text). */
+    private final Map<String, Integer> retryAttempts = new HashMap<>();
+    /** v1007: last progress/start time per running download — a stuck entry must never block taps forever. */
+    private final Map<String, Long> downloadTouchedAt = new HashMap<>();
+    private static final long DOWNLOAD_STALE_MS = 45_000L;
     // url -> last progress % for downloads started from a gated page. Main thread only.
     private final Map<String, Integer> downloadingUrls = new HashMap<>();
     // Set when a Download-pill download finishes on the ACTIVE video page: the rebind that
@@ -214,6 +226,11 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
     public boolean mayPrefetch(Context ctx, int position) {
         if (items == null || position < 0 || position >= items.size()) return false;
         Map<String, Object> item = items.get(position);
+        // v1007: a Media-E2E IMAGE's remote url is CIPHERTEXT. MediaCache.get() has no key, so warming it saved the
+        // ciphertext as if it were the photo -> later "cached" -> undecodable -> "Couldn't load" (and for a SENT item the
+        // damaged copy is never auto-deleted). Such items are only ever fetched through the keyed download path.
+        if (!"video".equals(item.get("mediaType"))
+                && !safeStr(item.get(ChatMediaGalleryBuilder.KEY_MEDIA_KEY_ENC)).isEmpty()) return false;
         return resolveSource(ctx, item, safeStr(item.get("url"))) == SRC_REMOTE_OK;
     }
 
@@ -378,6 +395,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         }
 
         h.boundItem = item;
+        holderForItem.put(item, h);
         // PERF: the tapped (active) video was already resolved + prepared at tap time — it is
         // by definition loadable, so skip the main-thread file/content probes entirely.
         final boolean primedHit = isVideo && primed != null && position == activePosition
@@ -494,6 +512,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
     private void onPageMediaFailed(PageVH h, Map<String, Object> item, String url, int kind) {
         MAIN_HANDLER.post(() -> {
             if (item == null || h.boundItem != item) return; // page already recycled / moved on
+            if (kind == LOAD_KEEP) memoryFailedUrls.add(url);
             Context app = h.root.getContext().getApplicationContext();
             int pos = indexOfItem(item);
             if (kind == LOAD_CACHE && !isSent(item)) {
@@ -519,12 +538,80 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
 
     private void showLoadError(PageVH h, Map<String, Object> item) {
         h.spinner.setVisibility(View.GONE);
-        h.downloadPill.setText("Couldn't load  \u00B7  Tap to retry");
+        final String url = safeStr(item.get("url"));
+        final Integer tries = retryAttempts.get(url);
+        h.downloadPill.setText(tries != null && tries > 0
+                ? "Still can't load  \u00B7  Tap to retry" : "Couldn't load  \u00B7  Tap to retry");
         h.downloadPill.setVisibility(View.VISIBLE);
         h.downloadPill.setOnClickListener(v -> {
             if (selectMode) { h.root.callOnClick(); return; }
-            int p = indexOfItem(item);
-            if (p >= 0) notifyItemChanged(p); // full rebind = one more attempt
+            retryLoad(h, item);
+        });
+    }
+
+    /**
+     * v1007: the retry pill used to just notifyItemChanged() — a rebind through the SAME source that had just failed
+     * (undecodable cache copy, ciphertext remote URL, evicted file, OOM). It failed again instantly and the pill
+     * re-appeared identical, so the tap looked dead (and a retried VIDEO re-prepared paused with the pill hidden).
+     * Now a retry (1) shows feedback at once, (2) changes strategy, (3) autoplays a retried active video.
+     */
+    private void retryLoad(final PageVH h, final Map<String, Object> item) {
+        if (h.boundItem != item) return;
+        final Context app = h.root.getContext().getApplicationContext();
+        final String url = safeStr(item.get("url"));
+        if (url.isEmpty()) return;
+        final boolean isVideo = "video".equals(item.get("mediaType"));
+        final Integer prev = retryAttempts.get(url);
+        retryAttempts.put(url, prev == null ? 1 : prev + 1);
+
+        // (1) instant feedback + no double taps while this attempt runs
+        h.downloadPill.setOnClickListener(null);
+        h.downloadPill.setText("Retrying\u2026");
+        h.spinner.setVisibility(View.VISIBLE);
+
+        if (!com.callx.app.utils.NetworkUtils.isOnline(app)) {
+            MAIN_HANDLER.postDelayed(() -> {
+                if (h.boundItem != item) return;
+                h.spinner.setVisibility(View.GONE);
+                h.downloadPill.setText("No connection  \u00B7  Tap to retry");
+                h.downloadPill.setOnClickListener(v -> { if (selectMode) h.root.callOnClick(); else retryLoad(h, item); });
+            }, 350L);
+            return;
+        }
+
+        // (2) change strategy
+        final boolean cached = MediaCache.getCached(app, url) != null;
+        if (!isSent(item)) {
+            // Received: the proper fix is the download path (it decrypts a Media-E2E image with its key and shows real
+            // progress). A cached copy that still fails to decode is damaged -> drop it first (never done for sent).
+            if (cached) MediaCache.invalidate(app, url);
+            allowedUrls.remove(url);
+            downloadingUrls.remove(url);
+            downloadTouchedAt.remove(url);
+            bypassCacheUrls.remove(url);
+            installGateClick(h, item, url, isVideo);
+            startGateDownload(h, item, url, isVideo);
+            return;
+        }
+        // Sent: its cache copy is the plaintext seed (never deleted) — but if THAT copy fails, try the remote source.
+        if (cached) bypassCacheUrls.add(url);
+        if (memoryFailedUrls.remove(url)) {                  // only an OOM-type failure justifies this: it drops EVERY
+            try { Glide.get(app).clearMemory(); } catch (Exception ignored) { }   // avatar/thumb the chat will need again
+        }
+        if (isVideo && indexOfItem(item) == activePosition) pendingAutoPlayItem = item; // (3) retried video plays
+        MAIN_HANDLER.postDelayed(() -> {
+            if (h.boundItem != item) return;
+            h.spinner.setVisibility(View.GONE);   // the rebind owns the spinner from here (image binds never clear it)
+            final int p = indexOfItem(item);
+            if (p >= 0) notifyItemChanged(p);   // rebind: bindImage/bindVideo now honour bypassCacheUrls
+        }, 250L);   // long enough for the "Retrying…" state to be seen — a failed attempt no longer looks like nothing
+    }
+
+    /** Tap on the gate/retry pill = download this item (select mode: toggles the page). */
+    private void installGateClick(final PageVH h, final Map<String, Object> item, final String url, final boolean isVideo) {
+        h.downloadPill.setOnClickListener(v -> {
+            if (selectMode) { h.root.callOnClick(); return; }
+            startGateDownload(h, item, url, isVideo);
         });
     }
 
@@ -558,10 +645,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
 
         h.downloadPill.setContentDescription(isVideo ? "Download video" : "Download photo");
         h.downloadPill.setVisibility(View.VISIBLE);
-        h.downloadPill.setOnClickListener(v -> {
-            if (selectMode) { h.root.callOnClick(); return; } // select mode: tap toggles the page
-            startGateDownload(h, item, url, isVideo);
-        });
+        installGateClick(h, item, url, isVideo);
         h.downloadPill.setOnLongClickListener(v -> h.root.performLongClick());
 
         Integer inFlight = downloadingUrls.get(url);
@@ -599,9 +683,17 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
 
     /** User tapped the pill: download this ONE item (with its E2E key if it's an encrypted image), then rebind the page. */
     private void startGateDownload(PageVH h, Map<String, Object> item, String url, boolean isVideo) {
-        if (url.isEmpty() || downloadingUrls.containsKey(url)) return;
+        if (url.isEmpty()) return;
+        if (downloadingUrls.containsKey(url)) {
+            // v1007: an entry whose callbacks never came back (coalesced/cancelled download) used to make EVERY later tap
+            // return right here — a dead button. Only a download that progressed recently blocks a new tap.
+            final Long touched = downloadTouchedAt.get(url);
+            if (touched != null && System.currentTimeMillis() - touched < DOWNLOAD_STALE_MS) return;
+            downloadingUrls.remove(url);
+        }
         final Context app = h.root.getContext().getApplicationContext();
         downloadingUrls.put(url, 0);
+        downloadTouchedAt.put(url, System.currentTimeMillis());
         showPillProgress(h, 0);
 
         // Media-E2E applies to images only (a video's envelope, if any, covers just its thumb).
@@ -620,7 +712,9 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
                     if (key == null) {
                         // Never download ciphertext without its key — it would be cached as if it were the image.
                         downloadingUrls.remove(url);
-                        if (h.boundItem == item) showPillError(h);
+                        downloadTouchedAt.remove(url);
+                        final PageVH cur = holderForItem.get(item);
+                        if (cur != null && cur.boundItem == item) { showPillError(cur); installGateClick(cur, item, url, isVideo); }
                         return;
                     }
                     runGateDownload(app, h, item, url, key, digest);
@@ -636,10 +730,15 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         MediaCache.getWithProgress(app, url, key, digest, new MediaCache.ProgressCallback() {
             @Override public void onProgress(int percent) {
                 downloadingUrls.put(url, percent);
-                if (h.boundItem == item) showPillProgress(h, percent);
+                downloadTouchedAt.put(url, System.currentTimeMillis());
+                final PageVH cur = holderForItem.get(item);
+                if (cur != null && cur.boundItem == item) showPillProgress(cur, percent);
             }
             @Override public void onReady(File file) {
                 downloadingUrls.remove(url);
+                downloadTouchedAt.remove(url);
+                retryAttempts.remove(url);
+                bypassCacheUrls.remove(url);
                 allowedUrls.add(url);
                 int pos = indexOfItem(item);
                 if (pos >= 0) {
@@ -649,7 +748,12 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
             }
             @Override public void onError(String reason) {
                 downloadingUrls.remove(url);
-                if (h.boundItem == item) showPillError(h);
+                downloadTouchedAt.remove(url);
+                final PageVH cur = holderForItem.get(item);
+                if (cur != null && cur.boundItem == item) {
+                    showPillError(cur);
+                    installGateClick(cur, item, url, "video".equals(item.get("mediaType")));
+                }
             }
         });
     }
@@ -693,7 +797,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
             // chat bubble, or just now via this page's Download pill) use that
             // file — for a Media-E2E image it's the DECRYPTED copy, whereas the
             // remote URL is ciphertext Glide can't decode.
-            File cachedFull = MediaCache.getCached(ctx, fullUrl);
+            File cachedFull = bypassCacheUrls.contains(fullUrl) ? null : MediaCache.getCached(ctx, fullUrl);
             com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> fullReq =
                     cachedFull != null ? Glide.with(ctx).load(cachedFull) : Glide.with(ctx).load(fullUrl);
             fullReq
@@ -703,30 +807,65 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
                     .thumbnail(Glide.with(ctx).load(thumbUrl).apply(RGB_565).priority(priority).diskCacheStrategy(DiskCacheStrategy.ALL))
                     .diskCacheStrategy(DiskCacheStrategy.ALL)
                     .transition(com.bumptech.glide.load.resource.drawable
-                            .DrawableTransitionOptions.withCrossFade(400))
+                            .DrawableTransitionOptions.withCrossFade(150))   // v1008: 400 ms made a ~30 ms disk load feel slow
                     .into(h.photoView);
         } else {
-            File cached = MediaCache.getCached(ctx, fullUrl);
+            File cached = bypassCacheUrls.contains(fullUrl) ? null : MediaCache.getCached(ctx, fullUrl);
             if (cached != null) {
-                // PERF (region decoding): outlier-sized images (panorama/
-                // high-res scan) skip Glide's normal decode entirely and go
-                // through BitmapRegionDecoder instead — see
-                // HighResImageDecoder's class doc for why/scope.
-                if (HighResImageDecoder.isOversized(cached)) {
-                    decodeHighResOnBackground(h, cached, priority, fullUrl);
-                } else {
-                    Glide.with(ctx).load(cached).apply(RGB_565).priority(priority).diskCacheStrategy(DiskCacheStrategy.ALL)
-                            .listener(failListener(h, fullUrl, LOAD_CACHE)).into(h.photoView);
-                }
+                bindCachedImage(h, cached, priority, fullUrl);
             } else {
-                Glide.with(ctx).load(fullUrl).apply(RGB_565).priority(priority).diskCacheStrategy(DiskCacheStrategy.ALL)
-                        .listener(failListener(h, fullUrl, LOAD_REMOTE)).into(h.photoView);
-                MediaCache.get(ctx, fullUrl, new MediaCache.Callback() {
-                    @Override public void onReady(File file) {}
-                    @Override public void onError(String reason) {}
-                });
+                final Map<String, Object> boundAtStart = h.boundItem;
+                final boolean e2e = boundAtStart != null
+                        && !safeStr(boundAtStart.get(ChatMediaGalleryBuilder.KEY_MEDIA_KEY_ENC)).isEmpty();
+                if (e2e) {
+                    // ciphertext url: Glide fails -> retry pill -> keyed download path. NEVER MediaCache.get() it here
+                    // (key-less) — that cached the ciphertext as if it were the photo.
+                    Glide.with(ctx).load(fullUrl).apply(RGB_565).priority(priority).diskCacheStrategy(DiskCacheStrategy.ALL)
+                            .listener(failListener(h, fullUrl, LOAD_REMOTE)).into(h.photoView);
+                } else {
+                    // v1008: ONE download. This used to start Glide AND MediaCache.get() on the same url at the same time
+                    // (every byte fetched twice, the two competing for bandwidth). MediaCache is the app's download
+                    // engine (the chat bubble reads its copy), so download there and display that file.
+                    h.spinner.setVisibility(View.VISIBLE);
+                    MediaCache.get(ctx, fullUrl, new MediaCache.Callback() {
+                        @Override public void onReady(File file) {
+                            if (h.boundItem != boundAtStart || h.getAdapterPosition() == RecyclerView.NO_POSITION) return;
+                            h.spinner.setVisibility(View.GONE);
+                            bindCachedImage(h, file, priority, fullUrl);
+                        }
+                        @Override public void onError(String reason) {
+                            if (h.boundItem != boundAtStart || boundAtStart == null) return;
+                            h.spinner.setVisibility(View.GONE);
+                            showLoadError(h, boundAtStart);
+                        }
+                    });
+                }
             }
         }
+    }
+
+    /** Cached/decrypted copy -> screen. Oversized (panorama/scan) goes through BitmapRegionDecoder, see HighResImageDecoder. */
+    private void bindCachedImage(PageVH h, File cached, Priority priority, String fullUrl) {
+        if (isOversizedMemo(cached)) {
+            decodeHighResOnBackground(h, cached, priority, fullUrl);
+        } else {
+            Glide.with(h.photoView.getContext()).load(cached).apply(RGB_565).priority(priority)
+                    .diskCacheStrategy(DiskCacheStrategy.ALL)
+                    .listener(failListener(h, fullUrl, LOAD_CACHE)).into(h.photoView);
+        }
+    }
+
+    /** v1008: isOversized() opens the file and reads its header on the MAIN thread at every bind — remember the answer. */
+    private final java.util.HashMap<String, Boolean> oversizedMemo = new java.util.HashMap<>();
+    private boolean isOversizedMemo(File f) {
+        final String key = f.getPath() + "|" + f.length();
+        Boolean b = oversizedMemo.get(key);
+        if (b == null) {
+            b = HighResImageDecoder.isOversized(f);
+            if (oversizedMemo.size() > 64) oversizedMemo.clear();
+            oversizedMemo.put(key, b);
+        }
+        return b;
     }
 
     /** Received image the device still has via its mediaLocalPath Uri — loads from disk, never the network. */
@@ -786,6 +925,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         // PERF: player prepared at chat-tap time → attach as-is (no resolve, no prepare here).
         ExoPlayer pre = null;
         Uri playUri = null;
+        String warmAfterFirstFrame = null;
         int kind = LOAD_REMOTE;
         if (usePrimed && primed != null) {
             pre = primed.claimPlayer();
@@ -797,7 +937,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         final boolean usedPrimed = pre != null;
 
         if (!usedPrimed) {
-            File cached = MediaCache.getCached(ctx, url);
+            File cached = bypassCacheUrls.contains(url) ? null : MediaCache.getCached(ctx, url);
             if (cached != null) {
                 playUri = Uri.fromFile(cached);
                 kind = LOAD_CACHE;
@@ -808,13 +948,14 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
                 kind = LOAD_REMOTE;
                 playUri = Uri.parse(url);
                 h.spinner.setVisibility(View.VISIBLE);
-                MediaCache.get(ctx, url, new MediaCache.Callback() {
-                    @Override public void onReady(File file) { h.spinner.setVisibility(View.GONE); }
-                    @Override public void onError(String reason) { h.spinner.setVisibility(View.GONE); }
-                });
+                // v1008: the player STREAMS this url; starting MediaCache.get() of the same file at the same moment made
+                // the two compete for bandwidth (time-to-first-frame suffered, bytes fetched twice). The file download is
+                // now started from onRenderedFirstFrame, once the video is already on screen.
+                warmAfterFirstFrame = url;
             }
         }
         final int loadKind = kind;
+        final String warmUrl = warmAfterFirstFrame;
 
         // PERF: acquire from the shared ExoPlayerPool instead of building a
         // fresh ExoPlayer on every bind — see ExoPlayerPool class doc.
@@ -844,11 +985,19 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         // pooled player must not carry a previous page's listener forward
         // (would fire spinner/state callbacks against a recycled holder).
         final Map<String, Object> boundItemAtBind = h.boundItem;
+        final boolean[] warmStarted = new boolean[1];
         h.playerListener = new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) h.spinner.setVisibility(View.GONE);
             }
             @Override public void onRenderedFirstFrame() {
+                if (warmUrl != null && !warmStarted[0]) {
+                    warmStarted[0] = true;
+                    MediaCache.get(ctx, warmUrl, new MediaCache.Callback() {
+                        @Override public void onReady(File file) { }
+                        @Override public void onError(String reason) { }
+                    });
+                }
                 VideoShutter.onFirstFrame(h.playerView);
                 if (h.getAdapterPosition() == activePosition) flushDeferred();
                 if (firstFrameListener != null) {
@@ -900,6 +1049,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
     public void onViewRecycled(@NonNull PageVH h) {
         super.onViewRecycled(h);
         releasePlayer(h);
+        if (h.boundItem != null && holderForItem.get(h.boundItem) == h) holderForItem.remove(h.boundItem);
         h.boundItem = null; // in-flight gate-download callbacks check this before touching the holder
         h.downloadPill.setOnClickListener(null);
         // PERF (verify release timing): once a page is recycled (i.e. it's

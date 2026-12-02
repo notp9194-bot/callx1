@@ -1714,6 +1714,10 @@ public class MediaViewerActivity extends AppCompatActivity {
         if (playbackChatId == null || !messageIdPresent()) return;
         String uid = FirebaseUtils.getCurrentUid();
         if (uid == null || uid.isEmpty()) return;
+        // v1010: chatPlayback/{chatId} only accepts a chatId that contains the writer's uid (1:1 chats). A GROUP opens
+        // this viewer with its groupId, so every presence write (+ onDisconnect registration) was a server round trip
+        // that ended in PERMISSION_DENIED. Skip it client-side — same condition the rule checks.
+        if (!playbackChatId.contains(uid)) return;
         if (playbackRef == null) {
             playbackRef = FirebaseUtils.getChatPlaybackRef(playbackChatId).child(uid);
         }
