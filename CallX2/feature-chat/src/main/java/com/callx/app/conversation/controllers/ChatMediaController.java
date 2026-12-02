@@ -1275,14 +1275,21 @@ public class ChatMediaController {
      * comment above for why: staying in-app avoids the process-death window
      * that used to silently drop the photo.
      */
-    public void launchCamera() {
+    public void launchCamera() { launchCamera(false); }
+
+    /** Swipe-up camera shortcut: opens the same warmed CameraX pipeline in quick-record mode. */
+    public void launchVideoNoteCamera() { launchCamera(true); }
+
+    private void launchCamera(boolean quickRecord) {
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(activity,
                     new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
             return;
         }
-        chatCameraLauncher.launch(new Intent(activity, ChatCameraActivity.class));
+        Intent cameraIntent = new Intent(activity, ChatCameraActivity.class);
+        if (quickRecord) cameraIntent.putExtra(ChatCameraActivity.EXTRA_QUICK_RECORD, true);
+        chatCameraLauncher.launch(cameraIntent);
     }
 
     /** Builds a single-item MediaEditActivity intent straight from a fresh

@@ -103,6 +103,8 @@ public class ChatIconBarView extends View {
 
     private Runnable onAttachClick;
     private Runnable onCameraClick;
+    private Runnable onCameraSwipeUp;
+    private boolean cameraSwipeTriggered = false;
     private Runnable onScheduleClick;
     private Runnable onSendClick;
     private Runnable onSendLongClick;
@@ -285,18 +287,29 @@ public class ChatIconBarView extends View {
                 downY = y;
                 longPressFired = false;
                 downSlot = slotAt(x, y);
+                cameraSwipeTriggered = false;
                 if (downSlot != 0) {
                     postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout());
                     invalidate();
                 }
                 return downSlot != 0;
             case MotionEvent.ACTION_MOVE:
+                if (downSlot == 2 && !cameraSwipeTriggered
+                        && downY - y > Math.max(touchSlopPx * 3, getResources().getDisplayMetrics().density * 42f)
+                        && downY - y > Math.abs(x - downX) * 1.25f) {
+                    cameraSwipeTriggered = true;
+                    removeCallbacks(longPressRunnable);
+                    performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_START);
+                    if (onCameraSwipeUp != null) onCameraSwipeUp.run();
+                    invalidate();
+                    return true;
+                }
                 if (downSlot != 0 && (Math.abs(x - downX) > touchSlopPx || Math.abs(y - downY) > touchSlopPx)) {
                     cancelPress();
                 }
                 return true;
             case MotionEvent.ACTION_UP:
-                if (downSlot != 0 && !longPressFired) {
+                if (downSlot != 0 && !longPressFired && !cameraSwipeTriggered) {
                     fireClick(downSlot);
                 }
                 cancelPress();
@@ -360,6 +373,8 @@ public class ChatIconBarView extends View {
 
     public void setOnAttachClickListener(Runnable r) { this.onAttachClick = r; }
     public void setOnCameraClickListener(Runnable r) { this.onCameraClick = r; }
+    /** Fires only when the camera slot receives a deliberate upward swipe. */
+    public void setOnCameraSwipeUpListener(Runnable r) { this.onCameraSwipeUp = r; }
     public void setOnScheduleClickListener(Runnable r) { this.onScheduleClick = r; }
     public void setOnSendClickListener(Runnable r) { this.onSendClick = r; }
 

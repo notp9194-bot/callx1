@@ -5445,6 +5445,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             });
         }
         binding.chatIconBar.setOnCameraClickListener(() -> mediaController.launchCamera());
+        binding.chatIconBar.setOnCameraSwipeUpListener(() -> mediaController.launchVideoNoteCamera());
 
         if (binding.etMessage instanceof GifAwareEditText) {
             ((GifAwareEditText) binding.etMessage).setGifReceivedListener(contentInfo -> {
