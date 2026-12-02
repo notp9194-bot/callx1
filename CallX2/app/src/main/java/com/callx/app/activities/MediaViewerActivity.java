@@ -141,6 +141,8 @@ public class MediaViewerActivity extends AppCompatActivity {
     // mediaPager) — set once in setupSwipeHelper() and reused by both the
     // open and close animations.
     private Rect sourceRect;
+    /** True photo aspect (w/h) of the tapped chat bubble's media; 0 = unknown. The bubble bitmap is only a centre-crop. */
+    private float openAspectHint;
     private View activeDragView;
 
     // ── Video playback presence (see class doc above) ───────────────────
@@ -173,6 +175,26 @@ public class MediaViewerActivity extends AppCompatActivity {
     private boolean voiceCaptionFetching = false;
     private com.callx.app.conversation.controllers.VoicePreviewPlayer voiceCaptionPlayer;
 
+    // ── Open/close polish state ──────────────────────────────────────────
+    /** One ColorDrawable behind everything; scrim fades only call setAlpha() on it (no per-frame drawable churn). */
+    private android.graphics.drawable.ColorDrawable scrimDrawable;
+    /** Bubble bitmap shown on frame 1 of a single-image open (also Glide's placeholder so it is never wiped). */
+    private android.graphics.drawable.Drawable bubblePlaceholder;
+    /**
+     * Open-animation gate: with no bubble bitmap to show, the expand animation would scale up an EMPTY view
+     * (black/transparent) and the photo would pop in mid-flight. Instead it waits for the first real pixels
+     * (thumbnail or full) — capped by OPEN_GATE_TIMEOUT_MS so a slow load never stalls the open.
+     */
+    private static final long OPEN_GATE_TIMEOUT_MS = 90L;
+    private boolean openGateOpen = true;
+    private boolean openAnimStarted = false;
+    private Runnable pendingOpenStart;
+    private static final long FADE_CLOSE_MS = 170L;
+    // Full-screen photo decode options: ARGB_8888 (no RGB_565 banding) and GPU-backed hardware bitmaps where Glide deems it safe.
+    private static final com.bumptech.glide.request.RequestOptions VIEW_IMG_OPTS =
+            com.bumptech.glide.request.RequestOptions.formatOf(com.bumptech.glide.load.DecodeFormat.PREFER_ARGB_8888)
+                    .set(com.bumptech.glide.load.resource.bitmap.Downsampler.ALLOW_HARDWARE_CONFIG, true);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -195,6 +217,8 @@ public class MediaViewerActivity extends AppCompatActivity {
 
         binding = ActivityMediaViewerBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
+        scrimDrawable = new android.graphics.drawable.ColorDrawable(Color.BLACK);
+        binding.getRoot().setBackground(scrimDrawable);
 
         hideSystemUI();
 
@@ -217,6 +241,12 @@ public class MediaViewerActivity extends AppCompatActivity {
 
         // Telegram-style open/close animation — see field doc above.
         sourceRect = MediaViewerSourceRect.read(getIntent());
+        // The expand animation fades the scrim in from 0; start there so the very first frame is not opaque black.
+        if (sourceRect != null) scrimDrawable.setAlpha(0);
+        if (sourceRect != null) {
+            openAspectHint = com.callx.app.utils.MediaViewerRectProvider.queryAspect(
+                    getIntent().getStringExtra("messageId"), 0);
+        }
 
         // WhatsApp-style local-first: when the chat bubble passed along the
         // original local file/content Uri (still present on the device),
@@ -382,6 +412,14 @@ public class MediaViewerActivity extends AppCompatActivity {
             }
 
             String thumbUrl = getIntent().getStringExtra("thumbUrl");
+            // PERF: frame 1 = the chat bubble's own decoded bitmap (zero decode), swapped for the real photo when it lands.
+            bubblePlaceholder = null;
+            if (shutterBitmap != null) {
+                bubblePlaceholder = com.callx.app.utils.BubbleCropDrawable.create(getResources(), shutterBitmap, openAspectHint);
+                shutterBitmap = null;
+                binding.ivFull.setImageDrawable(bubblePlaceholder);
+            }
+            openGateOpen = (sourceRect == null) || (bubblePlaceholder != null);
             loadImageProgressive(url, thumbUrl, singleItemLocalPath);
             setupVoiceCaptionOverlay();
 
@@ -513,6 +551,8 @@ public class MediaViewerActivity extends AppCompatActivity {
         // drag itself (not just once release triggers the close animation)
         // — see MediaSwipeReplyCloseHelper's class doc.
         swipeHelper.setChromeViews(binding.llTopBar, binding.llSelectToolbar, binding.tvPageCounter);
+        // Live-drag scrim fade drives the one shared ColorDrawable (setAlpha) instead of rebuilding a colour every frame.
+        if (scrimDrawable != null) swipeHelper.setScrimDrawable(scrimDrawable, 255);
     }
 
     /** Bubble media corner radius (MessageBubbleCanvasView#MEDIA_CORNER_RADIUS_DP) — kept in sync so the
@@ -541,11 +581,121 @@ public class MediaViewerActivity extends AppCompatActivity {
      */
     private void closeViewer(float velocityY) {
         pausePlaybackForClose();
-        if (sourceRect != null && activeDragView != null && !isFinishing()) {
-            animateCloseToSource(sourceRect, velocityY);
-        } else {
-            finishNow();
+        if (activeDragView != null && !isFinishing()) {
+            if (resolveCloseIdentity()) {
+                // Opened from a chat bubble: dock into where THAT media sits NOW (the tap-time rect goes stale
+                // when the user swipes to another photo, the list scrolls or a new message arrives).
+                Rect live = com.callx.app.utils.MediaViewerRectProvider.query(closeMsgId, closeSub);
+                if (live != null) {
+                    animateCloseToSource(live, velocityY);
+                } else {
+                    animateFadeClose();   // that bubble is off-screen: no stale rectangle to fly to
+                }
+                return;
+            }
+            if (sourceRect != null) {
+                animateCloseToSource(sourceRect, velocityY);
+                return;
+            }
         }
+        finishNow();
+    }
+
+    private String closeMsgId;
+    private int closeSub;
+
+    private final Runnable ensureDockTargetRunnable = () -> {
+        if (isFinishing() || isDestroyed()) return;
+        if (resolveCloseIdentity()) com.callx.app.utils.MediaViewerRectProvider.ensureVisible(closeMsgId);
+    };
+
+    /**
+     * Swiped to another photo: after the page settles, scroll the chat behind the viewer to that message
+     * (only if its bubble is off-screen), so closing docks into it instead of falling back to a fade.
+     * Debounced so a quick multi-page flick triggers one scroll, not one per page.
+     */
+    private void scheduleDockTargetVisible() {
+        if (binding == null) return;
+        binding.getRoot().removeCallbacks(ensureDockTargetRunnable);
+        binding.getRoot().postDelayed(ensureDockTargetRunnable, 220L);
+    }
+
+    /** Works out which chat message (and which cell of a grouped one) is showing right now; false if the live lookup does not apply. */
+    private boolean resolveCloseIdentity() {
+        if (!getIntent().getBooleanExtra(com.callx.app.utils.MediaViewerRectProvider.EXTRA_LIVE_RECT, false)
+                || !com.callx.app.utils.MediaViewerRectProvider.hasProvider()) {
+            return false;
+        }
+        String mid = replyMessageId;
+        int sub = 0;
+        if (galleryItems != null && galleryActivePos >= 0 && galleryActivePos < galleryItems.size()) {
+            Map<String, Object> item = galleryItems.get(galleryActivePos);
+            Object m = item.get(com.callx.app.utils.ChatMediaGalleryBuilder.KEY_MESSAGE_ID);
+            if (m instanceof String && !((String) m).isEmpty()) {
+                mid = (String) m;
+                Object sIdx = item.get(com.callx.app.utils.ChatMediaGalleryBuilder.KEY_MSG_SUB);
+                sub = (sIdx instanceof Number) ? ((Number) sIdx).intValue() : 0;
+            } else if (galleryChatId == null) {
+                sub = galleryActivePos;   // gallery built from ONE message's own list: page index == grid cell index
+            }
+        }
+        if (mid == null || mid.isEmpty()) return false;
+        closeMsgId = mid;
+        closeSub = sub;
+        return true;
+    }
+
+    private int scrimAlphaNow() {
+        return scrimDrawable != null ? scrimDrawable.getAlpha() : Color.alpha(currentBgAlphaOr(255));
+    }
+
+    private void setScrimAlpha(int alpha) {
+        if (scrimDrawable != null) scrimDrawable.setAlpha(alpha);
+        else binding.getRoot().setBackgroundColor(Color.argb(alpha, 0, 0, 0));
+    }
+
+    /** Short fade+settle close for when the source bubble is not on screen. */
+    private void animateFadeClose() {
+        final View v = activeDragView;
+        v.animate().cancel();
+        if (v.getLayerType() != View.LAYER_TYPE_HARDWARE && !skipHwLayerForVideo()) {
+            v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
+        final float startScaleX = v.getScaleX();
+        final float startScaleY = v.getScaleY();
+        final float startAlpha = v.getAlpha();
+        final float startBg = scrimAlphaNow();
+        final float startChrome = binding.llTopBar.getAlpha();
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(FADE_CLOSE_MS);
+        anim.setInterpolator(DOCK_EASE);
+        anim.addUpdateListener(a -> {
+            float t = (float) a.getAnimatedValue();
+            float k = lerp(1f, 0.94f, t);
+            v.setScaleX(startScaleX * k);
+            v.setScaleY(startScaleY * k);
+            v.setAlpha(lerp(startAlpha, 0f, t));
+            setScrimAlpha(Math.round(lerp(startBg, 0f, t)));
+            float chrome = lerp(startChrome, 0f, t);
+            binding.llTopBar.setAlpha(chrome);
+            binding.llSelectToolbar.setAlpha(chrome);
+            binding.tvPageCounter.setAlpha(chrome);
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                v.setLayerType(View.LAYER_TYPE_NONE, null);
+                finishNow();
+            }
+        });
+        anim.start();
+    }
+
+    /** Starts the held-back open animation (first real pixels are on screen, or the timeout hit). Main thread. */
+    private void releaseOpenGate() {
+        openGateOpen = true;
+        Runnable r = pendingOpenStart;
+        pendingOpenStart = null;
+        if (r != null) r.run();
     }
 
     private void closeViewer() {
@@ -563,58 +713,145 @@ public class MediaViewerActivity extends AppCompatActivity {
     }
 
     /**
+     * ASPECT-CORRECT DOCK GEOMETRY (replaces the old non-uniform scaleX/scaleY squash).
+     * The full-screen view is scaled UNIFORMLY (cover) so the photo it shows lands exactly over the
+     * bubble's slot, and a local clip rect + rounded corners reveal only that crop — nothing is stretched.
+     *
+     * @return {scale, translationX, translationY, clipL, clipT, clipR, clipB} (clip in v's local px)
+     */
+    private float[] dockGeometry(View v, Rect target, float baseCenterX, float baseCenterY) {
+        final float vw = v.getWidth(), vh = v.getHeight();
+        float pcx = vw / 2f, pcy = vh / 2f, dw = vw, dh = vh;
+        android.graphics.RectF disp = mediaDisplayRect(vw, vh, target);
+        pcx = disp.centerX(); pcy = disp.centerY(); dw = disp.width(); dh = disp.height();
+        final float c = Math.max(target.width() / dw, target.height() / dh);
+        final float tcx = target.left + target.width() / 2f;
+        final float tcy = target.top + target.height() / 2f;
+        final float tx = tcx - baseCenterX - c * (pcx - vw / 2f);
+        final float ty = tcy - baseCenterY - c * (pcy - vh / 2f);
+        final float hw = target.width() / (2f * c);
+        final float hh = target.height() / (2f * c);
+        return new float[]{c, tx, ty, pcx - hw, pcy - hh, pcx + hw, pcy + hh};
+    }
+
+    /**
+     * View-local rect the shown media occupies when fitted (letterboxed) inside the viewer — computed from the
+     * media's TRUE aspect, so it is right for photos, videos and gallery pages of any ratio, zoomed or not.
+     * (The old version read PhotoView.getDisplayRect(): null for every video / while zoomed / before decode, and
+     * wrong while a cross-fade TransitionDrawable or the bubble's cropped placeholder was showing — in all those
+     * cases the whole screen was treated as "the photo", which only happens to be right for screenshots.)
+     * Unknown aspect → the target slot's own aspect (fit, no crop), never the screen's.
+     */
+    private android.graphics.RectF mediaDisplayRect(float vw, float vh, Rect target) {
+        float aspect = currentMediaAspect();
+        if (!(aspect > 0.01f && aspect < 100f)) aspect = target.width() / (float) Math.max(1, target.height());
+        final float dw, dh;
+        if (aspect > vw / vh) { dw = vw; dh = vw / aspect; } else { dh = vh; dw = vh * aspect; }
+        final float l = (vw - dw) / 2f, t = (vh - dh) / 2f;
+        return new android.graphics.RectF(l, t, l + dw, t + dh);
+    }
+
+    /** True width/height of what the viewer is showing right now; 0 if not known yet. */
+    private float currentMediaAspect() {
+        try {
+            if (galleryItems != null && galleryAdapter != null) {
+                if (galleryActivePos < 0 || galleryActivePos >= galleryItems.size()) return 0f;
+                if ("video".equals(galleryItems.get(galleryActivePos).get("mediaType"))) {
+                    GalleryPagerAdapter.PageVH vh = currentGalleryPage();
+                    return vh == null ? 0f : videoAspect(vh.player);
+                }
+                return drawableAspect(currentGalleryPhotoView());
+            }
+            if (binding.ivFull.getVisibility() == View.VISIBLE) return drawableAspect(binding.ivFull);
+            return videoAspect(player);
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
+    private static float drawableAspect(PhotoView pv) {
+        if (pv == null) return 0f;
+        android.graphics.drawable.Drawable d = pv.getDrawable();
+        // Glide's cross-fade wraps [placeholder, photo] in a TransitionDrawable; the LAST layer is the real photo.
+        if (d instanceof android.graphics.drawable.LayerDrawable) {
+            android.graphics.drawable.LayerDrawable ld = (android.graphics.drawable.LayerDrawable) d;
+            if (ld.getNumberOfLayers() > 0) d = ld.getDrawable(ld.getNumberOfLayers() - 1);
+        }
+        if (d == null) return 0f;
+        final int w = d.getIntrinsicWidth(), h = d.getIntrinsicHeight();
+        return (w > 0 && h > 0) ? w / (float) h : 0f;
+    }
+
+    private static float videoAspect(androidx.media3.common.Player p) {
+        if (p == null) return 0f;
+        androidx.media3.common.VideoSize vs = p.getVideoSize();
+        if (vs == null || vs.width <= 0 || vs.height <= 0) return 0f;
+        float a = vs.width * (vs.pixelWidthHeightRatio > 0f ? vs.pixelWidthHeightRatio : 1f) / vs.height;
+        if (vs.unappliedRotationDegrees == 90 || vs.unappliedRotationDegrees == 270) a = 1f / a;
+        return a;
+    }
+
+    /** Zoomed-in photo + back/✕ close: snap to fit first so the dock starts from (and clips) the un-zoomed photo. */
+    private void resetZoomForDock() {
+        try {
+            PhotoView pv = (galleryItems != null && galleryAdapter != null)
+                    ? currentGalleryPhotoView()
+                    : (binding.ivFull.getVisibility() == View.VISIBLE ? binding.ivFull : null);
+            if (pv != null && PhotoViewZoomUtils.isZoomedIn(pv)) pv.setScale(1f, false);
+        } catch (Throwable ignored) { }
+    }
+
+    private void applyDockClip(View v, float l, float t, float r, float b) {
+        if (swipeHelper != null) {
+            swipeHelper.setLiveClipRect(l, t, r, b);
+        } else {
+            v.setClipBounds(new Rect(Math.round(l), Math.round(t), Math.round(r), Math.round(b)));
+        }
+    }
+
+    private void clearDockClip(View v) {
+        if (swipeHelper != null) swipeHelper.clearLiveClipRect();
+        else v.setClipBounds(null);
+    }
+
+    /**
      * Shrinks+moves `activeDragView` from its current on-screen spot (which
      * may already be mid-drag — scaled/translated/rounded by
      * MediaSwipeReplyCloseHelper's live gesture) into `target`, then
-     * finishes. Everything — position, scale, corner radius, content alpha,
+     * finishes. Everything — position, scale, clip rect, corner radius, content alpha,
      * chrome alpha, background scrim — is driven off a single ValueAnimator
      * fraction so nothing can drift out of sync with anything else.
      */
     private void animateCloseToSource(Rect target, float velocityY) {
         final View v = activeDragView;
         v.animate().cancel();
-        // PERF (ultra-advanced pass): same GPU-layer caching trick already
-        // used by the avatar-zoom dock animation (DialogFullscreenHelper) —
-        // this animator drives translation+scale+alpha+outline-clip on `v`
-        // together every frame, which without a hardware layer means a full
-        // re-draw (and, for video, a full re-composite) of the content each
-        // frame. Caching it once up front turns every subsequent frame into
-        // a cheap GPU-composited transform instead. Matters most for the
-        // close-button/back-press/tap-outside paths, where no swipe drag
-        // happened first — in that case `v` was never layered by
-        // MediaSwipeReplyCloseHelper's live-drag gesture, so without this it
-        // would run completely un-cached for the whole animation. Released
-        // in onAnimationEnd, right before the Activity finishes anyway.
+        resetZoomForDock();
+        // GPU layer while translation+scale+alpha+outline-clip animate together (see PERF notes
+        // in the avatar-zoom dock animation, DialogFullscreenHelper). Released in onAnimationEnd.
         if (v.getLayerType() != View.LAYER_TYPE_HARDWARE && !skipHwLayerForVideo()) {
             v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         }
 
         int[] loc = new int[2];
         v.getLocationOnScreen(loc);
-        float startScaleX = v.getScaleX();
-        float startScaleY = v.getScaleY();
-        float curCenterX = loc[0] + (v.getWidth() * startScaleX) / 2f;
-        float curCenterY = loc[1] + (v.getHeight() * startScaleY) / 2f;
-        float targetCenterX = target.left + target.width() / 2f;
-        float targetCenterY = target.top + target.height() / 2f;
+        final float startScaleX = v.getScaleX();
+        final float startScaleY = v.getScaleY();
+        final float startTx = v.getTranslationX();
+        final float startTy = v.getTranslationY();
+        // Centre pivot: the post-transform centre minus the translation is the untransformed centre.
+        final float baseCx = loc[0] + (v.getWidth() * startScaleX) / 2f - startTx;
+        final float baseCy = loc[1] + (v.getHeight() * startScaleY) / 2f - startTy;
+        final float[] g = dockGeometry(v, target, baseCx, baseCy);
+        final float endScale = g[0], endTx = g[1], endTy = g[2];
+        final float vw = v.getWidth(), vh = v.getHeight();
 
-        float startTx = v.getTranslationX();
-        float startTy = v.getTranslationY();
-        float endTx = startTx + (targetCenterX - curCenterX);
-        float endTy = startTy + (targetCenterY - curCenterY);
-        float endScaleX = v.getWidth()  > 0 ? target.width()  / (float) v.getWidth()  : 1f;
-        float endScaleY = v.getHeight() > 0 ? target.height() / (float) v.getHeight() : 1f;
+        final float startAlpha = v.getAlpha();
+        final float startBgAlpha = scrimAlphaNow();
+        final float startChromeAlpha = binding.llTopBar.getAlpha();
+        final float startOnScreenRadius = swipeHelper != null ? swipeHelper.getCurrentOnScreenRadiusPx() : 0f;
+        final float endOnScreenRadius = dp(BUBBLE_MEDIA_CORNER_RADIUS_DP);
 
-        float startAlpha = v.getAlpha();
-        float startBgAlpha = Color.alpha(currentBgAlphaOr(255));
-        float startChromeAlpha = binding.llTopBar.getAlpha();
-        float startOnScreenRadius = swipeHelper != null ? swipeHelper.getCurrentOnScreenRadiusPx() : 0f;
-        float endOnScreenRadius = dp(BUBBLE_MEDIA_CORNER_RADIUS_DP);
-
-        // A fast fling should feel like the photo is being THROWN into the
-        // thumbnail slot — shorten the animation proportionally instead of
-        // always running the same fixed duration regardless of how hard the
-        // user flicked.
+        // A fast fling should feel like the photo is being THROWN into the slot.
         long duration = velocityAdjustedDuration(velocityY);
 
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
@@ -624,16 +861,16 @@ public class MediaViewerActivity extends AppCompatActivity {
             float t = (float) a.getAnimatedValue();
             v.setTranslationX(lerp(startTx, endTx, t));
             v.setTranslationY(lerp(startTy, endTy, t));
-            float sx = lerp(startScaleX, endScaleX, t);
-            float sy = lerp(startScaleY, endScaleY, t);
+            float sx = lerp(startScaleX, endScale, t);
+            float sy = lerp(startScaleY, endScale, t);
             v.setScaleX(sx);
             v.setScaleY(sy);
             v.setAlpha(lerp(startAlpha, 1f, t));
+            applyDockClip(v, lerp(0f, g[3], t), lerp(0f, g[4], t), lerp(vw, g[5], t), lerp(vh, g[6], t));
             if (swipeHelper != null) {
                 swipeHelper.setLiveCornerRadius(lerp(startOnScreenRadius, endOnScreenRadius, t), sx);
             }
-            int bgAlpha = Math.round(lerp(startBgAlpha, 0f, t));
-            binding.getRoot().setBackgroundColor(Color.argb(bgAlpha, 0, 0, 0));
+            setScrimAlpha(Math.round(lerp(startBgAlpha, 0f, t)));
             float chromeAlpha = lerp(startChromeAlpha, 0f, t);
             binding.llTopBar.setAlpha(chromeAlpha);
             binding.llSelectToolbar.setAlpha(chromeAlpha);
@@ -648,38 +885,36 @@ public class MediaViewerActivity extends AppCompatActivity {
         anim.start();
     }
 
-    /** Starts `v` scaled/translated/rounded to look like it's still `source`, then docks up to full-screen. */
-    private void animateOpenFromSource(View v, Rect source) {
+    /** Starts `v` scaled/translated/clipped to look like it's still `source`, then docks up to full-screen. */
+    private void animateOpenFromSource(final View v, final Rect source) {
         if (source == null || v == null) return;
-        v.post(() -> {
+        // Runs in the FIRST pre-draw (after layout, before anything is drawn) instead of v.post(): a posted
+        // runnable lands after the first frame, which showed the photo/shutter full-screen for one frame
+        // (and the opaque black scrim + top bar) before snapping down to the bubble rect.
+        final Runnable body = () -> {
             if (isFinishing() || isDestroyed()) return;
-            if (v.getWidth() == 0 || v.getHeight() == 0) return;
+            if (v.getWidth() == 0 || v.getHeight() == 0) { setScrimAlpha(255); return; }
             int[] loc = new int[2];
             v.getLocationOnScreen(loc);
-            float targetCenterX = loc[0] + v.getWidth() / 2f;
-            float targetCenterY = loc[1] + v.getHeight() / 2f;
-            float srcCenterX = source.left + source.width() / 2f;
-            float srcCenterY = source.top + source.height() / 2f;
+            final float baseCx = loc[0] + v.getWidth() / 2f;
+            final float baseCy = loc[1] + v.getHeight() / 2f;
+            final float vw = v.getWidth(), vh = v.getHeight();
+            final float[] g = dockGeometry(v, source, baseCx, baseCy);
+            final float startScale = g[0], startTx = g[1], startTy = g[2];
+            final float startOnScreenRadius = dp(BUBBLE_MEDIA_CORNER_RADIUS_DP);
 
-            float startScaleX = source.width()  / (float) v.getWidth();
-            float startScaleY = source.height() / (float) v.getHeight();
-            float startTx = srcCenterX - targetCenterX;
-            float startTy = srcCenterY - targetCenterY;
-            float startOnScreenRadius = dp(BUBBLE_MEDIA_CORNER_RADIUS_DP);
-
-            v.setScaleX(startScaleX);
-            v.setScaleY(startScaleY);
+            v.setScaleX(startScale);
+            v.setScaleY(startScale);
             v.setTranslationX(startTx);
             v.setTranslationY(startTy);
-            if (swipeHelper != null) swipeHelper.setLiveCornerRadius(startOnScreenRadius, startScaleX);
-            // PERF (ultra-advanced pass): see animateCloseToSource's identical
-            // comment — cache `v` into a GPU layer for the open animation's
-            // duration too, released once it settles into its idle state.
+            applyDockClip(v, g[3], g[4], g[5], g[6]);
+            if (swipeHelper != null) swipeHelper.setLiveCornerRadius(startOnScreenRadius, startScale);
+            // Cache `v` into a GPU layer for the open animation's duration, released once it settles.
             if (v.getLayerType() != View.LAYER_TYPE_HARDWARE && !skipHwLayerForVideo()) {
                 v.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             }
 
-            binding.getRoot().setBackgroundColor(Color.TRANSPARENT);
+            setScrimAlpha(0);
             binding.llTopBar.setAlpha(0f);
             binding.tvPageCounter.setAlpha(0f);
 
@@ -687,32 +922,53 @@ public class MediaViewerActivity extends AppCompatActivity {
             anim.setDuration(DOCK_ANIM_BASE_MS);
             anim.setInterpolator(DOCK_EASE);
             anim.addListener(new android.animation.AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(android.animation.Animator animation) {
-                    // Open dock finished — view is now idle (pinch-zoomable /
-                    // paging) until the next drag/close, so release the GPU
-                    // layer; the swipe helper re-acquires it itself the
-                    // moment a new drag starts.
+                private void settle() {
+                    // Idle state: full view, no clip, no layer (the swipe helper re-acquires its own on drag).
+                    v.setScaleX(1f); v.setScaleY(1f);
+                    v.setTranslationX(0f); v.setTranslationY(0f);
+                    clearDockClip(v);
+                    if (swipeHelper != null) swipeHelper.setLiveCornerRadius(0f, 1f);
                     v.setLayerType(View.LAYER_TYPE_NONE, null);
                 }
+                @Override public void onAnimationEnd(android.animation.Animator animation) { settle(); }
+                @Override public void onAnimationCancel(android.animation.Animator animation) { settle(); }
             });
             anim.addUpdateListener(a -> {
                 float t = (float) a.getAnimatedValue();
                 v.setTranslationX(lerp(startTx, 0f, t));
                 v.setTranslationY(lerp(startTy, 0f, t));
-                float sx = lerp(startScaleX, 1f, t);
-                float sy = lerp(startScaleY, 1f, t);
-                v.setScaleX(sx);
-                v.setScaleY(sy);
+                float s2 = lerp(startScale, 1f, t);
+                v.setScaleX(s2);
+                v.setScaleY(s2);
+                applyDockClip(v, lerp(g[3], 0f, t), lerp(g[4], 0f, t), lerp(g[5], vw, t), lerp(g[6], vh, t));
                 if (swipeHelper != null) {
-                    swipeHelper.setLiveCornerRadius(lerp(startOnScreenRadius, 0f, t), sx);
+                    swipeHelper.setLiveCornerRadius(lerp(startOnScreenRadius, 0f, t), s2);
                 }
-                int bgAlpha = Math.round(lerp(0f, 255f, t));
-                binding.getRoot().setBackgroundColor(Color.argb(bgAlpha, 0, 0, 0));
+                setScrimAlpha(Math.round(lerp(0f, 255f, t)));
             });
-            anim.start();
-            // Chrome eases in slightly after the content starts moving —
-            // matches the reference Telegram timing (chrome never leads).
-            binding.llTopBar.animate().alpha(1f).setDuration(220).setStartDelay(90).start();
+            final Runnable startOpen = () -> {
+                if (openAnimStarted || isFinishing() || isDestroyed()) return;
+                openAnimStarted = true;
+                anim.start();
+                // Chrome eases in slightly after the content starts moving —
+                // matches the reference Telegram timing (chrome never leads).
+                binding.llTopBar.animate().alpha(1f).setDuration(220).setStartDelay(90).start();
+            };
+            if (openGateOpen) {
+                startOpen.run();
+            } else {
+                // No pixels to show yet: hold at the bubble rect until the first thumbnail/photo lands (or the cap).
+                pendingOpenStart = startOpen;
+                v.postDelayed(this::releaseOpenGate, OPEN_GATE_TIMEOUT_MS);
+            }
+        };
+        v.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                android.view.ViewTreeObserver vto = v.getViewTreeObserver();
+                if (vto.isAlive()) vto.removeOnPreDrawListener(this);
+                body.run();
+                return true;
+            }
         });
     }
 
@@ -767,6 +1023,20 @@ public class MediaViewerActivity extends AppCompatActivity {
                 @Override public void onError(String reason) {}
             });
         }
+        // PERF (neighbour thumbnails): the thumb stage is what a page paints first when it is bound, so warm
+        // its bytes into Glide's disk cache for pages ±1/±2 (a few KB each, same mayPrefetch gate as above
+        // so nothing the user has not approved is fetched). The sharp full image of ±1 is already decoded
+        // ahead by ViewPager2 (offscreenPageLimit=1) from the MediaCache file warmed above.
+        for (int neighbor : new int[]{position - 2, position - 1, position + 1, position + 2}) {
+            if (neighbor < 0 || neighbor >= galleryItems.size()) continue;
+            if (galleryAdapter == null || !galleryAdapter.mayPrefetch(this, neighbor)) continue;
+            Map<String, Object> nItem = galleryItems.get(neighbor);
+            if ("video".equals(nItem.get("mediaType"))) continue;
+            String thumb = safeStr(nItem.get("thumbUrl"));
+            if (thumb.startsWith("http://") || thumb.startsWith("https://")) {
+                try { Glide.with(getApplicationContext()).downloadOnly().load(thumb).preload(); } catch (Throwable ignored) { }
+            }
+        }
         // PERF (video prefetch — conservative half of the ask): reach one
         // page further, position±2, for VIDEO items only, with a plain
         // file-level MediaCache.get() — same de-duped/no-op-if-cached
@@ -820,6 +1090,11 @@ public class MediaViewerActivity extends AppCompatActivity {
         galleryAdapter.setDefaultSent(isOwnMessage);
         galleryAdapter.allowLoad(safeStr(galleryItems.get(start).get("url")));
         galleryAdapter.setPrimed(primed);
+        // Open-animation gate (see OPEN_GATE_TIMEOUT_MS): only an IMAGE page with no bubble bitmap has to wait for pixels.
+        openGateOpen = (sourceRect == null) || (shutterBitmap != null)
+                || "video".equals(safeStr(galleryItems.get(start).get("mediaType")));
+        galleryAdapter.setPageReadyListener(pos -> releaseOpenGate());
+        galleryAdapter.setStartShutterAspect(openAspectHint);
         galleryAdapter.setStartShutter(shutterBitmap);
         shutterBitmap = null;
         galleryAdapter.setFirstFrameListener((pos, usedPrimed) -> {
@@ -852,6 +1127,7 @@ public class MediaViewerActivity extends AppCompatActivity {
                 binding.btnEdit.setVisibility(View.VISIBLE);
                 prefetchAdjacentMedia(position);
                 maybeGrowGalleryWindow(position);
+                scheduleDockTargetVisible();
             }
         });
         galleryActivePos = start;
@@ -926,6 +1202,21 @@ public class MediaViewerActivity extends AppCompatActivity {
                 });
             });
         }
+    }
+
+    /** Currently-active page's holder (image or video), or null if not bound yet. */
+    private GalleryPagerAdapter.PageVH currentGalleryPage() {
+        if (binding.mediaPager.getChildCount() == 0) return null;
+        View v0 = binding.mediaPager.getChildAt(0);
+        if (!(v0 instanceof androidx.recyclerview.widget.RecyclerView)) return null;
+        androidx.recyclerview.widget.RecyclerView rv = (androidx.recyclerview.widget.RecyclerView) v0;
+        for (int i = 0; i < rv.getChildCount(); i++) {
+            androidx.recyclerview.widget.RecyclerView.ViewHolder vh = rv.getChildViewHolder(rv.getChildAt(i));
+            if (vh instanceof GalleryPagerAdapter.PageVH && vh.getAdapterPosition() == galleryActivePos) {
+                return (GalleryPagerAdapter.PageVH) vh;
+            }
+        }
+        return null;
     }
 
     /** Currently-active page's PhotoView, or null (video page / not bound yet). */
@@ -1384,6 +1675,7 @@ public class MediaViewerActivity extends AppCompatActivity {
                 }
                 final boolean outOfMemory = oom;
                 runOnUiThread(() -> {
+                    releaseOpenGate();   // never leave the open animation waiting on a load that failed
                     if (isFinishing() || isDestroyed()) return;
                     if (kind == IMG_LOCAL && !localImageFallbackTried) {
                         // Device copy vanished / permission revoked after the availability probe —
@@ -1409,6 +1701,7 @@ public class MediaViewerActivity extends AppCompatActivity {
                     android.graphics.drawable.Drawable resource, Object model,
                     com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
                     com.bumptech.glide.load.DataSource dataSource, boolean isFirstResource) {
+                runOnUiThread(() -> releaseOpenGate());
                 return false;
             }
         };
@@ -1416,6 +1709,9 @@ public class MediaViewerActivity extends AppCompatActivity {
 
     private void loadImageProgressive(String fullUrl, String thumbUrl, String localPath) {
         PhotoView pv = binding.ivFull;
+        // Bubble bitmap (frame-1 content). Passed as Glide's placeholder on every request below because
+        // Glide blanks the target the moment a request starts unless it has a placeholder to put there.
+        final android.graphics.drawable.Drawable ph = bubblePlaceholder;
 
         // WhatsApp-style local-first: original local file still on the
         // device → show it directly, full quality, and skip the remote
@@ -1423,43 +1719,49 @@ public class MediaViewerActivity extends AppCompatActivity {
         // below the moment the file's gone.
         if (localPath != null && !localPath.isEmpty()
                 && com.callx.app.utils.LocalMediaAvailability.isAvailable(this, localPath)) {
+            // Small fast-decoded stage first (see GalleryPagerAdapter#bindLocalImage): a full-size camera
+            // JPEG decode no longer sits between the tap and the first real pixels / the open gate.
+            final Uri localUri = Uri.parse(localPath);
             Glide.with(this)
-                .load(Uri.parse(localPath))
-                .apply(com.bumptech.glide.request.RequestOptions.formatOf(
-                        com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565))
+                .load(localUri)
+                .apply(VIEW_IMG_OPTS)
+                .placeholder(ph)
                 .diskCacheStrategy(DiskCacheStrategy.NONE)
+                .thumbnail(Glide.with(this).load(localUri)
+                    .apply(VIEW_IMG_OPTS)
+                    .sizeMultiplier(0.2f)
+                    .diskCacheStrategy(DiskCacheStrategy.NONE)
+                    .listener(openGateListener()))
                 .listener(singleImageListener(fullUrl, thumbUrl, IMG_LOCAL))
                 .into(pv);
             return;
         }
 
         if (thumbUrl != null && !thumbUrl.isEmpty()) {
-            Glide.with(this)
-                .load(thumbUrl)
-                .apply(com.bumptech.glide.request.RequestOptions.formatOf(
-                        com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565))
-                .diskCacheStrategy(DiskCacheStrategy.ALL)
-                .override(400, 400)
-                .into(pv);
-
+            // ONE request: full image with the thumbnail as its progressive stage. (There used to be a second,
+            // separate thumb .into(pv) in front of this — Glide cancels it the instant this one targets the same
+            // view, so it was wasted work — and a 500 ms cross-fade that kept the sharp photo half-transparent
+            // for half a second after it had already loaded.)
             Glide.with(this)
                 .load(fullUrl)
-                .apply(com.bumptech.glide.request.RequestOptions.formatOf(
-                        com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565))
+                .apply(VIEW_IMG_OPTS)
+                .placeholder(ph)
                 .thumbnail(Glide.with(this)
                     .load(thumbUrl)
-                    .diskCacheStrategy(DiskCacheStrategy.ALL))
+                    .apply(VIEW_IMG_OPTS)
+                    .diskCacheStrategy(DiskCacheStrategy.ALL)
+                    .listener(openGateListener()))
                 .listener(singleImageListener(fullUrl, thumbUrl, IMG_REMOTE))
                 .diskCacheStrategy(DiskCacheStrategy.ALL)
                 .transition(com.bumptech.glide.load.resource.drawable
-                    .DrawableTransitionOptions.withCrossFade(500))
+                    .DrawableTransitionOptions.withCrossFade(150))
                 .into(pv);
         } else {
             File cachedImg = MediaCache.getCached(this, fullUrl);
             if (cachedImg != null) {
                 Glide.with(this).load(cachedImg)
-                    .apply(com.bumptech.glide.request.RequestOptions.formatOf(
-                            com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565))
+                    .apply(VIEW_IMG_OPTS)
+                    .placeholder(ph)
                     .diskCacheStrategy(DiskCacheStrategy.ALL)
                     .listener(singleImageListener(fullUrl, thumbUrl, IMG_CACHE))
                     .into(pv);
@@ -1472,8 +1774,8 @@ public class MediaViewerActivity extends AppCompatActivity {
                     @Override public void onReady(File f) {
                         if (isFinishing() || isDestroyed()) return;
                         Glide.with(MediaViewerActivity.this).load(f)
-                            .apply(com.bumptech.glide.request.RequestOptions.formatOf(
-                                    com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565))
+                            .apply(VIEW_IMG_OPTS)
+                            .placeholder(ph)
                             .diskCacheStrategy(DiskCacheStrategy.ALL)
                             .listener(singleImageListener(fullUrl, thumbUrl, IMG_CACHE))
                             .into(pv);
@@ -1485,8 +1787,8 @@ public class MediaViewerActivity extends AppCompatActivity {
                 });
             } else {
                 Glide.with(this).load(fullUrl)
-                    .apply(com.bumptech.glide.request.RequestOptions.formatOf(
-                            com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565))
+                    .apply(VIEW_IMG_OPTS)
+                    .placeholder(ph)
                     .diskCacheStrategy(DiskCacheStrategy.ALL)
                     .listener(singleImageListener(fullUrl, thumbUrl, IMG_REMOTE))
                     .into(pv);
@@ -1496,6 +1798,26 @@ public class MediaViewerActivity extends AppCompatActivity {
                 });
             }
         }
+    }
+
+    /** Glide listener for the thumbnail stage: first pixels on screen → release the held-back open animation. */
+    private com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable> openGateListener() {
+        return new com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable>() {
+            @Override public boolean onLoadFailed(
+                    @androidx.annotation.Nullable com.bumptech.glide.load.engine.GlideException e,
+                    Object model,
+                    com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
+                    boolean isFirstResource) {
+                return false;
+            }
+            @Override public boolean onResourceReady(
+                    android.graphics.drawable.Drawable resource, Object model,
+                    com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
+                    com.bumptech.glide.load.DataSource dataSource, boolean isFirstResource) {
+                runOnUiThread(() -> releaseOpenGate());
+                return false;
+            }
+        };
     }
 
     // ── Video playback (cache-first) ──────────────────────────────

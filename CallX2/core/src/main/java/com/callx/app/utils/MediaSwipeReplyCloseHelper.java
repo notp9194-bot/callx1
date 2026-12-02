@@ -144,6 +144,11 @@ public class MediaSwipeReplyCloseHelper {
     private VelocityTracker velocityTracker;
 
     private float currentLocalRadiusPx = 0f;
+    // Aspect-correct dock animation: while the open/close animation runs, the outline (and therefore
+    // the rounded-corner clip) covers only this local-coordinate rect instead of the whole view, so the
+    // full-screen view can be scaled UNIFORMLY (no stretch) and still reveal exactly the bubble's crop.
+    private boolean hasLiveClip = false;
+    private float liveClipL, liveClipT, liveClipR, liveClipB;
     // PERF (ultra-advanced pass v2): the local (pre-transform) radius that
     // was actually last handed to invalidateOutline(). Kept separate from
     // currentLocalRadiusPx (which must always hold the exact live value —
@@ -232,6 +237,25 @@ public class MediaSwipeReplyCloseHelper {
      * live-drag se release-animation tak corner-radius mein koi seam/jump
      * na ho, dono ek hi underlying state share karte hain.
      */
+    /** Restrict the outline clip to a local-coordinate rect (dock animations). Invalidates the outline. */
+    public void setLiveClipRect(float l, float t, float r, float b) {
+        // PERF: sub-half-pixel clip moves are invisible; skip the native outline recompute for them.
+        final boolean same = hasLiveClip
+                && Math.abs(l - liveClipL) < 0.5f && Math.abs(t - liveClipT) < 0.5f
+                && Math.abs(r - liveClipR) < 0.5f && Math.abs(b - liveClipB) < 0.5f;
+        if (same) return;
+        hasLiveClip = true;
+        liveClipL = l; liveClipT = t; liveClipR = r; liveClipB = b;
+        dragView.invalidateOutline();
+    }
+
+    /** Back to clipping the full view (idle state). */
+    public void clearLiveClipRect() {
+        if (!hasLiveClip) return;
+        hasLiveClip = false;
+        dragView.invalidateOutline();
+    }
+
     public void setLiveCornerRadius(float onScreenRadiusPx, float currentScale) {
         float newLocalRadius = currentScale > 0.001f ? onScreenRadiusPx / currentScale : 0f;
         updateLocalRadius(newLocalRadius);
@@ -316,7 +340,19 @@ public class MediaSwipeReplyCloseHelper {
                             Math.round(cx + side / 2f), Math.round(cy + side / 2f),
                             side / 2f);
                 } else {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+                    if (hasLiveClip) {
+                        int cl = Math.max(0, Math.round(liveClipL));
+                        int ct = Math.max(0, Math.round(liveClipT));
+                        int cr = Math.min(view.getWidth(), Math.round(liveClipR));
+                        int cb = Math.min(view.getHeight(), Math.round(liveClipB));
+                        if (cr > cl && cb > ct) {
+                            outline.setRoundRect(cl, ct, cr, cb, Math.min(r, Math.min(cr - cl, cb - ct) / 2f));
+                        } else {
+                            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+                        }
+                    } else {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+                    }
                 }
             }
         });

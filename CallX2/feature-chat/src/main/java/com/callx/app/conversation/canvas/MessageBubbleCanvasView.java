@@ -2244,6 +2244,9 @@ public class MessageBubbleCanvasView extends View {
         return (mediaBitmap != null && !mediaBitmapIsPlaceholder) ? mediaBitmap : null;
     }
 
+    /** True width/height of the bound photo (0 = unknown). The bubble itself only shows a centre-crop of it. */
+    public float getMediaAspectRatio() { return mediaAspectRatio; }
+
     public android.graphics.Rect getMediaRectOnScreen() {
         if (mediaRect.isEmpty() || mediaRect.width() <= 0f || mediaRect.height() <= 0f) return null;
         int[] loc = new int[2];

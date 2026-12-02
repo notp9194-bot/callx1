@@ -188,6 +188,9 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
     // PERF: bubble's decoded thumbnail for the tapped page's shutter (frame 1, no decode). Single use.
     private android.graphics.Bitmap startShutter;
     public void setStartShutter(android.graphics.Bitmap b) { this.startShutter = b; }
+    /** True photo aspect (w/h) of the tapped page, so the bubble's centre-crop bitmap is laid out like the real photo (0 = unknown). */
+    private float startShutterAspect;
+    public void setStartShutterAspect(float aspect) { this.startShutterAspect = aspect; }
 
     // PERF: player already prepared at chat-tap time (see VideoOpenPrimer) — claimed by the
     // first matching ACTIVE video page only; the activity releases it if nobody claimed it.
@@ -200,6 +203,47 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
     private FirstFrameListener firstFrameListener;
 
     public void setFirstFrameListener(FirstFrameListener l) { this.firstFrameListener = l; }
+
+    /** Fired (main thread) when the ACTIVE image page has its first real pixels (thumbnail or full) — lets the viewer start its open animation. */
+    public interface PageReadyListener { void onPageReady(int position); }
+    private PageReadyListener pageReadyListener;
+
+    public void setPageReadyListener(PageReadyListener l) { this.pageReadyListener = l; }
+
+    private void notifyPageReady(PageVH h) {
+        PageReadyListener l = pageReadyListener;
+        if (l == null) return;
+        int pos = h.getAdapterPosition();
+        if (pos != RecyclerView.NO_POSITION && pos == activePosition) l.onPageReady(pos);
+    }
+
+    /** Glide listener for the (small, fast) thumbnail request — fires notifyPageReady once the thumb is on screen. */
+    private com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable> readyListener(final PageVH h) {
+        return new com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable>() {
+            @Override public boolean onLoadFailed(
+                    @androidx.annotation.Nullable com.bumptech.glide.load.engine.GlideException e,
+                    Object model,
+                    com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
+                    boolean isFirstResource) {
+                return false;
+            }
+            @Override public boolean onResourceReady(
+                    android.graphics.drawable.Drawable resource, Object model,
+                    com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
+                    com.bumptech.glide.load.DataSource dataSource, boolean isFirstResource) {
+                notifyPageReady(h);
+                return false;
+            }
+        };
+    }
+
+    /** The tapped page's bubble bitmap as a drawable (single use, active page only), else null. */
+    private android.graphics.drawable.Drawable takeStartPlaceholder(PageVH h) {
+        if (startShutter == null || h.getAdapterPosition() != activePosition) return null;
+        android.graphics.Bitmap b = startShutter;
+        startShutter = null;
+        return com.callx.app.utils.BubbleCropDrawable.create(h.photoView.getResources(), b, startShutterAspect);
+    }
 
     // PERF: LocalMediaAvailability.isAvailable() on a content:// uri is a ContentResolver
     // round-trip; memoise per viewer session so rebinding a page never repeats it on main.
@@ -511,6 +555,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
                     android.graphics.drawable.Drawable resource, Object model,
                     com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target,
                     com.bumptech.glide.load.DataSource dataSource, boolean isFirstResource) {
+                notifyPageReady(h);
                 return false;
             }
         };
@@ -807,13 +852,13 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
 
     private void bindImage(PageVH h, String fullUrl, String thumbUrl, Priority priority) {
         Context ctx = h.photoView.getContext();
+        // PERF: tapped page shows the chat bubble's own decoded bitmap on frame 1 (zero decode) and keeps it
+        // as Glide's placeholder — Glide otherwise blanks the view the moment a request starts.
+        h.pendingPlaceholder = takeStartPlaceholder(h);
+        if (h.pendingPlaceholder != null) h.photoView.setImageDrawable(h.pendingPlaceholder);
         if (thumbUrl != null && !thumbUrl.isEmpty()) {
-            Glide.with(ctx).load(thumbUrl)
-                    .apply(RGB_565)
-                    .priority(priority)
-                    .diskCacheStrategy(DiskCacheStrategy.ALL)
-                    .override(400, 400)
-                    .into(h.photoView);
+            // (The separate thumb .into(photoView) that used to sit here was cancelled by the full-image
+            // .into() on the same target right below — pure wasted work. The .thumbnail() request covers it.)
             // If the full image is already in MediaCache (downloaded from the
             // chat bubble, or just now via this page's Download pill) use that
             // file — for a Media-E2E image it's the DECRYPTED copy, whereas the
@@ -823,9 +868,11 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
                     cachedFull != null ? Glide.with(ctx).load(cachedFull) : Glide.with(ctx).load(fullUrl);
             fullReq
                     .apply(RGB_565)
+                    .placeholder(h.pendingPlaceholder)
                     .listener(failListener(h, fullUrl, cachedFull != null ? LOAD_CACHE : LOAD_REMOTE))
                     .priority(priority)
-                    .thumbnail(Glide.with(ctx).load(thumbUrl).apply(RGB_565).priority(priority).diskCacheStrategy(DiskCacheStrategy.ALL))
+                    .thumbnail(Glide.with(ctx).load(thumbUrl).apply(RGB_565).priority(priority)
+                            .diskCacheStrategy(DiskCacheStrategy.ALL).listener(readyListener(h)))
                     .diskCacheStrategy(DiskCacheStrategy.ALL)
                     .transition(com.bumptech.glide.load.resource.drawable
                             .DrawableTransitionOptions.withCrossFade(150))   // v1008: 400 ms made a ~30 ms disk load feel slow
@@ -841,7 +888,8 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
                 if (e2e) {
                     // ciphertext url: Glide fails -> retry pill -> keyed download path. NEVER MediaCache.get() it here
                     // (key-less) — that cached the ciphertext as if it were the photo.
-                    Glide.with(ctx).load(fullUrl).apply(RGB_565).priority(priority).diskCacheStrategy(DiskCacheStrategy.ALL)
+                    Glide.with(ctx).load(fullUrl).apply(RGB_565).placeholder(h.pendingPlaceholder)
+                            .priority(priority).diskCacheStrategy(DiskCacheStrategy.ALL)
                             .listener(failListener(h, fullUrl, LOAD_REMOTE)).into(h.photoView);
                 } else {
                     // v1008: ONE download. This used to start Glide AND MediaCache.get() on the same url at the same time
@@ -870,7 +918,8 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         if (isOversizedMemo(cached)) {
             decodeHighResOnBackground(h, cached, priority, fullUrl);
         } else {
-            Glide.with(h.photoView.getContext()).load(cached).apply(RGB_565).priority(priority)
+            Glide.with(h.photoView.getContext()).load(cached).apply(RGB_565).placeholder(h.pendingPlaceholder)
+                    .priority(priority)
                     .diskCacheStrategy(DiskCacheStrategy.ALL)
                     .listener(failListener(h, fullUrl, LOAD_CACHE)).into(h.photoView);
         }
@@ -892,9 +941,20 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
     /** Received image the device still has via its mediaLocalPath Uri — loads from disk, never the network. */
     private void bindLocalImage(PageVH h, String localPath, Priority priority) {
         Context ctx = h.photoView.getContext();
-        Glide.with(ctx).load(Uri.parse(localPath))
+        // PERF: frame 1 = the chat bubble's already-decoded bitmap (zero decode) instead of an empty page,
+        // and a small fast-decoded stage in front of the full-size decode (a 12 MP camera JPEG takes far
+        // longer to decode than a 1/5-size one) — first pixels land immediately, sharp photo swaps in after.
+        h.pendingPlaceholder = takeStartPlaceholder(h);
+        if (h.pendingPlaceholder != null) h.photoView.setImageDrawable(h.pendingPlaceholder);
+        final Uri localUri = Uri.parse(localPath);
+        Glide.with(ctx).load(localUri)
                 .apply(RGB_565)
+                .placeholder(h.pendingPlaceholder)
                 .priority(priority)
+                .thumbnail(Glide.with(ctx).load(localUri).apply(RGB_565)
+                        .sizeMultiplier(0.2f).priority(priority)
+                        .diskCacheStrategy(DiskCacheStrategy.NONE)
+                        .listener(readyListener(h)))
                 .listener(failListener(h, "", LOAD_LOCAL))
                 .into(h.photoView);
     }
@@ -1098,6 +1158,8 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         final android.widget.CheckBox checkbox;
         final android.widget.TextView tvCaption;
         final android.widget.TextView downloadPill;
+        /** Bubble bitmap shown on frame 1 of the tapped IMAGE page; reused as Glide's placeholder so it is never wiped. */
+        android.graphics.drawable.Drawable pendingPlaceholder;
         ExoPlayer player;
         Uri deferredUri; // set while a neighbour's prepare() is deferred (see flushDeferred)
         Player.Listener playerListener;

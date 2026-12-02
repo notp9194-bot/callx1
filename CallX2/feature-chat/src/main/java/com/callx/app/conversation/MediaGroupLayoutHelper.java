@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -347,6 +348,43 @@ public class MediaGroupLayoutHelper {
         }
     }
 
+    // ─── Cell lookup (viewer close animation) ─────────────────────────────
+
+    /**
+     * Finds the grid cell that shows item {@code index} inside a bound group
+     * container. When {@code index} is past the last visible cell (the "+N"
+     * overflow case) the nearest lower cell is returned. Null if none found.
+     */
+    public static View findCell(ViewGroup root, int index) {
+        if (root == null) return null;
+        View[] best = new View[1];
+        int[] bestIdx = new int[]{-1};
+        collectCell(root, index, best, bestIdx);
+        return best[0];
+    }
+
+    private static void collectCell(ViewGroup g, int index, View[] best, int[] bestIdx) {
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            Object t = c.getTag();
+            if (c instanceof FrameLayout && t instanceof Integer) {
+                int ci = ((Integer) t).intValue();
+                if (ci == index) {
+                    best[0] = c;
+                    bestIdx[0] = Integer.MAX_VALUE;
+                    return;
+                }
+                if (ci < index && ci > bestIdx[0]) {
+                    best[0] = c;
+                    bestIdx[0] = ci;
+                }
+            } else if (c instanceof ViewGroup) {
+                collectCell((ViewGroup) c, index, best, bestIdx);
+                if (bestIdx[0] == Integer.MAX_VALUE) return;
+            }
+        }
+    }
+
     // ─── Cell builder ─────────────────────────────────────────────────────
 
     private static FrameLayout buildCell(Context ctx, List<Map<String, Object>> allItems, int index,
@@ -355,6 +393,8 @@ public class MediaGroupLayoutHelper {
                                          List<Runnable> pendingDownloads) {
         Map<String, Object> item = allItems.get(index);
         FrameLayout cell = new FrameLayout(ctx);
+        // Index tag so MediaViewerActivity's close animation can find THIS cell again (see findCell).
+        cell.setTag(Integer.valueOf(index));
         cell.setClipToOutline(true);
         // Rounded corners on each cell (inner clipping)
         GradientDrawable cellBg = new GradientDrawable();
@@ -634,6 +674,8 @@ public class MediaGroupLayoutHelper {
                 // case), so we can hand its exact on-screen rect straight
                 // through. See MediaViewerSourceRect.
                 com.callx.app.utils.MediaViewerSourceRect.attach(intent, cell);
+                // Close target is re-resolved live from the chat list (see MediaViewerRectProvider).
+                intent.putExtra(com.callx.app.utils.MediaViewerRectProvider.EXTRA_LIVE_RECT, true);
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 ctx.startActivity(intent);
             } catch (Exception ignored) {}

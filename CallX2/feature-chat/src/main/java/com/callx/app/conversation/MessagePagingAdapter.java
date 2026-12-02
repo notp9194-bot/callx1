@@ -46,7 +46,8 @@ import com.callx.app.utils.LinkPreviewFetcher;
  *   viewModel.getPagedMessages(chatId).observe(this, pagingAdapter::submitData);
  */
 public class MessagePagingAdapter
-        extends PagingDataAdapter<Message, MessagePagingAdapter.VH> {
+        extends PagingDataAdapter<Message, MessagePagingAdapter.VH>
+        implements com.callx.app.utils.MediaViewerRectProvider.Provider {
     // Reusable CustomTarget slots. A RecyclerView row can be rebound many
     // times during a fling; allocating a new target for every cache miss
     // leaves the old decode/network request alive until Glide finishes it.
@@ -1457,6 +1458,7 @@ public class MessagePagingAdapter
      */
     public static void warmUpChatMediaGallery(Context ctx, @Nullable String chatId) {
         if (chatId == null || ctx == null) return;
+        com.callx.app.utils.ChatMediaGalleryWarmer.ensure(ctx, chatId); // keeps the cache verified fresh -> zero-hop taps
         // PERF: build one idle ExoPlayer for the pool while the main thread
         // is idle (ExoPlayer must be built on the main looper), so the first
         // video-bubble tap doesn't pay the construction cost.
@@ -3565,6 +3567,109 @@ public class MessagePagingAdapter
         return RecyclerView.NO_POSITION;
     }
 
+    /**
+     * Live on-screen rect of a bubble's media slot (single bubble, or one cell
+     * of a grouped message), for MediaViewerActivity's dock-back-on-close
+     * animation. Null when that bubble is not currently on screen.
+     */
+    @Override
+    @Nullable
+    public android.graphics.Rect rectForMedia(@Nullable String messageId, int subIndex) {
+        final RecyclerView rv = attachedRecyclerView;
+        if (rv == null || messageId == null || messageId.isEmpty() || !rv.isAttachedToWindow()) return null;
+        for (int i = 0; i < rv.getChildCount(); i++) {
+            RecyclerView.ViewHolder raw = rv.getChildViewHolder(rv.getChildAt(i));
+            if (!(raw instanceof VH)) continue;
+            final VH h = (VH) raw;
+            final Message m = h.boundMessage;
+            if (m == null) continue;
+            final String mid = (m.messageId != null && !m.messageId.isEmpty()) ? m.messageId : m.id;
+            if (!messageId.equals(mid)) continue;
+
+            android.graphics.Rect r = null;
+            if (h.llMediaGroup != null && h.llMediaGroup.getVisibility() == View.VISIBLE) {
+                View cell = MediaGroupLayoutHelper.findCell(h.llMediaGroup, Math.max(0, subIndex));
+                if (cell != null && cell.isShown()) r = com.callx.app.utils.MediaViewerSourceRect.ofView(cell);
+            }
+            if (r == null && h.canvasView != null) r = h.canvasView.getMediaRectOnScreen();
+            if (r == null && h.ivImage != null && h.ivImage.isShown()) {
+                r = com.callx.app.utils.MediaViewerSourceRect.ofView(h.ivImage);
+            }
+            if (r == null && h.flVideo != null && h.flVideo.isShown()) {
+                r = com.callx.app.utils.MediaViewerSourceRect.ofView(h.flVideo);
+            }
+            if (r == null) return null;
+
+            // Bubble scrolled out of the list's visible area → nothing to dock into.
+            int[] loc = new int[2];
+            rv.getLocationOnScreen(loc);
+            android.graphics.Rect listBounds =
+                    new android.graphics.Rect(loc[0], loc[1], loc[0] + rv.getWidth(), loc[1] + rv.getHeight());
+            // Mostly scrolled out (under 60% visible): docking into a sliver looks broken, so report "not
+            // visible" and let the viewer scroll the chat to the bubble first (ensureMediaVisible) or fade.
+            android.graphics.Rect vis = new android.graphics.Rect(r);
+            if (!vis.intersect(listBounds)) return null;
+            final long full = (long) r.width() * r.height();
+            final long shown = (long) vis.width() * vis.height();
+            return (full > 0 && shown * 10L >= full * 6L) ? r : null;
+        }
+        return null;
+    }
+
+    /**
+     * True photo aspect (w/h) of the message's media — the bubble itself only shows a centre-crop of it.
+     * Lets MediaViewerActivity lay out its frame-1 bubble bitmap with the real aspect. 0 = unknown.
+     * Visible holders only (the viewer was opened from one), never triggers any load.
+     */
+    @Override
+    public float aspectForMedia(@Nullable String messageId, int subIndex) {
+        final RecyclerView rv = attachedRecyclerView;
+        if (rv == null || messageId == null || messageId.isEmpty()) return 0f;
+        for (int i = 0; i < rv.getChildCount(); i++) {
+            RecyclerView.ViewHolder raw = rv.getChildViewHolder(rv.getChildAt(i));
+            if (!(raw instanceof VH)) continue;
+            final VH h = (VH) raw;
+            final Message m = h.boundMessage;
+            if (m == null) continue;
+            final String mid = (m.messageId != null && !m.messageId.isEmpty()) ? m.messageId : m.id;
+            if (!messageId.equals(mid)) continue;
+            if (h.llMediaGroup != null && h.llMediaGroup.getVisibility() == View.VISIBLE) return 0f; // grid cells: per-cell size unknown
+            if (h.canvasView != null) {
+                float a = h.canvasView.getMediaAspectRatio();
+                if (a > 0f) return a;
+            }
+            if (m.mediaAspectRatio != null && m.mediaAspectRatio > 0f) return m.mediaAspectRatio;
+            if (m.mediaWidth != null && m.mediaHeight != null && m.mediaWidth > 0 && m.mediaHeight > 0) {
+                return m.mediaWidth / (float) m.mediaHeight;
+            }
+            return 0f;
+        }
+        return 0f;
+    }
+
+    /**
+     * Viewer swiped to a photo whose bubble is off-screen: scroll the chat to it (Telegram-style) so the
+     * close animation can dock into the real bubble. Only already-loaded Paging items are searched
+     * (peek() never triggers a page load); returns false when the message is not in memory.
+     */
+    @Override
+    public boolean ensureMediaVisible(@Nullable String messageId) {
+        final RecyclerView rv = attachedRecyclerView;
+        if (rv == null || messageId == null || messageId.isEmpty() || !rv.isAttachedToWindow()) return false;
+        if (rectForMedia(messageId, 0) != null) return true;
+        final int n = getItemCount();
+        for (int i = 0; i < n; i++) {
+            final Message m = peek(i);
+            if (m == null) continue;
+            final String mid = (m.messageId != null && !m.messageId.isEmpty()) ? m.messageId : m.id;
+            if (messageId.equals(mid)) {
+                rv.scrollToPosition(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
         super.onAttachedToRecyclerView(recyclerView);
@@ -3572,6 +3677,8 @@ public class MessagePagingAdapter
         ChatAvatarPrefs.ensureLoaded(recyclerView.getContext()); // v810: before the first bind
         glideRequestManager = com.bumptech.glide.Glide.with(recyclerView.getContext());
         attachedRecyclerView = recyclerView;
+        // Media viewer asks this adapter, at CLOSE time, where the media it is showing sits now.
+        com.callx.app.utils.MediaViewerRectProvider.register(this);
         sWarmAppContext = recyclerView.getContext().getApplicationContext();
         sWarmUid = currentUid;
         sWarmDecodeBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 4 : 8);
@@ -3583,6 +3690,8 @@ public class MessagePagingAdapter
     @Override
     public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
         super.onDetachedFromRecyclerView(recyclerView);
+        com.callx.app.utils.MediaViewerRectProvider.unregister(this);
+        com.callx.app.utils.ChatMediaGalleryWarmer.stop();
         glideRequestManager = null;
         detachMediaPreloader(recyclerView);
         recyclerView.removeCallbacks(senderAvatarPrefetchRunnable);
@@ -6254,6 +6363,9 @@ public class MessagePagingAdapter
                     // on-screen image rect now (while `cv` is still laid
                     // out here) so the sheet's "View" action can hand it to
                     // MediaViewerActivity (see MediaViewerSourceRect).
+                    // PERF: viewer shows the bubble's already-decoded bitmap on its first frame
+                    // (no blank/black content while Glide decodes the full photo).
+                    com.callx.app.utils.VideoOpenPrimer.offerShutter(cv.getMediaBitmapForViewer());
                     showImageActionSheet(ctx, m, fullUrl, fullUrl, cv.getMediaRectOnScreen());
                 } else if (isVideo && sent && m.mediaLocalPath != null && !m.mediaLocalPath.isEmpty()
                         && (m.mediaUrl == null || m.mediaUrl.isEmpty())) {
@@ -11258,6 +11370,31 @@ public class MessagePagingAdapter
                 null, null, null);
     }
 
+    /**
+     * Background thread. Downloads the tapped photo's original into Glide's disk cache
+     * (same DATA key the viewer's Glide request reads), so the viewer's first full-quality
+     * decode doesn't wait on the network. Only when the viewer will itself load that url
+     * through Glide (thumbUrl present and different, no E2E ciphertext, no local copy, not
+     * already in MediaCache) — otherwise it would double-download.
+     */
+    private static void prewarmTappedImage(Context ctx, @Nullable java.util.Map<String, Object> item) {
+        try {
+            if (item == null || !"image".equals(String.valueOf(item.get("mediaType")))) return;
+            Object u = item.get("url");
+            Object t = item.get("thumbUrl");
+            String url = (u instanceof String) ? (String) u : null;
+            String thumb = (t instanceof String) ? (String) t : null;
+            if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return;
+            if (thumb == null || thumb.isEmpty() || thumb.equals(url)) return;
+            if (item.get(com.callx.app.utils.ChatMediaGalleryBuilder.KEY_MEDIA_KEY_ENC) != null) return;
+            Object lp = item.get(com.callx.app.utils.ChatMediaGalleryBuilder.KEY_LOCAL_PATH);
+            if (lp instanceof String && !((String) lp).isEmpty()) return;
+            Context app = ctx.getApplicationContext();
+            if (MediaCache.getCached(app, url) != null) return;
+            Glide.with(app).downloadOnly().load(url).preload();
+        } catch (Throwable ignored) { }
+    }
+
     /** Hands the bubble's already-decoded thumbnail (if it is a plain bitmap) to the viewer's shutter. */
     private static void offerBubbleShutter(android.widget.ImageView iv) {
         if (iv == null) return;
@@ -11342,6 +11479,8 @@ public class MessagePagingAdapter
             // Telegram-style open/close animation — see
             // MediaViewerSourceRect class doc. No-op if srcRect is null.
             com.callx.app.utils.MediaViewerSourceRect.attach(i2, srcRect);
+            // Close target is re-resolved live from this chat list (see MediaViewerRectProvider).
+            i2.putExtra(com.callx.app.utils.MediaViewerRectProvider.EXTRA_LIVE_RECT, true);
         };
 
         Runnable openSingleOrGroup = () -> {
@@ -11369,6 +11508,37 @@ public class MessagePagingAdapter
             openSingleOrGroup.run();
             return;
         }
+        // PERF (zero-hop open): the warmer keeps this chat's gallery cache verified fresh in the
+        // background, so a tap is answered from memory right here on the UI thread — no executor
+        // hop, no Room probe in front of the open animation. Not clean / cold -> async path below.
+        com.callx.app.utils.ChatMediaGalleryWarmer.ensure(ctx, chatId);
+        {
+            com.callx.app.utils.ChatMediaGalleryBuilder.Result fastRes =
+                    com.callx.app.utils.ChatMediaGalleryWarmer.tryFast(chatId, tappedMessageId, tappedSubIndex);
+            if (fastRes != null) {
+                com.callx.app.utils.ChatMediaGalleryBuilder.Window fastWin =
+                        com.callx.app.utils.ChatMediaGalleryBuilder.window(fastRes);
+                if (fastWin != null && fastWin.localStartIndex >= 0 && fastWin.items.size() > 1) {
+                    final java.util.Map<String, Object> tappedItem = fastWin.items.get(fastWin.localStartIndex);
+                    GALLERY_BUILD_EXECUTOR.execute(() -> prewarmTappedImage(ctx, tappedItem)); // keep disk I/O off the UI thread
+                    android.content.Intent i2 = new android.content.Intent()
+                            .setClassName(ctx.getPackageName(),
+                                    "com.callx.app.activities.MediaViewerActivity");
+                    int galleryToken = com.callx.app.utils.GalleryIntentHolder.put(fastWin.items);
+                    i2.putExtra("galleryItemsToken", galleryToken);
+                    i2.putExtra("startIndex", fastWin.localStartIndex);
+                    i2.putExtra("url",      fallbackUrl);
+                    i2.putExtra("thumbUrl", fallbackThumb);
+                    i2.putExtra("type",     mediaType);
+                    i2.putExtra("galleryChatId", chatId);
+                    i2.putExtra("galleryWindowStart", fastWin.windowStartGlobal);
+                    i2.putExtra("galleryTotalCount", fastWin.totalCount);
+                    attachCommonExtras.accept(i2);
+                    ctx.startActivity(i2);
+                    return;
+                }
+            }
+        }
         GALLERY_BUILD_EXECUTOR.execute(() -> {
             com.callx.app.utils.ChatMediaGalleryBuilder.Window win;
             try {
@@ -11391,6 +11561,11 @@ public class MessagePagingAdapter
                 // MediaViewerActivity pulls further windows from the same
                 // cache as the user swipes toward either edge.
                 win = com.callx.app.utils.ChatMediaGalleryBuilder.window(res);
+                // PERF: start fetching the tapped photo NOW so the download overlaps the
+                // viewer's open animation instead of starting after the viewer is up.
+                if (win != null && win.localStartIndex >= 0 && win.localStartIndex < win.items.size()) {
+                    prewarmTappedImage(ctx, win.items.get(win.localStartIndex));
+                }
             } catch (Exception e) {
                 win = null;
             }

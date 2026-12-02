@@ -126,6 +126,18 @@ public final class ChatMediaGalleryBuilder {
     }
 
     /**
+     * Like {@link #peek} but with NO freshness probe — only for callers that already know the
+     * cache is verified fresh (see {@link ChatMediaGalleryWarmer#tryFast}). Pure memory, any thread.
+     */
+    @Nullable
+    public static Result peekUnchecked(@Nullable String chatId, String tappedMessageId, int tappedSubIndex) {
+        if (chatId == null) return null;
+        CacheEntry cached = GALLERY_CACHE.get(chatId);
+        if (cached == null) return null;
+        return new Result(cached.items, locate(cached.idRanges, tappedMessageId, tappedSubIndex));
+    }
+
+    /**
      * Flattens {@code rows} (always required — call {@link #peek} first and
      * only fall back here on a miss) and, if {@code chatId}/{@code freshness}
      * are given, caches the result for next time.
@@ -167,8 +179,10 @@ public final class ChatMediaGalleryBuilder {
                 // Sender/message identity for the viewer's auto-download gate
                 // (see KEY_SENDER_ID). Group cells carry no per-cell E2E key
                 // envelope, so no KEY_MEDIA_KEY_ENC here.
+                int subIdx = 0;
                 for (Map<String, Object> g : group) {
                     stampOrigin(g, row);
+                    g.put(KEY_MSG_SUB, subIdx++);
                 }
                 int base = items.size();
                 items.addAll(group);
@@ -184,6 +198,7 @@ public final class ChatMediaGalleryBuilder {
                 }
                 item.put("mediaType", "video".equals(row.type) ? "video" : "image");
                 stampOrigin(item, row);
+                item.put(KEY_MSG_SUB, 0);
                 if (row.mediaKeyEnc != null && !row.mediaKeyEnc.isEmpty()) {
                     item.put(KEY_MEDIA_KEY_ENC, row.mediaKeyEnc);
                 }
@@ -210,6 +225,8 @@ public final class ChatMediaGalleryBuilder {
     public static final String KEY_MESSAGE_ID    = "msgId";
     public static final String KEY_LOCAL_PATH    = "localPath";
     public static final String KEY_MEDIA_KEY_ENC = "mediaKeyEnc";
+    /** Index of this item inside its own message (0 for a single-media message, 0..N-1 inside a grouped one) — lets the viewer find the exact bubble cell to dock back into. */
+    public static final String KEY_MSG_SUB       = "msgSub";
 
     private static void stampOrigin(Map<String, Object> item, ChatMediaRow row) {
         if (row.senderId != null && !row.senderId.isEmpty()) item.put(KEY_SENDER_ID, row.senderId);
@@ -248,12 +265,13 @@ public final class ChatMediaGalleryBuilder {
         List<Map<String, Object>> all = result.items;
         int total = all.size();
         if (result.startIndex < 0 || total == 0) {
-            return new Window(all, result.startIndex, 0, total);
+            return new Window(new ArrayList<>(all), result.startIndex, 0, total);
         }
         int from = Math.max(0, result.startIndex - WINDOW_RADIUS);
         int to = Math.min(total, result.startIndex + WINDOW_RADIUS + 1);
-        List<Map<String, Object>> windowed = (from == 0 && to == total)
-                ? all : new ArrayList<>(all.subList(from, to));
+        // Always a private copy: the viewer mutates its list (window growth / select-mode), and the
+        // zero-hop tap path hands out the same cached list again on the next open.
+        List<Map<String, Object>> windowed = new ArrayList<>(all.subList(from, to));
         return new Window(windowed, result.startIndex - from, from, total);
     }
 
