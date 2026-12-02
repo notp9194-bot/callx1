@@ -54,10 +54,17 @@ public final class ChatAvatarBinder {
         return AvatarUrlBuilder.tierPx(ctx, tier);
     }
 
-    /** Chat-list row avatar decode size = the 50dp view itself (ChatListAdapter.getAvatarSizePx): ~75 KB at 2.75x. */
+    /**
+     * Chat-list row avatar decode size = the EXACT pixel size ChatRowAvatarView draws it at: the 50dp avatar box minus
+     * the 1.5dp border on each side = 47dp. v1003: was 50dp, so every draw down-scaled ~137 -> ~129 px (bilinear
+     * resample per frame + a softer image + 13% extra bytes). Now the bitmap is blitted 1:1 (no scaling at all).
+     */
     private static int rowPx(Context ctx) {
-        return Math.max(1, Math.round(50f * ctx.getResources().getDisplayMetrics().density));
+        return Math.max(1, Math.round(ROW_IMAGE_DP * ctx.getResources().getDisplayMetrics().density));
     }
+
+    /** Must equal ChatRowAvatarView's AVATAR_DP - 2 * BORDER_DP. */
+    public static final float ROW_IMAGE_DP = 47f;
 
     /** Chat list row avatar (~50dp, item_chat row) -- SMALL(48) under-resolves it, so this rounds up to MEDIUM(64). */
     private static final AvatarSizeTier TIER = AvatarSizeTier.forViewSizeDp(50);
@@ -338,11 +345,16 @@ public final class ChatAvatarBinder {
      * bind never hit it.) Safe from any thread; results land in the caches on the main thread.
      */
     public static void warmRow(Context ctx, @Nullable String photo, long avatarVersion) {
-        if (ctx == null || photo == null || photo.isEmpty()) return;
+        warmRow(ctx, photo, avatarVersion, Priority.NORMAL);
+    }
+
+    private static AvatarBitmapPipeline.Cancelable warmRow(Context ctx, @Nullable String photo, long avatarVersion,
+                                                           Priority priority) {
+        if (ctx == null || photo == null || photo.isEmpty()) return AvatarBitmapPipeline.NOOP;
         final Context app = ctx.getApplicationContext();
         final String url = rowUrl(app, photo, avatarVersion);
-        if (url == null || url.isEmpty()) return;
-        PIPELINE.bind(app, url, rowPx(app), WARM_CB);
+        if (url == null || url.isEmpty()) return AvatarBitmapPipeline.NOOP;
+        return PIPELINE.bind(app, url, rowPx(app), priority, WARM_CB);
     }
 
     /** Synchronous L1/L2 peek for a row URL — null on miss (never decodes, never blocks). */
@@ -354,7 +366,7 @@ public final class ChatAvatarBinder {
     /** Async load of a row URL (L2 hit is delivered synchronously). Cancel via the returned handle. */
     public static AvatarBitmapPipeline.Cancelable bindRow(Context ctx, String url, AvatarBitmapPipeline.Callback cb) {
         if (url == null || url.isEmpty()) return AvatarBitmapPipeline.NOOP;
-        return PIPELINE.bind(ctx, url, rowPx(ctx), cb);
+        return PIPELINE.bind(ctx, url, rowPx(ctx), Priority.HIGH, cb);   // a visible row: never behind look-ahead warms
     }
 
     public static void bind(Context ctx, ImageView iv, String photo, long avatarVersion, int placeholderRes) {
@@ -411,22 +423,48 @@ public final class ChatAvatarBinder {
      * once a row genuinely becomes visible, so this never pays CPU decode
      * cost speculatively, only the (cheap, disk-cached) network fetch.
      */
+    // ── v1003: look-ahead bookkeeping (main thread: only called from scroll listeners) ──────────────────────────
+    /** Index range [from, end) already requested for the current list. A window that moves by one row re-requests
+     *  ONE row instead of re-building 8 urls + 8 cache peeks per step. */
+    private static int sAheadFrom = 0, sAheadEnd = 0, sAheadSize = -1;
+    /** Handles of the LOW-priority look-ahead loads, cancelled on a fast fling (rows the user already blew past). */
+    private static final java.util.ArrayList<AvatarBitmapPipeline.Cancelable> sAheadHandles = new java.util.ArrayList<>(32);
+    private static final int AHEAD_HANDLES_MAX = 48;
+
+    private static void cancelAhead() {
+        for (int k = 0; k < sAheadHandles.size(); k++) sAheadHandles.get(k).cancel();
+        sAheadHandles.clear();
+        sAheadFrom = sAheadEnd = 0;
+    }
+
     public static void prefetch(Context context, AvatarSource source, int fromIndex, float velocityPxPerMs) {
-        // The old implementation (AvatarBinderCore.prefetch) warmed raw BYTES (DiskCacheStrategy.DATA) under the
-        // TIER url. The row bind loads with DiskCacheStrategy.RESOURCE, which never reads the DATA cache, so that
-        // prefetch only burned bandwidth: a row scrolled into view still did network + decode at bind time and its
-        // avatar popped in late. Now the look-ahead rows are decoded through the SAME pipeline/url/size/caches the
-        // row bind uses, so they are hot-cache hits (synchronous peek) by the time they scroll in.
+        // Look-ahead rows are decoded through the SAME pipeline/url/size/caches the row bind uses (RESOURCE, rowPx),
+        // so they are hot-cache hits (synchronous peek) by the time they scroll in. v1003:
+        //  - LOW priority: a look-ahead decode never queues in front of a visible row's HIGH bind;
+        //  - only NEW indices are requested (sliding-window dedupe);
+        //  - a fast fling cancels the look-ahead loads still queued for rows that were flung past.
         if (context == null || source == null) return;
         final int depth = velocityPxPerMs < 1.0f ? 8 : (velocityPxPerMs < 2.5f ? 4 : 0); // fast fling: skip
-        if (depth == 0) return;
+        if (depth == 0) { cancelAhead(); return; }
         final Context app = context.getApplicationContext();
         if (!com.callx.app.utils.AppThermalManager.get(app).canBackgroundPreload()) return;
         final int size = source.size();
         final int from = Math.max(0, fromIndex);
         final int end = Math.min(size, from + depth);
-        for (int i = from; i < end; i++) {
-            warmRow(app, source.photo(i), source.avatarVersion(i));
+        if (from >= end) return;
+        if (size != sAheadSize || from > sAheadEnd || end < sAheadFrom) {   // list changed / jumped: new window
+            sAheadSize = size; sAheadFrom = from; sAheadEnd = from;
         }
+        for (int i = from; i < end; i++) {
+            if (i >= sAheadFrom && i < sAheadEnd) continue;                   // already requested
+            final AvatarBitmapPipeline.Cancelable h =
+                    warmRow(app, source.photo(i), source.avatarVersion(i), Priority.LOW);
+            if (h != AvatarBitmapPipeline.NOOP) {
+                if (sAheadHandles.size() >= AHEAD_HANDLES_MAX) sAheadHandles.remove(0);   // oldest: just forget it
+                sAheadHandles.add(h);
+            }
+        }
+        sAheadFrom = Math.min(sAheadFrom, from);
+        sAheadEnd = Math.max(sAheadEnd, end);
     }
 }

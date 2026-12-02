@@ -13,6 +13,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.Priority;
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.load.DataSource;
 import com.bumptech.glide.load.DecodeFormat;
@@ -185,6 +186,16 @@ public final class AvatarBitmapPipeline {
      * thread when the shared load finishes. A failed load delivers nothing.
      */
     public Cancelable bind(Context ctx, String url, int px, Callback callback) {
+        return bind(ctx, url, px, Priority.NORMAL, callback);
+    }
+
+    /**
+     * v1003: same as {@link #bind(Context, String, int, Callback)} with an explicit Glide priority for the (new)
+     * shared load: visible rows use HIGH, scroll-ahead warms LOW, so look-ahead decodes never queue in front of a
+     * row the user is looking at (GlideExecutor orders its queue by priority). A bind that joins an already
+     * in-flight load keeps that load's priority — Glide cannot re-prioritise a running request.
+     */
+    public Cancelable bind(Context ctx, String url, int px, Priority priority, Callback callback) {
         if (url == null || url.isEmpty()) return NOOP;
 
         Bitmap hit = peek(ctx, url);
@@ -205,7 +216,7 @@ public final class AvatarBitmapPipeline {
             pending.waiters.add(w);
             w.owner = pending;
         }
-        if (start) startLoad(appCtx, pending, px);
+        if (start) startLoad(appCtx, pending, px, priority);
         return w;
     }
 
@@ -244,9 +255,10 @@ public final class AvatarBitmapPipeline {
         @Override public void cancel() { cancelWaiter(this); }
     }
 
-    private void startLoad(final Context appCtx, final Pending pending, int px) {
+    private void startLoad(final Context appCtx, final Pending pending, int px, Priority priority) {
         final String url = pending.url;
         Target<Bitmap> t = request(appCtx, url, px)
+            .priority(priority)
             .listener(new RequestListener<Bitmap>() {
                 @Override
                 public boolean onLoadFailed(@Nullable GlideException e, Object model,

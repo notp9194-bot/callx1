@@ -390,7 +390,10 @@ public class FirebaseUtils {
     }
 
     public static DatabaseReference getGroupTypingRef(String groupId) {
-        return db().getReference("groups").child(groupId).child("typing");
+        // v1004: typing lives in its OWN root node. It used to be groups/{id}/typing, i.e. INSIDE the group node, so
+        // every keystroke-toggle changed the node that every member's chat-list listener watches -> a re-parse of the
+        // whole group + a list rebuild on each member's device. See firebase_rules_FINAL_v806.json (groupTyping).
+        return db().getReference("groupTyping").child(groupId);
     }
 
     public static DatabaseReference getGroupMembersRef(String groupId) {

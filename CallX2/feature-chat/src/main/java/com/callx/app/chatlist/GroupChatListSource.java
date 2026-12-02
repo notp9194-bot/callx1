@@ -108,6 +108,7 @@ public final class GroupChatListSource {
     public void stop() {
         stopped = true;
         started = false;
+        hasEmitted = false;
         main.removeCallbacks(emitRunnable);
         emitScheduled = false;
         if (userGroupsRef != null && membershipListener != null) {
@@ -130,10 +131,11 @@ public final class GroupChatListSource {
             try {
                 cached = AppDatabase.getInstance(appContext).groupDao().getAllGroupsSync();
             } catch (Exception e) {
+                main.post(() -> { roomLoaded = true; if (!groups.isEmpty()) scheduleEmit(); });   // never block emits
                 return;
             }
             if (cached == null || cached.isEmpty()) {
-                main.post(() -> roomLoaded = true);
+                main.post(() -> { roomLoaded = true; if (!groups.isEmpty()) scheduleEmit(); });
                 return;
             }
             final List<Group> restored = new ArrayList<>();
@@ -157,6 +159,18 @@ public final class GroupChatListSource {
                 g.localMuted = Boolean.TRUE.equals(e.muted);
                 restored.add(g);
             }
+            // v1004: decode the top group avatars into the row caches NOW (bg thread) so the rows paint with their
+            // photo, not the group placeholder + late pop-in. Same pipeline/url/size the row bind uses.
+            try {
+                if (com.callx.app.utils.AppThermalManager.get(appContext).canBackgroundPreload()) {
+                    int n = 0;
+                    for (Group g : restored) {
+                        if (g.iconUrl == null || g.iconUrl.isEmpty()) continue;
+                        com.callx.app.cache.ChatAvatarBinder.warmRow(appContext, g.iconUrl, 0L);
+                        if (++n >= 14) break;
+                    }
+                }
+            } catch (Throwable ignored) { }
             main.post(() -> {
                 if (stopped) return;
                 roomLoaded = true;
@@ -306,6 +320,10 @@ public final class GroupChatListSource {
     // ─────────────────────────────────────────────────────────────────────
 
     private void scheduleEmit() {
+        // v1004: until the Room copy is restored, a live event (one group's ValueEventListener) would emit a PARTIAL
+        // list that replaces the snapshot/Room groups -> groups vanish and re-appear one by one. Wait for Room;
+        // loadFromRoom() always schedules the emit once it is done.
+        if (!roomLoaded) return;
         if (stopped || emitScheduled) return;
         emitScheduled = true;
         main.postDelayed(emitRunnable, EMIT_DEBOUNCE_MS);
@@ -315,7 +333,39 @@ public final class GroupChatListSource {
     private void emitNow() {
         emitScheduled = false;
         if (stopped) return;
-        listener.onGroupRowsChanged(buildRows());
+        final List<User> rows = buildRows();
+        // v1004: skip the callback when nothing the list shows has changed (a members/admins/unread-of-others tweak
+        // on any group re-fired the whole chain: new User instances -> buildDisplayList -> sort -> DiffUtil).
+        final int sig = rowsSignature(rows);
+        if (hasEmitted && sig == lastEmitSig) return;
+        hasEmitted = true;
+        lastEmitSig = sig;
+        listener.onGroupRowsChanged(rows);
+    }
+
+    private boolean hasEmitted;
+    private int lastEmitSig;
+
+    /** Everything ChatsFragment/ChatListAdapter read from a group row, plus the archived set (it filters the display). */
+    private int rowsSignature(List<User> rows) {
+        int h = 17;
+        for (User u : rows) {
+            h = h * 31 + (u.uid == null ? 0 : u.uid.hashCode());
+            h = h * 31 + (u.name == null ? 0 : u.name.hashCode());
+            h = h * 31 + (u.photoUrl == null ? 0 : u.photoUrl.hashCode());
+            h = h * 31 + (u.lastMessage == null ? 0 : u.lastMessage.hashCode());
+            h = h * 31 + (u.lastMessageType == null ? 0 : u.lastMessageType.hashCode());
+            h = h * 31 + (u.lastMessageStatus == null ? 0 : u.lastMessageStatus.hashCode());
+            h = h * 31 + (u.lastMessageSenderUid == null ? 0 : u.lastMessageSenderUid.hashCode());
+            h = h * 31 + (u.lastMessageId == null ? 0 : u.lastMessageId.hashCode());
+            h = h * 31 + (u.lastSenderName == null ? 0 : u.lastSenderName.hashCode());
+            h = h * 31 + (u.lastMessageAt == null ? 0 : u.lastMessageAt.hashCode());
+            h = h * 31 + (u.unread == null ? 0 : u.unread.hashCode());
+            h = h * 31 + u.memberCount;
+            h = h * 31 + (u.localPinned ? 1 : 0) + (u.localMuted ? 2 : 0);
+        }
+        h = h * 31 + prefs.getStringSet(KEY_ARCHIVED, Collections.emptySet()).hashCode();
+        return h;
     }
 
     /** Current rows without waiting for the debounce. */

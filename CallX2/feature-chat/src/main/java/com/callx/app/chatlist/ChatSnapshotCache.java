@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.Log;
+import androidx.annotation.Nullable;
 
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.load.engine.DiskCacheStrategy;
@@ -52,16 +53,19 @@ public final class ChatSnapshotCache {
     private static final String PREFS_NAME   = "chat_list_snapshot";   // legacy JSON (migration only)
     private static final String KEY_SNAPSHOT = "top_chats_json";
     private static final String FILE_NAME    = "chat_list_snapshot_v2.bin";
-    private static final int FORMAT = 1;
+    /** 2: + group fields (lastSenderName, localPinned, localMuted, memberCount). Version 1 files are still readable. */
+    private static final int FORMAT = 2;
     /** Only the first screenful — this is a first-paint placeholder, not a cache replacement. */
     private static final int SNAPSHOT_SIZE = 30;
+    /** Group rows kept in the snapshot (merged with the 1:1 rows by recency) so groups are on the very first frame too. */
+    private static final int SNAPSHOT_GROUPS = 15;
     /** Avatars warmed ahead of the first frame. */
     private static final int WARM_AVATARS = 14;
     private static final int MAX_TEXT = 300;
     /** Per-row avatar files (circle-cropped PNG, the same bitmap the row draws) restored at cold start. */
-    private static final String AV_DIR = "chat_row_avatars_v2";
-    /** Max decoded bytes seeded into the strong hot cache at cold start (hot cache is 2 MB / 1 MB low-RAM). */
-    private static final int AV_SEED_BUDGET_BYTES = 1280 * 1024;
+    private static final String AV_DIR = "chat_row_avatars_v3";   // v3: files are now the exact 47dp draw size (1:1 blit)
+    /** Max decoded bytes seeded into the strong hot cache at cold start (hot cache is 4 MB / 1.5 MB low-RAM). */
+    private static final int AV_SEED_BUDGET_BYTES = 2 * 1024 * 1024;   // v1003: hot cache is now 4 MB (1.5 MB low-RAM); 14 rows ~0.9 MB
 
     private static final Object IO = new Object();
     /** Parsed snapshot (immutable entries; callers get copies). null = not loaded yet. */
@@ -91,7 +95,20 @@ public final class ChatSnapshotCache {
         List<User> m = sMem;
         if (m == null) m = loadIntoMemory(ctx.getApplicationContext());
         List<User> out = new ArrayList<>(m.size());
-        for (User u : m) out.add(copyOf(u));
+        for (User u : m) if (!u.isGroup) out.add(copyOf(u));   // 1:1 rows only: groups come via loadInstantGroups()
+        return out;
+    }
+
+    /**
+     * v1004: the group rows of the last snapshot (copies). Groups are NOT part of ChatsFragment's `contacts`
+     * (GroupChatListSource owns them), and that source only starts after the first frame + a Room query + a debounce,
+     * so before this every open showed the 1:1 rows first and the groups popped in a few hundred ms later.
+     */
+    public static List<User> loadInstantGroups(Context ctx) {
+        List<User> m = sMem;
+        if (m == null) m = loadIntoMemory(ctx.getApplicationContext());
+        List<User> out = new ArrayList<>();
+        for (User u : m) if (u.isGroup) out.add(copyOf(u));
         return out;
     }
 
@@ -155,16 +172,77 @@ public final class ChatSnapshotCache {
     }
 
     public static void saveSnapshotAsync(Context ctx, List<User> topContacts) {
+        saveSnapshotAsync(ctx, topContacts, null);
+    }
+
+    /**
+     * v1004: {@code groups} = the NON-archived group rows currently shown (may be null/empty). They are merged into
+     * the snapshot with the 1:1 rows by recency, so a cold open paints groups on the first frame instead of a few
+     * hundred ms later (and their avatars are restored/warmed exactly like the 1:1 ones).
+     */
+    public static void saveSnapshotAsync(Context ctx, List<User> topContacts, @Nullable List<User> groups) {
         if (topContacts == null || topContacts.isEmpty()) return;
         final Context appCtx = ctx.getApplicationContext();
-        // Copy the small slice on the calling thread (just references) so the task never sees a mutating list.
+        // Copy the small slices on the calling thread (just references) so the task never sees a mutating list.
         final List<User> slice = new ArrayList<>(
                 topContacts.subList(0, Math.min(SNAPSHOT_SIZE, topContacts.size())));
+        final List<User> gslice = groups == null ? new ArrayList<User>() : new ArrayList<>(groups);
+        // v1004: coalesce. Contacts AND groups both call this on every update (a busy chat list = many calls/second);
+        // only the LATEST state matters, so the work runs once, SAVE_DEBOUNCE_MS after the last call.
+        synchronized (SAVE_LOCK) {
+            sPendingCtx = appCtx; sPendingSlice = slice; sPendingGroups = gslice;
+            if (sSaveScheduled) return;
+            sSaveScheduled = true;
+        }
+        SAVE_HANDLER.postDelayed(() -> {
+            final Context c; final List<User> s; final List<User> g;
+            synchronized (SAVE_LOCK) {
+                sSaveScheduled = false;
+                c = sPendingCtx; s = sPendingSlice; g = sPendingGroups;
+                sPendingCtx = null; sPendingSlice = null; sPendingGroups = null;
+            }
+            if (c == null || s == null || g == null) return;   // cleared (logout) while waiting
+            doSave(c, s, g);
+        }, SAVE_DEBOUNCE_MS);
+    }
+
+    private static final long SAVE_DEBOUNCE_MS = 400L;
+    private static final Object SAVE_LOCK = new Object();
+    private static final android.os.Handler SAVE_HANDLER = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static boolean sSaveScheduled;
+    private static Context sPendingCtx;
+    private static List<User> sPendingSlice, sPendingGroups;
+
+    private static void doSave(final Context appCtx, final List<User> slice, final List<User> gslice) {
+        {
         AppBgExecutor.execute(() -> {
             try {
-                List<User> keep = new ArrayList<>(slice.size());
+                // Groups: pinned first, then newest; keep the top SNAPSHOT_GROUPS.
+                java.util.Collections.sort(gslice, (a, b) -> {
+                    if (a.localPinned != b.localPinned) return a.localPinned ? -1 : 1;
+                    final long ta = a.lastMessageAt == null ? 0L : a.lastMessageAt;
+                    final long tb = b.lastMessageAt == null ? 0L : b.lastMessageAt;
+                    return Long.compare(tb, ta);
+                });
+                final List<User> gtop = gslice.size() > SNAPSHOT_GROUPS
+                        ? new ArrayList<>(gslice.subList(0, SNAPSHOT_GROUPS)) : gslice;
+                // Two-pointer merge: keeps the 1:1 order (pin tier already applied) and the group order; a group goes
+                // first only when pinned or newer. Order only decides which avatars get warmed/saved first.
+                final List<User> merged = new ArrayList<>(slice.size() + gtop.size());
+                int ci = 0, gi = 0;
+                while (ci < slice.size() || gi < gtop.size()) {
+                    if (gi >= gtop.size()) { merged.add(slice.get(ci++)); continue; }
+                    if (ci >= slice.size()) { merged.add(gtop.get(gi++)); continue; }
+                    final User c = slice.get(ci), g = gtop.get(gi);
+                    final long tc = c.lastMessageAt == null ? 0L : c.lastMessageAt;
+                    final long tg = g.lastMessageAt == null ? 0L : g.lastMessageAt;
+                    // pinned rows keep their tier: a pinned 1:1 chat is not pushed behind an unpinned group
+                    final boolean takeGroup = (g.localPinned != c.localPinned) ? g.localPinned : tg > tc;
+                    if (takeGroup) merged.add(gtop.get(gi++)); else merged.add(slice.get(ci++));
+                }
+                List<User> keep = new ArrayList<>(merged.size());
                 int sig = 17;
-                for (User u : slice) {
+                for (User u : merged) {
                     if (u == null || u.uid == null || u.uid.isEmpty()) continue;
                     User c = copyOf(u);
                     keep.add(c);
@@ -175,6 +253,8 @@ public final class ChatSnapshotCache {
                     sig = sig * 31 + (c.lastMessageStatus == null ? 0 : c.lastMessageStatus.hashCode());
                     sig = sig * 31 + (c.thumbUrl == null ? 0 : c.thumbUrl.hashCode());
                     sig = sig * 31 + (c.name == null ? 0 : c.name.hashCode());
+                    sig = sig * 31 + (c.lastSenderName == null ? 0 : c.lastSenderName.hashCode());
+                    sig = sig * 31 + (c.localPinned ? 1 : 0) + (c.localMuted ? 2 : 0) + c.memberCount * 7;
                 }
                 if (keep.isEmpty()) return;
                 saveAvatars(appCtx, keep);   // cheap when nothing is new: one exists() per row
@@ -193,6 +273,7 @@ public final class ChatSnapshotCache {
                 Log.w(TAG, "saveSnapshotAsync failed: " + e.getMessage());
             }
         });
+        }
     }
 
     /**
@@ -201,6 +282,9 @@ public final class ChatSnapshotCache {
      */
     public static void clearSnapshotAsync(Context ctx) {
         final Context appCtx = ctx.getApplicationContext();
+        synchronized (SAVE_LOCK) {            // v1004: a debounced save still waiting must not resurrect the cleared snapshot
+            sPendingCtx = null; sPendingSlice = null; sPendingGroups = null;
+        }
         sMem = new ArrayList<>();
         AppBgExecutor.execute(() -> {
             try {
@@ -220,8 +304,19 @@ public final class ChatSnapshotCache {
 
     private static File avDir(Context app) {
         File d = new File(app.getCacheDir(), AV_DIR);
-        if (!d.exists()) //noinspection ResultOfMethodCallIgnored
+        if (!d.exists()) {
+            //noinspection ResultOfMethodCallIgnored
             d.mkdirs();
+            // v1003: first run of the v3 layout — drop the orphaned v2 folder (old, larger PNGs) once.
+            try {
+                final File old = new File(app.getCacheDir(), "chat_row_avatars_v2");
+                final File[] fs = old.listFiles();
+                if (fs != null) for (File f : fs) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                //noinspection ResultOfMethodCallIgnored
+                old.delete();
+            } catch (Throwable ignored) { }
+        }
         return d;
     }
 
@@ -312,6 +407,10 @@ public final class ChatSnapshotCache {
         u.lastMessageType = s.lastMessageType;
         u.lastMessageStatus = s.lastMessageStatus;
         u.lastMessageSenderUid = s.lastMessageSenderUid;
+        u.lastSenderName = s.lastSenderName;
+        u.localPinned = s.localPinned;
+        u.localMuted = s.localMuted;
+        u.memberCount = s.memberCount;
         inferGroup(u);
         return u;
     }
@@ -363,6 +462,10 @@ public final class ChatSnapshotCache {
                 writeStr(o, u.lastMessageType);
                 writeStr(o, u.lastMessageStatus);
                 writeStr(o, u.lastMessageSenderUid);
+                writeStr(o, u.lastSenderName);
+                o.writeBoolean(u.localPinned);
+                o.writeBoolean(u.localMuted);
+                o.writeInt(u.memberCount);
             }
             o.flush();
         } catch (Throwable t) {
@@ -376,7 +479,8 @@ public final class ChatSnapshotCache {
         File f = new File(app.getFilesDir(), FILE_NAME);
         if (!f.isFile()) return null;
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f), 8192))) {
-            if (in.readInt() != FORMAT) return null;
+            final int fmt = in.readInt();
+            if (fmt < 1 || fmt > FORMAT) return null;
             String owner = readStr(in);
             String me = FirebaseUtils.getCurrentUid();
             if (owner != null && me != null && !owner.equals(me)) return new ArrayList<>(); // other account
@@ -396,6 +500,12 @@ public final class ChatSnapshotCache {
                 u.lastMessageType = readStr(in);
                 u.lastMessageStatus = readStr(in);
                 u.lastMessageSenderUid = readStr(in);
+                if (fmt >= 2) {
+                    u.lastSenderName = readStr(in);
+                    u.localPinned = in.readBoolean();
+                    u.localMuted = in.readBoolean();
+                    u.memberCount = in.readInt();
+                }
                 inferGroup(u);
                 if (u.uid != null && !u.uid.isEmpty()) out.add(u);
             }

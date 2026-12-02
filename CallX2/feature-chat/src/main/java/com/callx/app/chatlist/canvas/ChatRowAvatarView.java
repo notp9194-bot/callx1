@@ -71,7 +71,9 @@ public class ChatRowAvatarView extends View {
     private final Paint checkPaint  = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private final RectF oval = new RectF();
-    private final RectF dst  = new RectF();
+    /** v1003: integer destination rect (computed once). The row bitmap is decoded at exactly this size
+     *  (ChatAvatarBinder.ROW_IMAGE_DP), so every draw is a 1:1 blit — no per-frame resample, no sub-pixel blur. */
+    private final android.graphics.Rect dstPx = new android.graphics.Rect();
 
     private final float ringStrokePx, ringInsetPx, borderPx;
     // precomputed circle geometry (normal / small-group variants)
@@ -122,6 +124,9 @@ public class ChatRowAvatarView extends View {
         smallBorderR = (smallBox - borderPx) / 2f;
         smallImageR  = (smallBox - 2f * borderPx) / 2f;
         checkR       = CHECK_DP * density / 2f;
+        final int imgPx = Math.max(1, Math.round(imageR * 2f));
+        final int imgLeft = Math.round(cx - imgPx / 2f);
+        dstPx.set(imgLeft, imgLeft, imgLeft + imgPx, imgLeft + imgPx);
 
         ringPaint.setStyle(Paint.Style.STROKE);
         ringPaint.setStrokeWidth(ringStrokePx);
@@ -247,8 +252,7 @@ public class ChatRowAvatarView extends View {
         // 2 — avatar image / placeholder, 3 — border
         final Bitmap b = avatar;
         if (b != null && !b.isRecycled() && (hw || b.getConfig() != Bitmap.Config.HARDWARE)) {
-            dst.set(cx - imageR, cy - imageR, cx + imageR, cy + imageR);
-            canvas.drawBitmap(b, null, dst, bmpPaint);
+            canvas.drawBitmap(b, null, dstPx, bmpPaint);
             canvas.drawCircle(cx, cy, borderR, borderPaint);
         } else if (phKind == PH_GROUP_SMALL) {
             drawIcon(canvas, groupSmallBmp, smallImageR);

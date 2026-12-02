@@ -577,6 +577,10 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         // real data (a few hundred ms later) replaces it via the normal
         // diffUpdateContacts() path exactly like a live/delta update would.
         if (contacts.isEmpty()) {
+            // v1004: groups are owned by GroupChatListSource, which only starts after the first frame (+ Room query +
+            // debounce) — so the first paint had NO group rows and they popped in later on every open. Paint the
+            // last snapshot's group rows together with the 1:1 rows; the live source replaces them in place.
+            seedGroupRowsFromSnapshot();
             // v390 WHATSAPP-LEVEL FIX: check the requireActivity()-scoped
             // ViewModel cache FIRST — see ChatListViewModel#cachedContacts
             // doc for the full root-cause explanation. This is what
@@ -943,6 +947,31 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         chatSearchDataVersion++;
         if (isAdded() && llChatFilters != null) refreshChatFilterChips();
         if (adapter != null) applyChatSearch();
+        saveSnapshotWithGroups();
+    }
+
+    /** v1004: fill groupRows from the persisted snapshot (first frame) when nothing live has arrived yet. */
+    private void seedGroupRowsFromSnapshot() {
+        if (!groupRows.isEmpty() || getContext() == null) return;
+        final List<User> g = ChatSnapshotCache.loadInstantGroups(requireContext());
+        if (g.isEmpty()) return;
+        groupRows.addAll(g);
+        chatSearchDataVersion++;
+    }
+
+    /** v1004: persist 1:1 + (non-archived) group rows together; no-op until the 1:1 list exists. */
+    private void saveSnapshotWithGroups() {
+        if (contacts.isEmpty() || getContext() == null) return;
+        ChatSnapshotCache.saveSnapshotAsync(getContext(), contacts, shownGroupRows());
+    }
+
+    private List<User> shownGroupRows() {
+        final List<User> out = new ArrayList<>(groupRows.size());
+        for (User g : groupRows) {
+            if (groupSource != null && groupSource.isArchived(g.groupId)) continue;
+            out.add(g);
+        }
+        return out;
     }
 
     private boolean matchesChatSearch(User user, String query) {
@@ -1291,19 +1320,25 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
      *  hasn't resolved a version yet — same reasoning as ChatListAdapter#resolveAvatarVersion,
      *  so a prefetched row's cache key matches whatever bind() will actually key on. */
     private ChatAvatarBinder.AvatarSource chatAvatarSource() {
+        // v1004: indices passed to prefetch() are ADAPTER positions (lastVisible + 1). This used `contacts`, which
+        // excludes the group rows merged into the displayed list, so with groups present the look-ahead warmed the
+        // wrong rows. The displayed (merged, filtered, sorted) list is the one the RecyclerView actually binds.
+        final List<com.callx.app.models.User> shown =
+                adapter != null ? adapter.getCurrentList() : contacts;
+        final Context vctx = requireContext().getApplicationContext();
         return new ChatAvatarBinder.AvatarSource() {
             @Override public String photo(int index) {
-                com.callx.app.models.User c = contacts.get(index);
+                com.callx.app.models.User c = shown.get(index);
                 return c.isGroup ? c.photoUrl : c.thumbUrl;   // same rule as ChatListAdapter's row bind
             }
             @Override public long avatarVersion(int index) {
-                com.callx.app.models.User c = contacts.get(index);
+                com.callx.app.models.User c = shown.get(index);
                 if (c.isGroup) return 0L;
                 if (c.avatarVersion > 0) return c.avatarVersion;
                 if (c.uid == null || c.uid.isEmpty()) return 0L;
-                return AvatarVersionSyncManager.getInstance(requireContext()).getCachedVersion(c.uid);
+                return AvatarVersionSyncManager.getInstance(vctx).getCachedVersion(c.uid);
             }
-            @Override public int size() { return contacts.size(); }
+            @Override public int size() { return shown.size(); }
         };
     }
 
@@ -2097,7 +2132,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         // for next cold start — fire-and-forget, background thread, cheap
         // (top 15 only). See ChatSnapshotCache class doc.
         if (!contacts.isEmpty() && getContext() != null) {
-            ChatSnapshotCache.saveSnapshotAsync(getContext(), contacts);
+            ChatSnapshotCache.saveSnapshotAsync(getContext(), contacts, shownGroupRows());
             // v390 WHATSAPP-LEVEL FIX: mirror into the activity-scoped
             // ViewModel too — see ChatListViewModel#cachedContacts doc.
             // Cheap (reference copy of a short-lived ArrayList), and it's

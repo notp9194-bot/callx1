@@ -1192,22 +1192,18 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     /** Group typing: groupTyping/{groupId}/{uid} = name, same node the old Groups tab watched. */
     private void attachGroupTypingListener(VH h, User u) {
         if (u.groupId == null) return;
-        DatabaseReference ref = FirebaseUtils.getGroupTypingRef(u.groupId);
-        if (h.typingGroup == null) {
-            h.typingGroup = new ValueEventListener() {
-                @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                    final User tu = h.typingUser;
-                    if (tu != null) h.owner.onGroupTyping(h, tu, snap);
-                }
-                @Override public void onCancelled(@NonNull DatabaseError error) {}
+        // v1004: shared, ref-counted listener per group (GroupTypingHub) instead of one Firebase listener per row.
+        if (h.typingSink == null) {
+            h.typingSink = snap -> {
+                final User tu = h.typingUser;
+                if (tu != null) h.owner.onGroupTyping(h, tu, snap);
             };
         }
         h.typingUser = u;
-        ref.addValueEventListener(h.typingGroup);
-        h.typingRef = ref;
-        h.typingListener = h.typingGroup;
+        h.typingHubGroup = u.groupId;
         sActiveTypingListeners.incrementAndGet();
         sTotalTypingAttaches.incrementAndGet();
+        GroupTypingHub.get().subscribe(u.groupId, h.typingSink);
     }
 
     private void onGroupTyping(VH h, User u, DataSnapshot snap) {
@@ -1253,6 +1249,12 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             a.unregisterTypingRow(h);
             h.typingInboxUid = null;
             h.typingInboxAdapter = null;
+            sActiveTypingListeners.decrementAndGet();
+            sTotalTypingDetaches.incrementAndGet();
+        }
+        if (h.typingHubGroup != null && h.typingSink != null) {
+            GroupTypingHub.get().unsubscribe(h.typingHubGroup, h.typingSink);
+            h.typingHubGroup = null;
             sActiveTypingListeners.decrementAndGet();
             sTotalTypingDetaches.incrementAndGet();
         }
@@ -1473,7 +1475,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         String pvMsg, pvType, pvSender, pvText;
         int pvMembers;
         User typingUser;
-        ValueEventListener typing1, typingGroup;
+        ValueEventListener typing1;
+        GroupTypingHub.Sink typingSink;   // v1004: group typing via GroupTypingHub
+        String typingHubGroup;
 
         VH(View v, ChatListAdapter adapter) {
             super(v);
