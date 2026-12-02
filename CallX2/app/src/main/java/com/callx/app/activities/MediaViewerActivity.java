@@ -195,8 +195,22 @@ public class MediaViewerActivity extends AppCompatActivity {
             com.bumptech.glide.request.RequestOptions.formatOf(com.bumptech.glide.load.DecodeFormat.PREFER_ARGB_8888)
                     .set(com.bumptech.glide.load.resource.bitmap.Downsampler.ALLOW_HARDWARE_CONFIG, true);
 
+    /** Opened from a chat that is in Normal display mode: keep the system bars exactly as the chat has them. */
+    private boolean keepChatBars;
+
+    private boolean shouldKeepChatBars() {
+        Intent in = getIntent();
+        if (in == null) return false;
+        final boolean fromChat = in.getBooleanExtra(com.callx.app.utils.MediaViewerRectProvider.EXTRA_LIVE_RECT, false)
+                || in.getStringExtra("chatId") != null;
+        return fromChat && !com.callx.app.utils.ChatDisplayModePrefs.isImmersiveMode(this);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Must precede super.onCreate/setContentView: swaps the manifest's fullscreen theme for the no-fullscreen twin.
+        keepChatBars = shouldKeepChatBars();
+        if (keepChatBars) setTheme(com.callx.app.R.style.Theme_CallX_Fullscreen_Translucent_KeepBars);
         super.onCreate(savedInstanceState);
 
         // PERF: grab the tap-time prepared player first thing, and stamp onCreate for the perf log.
@@ -207,7 +221,7 @@ public class MediaViewerActivity extends AppCompatActivity {
 
         // Full-screen immersive
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        if (!keepChatBars) WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         // MEDIA_VIEWER_TELEGRAM_CLOSE — belt-and-suspenders alongside the
         // Theme.CallX.Fullscreen.Translucent manifest theme: makes sure the
         // Window itself paints nothing behind binding.getRoot(), so the
@@ -220,7 +234,16 @@ public class MediaViewerActivity extends AppCompatActivity {
         scrimDrawable = new android.graphics.drawable.ColorDrawable(Color.BLACK);
         binding.getRoot().setBackground(scrimDrawable);
 
-        hideSystemUI();
+        if (keepChatBars) {
+            // Mirror the chat's status-bar icon contrast (ChatActivity: light icons only in dark mode).
+            final boolean night = (getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
+                    .setAppearanceLightStatusBars(!night);
+        } else {
+            hideSystemUI();
+        }
 
         // See tapToggleDetector's field doc + dispatchTouchEvent for why
         // this replaces the old per-view toggle wiring. onSingleTapUp fires

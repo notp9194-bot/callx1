@@ -130,6 +130,14 @@
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:backgroundDimEnabled">false</item>
     </style>
+    <!-- Same translucent viewer window, but system bars stay exactly as the Normal-mode chat beneath has them
+         (visible, chat colours). Opening/closing the viewer then changes NO window insets, so the chat is never
+         re-laid-out under the dock animation. Picked in MediaViewerActivity.onCreate (chat opened in Normal mode). -->
+    <style name="Theme.CallX.Fullscreen.Translucent.KeepBars" parent="Theme.CallX.Fullscreen.Translucent">
+        <item name="android:windowFullscreen">false</item>
+        <item name="android:statusBarColor">@color/chat_unified_bg</item>
+        <item name="android:navigationBarColor">@color/chat_unified_bg</item>
+    </style>
     <style name="Theme.CallX.NoActionBar" parent="Theme.CallX" />
     <style name="Theme.CallX.Transparent" parent="Theme.CallX">
         <item name="android:windowBackground">@android:color/transparent</item>

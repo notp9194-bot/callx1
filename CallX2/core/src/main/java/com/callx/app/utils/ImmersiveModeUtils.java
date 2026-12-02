@@ -119,10 +119,37 @@ public final class ImmersiveModeUtils {
         window.setNavigationBarColor(barColor);
     }
 
-    /** Convenience: applies immersive or normal chrome based on a single flag. */
+    // PERF/BUG: applyMode() is called from onCreate, onResume, EVERY onWindowFocusChanged(true) and on config
+    // changes. exitImmersive()/enterImmersive() each re-set decorFitsSystemWindows + show/hide + legacy flags +
+    // both bar colors, which re-dispatches insets and re-lays-out the whole chat window even when nothing
+    // changed (visible as the chat "re-adjusting" every time a media viewer / dialog / shade closed in Normal mode).
+    // Now: remember what was applied per activity and skip when the bars are already in that state.
+    private static final java.util.WeakHashMap<Activity, Boolean> LAST_MODE = new java.util.WeakHashMap<>();
+
+    /** Convenience: applies immersive or normal chrome based on a single flag (no-op if already in that state). */
     public static void applyMode(Activity activity, boolean immersive) {
+        applyMode(activity, immersive, false);
+    }
+
+    /**
+     * @param force true after a config change (day/night recolours the bars) or anything else that needs a
+     *              real re-apply even though the bar visibility already matches.
+     */
+    public static void applyMode(Activity activity, boolean immersive, boolean force) {
+        if (activity == null || activity.getWindow() == null) return;
+        final Boolean last = LAST_MODE.get(activity);
+        if (!force && last != null && last == immersive && barsAlreadyInState(activity, immersive)) return;
+        LAST_MODE.put(activity, immersive);
         if (immersive) enterImmersive(activity);
         else exitImmersive(activity);
+    }
+
+    private static boolean barsAlreadyInState(Activity activity, boolean immersive) {
+        WindowInsetsCompat root = ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView());
+        if (root == null) return false;   // not attached yet: apply for real
+        final boolean status = root.isVisible(WindowInsetsCompat.Type.statusBars());
+        final boolean nav = root.isVisible(WindowInsetsCompat.Type.navigationBars());
+        return immersive ? (!status && !nav) : (status && nav);
     }
 
     /**

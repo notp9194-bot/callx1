@@ -1403,7 +1403,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     @Override
     public void onConfigurationChanged(@NonNull android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        applyChatDisplayMode();
+        applyChatDisplayMode(true);
         handlePossibleNightModeChange(newConfig);
     }
 
@@ -1487,7 +1487,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     protected void onResume() {
         mark("onResume begin");
         super.onResume();
-        registerDateChangeReceiver();
+        final boolean fromViewer = pauseWorkDeferred;   // viewer closed: pause work was skipped, so skip its mirror too
+        pauseWorkDeferred = false;
+        if (!fromViewer) registerDateChangeReceiver();
         com.callx.app.utils.BubbleColorStore.syncUiMode(getResources().getConfiguration().uiMode);   // v930
         applyBubbleColorChangeIfAny();
         mark("r1 super.onResume");
@@ -1502,7 +1504,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // partner's identity key changed). See
         // ChatMessageSender#insertSecurityEventIfPending /
         // E2EEncryptionManager#persistSecurityAlert.
-        if (messageSender != null && partnerUid != null && !partnerUid.isEmpty()) {
+        if (!fromViewer && messageSender != null && partnerUid != null && !partnerUid.isEmpty()) {
             messageSender.insertSecurityEventIfPending(partnerUid, partnerName);
         }
         mark("r2b insertSecurityEventIfPending");
@@ -1511,19 +1513,19 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // playing when they opened this chat (handed off in ChatListAdapter
         // right before startActivity, or still active from an even earlier
         // screen). Same ExoPlayer instance, no reload — video keeps playing.
-        com.callx.app.docked.DockedOverlayRegistry.attachIfActiveAndHidden(this);
+        if (!fromViewer) com.callx.app.docked.DockedOverlayRegistry.attachIfActiveAndHidden(this);
         mark("r2c DockedOverlay attach");
 
         // Publish that we currently have THIS chat screen open & foregrounded,
         // so the partner's chat header can show "active in this chat".
-        if (presenceController != null) {
+        if (!fromViewer && presenceController != null) {
             presenceController.setOurInChatScreen(true);
             mark("r3a setOurInChatScreen");
             presenceController.onScreenResumed();
         }
         mark("r3 docked+presence");
-        if (recordingPreviewController != null) recordingPreviewController.onScreenResumed();
-        if (screenshotNotifier != null) screenshotNotifier.onScreenResumed();
+        if (!fromViewer && recordingPreviewController != null) recordingPreviewController.onScreenResumed();
+        if (!fromViewer && screenshotNotifier != null) screenshotNotifier.onScreenResumed();
 
         // Grouped-media gallery (MediaViewerActivity) swipe-up-to-reply
         // handoff — see GalleryReplyBridge for why this can't be a direct
@@ -1708,9 +1710,31 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
     }
 
+    // ── Media viewer is a translucent overlay on top of this chat ─────────────────────────────────
+    // Opening it used to run the full onPause (presence "left chat" writes, typing clear, Room snapshot,
+    // draft flush, docked-overlay detach ...) and closing it the full onResume (presence "back in chat", etc.):
+    // a burst of Firebase writes + main-thread work exactly while the dock animation plays. While the viewer
+    // is up the user is still in this chat, so that work is skipped and, if the app is backgrounded from the
+    // viewer (onStop without an onResume), it runs then instead.
+    private long viewerLaunchUptimeMs;
+    private boolean pauseWorkDeferred;
+
+    @Override
+    public void startActivity(android.content.Intent intent, @Nullable Bundle options) {
+        if (intent != null && intent.getComponent() != null
+                && intent.getComponent().getClassName().endsWith(".MediaViewerActivity")) {
+            viewerLaunchUptimeMs = android.os.SystemClock.uptimeMillis();
+        }
+        super.startActivity(intent, options);
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
+        if (pauseWorkDeferred) {          // left for real (Home / another screen) while the viewer was up
+            pauseWorkDeferred = false;
+            runPauseWork();
+        }
         // Chat Lock: leaving a locked chat re-locks it — the next onCreate
         // (or a fresh attachIfLocked call) will demand auth again. Only
         // clears the in-memory session flag; the encrypted locked-chat-ids
@@ -1764,6 +1788,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     @Override
     protected void onPause() {
         super.onPause();
+        final boolean toViewer = viewerLaunchUptimeMs != 0L
+                && android.os.SystemClock.uptimeMillis() - viewerLaunchUptimeMs < 3000L;
+        viewerLaunchUptimeMs = 0L;
+        if (toViewer && !isFinishing()) {
+            pauseWorkDeferred = true;
+            saveScrollState();            // cheap, and keeps the restore point fresh
+            return;
+        }
+        runPauseWork();
+    }
+
+    private void runPauseWork() {
         unregisterDateChangeReceiver();
         persistLastMessagesSnapshotFromRoom();
         // v8: detach (not stop) the docked mini reel player before this
@@ -7886,8 +7922,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     /** Applies the currently saved display mode (immersive or normal) to this window. */
     private void applyChatDisplayMode() {
+        applyChatDisplayMode(false);
+    }
+
+    private void applyChatDisplayMode(boolean force) {
         boolean immersive = com.callx.app.utils.ChatDisplayModePrefs.isImmersiveMode(this);
-        com.callx.app.utils.ImmersiveModeUtils.applyMode(this, immersive);
+        com.callx.app.utils.ImmersiveModeUtils.applyMode(this, immersive, force);
     }
 
     /** Shown once — the very first time the user ever opens a chat. Not cancelable. */
