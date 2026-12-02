@@ -453,7 +453,25 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
      */
     private int resolveSource(Context ctx, Map<String, Object> item, String url) {
         if (url.isEmpty()) return SRC_REMOTE_OK;
-        if (isSent(item)) return SRC_REMOTE_OK;
+        if (isSent(item)) {
+            // Sent Media-E2E image: the remote url is CIPHERTEXT and the sender can't decrypt its own envelope.
+            // Without a plaintext cache seed the only readable copy is the device file -> use it, else the page
+            // loads ciphertext and shows "Couldn't load" (and every retry fails the same way).
+            if (!"video".equals(item.get("mediaType"))
+                    && !safeStr(item.get(ChatMediaGalleryBuilder.KEY_MEDIA_KEY_ENC)).isEmpty()
+                    && MediaCache.getCached(ctx, url) == null) {
+                String lp = safeStr(item.get(ChatMediaGalleryBuilder.KEY_LOCAL_PATH));
+                if (!lp.isEmpty()) {
+                    Boolean avail = localAvailMemo.get(lp);
+                    if (avail == null) {
+                        avail = LocalMediaAvailability.isAvailable(ctx, lp);
+                        localAvailMemo.put(lp, avail);
+                    }
+                    if (avail) return SRC_LOCAL;
+                }
+            }
+            return SRC_REMOTE_OK;
+        }
         if (allowedUrls.contains(url)) return SRC_REMOTE_OK;
         if (MediaCache.getCached(ctx, url) != null) return SRC_REMOTE_OK;
         String lp = safeStr(item.get(ChatMediaGalleryBuilder.KEY_LOCAL_PATH));
@@ -594,7 +612,10 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
             return;
         }
         // Sent: its cache copy is the plaintext seed (never deleted) — but if THAT copy fails, try the remote source.
-        if (cached) bypassCacheUrls.add(url);
+        // Sent E2E image: the remote is ciphertext, so "bypass the cache" would make it worse -> keep the cache copy.
+        final boolean sentE2eImage = !isVideo && !safeStr(item.get(ChatMediaGalleryBuilder.KEY_MEDIA_KEY_ENC)).isEmpty();
+        if (cached && !sentE2eImage) bypassCacheUrls.add(url);
+        if (sentE2eImage) localAvailMemo.remove(safeStr(item.get(ChatMediaGalleryBuilder.KEY_LOCAL_PATH)));
         if (memoryFailedUrls.remove(url)) {                  // only an OOM-type failure justifies this: it drops EVERY
             try { Glide.get(app).clearMemory(); } catch (Exception ignored) { }   // avatar/thumb the chat will need again
         }

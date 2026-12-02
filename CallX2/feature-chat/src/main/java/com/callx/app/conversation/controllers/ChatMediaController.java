@@ -1819,7 +1819,16 @@ public class ChatMediaController {
                     @Override public void onSuccess(CloudinaryUploader.Result fullResult) {
                         if (compressResult != null) {
                             compressResult.thumbFile.delete();
-                            compressResult.fullFile.delete();
+                            if (isEncrypted && fullResult.secureUrl != null && compressResult.fullFile.exists()) {
+                                // The remote file is CIPHERTEXT and we can't decrypt our own envelope, so keep the
+                                // plaintext as the local cache copy of that URL (the viewer + bubble read it from
+                                // there). Delete the temp file only after the copy is done.
+                                final java.io.File plain = compressResult.fullFile;
+                                com.callx.app.utils.MediaCache.put(activity, fullResult.secureUrl,
+                                        Uri.fromFile(plain), plain::delete);
+                            } else {
+                                compressResult.fullFile.delete();
+                            }
                         }
                         if (encFullFileToCleanup != null) encFullFileToCleanup.delete();
                         pending.mediaUrl     = fullResult.secureUrl;

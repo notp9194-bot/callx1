@@ -556,7 +556,16 @@ public class MediaCache {
      * the normal decrypt/download path if seeding didn't happen.
      */
     public static void put(Context ctx, String url, android.net.Uri sourceUri) {
-        if (ctx == null || url == null || url.isEmpty() || sourceUri == null) return;
+        put(ctx, url, sourceUri, null);
+    }
+
+    /** Same as {@link #put(Context, String, android.net.Uri)}; {@code onDone} runs on the pool thread
+     *  after the copy finished (or failed) — lets the caller delete a temp source file only once it is safe. */
+    public static void put(Context ctx, String url, android.net.Uri sourceUri, Runnable onDone) {
+        if (ctx == null || url == null || url.isEmpty() || sourceUri == null) {
+            if (onDone != null) onDone.run();
+            return;
+        }
         sPool.execute(() -> {
             File tmp = null;
             try {
@@ -581,6 +590,7 @@ public class MediaCache {
                 Log.w(TAG, "put() seed-cache failed for " + url + ": " + e.getMessage());
             } finally {
                 if (tmp != null && tmp.exists()) tmp.delete();
+                if (onDone != null) { try { onDone.run(); } catch (Exception ignored) {} }
             }
         });
     }
