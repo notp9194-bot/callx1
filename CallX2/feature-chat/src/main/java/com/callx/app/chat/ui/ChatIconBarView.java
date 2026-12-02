@@ -106,6 +106,8 @@ public class ChatIconBarView extends View {
     /** Video note: swipe up on the camera slot (>= ~36dp) starts a circular recording. */
     private Runnable onCameraSwipeUp;
     private boolean swipeFired;
+    /** True from DOWN on the camera slot until UP/CANCEL/swipe — survives the touch-slop cancelPress(). */
+    private boolean swipeArmed;
     private Runnable onScheduleClick;
     private Runnable onSendClick;
     private Runnable onSendLongClick;
@@ -289,7 +291,8 @@ public class ChatIconBarView extends View {
                 longPressFired = false;
                 downSlot = slotAt(x, y);
                 swipeFired = false;
-                if (downSlot == 2 && onCameraSwipeUp != null && getParent() != null) {
+                swipeArmed = downSlot == 2 && onCameraSwipeUp != null;
+                if (swipeArmed && getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
                 if (downSlot != 0) {
@@ -298,9 +301,12 @@ public class ChatIconBarView extends View {
                 }
                 return downSlot != 0;
             case MotionEvent.ACTION_MOVE:
-                if (downSlot == 2 && !swipeFired && onCameraSwipeUp != null
+                // NOTE: must use swipeArmed (not downSlot): the touch-slop branch below calls
+                // cancelPress() which zeroes downSlot long before the finger travels 36dp.
+                if (swipeArmed && !swipeFired && onCameraSwipeUp != null
                         && (downY - y) > 36f * density && Math.abs(x - downX) < (downY - y)) {
                     swipeFired = true;
+                    swipeArmed = false;
                     performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
                     cancelPress();
                     onCameraSwipeUp.run();
@@ -311,12 +317,14 @@ public class ChatIconBarView extends View {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                swipeArmed = false;
                 if (downSlot != 0 && !longPressFired) {
                     fireClick(downSlot);
                 }
                 cancelPress();
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                swipeArmed = false;
                 cancelPress();
                 return true;
             default:
