@@ -780,8 +780,12 @@ public class GroupChatActivity extends AppCompatActivity
         // Re-assert chosen display mode (system can restore bars after
         // returning from a picker / dialog / app-switch).
         applyChatDisplayMode();
-        if (watchingController != null) watchingController.setOurInChatScreen(true);
-        onTypingStripScreenResumed();
+        final boolean fromViewer = pauseWorkDeferred;   // media viewer closed: its pause half was skipped, skip the mirror
+        pauseWorkDeferred = false;
+        if (!fromViewer) {
+            if (watchingController != null) watchingController.setOurInChatScreen(true);
+            onTypingStripScreenResumed();
+        }
 
         // Grouped-media gallery (MediaViewerActivity) swipe-up-to-reply
         // handoff — see GalleryReplyBridge for why this can't be a direct
@@ -930,6 +934,10 @@ public class GroupChatActivity extends AppCompatActivity
         int newNightMode = newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         if (newNightMode == lastUiNightMode) return;
         lastUiNightMode = newNightMode;
+        // applyMode() is idempotent now (skips when the bars are already in that state) — day/night recolours the
+        // bars, so force the re-apply here.
+        com.callx.app.utils.ImmersiveModeUtils.applyMode(this,
+                com.callx.app.utils.ChatDisplayModePrefs.isImmersiveMode(this), true);
         boolean isNight = newNightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
 
         applyScreenTheme();
@@ -950,9 +958,28 @@ public class GroupChatActivity extends AppCompatActivity
         if (pagingAdapter != null) pagingAdapter.notifyThemeChanged();
     }
 
+    // Media viewer is a translucent overlay: the user is still in this group. Skip the presence/typing/snapshot
+    // pause work for a viewer launch (and its resume mirror); if the app is backgrounded from the viewer the
+    // deferred work runs in onStop. Same scheme as ChatActivity.
+    private long viewerLaunchUptimeMs;
+    private boolean pauseWorkDeferred;
+
+    @Override
+    public void startActivity(Intent intent, @androidx.annotation.Nullable Bundle options) {
+        if (intent != null && intent.getComponent() != null
+                && intent.getComponent().getClassName().endsWith(".MediaViewerActivity")) {
+            viewerLaunchUptimeMs = android.os.SystemClock.uptimeMillis();
+        }
+        super.startActivity(intent, options);
+    }
+
     @Override
     protected void onStop() {
         super.onStop();
+        if (pauseWorkDeferred) {
+            pauseWorkDeferred = false;
+            runPauseWork();
+        }
         // Chat Lock: leaving a locked group re-locks it, same as 1:1 ChatActivity.
         if (groupId != null && !groupId.isEmpty()) {
             com.callx.app.lock.ChatLockGate.onHostStopped(groupId);
@@ -961,6 +988,19 @@ public class GroupChatActivity extends AppCompatActivity
 
     @Override
     protected void onPause() {
+        final boolean toViewer = viewerLaunchUptimeMs != 0L
+                && android.os.SystemClock.uptimeMillis() - viewerLaunchUptimeMs < 3000L;
+        viewerLaunchUptimeMs = 0L;
+        if (toViewer && !isFinishing()) {
+            pauseWorkDeferred = true;
+            saveScrollState();
+        } else {
+            runPauseWork();
+        }
+        super.onPause();
+    }
+
+    private void runPauseWork() {
         persistLastMessagesSnapshotFromRoom();
         // BUG FIX: same reel-share mini-preview leak as 1:1 ChatActivity —
         // the long-press peek popup's ExoPlayer is never told to stop when
@@ -977,7 +1017,6 @@ public class GroupChatActivity extends AppCompatActivity
         }
         onTypingStripScreenPaused();
         flushGroupDraftSave();
-        super.onPause();
     }
 
     /** Persist the latest local Room window before the process can be killed. */

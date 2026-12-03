@@ -874,8 +874,11 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
                     .thumbnail(Glide.with(ctx).load(thumbUrl).apply(RGB_565).priority(priority)
                             .diskCacheStrategy(DiskCacheStrategy.ALL).listener(readyListener(h)))
                     .diskCacheStrategy(DiskCacheStrategy.ALL)
-                    .transition(com.bumptech.glide.load.resource.drawable
-                            .DrawableTransitionOptions.withCrossFade(150))   // v1008: 400 ms made a ~30 ms disk load feel slow
+                    .transition(h.pendingPlaceholder != null
+                            // Tapped page only (bubble bitmap → sharp photo). Other pages swap instantly: no
+                            // TransitionDrawable allocation / extra blended draws while the user is swiping.
+                            ? com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions.withCrossFade(150)
+                            : new com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions().dontTransition())
                     .into(h.photoView);
         } else {
             File cached = bypassCacheUrls.contains(fullUrl) ? null : MediaCache.getCached(ctx, fullUrl);
@@ -1001,7 +1004,7 @@ public class GalleryPagerAdapter extends RecyclerView.Adapter<GalleryPagerAdapte
         final boolean isActivePage = h.getAdapterPosition() == activePosition;
         android.graphics.Bitmap immediate = null;
         if (isActivePage && startShutter != null) { immediate = startShutter; startShutter = null; }
-        VideoShutter.show(h.playerView, thumbUrl, immediate);
+        VideoShutter.show(h.playerView, thumbUrl, immediate, startShutterAspect);
 
         // PERF: player prepared at chat-tap time → attach as-is (no resolve, no prepare here).
         ExoPlayer pre = null;

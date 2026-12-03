@@ -24,19 +24,22 @@
          through the ordinary canvas pipeline, so it fully respects all of
          those transforms. Slightly more power/perf cost than SurfaceView,
          acceptable for a foreground full-screen video viewer. -->
-    <androidx.media3.ui.PlayerView
-        android:id="@+id/player"
+    <!-- PlayerView (controller + texture surface) is inflated lazily — only single-video mode needs it. -->
+    <ViewStub
+        android:id="@+id/player_stub"
+        android:inflatedId="@+id/player"
+        android:layout="@layout/view_media_viewer_player"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone"
-        app:surface_type="texture_view"/>
+        android:layout_height="match_parent"/>
 
     <!-- Swipeable gallery (multi-media / grouped messages mode) -->
-    <androidx.viewpager2.widget.ViewPager2
-        android:id="@+id/media_pager"
+    <!-- Swipeable gallery pager, inflated lazily — only gallery mode needs it. -->
+    <ViewStub
+        android:id="@+id/media_pager_stub"
+        android:inflatedId="@+id/media_pager"
+        android:layout="@layout/view_media_viewer_pager"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone"/>
+        android:layout_height="match_parent"/>
 
     <!-- "2 / 5" page counter — only shown in gallery mode -->
     <TextView

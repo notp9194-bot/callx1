@@ -37,12 +37,21 @@ final class VideoShutter {
 
     /** @param immediate the bubble's own decoded bitmap (zero decode, frame 1); skips the Glide lookup when present. */
     static void show(@NonNull PlayerView pv, @Nullable String thumbUrl, @Nullable Bitmap immediate) {
+        show(pv, thumbUrl, immediate, 0f);
+    }
+
+    /**
+     * @param trueAspect the video's real width/height (0 = unknown). The bubble bitmap is only a centre-crop of the
+     *                   frame (override(w,h).centerCrop()), so with a known aspect it is painted where it belongs in
+     *                   the true-aspect frame; the real first frame then replaces it with no size/position pop.
+     */
+    static void show(@NonNull PlayerView pv, @Nullable String thumbUrl, @Nullable Bitmap immediate, float trueAspect) {
         pv.setShutterBackgroundColor(Color.TRANSPARENT);
         pv.setBackgroundColor(Color.BLACK);
         pv.setTag(null);
         if (immediate != null && !immediate.isRecycled()) {
             pv.setTag("immediate");
-            pv.setBackground(new FitCenterBitmapDrawable(immediate));
+            pv.setBackground(new FitCenterBitmapDrawable(immediate, trueAspect));
             return;
         }
         if (thumbUrl == null || thumbUrl.isEmpty()) return;
@@ -78,18 +87,27 @@ final class VideoShutter {
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final Rect dst = new Rect();
 
-        FitCenterBitmapDrawable(Bitmap bmp) { this.bmp = bmp; }
+        private final float trueAspect;
+
+        FitCenterBitmapDrawable(Bitmap bmp) { this(bmp, 0f); }
+
+        FitCenterBitmapDrawable(Bitmap bmp, float trueAspect) { this.bmp = bmp; this.trueAspect = trueAspect; }
 
         @Override public void draw(@NonNull Canvas c) {
             Rect b = getBounds();
             if (b.isEmpty() || bmp.getWidth() <= 0 || bmp.getHeight() <= 0) return;
             c.drawColor(Color.BLACK);
-            float s = Math.min(b.width() / (float) bmp.getWidth(), b.height() / (float) bmp.getHeight());
-            int w = Math.round(bmp.getWidth() * s);
-            int h = Math.round(bmp.getHeight() * s);
-            int l = b.left + (b.width() - w) / 2;
-            int t = b.top + (b.height() - h) / 2;
-            dst.set(l, t, l + w, t + h);
+            final float bw = bmp.getWidth(), bh = bmp.getHeight(), rb = bw / bh;
+            float fw = bw, fh = bh;                       // full-frame size in bitmap pixels
+            if (trueAspect > 0f && Math.abs(trueAspect - rb) / rb >= 0.02f) {
+                if (trueAspect > rb) { fh = bh; fw = bh * trueAspect; }
+                else { fw = bw; fh = bw / trueAspect; }
+            }
+            final float s = Math.min(b.width() / fw, b.height() / fh);
+            final float frameL = b.left + (b.width() - fw * s) / 2f;
+            final float frameT = b.top + (b.height() - fh * s) / 2f;
+            final float cl = frameL + (fw - bw) / 2f * s, ct = frameT + (fh - bh) / 2f * s;
+            dst.set(Math.round(cl), Math.round(ct), Math.round(cl + bw * s), Math.round(ct + bh * s));
             c.drawBitmap(bmp, null, dst, paint);
         }
 

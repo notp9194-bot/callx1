@@ -195,6 +195,49 @@ public class MediaViewerActivity extends AppCompatActivity {
             com.bumptech.glide.request.RequestOptions.formatOf(com.bumptech.glide.load.DecodeFormat.PREFER_ARGB_8888)
                     .set(com.bumptech.glide.load.resource.bitmap.Downsampler.ALLOW_HARDWARE_CONFIG, true);
 
+    // ── Lazily inflated heavy views (ViewStubs in activity_media_viewer.xml) ──────────────────────
+    // PlayerView (+ its PlayerControlView) and ViewPager2 are only needed in video / gallery mode; inflating
+    // both on every open was pure waste on the critical path of a photo open.
+    private androidx.media3.ui.PlayerView playerViewRef;
+    private androidx.viewpager2.widget.ViewPager2 pagerViewRef;
+
+    private androidx.media3.ui.PlayerView playerView() {
+        if (playerViewRef == null) playerViewRef = (androidx.media3.ui.PlayerView) binding.playerStub.inflate();
+        return playerViewRef;
+    }
+
+    private androidx.viewpager2.widget.ViewPager2 pagerView() {
+        if (pagerViewRef == null) pagerViewRef = (androidx.viewpager2.widget.ViewPager2) binding.mediaPagerStub.inflate();
+        return pagerViewRef;
+    }
+
+    // ── Gallery window growth waits for an idle pager ──────────────────────────────────────────────
+    private final java.util.ArrayList<Runnable> pagerIdleWork = new java.util.ArrayList<>();
+    private boolean prefetchPending;
+
+    private void runWhenPagerIdle(Runnable r) {
+        final androidx.viewpager2.widget.ViewPager2 p = pagerViewRef;
+        if (p == null || p.getScrollState() == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE) {
+            r.run();
+        } else {
+            pagerIdleWork.add(r);
+        }
+    }
+
+    private void drainPagerIdleWork() {
+        if (pagerIdleWork.isEmpty()) return;
+        final java.util.ArrayList<Runnable> work = new java.util.ArrayList<>(pagerIdleWork);
+        pagerIdleWork.clear();
+        for (Runnable r : work) r.run();
+    }
+
+    /** One call per frame instead of three unconditional setAlpha()s: hidden chrome views are not touched. */
+    private void setChromeAlpha(float a) {
+        binding.llTopBar.setAlpha(a);
+        if (binding.llSelectToolbar.getVisibility() == View.VISIBLE) binding.llSelectToolbar.setAlpha(a);
+        if (binding.tvPageCounter.getVisibility() == View.VISIBLE) binding.tvPageCounter.setAlpha(a);
+    }
+
     /** Opened from a chat that is in Normal display mode: keep the system bars exactly as the chat has them. */
     private boolean keepChatBars;
 
@@ -398,14 +441,14 @@ public class MediaViewerActivity extends AppCompatActivity {
         boolean gifIsVideo = "gif".equals(type) && getIntent().getBooleanExtra("gifIsVideo", false);
 
         if ("video".equals(type) || gifIsVideo) {
-            binding.player.setVisibility(View.VISIBLE);
+            playerView().setVisibility(View.VISIBLE);
             binding.ivFull.setVisibility(View.GONE);
             binding.btnEdit.setVisibility(gifIsVideo ? View.GONE : View.VISIBLE);
             if (!gifIsVideo) {
                 // PERF: bubble thumbnail instead of a black shutter until the first frame.
                 String shutterThumb = getIntent().getStringExtra("thumbUrl");
                 if (shutterThumb != null && shutterThumb.equals(url)) shutterThumb = null; // raw video url ≠ thumbnail
-                VideoShutter.show(binding.player, shutterThumb, shutterBitmap);
+                VideoShutter.show(playerView(), shutterThumb, shutterBitmap, openAspectHint);
                 shutterBitmap = null;
             }
             playVideo(url, singleItemLocalPath, gifIsVideo);
@@ -416,19 +459,19 @@ public class MediaViewerActivity extends AppCompatActivity {
             if (gifIsVideo) {
                 // No scrub bar/play-pause chrome for a GIF — it just loops
                 // silently, same as WhatsApp. Tap still toggles the top bar.
-                binding.player.setUseController(false);
+                playerView().setUseController(false);
             }
             // Tap-to-toggle for video now goes through tapToggleDetector in
             // dispatchTouchEvent (see its doc) instead of a click listener
             // here — no separate wiring needed.
 
             // Video isn't zoomable, so no pinch-zoom guard needed here.
-            setupSwipeHelper(binding.player, null, null);
-            animateOpenFromSource(binding.player, sourceRect);
+            setupSwipeHelper(playerView(), null, null);
+            animateOpenFromSource(playerView(), sourceRect);
 
         } else {
             binding.ivFull.setVisibility(View.VISIBLE);
-            binding.player.setVisibility(View.GONE);
+            if (playerViewRef != null) playerViewRef.setVisibility(View.GONE);
             binding.btnEdit.setVisibility(View.VISIBLE);
             if (autoEdit) {
                 binding.getRoot().post(this::onEditClicked);
@@ -627,21 +670,9 @@ public class MediaViewerActivity extends AppCompatActivity {
     private String closeMsgId;
     private int closeSub;
 
-    private final Runnable ensureDockTargetRunnable = () -> {
-        if (isFinishing() || isDestroyed()) return;
-        if (resolveCloseIdentity()) com.callx.app.utils.MediaViewerRectProvider.ensureVisible(closeMsgId);
-    };
-
-    /**
-     * Swiped to another photo: after the page settles, scroll the chat behind the viewer to that message
-     * (only if its bubble is off-screen), so closing docks into it instead of falling back to a fade.
-     * Debounced so a quick multi-page flick triggers one scroll, not one per page.
-     */
-    private void scheduleDockTargetVisible() {
-        if (binding == null) return;
-        binding.getRoot().removeCallbacks(ensureDockTargetRunnable);
-        binding.getRoot().postDelayed(ensureDockTargetRunnable, 220L);
-    }
+    // Telegram-style: swiping between photos never touches the chat behind the viewer (no live scroll → no extra
+    // layout/bind/image-load work on the main thread while Glide decodes the next page → cooler, smoother swipes).
+    // Closing docks into the bubble if it is on screen right now, otherwise the viewer fades out (closeViewer).
 
     /** Works out which chat message (and which cell of a grouped one) is showing right now; false if the live lookup does not apply. */
     private boolean resolveCloseIdentity() {
@@ -672,7 +703,11 @@ public class MediaViewerActivity extends AppCompatActivity {
         return scrimDrawable != null ? scrimDrawable.getAlpha() : Color.alpha(currentBgAlphaOr(255));
     }
 
+    private int lastScrimAlpha = -1;
+
     private void setScrimAlpha(int alpha) {
+        if (alpha == lastScrimAlpha) return;       // same value → no root-background invalidate this frame
+        lastScrimAlpha = alpha;
         if (scrimDrawable != null) scrimDrawable.setAlpha(alpha);
         else binding.getRoot().setBackgroundColor(Color.argb(alpha, 0, 0, 0));
     }
@@ -699,10 +734,7 @@ public class MediaViewerActivity extends AppCompatActivity {
             v.setScaleY(startScaleY * k);
             v.setAlpha(lerp(startAlpha, 0f, t));
             setScrimAlpha(Math.round(lerp(startBg, 0f, t)));
-            float chrome = lerp(startChrome, 0f, t);
-            binding.llTopBar.setAlpha(chrome);
-            binding.llSelectToolbar.setAlpha(chrome);
-            binding.tvPageCounter.setAlpha(chrome);
+            setChromeAlpha(lerp(startChrome, 0f, t));
         });
         anim.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator animation) {
@@ -894,10 +926,7 @@ public class MediaViewerActivity extends AppCompatActivity {
                 swipeHelper.setLiveCornerRadius(lerp(startOnScreenRadius, endOnScreenRadius, t), sx);
             }
             setScrimAlpha(Math.round(lerp(startBgAlpha, 0f, t)));
-            float chromeAlpha = lerp(startChromeAlpha, 0f, t);
-            binding.llTopBar.setAlpha(chromeAlpha);
-            binding.llSelectToolbar.setAlpha(chromeAlpha);
-            binding.tvPageCounter.setAlpha(chromeAlpha);
+            setChromeAlpha(lerp(startChromeAlpha, 0f, t));
         });
         anim.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator animation) {
@@ -1099,8 +1128,8 @@ public class MediaViewerActivity extends AppCompatActivity {
         int start = Math.max(0, Math.min(startIndex, galleryItems.size() - 1));
 
         binding.ivFull.setVisibility(View.GONE);
-        binding.player.setVisibility(View.GONE);
-        binding.mediaPager.setVisibility(View.VISIBLE);
+        if (playerViewRef != null) playerViewRef.setVisibility(View.GONE);
+        pagerView().setVisibility(View.VISIBLE);
         binding.tvPageCounter.setVisibility(galleryItems.size() > 1 ? View.VISIBLE : View.GONE);
 
         galleryAdapter = new GalleryPagerAdapter(galleryItems, this::toggleUI);
@@ -1128,19 +1157,19 @@ public class MediaViewerActivity extends AppCompatActivity {
         // PERF (priority tuning): set before setAdapter() so the very first
         // bind already knows which page is active.
         galleryAdapter.setActivePosition(start);
-        binding.mediaPager.setAdapter(galleryAdapter);
-        binding.mediaPager.setCurrentItem(start, false);
+        pagerView().setAdapter(galleryAdapter);
+        pagerView().setCurrentItem(start, false);
         // PERF (aggressive preload window): keep exactly one page ahead/behind
         // alive in ViewPager2's own view cache — the sweet spot for a swipe
         // gallery. Higher wastes memory on pages the user may never reach;
         // 0 makes ViewPager2 tear down/rebuild every neighbor on each swipe.
-        binding.mediaPager.setOffscreenPageLimit(1);
+        pagerView().setOffscreenPageLimit(1);
         updatePageCounter(start);
         sharedUrl = safeStr(galleryItems.get(start).get("url"));
         binding.btnEdit.setVisibility(View.VISIBLE);
         prefetchAdjacentMedia(start);
 
-        binding.mediaPager.registerOnPageChangeCallback(new androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
+        pagerView().registerOnPageChangeCallback(new androidx.viewpager2.widget.ViewPager2.OnPageChangeCallback() {
             @Override public void onPageSelected(int position) {
                 pauseAllExcept(position);
                 galleryActivePos = position;
@@ -1148,29 +1177,41 @@ public class MediaViewerActivity extends AppCompatActivity {
                 sharedUrl = safeStr(galleryItems.get(position).get("url"));
                 updatePageCounter(position);
                 binding.btnEdit.setVisibility(View.VISIBLE);
-                prefetchAdjacentMedia(position);
+                // PERF: neighbour prefetch (MediaCache + thumb preloads) waits for the pager to settle — firing it on
+                // every selected page of a fast flick is disk/network churn competing with the visible decode.
+                if (pagerView().getScrollState() == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE) {
+                    prefetchAdjacentMedia(position);
+                } else {
+                    prefetchPending = true;
+                }
                 maybeGrowGalleryWindow(position);
-                scheduleDockTargetVisible();
+            }
+
+            @Override public void onPageScrollStateChanged(int state) {
+                if (state == androidx.viewpager2.widget.ViewPager2.SCROLL_STATE_IDLE) {
+                    if (prefetchPending) { prefetchPending = false; prefetchAdjacentMedia(galleryActivePos); }
+                    drainPagerIdleWork();
+                }
             }
         });
         galleryActivePos = start;
         maybeGrowGalleryWindow(start);
         // Slight delay so RecyclerView has a bound ViewHolder to play on first open
-        binding.mediaPager.post(() -> pauseAllExcept(start));
+        pagerView().post(() -> pauseAllExcept(start));
 
         // Same shared helper as single-media mode — swipe up to reply
         // (quoting the specific tapped item via galleryActivePos), swipe
         // down to close. ViewPager2 is passed as viewToCancelOnDrag so it
         // stops trying to interpret the vertical drag as a horizontal page
         // swipe once we've claimed it.
-        setupSwipeHelper(binding.mediaPager, binding.mediaPager,
+        setupSwipeHelper(pagerView(), pagerView(),
                 () -> PhotoViewZoomUtils.isZoomedIn(currentGalleryPhotoView()));
         // Only meaningful when the gallery opened directly on the tapped
         // item (grouped-media grid tap) — sourceRect corresponds to that
         // one cell, so the animation only looks right for the page that's
         // actually showing at `start`. Fine either way: it's a no-op when
         // sourceRect is null.
-        animateOpenFromSource(binding.mediaPager, sourceRect);
+        animateOpenFromSource(pagerView(), sourceRect);
     }
 
     /**
@@ -1195,13 +1236,18 @@ public class MediaViewerActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     galleryLoadingBefore = false;
                     if (chunk == null || chunk.isEmpty() || galleryAdapter == null) return;
-                    galleryItems.addAll(0, chunk);
-                    galleryWindowStart = newFrom;
-                    galleryAdapter.notifyItemRangeInserted(0, chunk.size());
-                    // Items shifted right by chunk.size() — keep the pager
-                    // pointed at the same logical page (no visible jump).
-                    galleryActivePos += chunk.size();
-                    binding.mediaPager.setCurrentItem(galleryActivePos, false);
+                    // Prepending shifts every position and needs a setCurrentItem to re-anchor: doing that
+                    // mid-drag/settle is the visible jank, so wait for the pager to be idle.
+                    runWhenPagerIdle(() -> {
+                        if (galleryAdapter == null) return;
+                        galleryItems.addAll(0, chunk);
+                        galleryWindowStart = newFrom;
+                        galleryAdapter.notifyItemRangeInserted(0, chunk.size());
+                        // Items shifted right by chunk.size() — keep the pager
+                        // pointed at the same logical page (no visible jump).
+                        galleryActivePos += chunk.size();
+                        pagerView().setCurrentItem(galleryActivePos, false);
+                    });
                 });
             });
         }
@@ -1219,9 +1265,12 @@ public class MediaViewerActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     galleryLoadingAfter = false;
                     if (chunk == null || chunk.isEmpty() || galleryAdapter == null) return;
-                    int insertAt = galleryItems.size();
-                    galleryItems.addAll(chunk);
-                    galleryAdapter.notifyItemRangeInserted(insertAt, chunk.size());
+                    runWhenPagerIdle(() -> {
+                        if (galleryAdapter == null) return;
+                        int insertAt = galleryItems.size();
+                        galleryItems.addAll(chunk);
+                        galleryAdapter.notifyItemRangeInserted(insertAt, chunk.size());
+                    });
                 });
             });
         }
@@ -1229,8 +1278,8 @@ public class MediaViewerActivity extends AppCompatActivity {
 
     /** Currently-active page's holder (image or video), or null if not bound yet. */
     private GalleryPagerAdapter.PageVH currentGalleryPage() {
-        if (binding.mediaPager.getChildCount() == 0) return null;
-        View v0 = binding.mediaPager.getChildAt(0);
+        if ((pagerViewRef == null ? 0 : pagerViewRef.getChildCount()) == 0) return null;
+        View v0 = pagerViewRef.getChildAt(0);
         if (!(v0 instanceof androidx.recyclerview.widget.RecyclerView)) return null;
         androidx.recyclerview.widget.RecyclerView rv = (androidx.recyclerview.widget.RecyclerView) v0;
         for (int i = 0; i < rv.getChildCount(); i++) {
@@ -1244,8 +1293,8 @@ public class MediaViewerActivity extends AppCompatActivity {
 
     /** Currently-active page's PhotoView, or null (video page / not bound yet). */
     private PhotoView currentGalleryPhotoView() {
-        if (binding.mediaPager.getChildCount() == 0) return null;
-        View v0 = binding.mediaPager.getChildAt(0);
+        if ((pagerViewRef == null ? 0 : pagerViewRef.getChildCount()) == 0) return null;
+        View v0 = pagerViewRef.getChildAt(0);
         if (!(v0 instanceof androidx.recyclerview.widget.RecyclerView)) return null;
         androidx.recyclerview.widget.RecyclerView rv = (androidx.recyclerview.widget.RecyclerView) v0;
         for (int i = 0; i < rv.getChildCount(); i++) {
@@ -1262,7 +1311,7 @@ public class MediaViewerActivity extends AppCompatActivity {
     /** Plays the video on `activePos` (if it's a video page) and pauses every other bound page. */
     private void pauseAllExcept(int activePos) {
         androidx.recyclerview.widget.RecyclerView rv =
-                (androidx.recyclerview.widget.RecyclerView) binding.mediaPager.getChildAt(0);
+                (androidx.recyclerview.widget.RecyclerView) pagerViewRef.getChildAt(0);
         if (rv == null) return;
         for (int i = 0; i < rv.getChildCount(); i++) {
             android.view.View child = rv.getChildAt(i);
@@ -1934,7 +1983,7 @@ public class MediaViewerActivity extends AppCompatActivity {
         final boolean wasPrimed = prepared != null;
         // PERF: pooled player (same pool the gallery path uses) — skips ExoPlayer construction on open.
         player = wasPrimed ? prepared : com.callx.app.utils.ExoPlayerPool.acquire(this);
-        binding.player.setPlayer(player);
+        playerView().setPlayer(player);
         if (!wasPrimed) {
             // PERF: local → ProgressiveMediaSource + FileDataSource; remote stays a plain MediaItem.
             LocalVideoSource.apply(this, player, uri);
@@ -1955,11 +2004,11 @@ public class MediaViewerActivity extends AppCompatActivity {
         final boolean uriIsLocal = !uriIsCacheFile && !"http".equals(uri.getScheme()) && !"https".equals(uri.getScheme());
         singleErrorListener = new Player.Listener() {
             @Override public void onRenderedFirstFrame() {
-                VideoShutter.onFirstFrame(binding.player);
+                VideoShutter.onFirstFrame(playerView());
                 logFirstFrame("single", wasPrimed);
             }
             @Override public void onIsPlayingChanged(boolean isPlaying) {
-                if (isPlaying) VideoShutter.onFirstFrame(binding.player); // safety net: never leave the thumb behind
+                if (isPlaying) VideoShutter.onFirstFrame(playerView()); // safety net: never leave the thumb behind
             }
             @Override public void onPlayerError(androidx.media3.common.PlaybackException error) {
                 if (isFinishing() || isDestroyed()) return;
@@ -2012,7 +2061,7 @@ public class MediaViewerActivity extends AppCompatActivity {
         if (player == null) return;
         if (singleErrorListener != null) { player.removeListener(singleErrorListener); singleErrorListener = null; }
         if (singlePresenceListener != null) { player.removeListener(singlePresenceListener); singlePresenceListener = null; }
-        try { binding.player.setPlayer(null); } catch (Throwable ignored) {}
+        try { if (playerViewRef != null) playerViewRef.setPlayer(null); } catch (Throwable ignored) {}
         com.callx.app.utils.ExoPlayerPool.release(player);
         player = null;
     }
@@ -2025,10 +2074,10 @@ public class MediaViewerActivity extends AppCompatActivity {
      */
     private void pausePlaybackForClose() {
         if (player != null) player.pause();
-        if (binding != null && galleryAdapter != null && binding.mediaPager.getChildCount() > 0
-                && binding.mediaPager.getChildAt(0) instanceof androidx.recyclerview.widget.RecyclerView) {
+        if (binding != null && galleryAdapter != null && (pagerViewRef == null ? 0 : pagerViewRef.getChildCount()) > 0
+                && pagerViewRef.getChildAt(0) instanceof androidx.recyclerview.widget.RecyclerView) {
             androidx.recyclerview.widget.RecyclerView rv =
-                    (androidx.recyclerview.widget.RecyclerView) binding.mediaPager.getChildAt(0);
+                    (androidx.recyclerview.widget.RecyclerView) pagerViewRef.getChildAt(0);
             for (int i = 0; i < rv.getChildCount(); i++) {
                 androidx.recyclerview.widget.RecyclerView.ViewHolder vh =
                         rv.getChildViewHolder(rv.getChildAt(i));
@@ -2108,10 +2157,10 @@ public class MediaViewerActivity extends AppCompatActivity {
         if (voiceCaptionPlayer != null) { voiceCaptionPlayer.release(); voiceCaptionPlayer = null; }
         // Collect gallery holders NOW (views are still attached), release them later.
         final java.util.List<GalleryPagerAdapter.PageVH> pageHolders = new java.util.ArrayList<>();
-        if (binding != null && binding.mediaPager.getChildCount() > 0
-                && binding.mediaPager.getChildAt(0) instanceof androidx.recyclerview.widget.RecyclerView) {
+        if (binding != null && (pagerViewRef == null ? 0 : pagerViewRef.getChildCount()) > 0
+                && pagerViewRef.getChildAt(0) instanceof androidx.recyclerview.widget.RecyclerView) {
             androidx.recyclerview.widget.RecyclerView rv =
-                    (androidx.recyclerview.widget.RecyclerView) binding.mediaPager.getChildAt(0);
+                    (androidx.recyclerview.widget.RecyclerView) pagerViewRef.getChildAt(0);
             for (int i = 0; i < rv.getChildCount(); i++) {
                 androidx.recyclerview.widget.RecyclerView.ViewHolder vh =
                         rv.getChildViewHolder(rv.getChildAt(i));

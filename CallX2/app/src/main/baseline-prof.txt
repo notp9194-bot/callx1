@@ -2889,3 +2889,25 @@ HSPLcom/callx/app/cache/LastMessagesCache;->get(**)Ljava/util/List;
 HSPLcom/callx/app/cache/LastMessagesCache;->seed(**)V
 HSPLcom/callx/app/cache/LastMessagesCache;->isHiddenFromWarmFrame(**)Z
 HSPLcom/callx/app/cache/LastMessagesCache;->normalizeIdentity(**)V
+
+# ── v1020: media viewer open/close dock path (chat → viewer → chat) ───────────────────────────
+# Wildcard rules (HSP = hot, startup, post-startup) so every dock/animation/gallery method is AOT-compiled.
+HSPLcom/callx/app/activities/MediaViewerActivity;->**(**)**
+HSPLcom/callx/app/activities/MediaViewerActivity$*;->**(**)**
+HSPLcom/callx/app/activities/GalleryPagerAdapter;->**(**)**
+HSPLcom/callx/app/activities/GalleryPagerAdapter$*;->**(**)**
+HSPLcom/callx/app/utils/MediaSwipeReplyCloseHelper;->**(**)**
+HSPLcom/callx/app/utils/MediaViewerRectProvider;->**(**)**
+HSPLcom/callx/app/utils/MediaViewerSourceRect;->**(**)**
+HSPLcom/callx/app/utils/BubbleCropDrawable;->**(**)**
+HSPLcom/callx/app/utils/VideoOpenPrimer;->**(**)**
+HSPLcom/callx/app/activities/VideoShutter;->**(**)**
+HSPLcom/callx/app/utils/ChatMediaGalleryBuilder;->**(**)**
+HSPLcom/callx/app/utils/ImmersiveModeUtils;->**(**)**
+Lcom/callx/app/activities/MediaViewerActivity;
+Lcom/callx/app/activities/GalleryPagerAdapter;
+Lcom/callx/app/activities/GalleryPagerAdapter$PageVH;
+Lcom/callx/app/utils/MediaSwipeReplyCloseHelper;
+Lcom/callx/app/utils/BubbleCropDrawable;
+Lcom/callx/app/utils/VideoOpenPrimer;
+Lcom/callx/app/activities/VideoShutter;
