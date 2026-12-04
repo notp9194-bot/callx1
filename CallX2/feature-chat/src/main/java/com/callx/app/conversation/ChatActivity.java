@@ -2642,46 +2642,53 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         ArrayList<String> fwdCaptionsList       = i.getStringArrayListExtra("forwardCaptionsList");
 
         if (fwdTexts != null && !fwdTexts.isEmpty()) {
+            final ArrayList<String> fwdItemMetaList = i.getStringArrayListExtra("forwardItemMetaList");
+            final String fwdJobIdMulti = i.getStringExtra("forwardJobId");
             binding.getRoot().post(() -> {
+                // PERF (v1044): the old loop staggered every message with postDelayed(idx * 150 ms) — pure dead
+                // time (N messages = (N-1)*150 ms of nothing). Everything is dispatched in this ONE pass now.
+                // Order is kept by giving each message its own strictly increasing timestamp up front, so media
+                // that finishes its (async) re-encrypt later still lands in the right place.
+                final long baseTs = System.currentTimeMillis();
                 for (int idx = 0; idx < fwdTexts.size(); idx++) {
-                    final int fi = idx;
-                    binding.getRoot().postDelayed(() -> {
-                        String t  = fwdTexts.get(fi);
-                        String tp = fwdTypes.get(fi);
-                        String mu = fwdMedias.get(fi);
-                        // #2 fix — a multi_media (grouped) message inside a
-                        // multi-select forward carries its mediaItems here
-                        // instead of just mu (the first item's URL); rebuild
-                        // the full gallery instead of falling through to the
-                        // generic single-media branch below.
-                        String groupJson = fwdMediaItemsJsonList != null && fi < fwdMediaItemsJsonList.size()
-                                ? fwdMediaItemsJsonList.get(fi) : "";
+                    final long ts = baseTs + idx;
+                    String t  = fwdTexts.get(idx);
+                    String tp = fwdTypes.get(idx);
+                    String mu = fwdMedias.get(idx);
+                    // #2 fix — a multi_media (grouped) message inside a multi-select forward carries its
+                    // mediaItems here instead of just mu (the first item's URL); rebuild the full gallery.
+                    String groupJson = fwdMediaItemsJsonList != null && idx < fwdMediaItemsJsonList.size()
+                            ? fwdMediaItemsJsonList.get(idx) : "";
+                    if ("multi_media".equals(tp) && groupJson != null && !groupJson.isEmpty()) {
                         Message m2 = buildOutgoing();
+                        m2.timestamp = ts;
                         m2.forwardedFrom = partnerName;
-                        if ("multi_media".equals(tp) && groupJson != null && !groupJson.isEmpty()) {
-                            m2.type = "multi_media";
-                            m2.mediaItems = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsFromJson(groupJson);
-                            String cap = fwdCaptionsList != null && fi < fwdCaptionsList.size()
-                                    ? fwdCaptionsList.get(fi) : null;
-                            m2.caption = (cap != null && !cap.isEmpty()) ? cap : null;
-                            if (m2.caption != null) m2.text = m2.caption;
-                            Object firstUrl = !m2.mediaItems.isEmpty() ? m2.mediaItems.get(0).get("url") : null;
-                            if (firstUrl instanceof String) m2.mediaUrl = (String) firstUrl;
-                            pushMessage(m2, "\uD83D\uDCF7 Photos (forwarded)");
-                        } else if ("text".equals(tp) || tp == null) {
-                            m2.type = "text"; m2.text = t;
-                            pushMessage(m2, t != null ? t : "");
-                        } else if (mu != null && !mu.isEmpty()) {
-                            m2.type = tp; m2.mediaUrl = mu;
-                            m2.imageUrl = "image".equals(tp) ? mu : null;
-                            m2.fileName = fwdFileNames != null && fi < fwdFileNames.size() ? fwdFileNames.get(fi) : null;
-                            String preview = "image".equals(tp) ? "\uD83D\uDCF7 Photo (forwarded)"
-                                           : "video".equals(tp) ? "\uD83C\uDFAC Video (forwarded)"
-                                           : "audio".equals(tp) ? "\uD83C\uDFA4 Voice (forwarded)"
-                                           : "\uD83D\uDCCE File (forwarded)";
-                            pushMessage(m2, preview);
-                        }
-                    }, idx * 150L);
+                        m2.type = "multi_media";
+                        m2.mediaItems = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsFromJson(groupJson);
+                        String cap = fwdCaptionsList != null && idx < fwdCaptionsList.size()
+                                ? fwdCaptionsList.get(idx) : null;
+                        m2.caption = (cap != null && !cap.isEmpty()) ? cap : null;
+                        if (m2.caption != null) m2.text = m2.caption;
+                        Object firstUrl = !m2.mediaItems.isEmpty() ? m2.mediaItems.get(0).get("url") : null;
+                        if (firstUrl instanceof String) m2.mediaUrl = (String) firstUrl;
+                        pushMessage(m2, "\uD83D\uDCF7 Photos (forwarded)");
+                    } else if ("text".equals(tp) || tp == null) {
+                        Message m2 = buildOutgoing();
+                        m2.timestamp = ts;
+                        m2.forwardedFrom = partnerName;
+                        m2.type = "text"; m2.text = t;
+                        pushMessage(m2, t != null ? t : "");
+                    } else if (mu != null && !mu.isEmpty()) {
+                        // BUG FIX (v1044): this branch used to copy ONLY mediaUrl. An E2E photo/voice/video then
+                        // reached the new recipient with the old ciphertext and NO usable key envelope = broken.
+                        // Now each item carries its own source info and goes through the SAME re-encrypt path as a
+                        // single forward (shared encrypt+upload across all target chats of this forward action).
+                        String metaJson = fwdItemMetaList != null && idx < fwdItemMetaList.size()
+                                ? fwdItemMetaList.get(idx) : null;
+                        String fnm = fwdFileNames != null && idx < fwdFileNames.size() ? fwdFileNames.get(idx) : null;
+                        FwdItem f = fwdItemFromMeta(metaJson, tp, mu, fnm, fwdOriginalChatPartner);
+                        dispatchForwardedMedia(f, fwdJobIdMulti != null ? fwdJobIdMulti + ":" + idx : null, ts);
+                    }
                 }
             });
         } else if (fwdText != null && !fwdText.isEmpty() && "text".equals(fwdType)) {
@@ -2767,112 +2774,32 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 m.forwardedFrom = partnerName;
                 pushMessage(m, "\uD83D\uDCF7 Photos (forwarded)");
             });
-        } else if ("image".equals(fwdType) && fwdMediaKeyEnc != null && !fwdMediaKeyEnc.isEmpty()) {
-            // Media E2E key rotation on forward — see MediaForwardReEncryptor.
-            // Re-encrypts with a FRESH key wrapped through THIS (destination)
-            // chat's own E2E session, instead of reusing the original
-            // ciphertext/key (which the new recipient could never have
-            // decrypted anyway — it was wrapped for a different session).
-            //
-            // PERF: photo re-encrypt/re-upload and voice re-encrypt/re-upload
-            // are two fully INDEPENDENT Cloudinary round-trips — the old code
-            // waited for the photo job to fully finish before even starting
-            // the voice job (sequential = photo_time + voice_time). Both are
-            // now fired at the same time and joined with a simple counter,
-            // so total latency drops to max(photo_time, voice_time) instead.
-            final Message m = buildOutgoing();
-            m.type = "image";
-            m.forwardedFrom = partnerName;
-            final boolean hasVoiceE2E = fwdVoiceUrl != null && !fwdVoiceUrl.isEmpty()
-                    && fwdVoiceKeyEnc != null && !fwdVoiceKeyEnc.isEmpty();
-            if (fwdVoiceUrl != null && !fwdVoiceUrl.isEmpty() && !hasVoiceE2E) {
-                // Voice clip was never E2E — nothing to rotate, carry as-is
-                // (no async job needed, doesn't affect the join count below).
-                m.voiceUrl = fwdVoiceUrl;
-                m.voiceDuration = fwdVoiceDuration > 0 ? fwdVoiceDuration : null;
-            }
-            final java.util.concurrent.atomic.AtomicInteger remaining =
-                    new java.util.concurrent.atomic.AtomicInteger(hasVoiceE2E ? 2 : 1);
-            final java.util.concurrent.atomic.AtomicBoolean imageOk =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            Runnable maybeFinish = () -> {
-                if (remaining.decrementAndGet() != 0) return;
-                if (!imageOk.get()) return; // error toast already shown by the image job
-                pushMessage(m, m.voiceUrl != null
-                        ? "\uD83D\uDCF7\uD83C\uDFA4 Photo (forwarded)" : "\uD83D\uDCF7 Photo (forwarded)");
-            };
-
-            com.callx.app.utils.MediaForwardReEncryptor.forwardImage(this,
-                    fwdMedia, fwdThumbnailUrl, fwdMediaKeyEnc, fwdWasSentByMe,
-                    fwdMediaLocalPath, fwdOriginalChatPartner, fwdOriginalMessageId, partnerUid,
-                    new com.callx.app.utils.MediaForwardReEncryptor.Callback() {
-                        @Override public void onSuccess(String newMediaUrl, String newThumbnailUrl, String newMediaKeyEnc) {
-                            binding.getRoot().post(() -> {
-                                m.mediaUrl = newMediaUrl;
-                                m.imageUrl = newMediaUrl;
-                                m.thumbnailUrl = newThumbnailUrl;
-                                m.mediaKeyEnc = newMediaKeyEnc;
-                                imageOk.set(true);
-                                maybeFinish.run();
-                            });
-                        }
-                        @Override public void onError(String reason) {
-                            binding.getRoot().post(() -> {
-                                Toast.makeText(ChatActivity.this,
-                                        "Couldn't forward photo: " + reason, Toast.LENGTH_SHORT).show();
-                                maybeFinish.run();
-                            });
-                        }
-                    });
-
-            if (hasVoiceE2E) {
-                // Fired immediately alongside the image job above — NOT
-                // chained after its onSuccess — so both re-encrypt/re-upload
-                // jobs are actually running at the same time.
-                com.callx.app.utils.MediaForwardReEncryptor.forwardVoiceClip(this,
-                        fwdVoiceUrl, fwdVoiceKeyEnc, fwdWasSentByMe, fwdVoiceLocalPath,
-                        fwdOriginalChatPartner, fwdOriginalMessageId, partnerUid,
-                        new com.callx.app.utils.MediaForwardReEncryptor.VoiceCallback() {
-                            @Override public void onSuccess(String newVoiceUrl, String newVoiceKeyEnc) {
-                                binding.getRoot().post(() -> {
-                                    m.voiceUrl = newVoiceUrl;
-                                    m.voiceKeyEnc = newVoiceKeyEnc;
-                                    m.voiceDuration = fwdVoiceDuration > 0 ? fwdVoiceDuration : null;
-                                    maybeFinish.run();
-                                });
-                            }
-                            @Override public void onError(String reason) {
-                                // Same graceful-fallback pattern as a fresh send's voice
-                                // caption upload failing — photo still sends, just
-                                // without the voice clip, instead of losing the forward.
-                                android.util.Log.w("ChatActivity",
-                                        "Voice caption forward failed, sending photo without it: " + reason);
-                                binding.getRoot().post(maybeFinish);
-                            }
-                        });
-            }
         } else if (fwdMedia != null && !fwdMedia.isEmpty()) {
-            binding.getRoot().post(() -> {
-                Message m  = buildOutgoing();
-                m.type     = fwdType != null ? fwdType : "image";
-                m.mediaUrl = fwdMedia;
-                m.imageUrl = "image".equals(m.type) ? fwdMedia : null;
-                m.forwardedFrom = partnerName;
-                Runnable send = () -> {
-                    String preview = "image".equals(m.type)
-                            ? (m.voiceUrl != null ? "\uD83D\uDCF7\uD83C\uDFA4 Photo (forwarded)" : "\uD83D\uDCF7 Photo (forwarded)")
-                            : "video".equals(m.type) ? "\uD83C\uDFAC Video (forwarded)"
-                            : "audio".equals(m.type) ? "\uD83C\uDFA4 Voice (forwarded)"
-                            : "\uD83D\uDCCE File (forwarded)";
-                    pushMessage(m, preview);
-                };
-                if ("image".equals(m.type)) {
-                    forwardVoiceCaptionThen(m, fwdVoiceUrl, fwdVoiceKeyEnc, fwdVoiceDuration,
-                            fwdVoiceLocalPath, fwdWasSentByMe, fwdOriginalChatPartner, fwdOriginalMessageId, send);
-                } else {
-                    send.run();
-                }
-            });
+            // Single-message media forward (image / video / video note / audio / file, E2E or plain) — one
+            // unified path, shared with the multi-select forward above. See dispatchForwardedMedia().
+            final FwdItem f = new FwdItem();
+            f.type = fwdType != null ? fwdType : "image";
+            f.mediaUrl = fwdMedia;
+            f.fileName = i.getStringExtra("forwardFileName");
+            f.thumbnailUrl = fwdThumbnailUrl;
+            f.mediaKeyEnc = fwdMediaKeyEnc;
+            f.sentByMe = fwdWasSentByMe;
+            f.localPath = fwdMediaLocalPath;
+            f.origPartner = fwdOriginalChatPartner;
+            f.origMsgId = fwdOriginalMessageId;
+            f.blurHash = i.getStringExtra("forwardBlurHash");
+            f.inlineThumbB64 = i.getStringExtra("forwardInlineThumbB64");
+            int fw = i.getIntExtra("forwardMediaWidth", 0), fh = i.getIntExtra("forwardMediaHeight", 0);
+            if (fw > 0 && fh > 0) { f.width = fw; f.height = fh; }
+            if (i.hasExtra("forwardDuration")) f.duration = i.getLongExtra("forwardDuration", 0L);
+            if (i.hasExtra("forwardFileSize")) f.fileSize = i.getLongExtra("forwardFileSize", 0L);
+            f.voiceUrl = fwdVoiceUrl;
+            f.voiceKeyEnc = fwdVoiceKeyEnc;
+            f.voiceDuration = fwdVoiceDuration;
+            f.voiceLocalPath = fwdVoiceLocalPath;
+            final String fwdJobIdSingle = i.getStringExtra("forwardJobId");
+            final String jobKey = fwdJobIdSingle != null ? fwdJobIdSingle + ":s" : null;
+            binding.getRoot().post(() -> dispatchForwardedMedia(f, jobKey, 0L));
         }
 
         // ── Instagram reel share intent handling ──────────────────────────
@@ -6381,48 +6308,197 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
     }
 
+    /** Everything needed to re-send ONE forwarded media message (see dispatchForwardedMedia). */
+    private static final class FwdItem {
+        String type, mediaUrl, fileName, thumbnailUrl, mediaKeyEnc, localPath, origPartner, origMsgId;
+        String blurHash, inlineThumbB64;
+        boolean sentByMe;
+        Integer width, height;
+        Long duration, fileSize;
+        String voiceUrl, voiceKeyEnc, voiceLocalPath;
+        long voiceDuration;
+    }
+
+    /** Builds a FwdItem from the per-message JSON written by buildForwardItemMeta (multi-select forward). */
+    private static FwdItem fwdItemFromMeta(String metaJson, String type, String url, String fileName,
+                                           String origPartner) {
+        FwdItem f = new FwdItem();
+        f.type = type; f.mediaUrl = url;
+        f.fileName = (fileName != null && !fileName.isEmpty()) ? fileName : null;
+        f.origPartner = origPartner;
+        if (metaJson == null || metaJson.isEmpty()) return f;
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(metaJson);
+            f.mediaKeyEnc = o.optString("ke", null);
+            f.thumbnailUrl = o.optString("tu", null);
+            f.sentByMe = o.optBoolean("me", false);
+            f.localPath = o.optString("lp", null);
+            f.origMsgId = o.optString("mid", null);
+            f.blurHash = o.optString("bh", null);
+            f.inlineThumbB64 = o.optString("it", null);
+            int w = o.optInt("w", 0), h = o.optInt("h", 0);
+            if (w > 0 && h > 0) { f.width = w; f.height = h; }
+            if (o.has("d")) f.duration = o.optLong("d");
+            if (o.has("fs")) f.fileSize = o.optLong("fs");
+            f.voiceUrl = o.optString("vu", null);
+            f.voiceKeyEnc = o.optString("vk", null);
+            f.voiceDuration = o.optLong("vd", 0L);
+            f.voiceLocalPath = o.optString("vl", null);
+        } catch (Exception ignored) { }
+        return f;
+    }
+
+    /** Per-message source info for a multi-select forward (parallel to forwardTexts). "" = nothing extra. */
+    private String buildForwardItemMeta(Message m) {
+        if (m.mediaUrl == null || m.mediaUrl.isEmpty()) return "";
+        try {
+            org.json.JSONObject o = new org.json.JSONObject();
+            if (m.mediaKeyEnc != null && !m.mediaKeyEnc.isEmpty()) o.put("ke", m.mediaKeyEnc);
+            if (m.thumbnailUrl != null && !m.thumbnailUrl.isEmpty() && !m.thumbnailUrl.startsWith("file://")) {
+                o.put("tu", m.thumbnailUrl);
+            }
+            o.put("me", currentUid != null && currentUid.equals(m.senderId));
+            if (m.mediaLocalPath != null && !m.mediaLocalPath.isEmpty()) o.put("lp", m.mediaLocalPath);
+            String mid = m.messageId != null ? m.messageId : m.id;
+            if (mid != null) o.put("mid", mid);
+            if (m.blurHash != null && !m.blurHash.isEmpty()) o.put("bh", m.blurHash);
+            if (m.mediaWidth != null && m.mediaHeight != null && m.mediaWidth > 0 && m.mediaHeight > 0) {
+                o.put("w", m.mediaWidth.intValue()); o.put("h", m.mediaHeight.intValue());
+            }
+            if (m.duration != null) o.put("d", m.duration.longValue());
+            if (m.fileSize != null) o.put("fs", m.fileSize.longValue());
+            if (m.inlineThumbB64 != null && !m.inlineThumbB64.isEmpty()) o.put("it", m.inlineThumbB64);
+            if (m.voiceUrl != null && !m.voiceUrl.isEmpty()) {
+                o.put("vu", m.voiceUrl);
+                if (m.voiceKeyEnc != null && !m.voiceKeyEnc.isEmpty()) o.put("vk", m.voiceKeyEnc);
+                if (m.voiceDuration != null) o.put("vd", m.voiceDuration.longValue());
+                if (m.voiceLocalPath != null && !m.voiceLocalPath.isEmpty()) o.put("vl", m.voiceLocalPath);
+            }
+            return o.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String forwardPreview(String type, boolean withVoice) {
+        if ("image".equals(type)) return withVoice ? "\uD83D\uDCF7\uD83C\uDFA4 Photo (forwarded)" : "\uD83D\uDCF7 Photo (forwarded)";
+        if ("video".equals(type)) return "\uD83C\uDFAC Video (forwarded)";
+        if ("audio".equals(type)) return "\uD83C\uDFA4 Voice (forwarded)";
+        return "\uD83D\uDCCE File (forwarded)";
+    }
+
     /**
-     * Feature: Voice Caption on Photo — forward support. Attaches the
-     * forwarded voice clip (if any) to {@code m} before calling
-     * {@code then}, re-encrypting it through THIS chat's E2E session first
-     * when the original clip was E2E (see MediaForwardReEncryptor#forwardVoiceClip).
-     * A plaintext-original clip is just carried over as-is, same as a
-     * non-E2E photo forward. Runs {@code then} immediately (no async hop)
-     * when there's no voice clip to carry, so callers can use this
-     * unconditionally on every image forward.
+     * Sends ONE forwarded media message into THIS chat.
+     *
+     * - Original NOT E2E: the plain CDN link + all display meta (blurHash / size / duration / poster) are carried
+     *   as-is, pushed immediately — no async work at all.
+     * - Original E2E: MediaForwardReEncryptor re-wraps a fresh key envelope for THIS partner's session. The heavy
+     *   part (decrypt original, encrypt, upload) is SHARED across every target chat of the same forward action
+     *   via {@code jobKey}, so forwarding one photo to N contacts encrypts + uploads it ONCE.
+     * - Voice caption on a photo rides along (its own independent shared job), failure there just drops the clip.
+     * - Width/height/duration/size are copied so the bubble has its final size from the first frame (no jump).
+     *
+     * @param ts fixed timestamp to keep multi-select order, or 0 for "now"
      */
-    private void forwardVoiceCaptionThen(Message m, String fwdVoiceUrl, String fwdVoiceKeyEnc,
-                                          long fwdVoiceDuration, String fwdVoiceLocalPath,
-                                          boolean fwdWasSentByMe, String fwdOriginalChatPartner,
-                                          String fwdOriginalMessageId, Runnable then) {
-        if (fwdVoiceUrl == null || fwdVoiceUrl.isEmpty()) { then.run(); return; }
-        if (fwdVoiceKeyEnc == null || fwdVoiceKeyEnc.isEmpty()) {
-            // Wasn't E2E originally — nothing to rotate, just carry it over.
-            m.voiceUrl = fwdVoiceUrl;
-            m.voiceDuration = fwdVoiceDuration > 0 ? fwdVoiceDuration : null;
-            then.run();
+    private void dispatchForwardedMedia(final FwdItem f, final String jobKey, final long ts) {
+        final Message m = buildOutgoing();
+        if (ts > 0L) m.timestamp = ts;
+        m.type = (f.type != null && !f.type.isEmpty()) ? f.type : "image";
+        m.forwardedFrom = partnerName;
+        m.fileName = f.fileName;           // keeps the video-note marker (VideoNote.MARKER) too
+        if (f.width != null && f.height != null && f.width > 0 && f.height > 0) {
+            m.mediaWidth = f.width;
+            m.mediaHeight = f.height;
+            m.mediaAspectRatio = (float) f.width / (float) f.height;
+        }
+        if (f.duration != null) m.duration = f.duration;
+        if (f.fileSize != null) m.fileSize = f.fileSize;
+
+        final boolean isImage = "image".equals(m.type);
+        final boolean e2e = f.mediaKeyEnc != null && !f.mediaKeyEnc.isEmpty();
+        final boolean hasVoice = isImage && f.voiceUrl != null && !f.voiceUrl.isEmpty();
+        final boolean hasVoiceE2E = hasVoice && f.voiceKeyEnc != null && !f.voiceKeyEnc.isEmpty();
+        if (hasVoice && !hasVoiceE2E) {
+            // Voice clip was never E2E — nothing to rotate, carry as-is.
+            m.voiceUrl = f.voiceUrl;
+            m.voiceDuration = f.voiceDuration > 0 ? f.voiceDuration : null;
+        }
+        if (!e2e) {
+            m.mediaUrl = f.mediaUrl;
+            m.imageUrl = isImage ? f.mediaUrl : null;
+            m.thumbnailUrl = f.thumbnailUrl;
+            m.blurHash = f.blurHash;
+            m.inlineThumbB64 = f.inlineThumbB64;
+        }
+
+        final int jobs = (e2e ? 1 : 0) + (hasVoiceE2E ? 1 : 0);
+        if (jobs == 0) {
+            pushMessage(m, forwardPreview(m.type, m.voiceUrl != null));
             return;
         }
-        com.callx.app.utils.MediaForwardReEncryptor.forwardVoiceClip(this,
-                fwdVoiceUrl, fwdVoiceKeyEnc, fwdWasSentByMe, fwdVoiceLocalPath,
-                fwdOriginalChatPartner, fwdOriginalMessageId, partnerUid,
-                new com.callx.app.utils.MediaForwardReEncryptor.VoiceCallback() {
-                    @Override public void onSuccess(String newVoiceUrl, String newVoiceKeyEnc) {
-                        binding.getRoot().post(() -> {
+        final java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(jobs);
+        final java.util.concurrent.atomic.AtomicBoolean mediaOk = new java.util.concurrent.atomic.AtomicBoolean(!e2e);
+        final Runnable maybeFinish = () -> {
+            if (remaining.decrementAndGet() != 0) return;
+            if (!mediaOk.get()) return; // error toast already shown by the media job
+            pushMessage(m, forwardPreview(m.type, m.voiceUrl != null));
+        };
+
+        if (e2e) {
+            com.callx.app.utils.MediaForwardReEncryptor.Source src = new com.callx.app.utils.MediaForwardReEncryptor.Source();
+            src.type = m.type;
+            src.mediaUrl = f.mediaUrl;
+            src.thumbUrl = f.thumbnailUrl;
+            src.mediaKeyEnc = f.mediaKeyEnc;
+            src.sentByMe = f.sentByMe;
+            src.localPath = f.localPath;
+            src.originalChatPartnerUid = f.origPartner;
+            src.originalMessageId = f.origMsgId;
+            src.fileName = f.fileName;
+            src.blurHash = f.blurHash;
+            src.inlineThumbB64 = f.inlineThumbB64;
+            com.callx.app.utils.MediaForwardReEncryptor.forwardMedia(this, jobKey, src, partnerUid,
+                    new com.callx.app.utils.MediaForwardReEncryptor.ResultCallback() {
+                        @Override public void onSuccess(com.callx.app.utils.MediaForwardReEncryptor.Result r) {
+                            m.mediaUrl = r.mediaUrl;
+                            m.imageUrl = isImage ? r.mediaUrl : null;
+                            m.thumbnailUrl = r.thumbnailUrl;
+                            m.mediaKeyEnc = r.mediaKeyEnc;
+                            m.blurHash = null;                    // E2E: placeholder travels only inside the envelope
+                            m.inlineThumbB64 = r.inlineThumbB64;  // local mirror for the sender's own video bubble
+                            if (r.fileSize != null && m.fileSize == null) m.fileSize = r.fileSize;
+                            mediaOk.set(true);
+                            maybeFinish.run();
+                        }
+                        @Override public void onError(String reason) {
+                            Toast.makeText(ChatActivity.this,
+                                    "Couldn't forward media: " + reason, Toast.LENGTH_SHORT).show();
+                            maybeFinish.run();
+                        }
+                    });
+        }
+
+        if (hasVoiceE2E) {
+            // Fired immediately alongside the media job (NOT chained after it) — both run at the same time.
+            com.callx.app.utils.MediaForwardReEncryptor.forwardVoiceClip(this, jobKey,
+                    f.voiceUrl, f.voiceKeyEnc, f.sentByMe, f.voiceLocalPath,
+                    f.origPartner, f.origMsgId, partnerUid,
+                    new com.callx.app.utils.MediaForwardReEncryptor.VoiceCallback() {
+                        @Override public void onSuccess(String newVoiceUrl, String newVoiceKeyEnc) {
                             m.voiceUrl = newVoiceUrl;
                             m.voiceKeyEnc = newVoiceKeyEnc;
-                            m.voiceDuration = fwdVoiceDuration > 0 ? fwdVoiceDuration : null;
-                            then.run();
-                        });
-                    }
-                    @Override public void onError(String reason) {
-                        // Same graceful-fallback pattern as a fresh send's voice
-                        // caption upload failing — photo still sends, just without
-                        // the voice clip, instead of losing the whole forward.
-                        android.util.Log.w("ChatActivity", "Voice caption forward failed, sending photo without it: " + reason);
-                        binding.getRoot().post(then);
-                    }
-                });
+                            m.voiceDuration = f.voiceDuration > 0 ? f.voiceDuration : null;
+                            maybeFinish.run();
+                        }
+                        @Override public void onError(String reason) {
+                            // Same graceful fallback as a fresh send's voice-caption failure — media still
+                            // sends, just without the clip.
+                            android.util.Log.w("ChatActivity",
+                                    "Voice caption forward failed, sending without it: " + reason);
+                            maybeFinish.run();
+                        }
+                    });
+        }
     }
 
     private void forwardMessage(Message m) {
@@ -6431,6 +6507,20 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         i.putExtra("forwardType",  m.type != null ? m.type : "text");
         i.putExtra("forwardMedia", m.mediaUrl);
         i.putExtra("forwardFileName", m.fileName);
+        // v1044: carry everything the receiving bubble needs (size / placeholder / duration) so a forwarded
+        // photo/video appears at its final size from the first frame instead of blank-then-jump. E2E video notes
+        // are forwardable now too — they go through the same re-encrypt path (MediaForwardReEncryptor).
+        if (m.blurHash != null && !m.blurHash.isEmpty()) i.putExtra("forwardBlurHash", m.blurHash);
+        if (m.mediaWidth != null && m.mediaHeight != null && m.mediaWidth > 0 && m.mediaHeight > 0) {
+            i.putExtra("forwardMediaWidth", m.mediaWidth.intValue());
+            i.putExtra("forwardMediaHeight", m.mediaHeight.intValue());
+        }
+        if (m.duration != null) i.putExtra("forwardDuration", m.duration.longValue());
+        if (m.fileSize != null) i.putExtra("forwardFileSize", m.fileSize.longValue());
+        if (m.inlineThumbB64 != null && !m.inlineThumbB64.isEmpty()) i.putExtra("forwardInlineThumbB64", m.inlineThumbB64);
+        if (m.thumbnailUrl != null && !m.thumbnailUrl.isEmpty() && !m.thumbnailUrl.startsWith("file://")) {
+            i.putExtra("forwardThumbnailUrl", m.thumbnailUrl);
+        }
         // Media E2E key rotation on forward: a forwarded E2E image must be
         // re-encrypted with a FRESH key for the new recipient rather than
         // reusing the original ciphertext/key (see MediaForwardReEncryptor
@@ -6440,7 +6530,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // partnerUid is this (source) chat's partner, not the destination's.
         if (m.mediaKeyEnc != null && !m.mediaKeyEnc.isEmpty()) {
             i.putExtra("forwardMediaKeyEnc",         m.mediaKeyEnc);
-            i.putExtra("forwardThumbnailUrl",        m.thumbnailUrl);
             i.putExtra("forwardWasSentByMe",         currentUid != null && currentUid.equals(m.senderId));
             i.putExtra("forwardMediaLocalPath",      m.mediaLocalPath);
             i.putExtra("forwardOriginalChatPartner", partnerUid);
@@ -6587,6 +6676,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // These two parallel arrays carry the full group + caption through
         // ContactsActivity so the receiving side can rebuild it properly.
         ArrayList<String> mediaItemsJsonList = new ArrayList<>(), captions = new ArrayList<>();
+        // v1044: per-message source info (E2E key envelope, local path, size, duration, ...) so multi-select can
+        // re-encrypt E2E media for the new recipient instead of copying a dead ciphertext link.
+        ArrayList<String> itemMetas = new ArrayList<>();
         selected.sort((a, b) -> Long.compare(a.timestamp, b.timestamp));
         for (Message m : selected) {
             texts.add(m.text != null ? m.text : ""); types.add(m.type != null ? m.type : "text");
@@ -6595,12 +6687,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             mediaItemsJsonList.add(isGroup
                     ? com.callx.app.utils.MediaItemsJsonUtil.mediaItemsToJson(m.mediaItems) : "");
             captions.add(isGroup && m.caption != null ? m.caption : "");
+            itemMetas.add(isGroup ? "" : buildForwardItemMeta(m));
         }
         Intent i = new Intent().setClassName(this, "com.callx.app.activities.ContactsActivity");
         i.putStringArrayListExtra("forwardTexts", texts); i.putStringArrayListExtra("forwardTypes", types);
         i.putStringArrayListExtra("forwardMedias", medias); i.putStringArrayListExtra("forwardFileNames", fileNames);
         i.putStringArrayListExtra("forwardMediaItemsJsonList", mediaItemsJsonList);
         i.putStringArrayListExtra("forwardCaptionsList", captions);
+        i.putStringArrayListExtra("forwardItemMetaList", itemMetas);
+        i.putExtra("forwardOriginalChatPartner", partnerUid);
         startActivity(i);
         pagingAdapter.exitMultiSelectMode();
     }

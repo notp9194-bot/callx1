@@ -2338,9 +2338,13 @@ public class ChatMediaController {
     }
 
     private void doStartVideoUploadWork(Uri uri, Message pending) {
-        VideoQualityPreferences.Quality qual = (isBakedOverlayVideo(uri)
-                || com.callx.app.utils.VideoNote.isNote(pending))
+        // Video note: the recorder already encodes 480p at a low bitrate, so the normal case is a zero-cost
+        // passthrough (ORIGINAL). Only an oversized file (e.g. a device encoder that ignored the bitrate hint)
+        // is transcoded (LOW) - this keeps the encrypted raw upload under Cloudinary's raw size ceiling.
+        VideoQualityPreferences.Quality qual = isBakedOverlayVideo(uri)
                 ? VideoQualityPreferences.Quality.ORIGINAL
+                : com.callx.app.utils.VideoNote.isNote(pending)
+                ? videoNoteQuality(uri)
                 : VideoQualityPreferences.Quality.STANDARD;
         VideoCompressor.compress(activity, uri, qual, new VideoCompressor.Callback() {
             @Override public void onProgress(int percent) {
@@ -2405,6 +2409,12 @@ public class ChatMediaController {
                 // built, the legacy upload branch below runs unchanged.
                 final String inlineJpegB64 =
                         com.callx.app.utils.VideoInlineThumb.buildInlineJpegB64(vr.thumbFile);
+                // Circular video note: FULL E2E (video file itself is encrypted), heavy work off the UI thread.
+                if (com.callx.app.utils.VideoNote.isNote(pending)) {
+                    final String vnBlur = blurHash;
+                    sendVideoNoteFullE2E(vr, pending, vnBlur, inlineJpegB64);
+                    return;
+                }
                 byte[] thumbKey = null;
                 java.io.File encThumb = null;
                 boolean useInlineTmp = false;
@@ -2568,6 +2578,146 @@ public class ChatMediaController {
                         });
             }
         });
+    }
+
+    // ── Video note: compress policy + FULL E2E ───────────────────────────────
+    private static final long VNOTE_RECOMPRESS_ABOVE_BYTES = 8_500_000L;
+    private static final long VNOTE_RAW_MAX_BYTES          = 9_500_000L;
+
+    private static VideoQualityPreferences.Quality videoNoteQuality(Uri uri) {
+        try {
+            String path = "file".equals(uri.getScheme()) ? uri.getPath() : null;
+            if (path != null && new java.io.File(path).length() > VNOTE_RECOMPRESS_ABOVE_BYTES) {
+                return VideoQualityPreferences.Quality.LOW;
+            }
+        } catch (Exception ignored) { }
+        return VideoQualityPreferences.Quality.ORIGINAL;
+    }
+
+    /**
+     * Video note, full Media-E2E: the (already compressed) video file is encrypted with the PURPOSE_FULL subkey
+     * (same chunked AES-GCM as audio/image), its ciphertext SHA-256 + master key + tiny poster go into ONE
+     * Double-Ratchet envelope (Message#mediaKeyEnc, "fd" = the marker that the file is ciphertext), and the
+     * ciphertext is uploaded as a raw resource - Cloudinary never sees video content. Encryption/digest run in
+     * one pass on the upload pool; any failure before the upload falls back to {@link #sendVideoNoteThumbOnly}
+     * (the previous behaviour), so a note is never lost.
+     */
+    private void sendVideoNoteFullE2E(final VideoCompressor.Result vr, final Message pending,
+                                      final String blurHash, final String inlineJpegB64) {
+        final String partnerUid = delegate.getPartnerUid();
+        com.callx.app.utils.MediaUploadExecutor.execute(() -> {
+            java.io.File enc = null;
+            try {
+                if (partnerUid == null || partnerUid.isEmpty()) throw new IllegalStateException("no E2E session");
+                if (vr.videoFile == null || !vr.videoFile.exists()) throw new java.io.IOException("no video file");
+                final String tinyPoster = com.callx.app.utils.VideoInlineThumb.buildTinyE2eJpegB64(vr.thumbFile);
+                if (tinyPoster == null) throw new IllegalStateException("no tiny poster");
+
+                final byte[] masterKey = com.callx.app.utils.MediaE2ECrypto.generateKey();
+                final byte[] fullKey = com.callx.app.utils.MediaE2ECrypto
+                        .deriveKey(masterKey, com.callx.app.utils.MediaE2ECrypto.PURPOSE_FULL);
+                enc = new java.io.File(vr.videoFile.getParentFile(), vr.videoFile.getName() + ".e2e");
+                final java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                try (java.io.InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(vr.videoFile));
+                     java.io.OutputStream out = new java.security.DigestOutputStream(
+                             new java.io.BufferedOutputStream(new java.io.FileOutputStream(enc)), md)) {
+                    com.callx.app.utils.MediaE2ECrypto.encryptStream(in, out, fullKey);
+                }
+                if (enc.length() > VNOTE_RAW_MAX_BYTES) throw new IllegalStateException("encrypted note too large: " + enc.length());
+
+                final String envelopeJson = com.callx.app.utils.MediaE2ECrypto
+                        .buildKeyEnvelopeJsonInlineJpeg(masterKey, blurHash, tinyPoster, md.digest());
+                final String encEnvelope = com.callx.app.utils.E2EEncryptionManager
+                        .getInstance(activity).encrypt(envelopeJson, partnerUid);
+                if (encEnvelope == null || encEnvelope.length() > com.callx.app.utils.VideoInlineThumb.MAX_E2E_ENVELOPE_CHARS) {
+                    throw new IllegalStateException("envelope too large/null");
+                }
+                pending.mediaKeyEnc = encEnvelope;
+                pending.blurHash = null;                  // travels only inside the envelope
+                pending.inlineThumbB64 = inlineJpegB64;   // local-only mirror for the sender's bubble (stripped from the wire)
+            } catch (Exception e) {
+                android.util.Log.w("ChatMediaController",
+                        "Video note full E2E unavailable, thumb-only fallback: " + e.getMessage());
+                if (enc != null) enc.delete();
+                pending.mediaKeyEnc = null;
+                activity.runOnUiThread(() -> sendVideoNoteThumbOnly(vr, pending, blurHash, inlineJpegB64));
+                return;
+            }
+            final java.io.File fEnc = enc;
+            activity.runOnUiThread(() -> {
+                reportUploadTotal(pending, fEnc.length());
+                VideoUploader.uploadEncryptedRaw(activity, fEnc, new VideoUploader.UploadCallback() {
+                    @Override public void onProgress(int percent) {
+                        reportUploadProgress(pending, 50 + percent / 2, MediaUploadProgressTracker.STAGE_UPLOAD, percent);
+                    }
+                    @Override public void onSuccess(String thumbUrl, String videoUrl, int d, int w, int h) {
+                        fEnc.delete();
+                        // Sender self-play: seed the plaintext into the media cache under the new URL
+                        // (the sender can't decrypt its own ratchet envelope), then drop the temp copies.
+                        com.callx.app.utils.MediaCache.put(activity, videoUrl, Uri.fromFile(vr.videoFile),
+                                () -> VideoCompressor.safeDelete(vr.videoFile));
+                        VideoCompressor.safeDelete(vr.thumbFile);
+                        applyVideoNoteUploadResult(pending, videoUrl, vr);
+                    }
+                    @Override public void onError(Exception e) {
+                        fEnc.delete();
+                        VideoCompressor.safeDelete(vr.videoFile);
+                        VideoCompressor.safeDelete(vr.thumbFile);
+                        finishVideoUploadFailure(pending, e != null ? e.getMessage() : "Video upload failed");
+                    }
+                });
+            });
+        });
+    }
+
+    /** Previous video-note behaviour (thumbnail-only E2E, plaintext video) - used only when full E2E can't run. */
+    private void sendVideoNoteThumbOnly(final VideoCompressor.Result vr, final Message pending,
+                                        final String blurHash, final String inlineJpegB64) {
+        final String partnerUid = delegate.getPartnerUid();
+        pending.mediaKeyEnc = null;
+        if (partnerUid != null && !partnerUid.isEmpty()) {
+            try {
+                final String tiny = com.callx.app.utils.VideoInlineThumb.buildTinyE2eJpegB64(vr.thumbFile);
+                if (tiny == null) throw new IllegalStateException("no tiny poster");
+                final String json = com.callx.app.utils.MediaE2ECrypto.buildKeyEnvelopeJsonInlineJpeg(
+                        com.callx.app.utils.MediaE2ECrypto.generateKey(), blurHash, tiny);
+                final String encEnv = com.callx.app.utils.E2EEncryptionManager.getInstance(activity).encrypt(json, partnerUid);
+                if (encEnv == null || encEnv.length() > com.callx.app.utils.VideoInlineThumb.MAX_E2E_ENVELOPE_CHARS) {
+                    throw new IllegalStateException("envelope too large/null");
+                }
+                pending.mediaKeyEnc = encEnv;
+                pending.blurHash = null;
+                pending.inlineThumbB64 = inlineJpegB64;
+            } catch (Exception e) {
+                android.util.Log.w("ChatMediaController", "Video note poster E2E failed, sending without poster: " + e.getMessage());
+                pending.mediaKeyEnc = null;
+                pending.blurHash = null;
+                pending.inlineThumbB64 = null;
+            }
+        } else {
+            pending.blurHash = blurHash;
+            pending.inlineThumbB64 = inlineJpegB64;
+        }
+        reportUploadTotal(pending, vr.compressedBytes);
+        VideoUploader.uploadWithoutThumb(activity, vr, new VideoUploader.UploadCallback() {
+            @Override public void onProgress(int percent) {
+                reportUploadProgress(pending, 50 + percent / 2, MediaUploadProgressTracker.STAGE_UPLOAD, percent);
+            }
+            @Override public void onSuccess(String thumbUrl, String videoUrl, int d, int w, int h) {
+                applyVideoNoteUploadResult(pending, videoUrl, vr);
+            }
+            @Override public void onError(Exception e) {
+                finishVideoUploadFailure(pending, e != null ? e.getMessage() : "Video upload failed");
+            }
+        });
+    }
+
+    private void applyVideoNoteUploadResult(Message pending, String videoUrl, VideoCompressor.Result vr) {
+        pending.mediaUrl = videoUrl;
+        if (pending.duration == null || pending.duration <= 0L) pending.duration = (long) vr.durationMs;
+        if ((pending.mediaWidth == null || pending.mediaWidth <= 0) && vr.width > 0)    pending.mediaWidth  = vr.width;
+        if ((pending.mediaHeight == null || pending.mediaHeight <= 0) && vr.height > 0) pending.mediaHeight = vr.height;
+        finishVideoUploadSuccess(pending);
     }
 
     private void finishVideoUploadSuccess(Message pending) {

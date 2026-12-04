@@ -160,6 +160,44 @@ public class VideoUploader {
     }
 
     /**
+     * Video note FULL E2E: uploads an already-encrypted file (ciphertext) as a Cloudinary "raw"
+     * resource - Cloudinary can't (and must not) decode it. Single direct request, 3 retries with
+     * backoff. onSuccess gets thumbUrl == null / videoUrl == the raw URL; w/h/duration are 0 (the
+     * caller already knows them). The caller owns deleting {@code encFile}.
+     */
+    public static void uploadEncryptedRaw(Context ctx, File encFile, UploadCallback callback) {
+        new Thread(() -> {
+            if (!NetworkUtils.isOnline(ctx)) {
+                MAIN.post(() -> callback.onError(new Exception("No internet connection")));
+                return;
+            }
+            VideoUploader u = new VideoUploader();
+            Exception last = null;
+            for (int attempt = 1; attempt <= MAX_RETRY; attempt++) {
+                try {
+                    MAIN.post(() -> callback.onProgress(0));
+                    final String url = u.uploadDirect(encFile, "raw", "callx/videos/note",
+                            pct -> MAIN.post(() -> callback.onProgress(pct)));
+                    MAIN.post(() -> {
+                        callback.onProgress(100);
+                        callback.onSuccess(null, url, 0, 0, 0);
+                    });
+                    return;
+                } catch (Exception e) {
+                    last = e;
+                    Log.e(TAG, "Encrypted raw upload attempt " + attempt + " failed: " + e.getMessage());
+                    if (attempt < MAX_RETRY) {
+                        try { Thread.sleep((long) Math.pow(2, attempt) * 1000L); }
+                        catch (InterruptedException ignored) { }
+                    }
+                }
+            }
+            final Exception fe = last != null ? last : new Exception("Upload failed");
+            MAIN.post(() -> callback.onError(fe));
+        }, "vnote-e2e-upload").start();
+    }
+
+    /**
      * Overload: upload with a custom videoFile (e.g. the audio-mixed output).
      * All other metadata (dimensions, duration, thumb) comes from {@code compressed}.
      */

@@ -206,13 +206,11 @@ public final class VideoNotePlayerOverlay {
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(), true);
         player.setVideoTextureView(texture);
-        if (src0 instanceof Uri) {
-            player.setMediaItem(MediaItem.fromUri((Uri) src0));
-        } else {
-            player.setMediaSource(new ProgressiveMediaSource.Factory(
-                    UnifiedVideoCacheManager.getFactory(UnifiedVideoCacheManager.Module.CHAT))
-                    .createMediaSource(MediaItem.fromUri((String) src0)));
-        }
+        // E2E note on a remote URL: the file is ciphertext, so the source is attached only after the envelope
+        // is decrypted and the file is downloaded+decrypted into the media cache (see resolveEncryptedSource).
+        final boolean deferSource = (src0 instanceof String)
+                && m.mediaKeyEnc != null && !m.mediaKeyEnc.isEmpty();
+        if (!deferSource) setPlayerSource(src0);
         listener = new Player.Listener() {
             @Override public void onVideoSizeChanged(@NonNull androidx.media3.common.VideoSize size) {
                 CircleVideoFit.cover(texture, player);
@@ -229,8 +227,12 @@ public final class VideoNotePlayerOverlay {
             }
         };
         player.addListener(listener);
-        player.prepare();
-        player.setPlayWhenReady(true);
+        if (deferSource) {
+            resolveEncryptedSource(m, (String) src0);   // prepare()/play happen once the source is attached
+        } else {
+            player.prepare();
+            player.setPlayWhenReady(true);
+        }
 
         // ── grow in place (GPU transform only) ──
         final float scale = VideoNote.EXPAND_SCALE;
@@ -250,6 +252,69 @@ public final class VideoNotePlayerOverlay {
                 .setDuration(230).setInterpolator(new DecelerateInterpolator(1.6f))
                 .withEndAction(() -> holder.setLayerType(View.LAYER_TYPE_NONE, null)).start();
         return true;
+    }
+
+    private void setPlayerSource(Object src) {
+        if (player == null) return;
+        if (src instanceof Uri) {
+            player.setMediaItem(MediaItem.fromUri((Uri) src));
+        } else {
+            player.setMediaSource(new ProgressiveMediaSource.Factory(
+                    UnifiedVideoCacheManager.getFactory(UnifiedVideoCacheManager.Module.CHAT))
+                    .createMediaSource(MediaItem.fromUri((String) src)));
+        }
+    }
+
+    private boolean stillShowing(@Nullable String id) {
+        return showing && !closing && player != null && id != null && id.equals(currentId);
+    }
+
+    /**
+     * Full-E2E video note: decrypt the key envelope off the UI thread; if it carries a ciphertext digest
+     * ("fd") download + decrypt the file via MediaCache (plaintext cached under the URL, so the 2nd play and
+     * the sender's own copy are instant) and play that file. An envelope without a digest is a legacy
+     * thumbnail-only note - the video is plaintext, so it just streams as before.
+     */
+    private void resolveEncryptedSource(@NonNull Message m, @NonNull String url) {
+        final String id = currentId;
+        final Context app = act.getApplicationContext();
+        final String enc = m.mediaKeyEnc;
+        final String sender = m.senderId;
+        com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+            com.callx.app.utils.MediaE2ECrypto.KeyEnvelope env = null;
+            try {
+                env = com.callx.app.utils.MediaE2ECrypto.decryptEnvelopeForMessage(app, enc, sender, id);
+            } catch (Throwable ignored) { }
+            final com.callx.app.utils.MediaE2ECrypto.KeyEnvelope fenv = env;
+            act.runOnUiThread(() -> {
+                if (!stillShowing(id)) return;
+                if (fenv != null && fenv.fullDigest != null) {
+                    final byte[] key = fenv.fullKey();
+                    if (key == null) { failPlay(); return; }
+                    com.callx.app.utils.MediaCache.get(app, url, key, fenv.fullDigest,
+                            new com.callx.app.utils.MediaCache.Callback() {
+                        @Override public void onReady(File f) {
+                            if (!stillShowing(id)) return;
+                            setPlayerSource(Uri.fromFile(f));
+                            player.prepare();
+                            player.setPlayWhenReady(true);
+                        }
+                        @Override public void onError(String reason) {
+                            if (stillShowing(id)) failPlay();
+                        }
+                    });
+                } else {
+                    setPlayerSource(url);   // legacy plaintext note
+                    player.prepare();
+                    player.setPlayWhenReady(true);
+                }
+            });
+        });
+    }
+
+    private void failPlay() {
+        Toast.makeText(act, "Video play nahi ho paya", Toast.LENGTH_SHORT).show();
+        removeNow();
     }
 
     /** local file/uri if it exists on disk, otherwise the remote URL string, otherwise null. */
@@ -272,6 +337,11 @@ public final class VideoNotePlayerOverlay {
         if (url.startsWith("file://") || url.startsWith("/")) {
             return Uri.parse(url);
         }
+        // Already-decrypted copy in the media cache (sender's own seeded copy, or an earlier/prefetched play).
+        try {
+            File cached = com.callx.app.utils.MediaCache.getCached(act.getApplicationContext(), url);
+            if (cached != null && cached.length() > 0) return Uri.fromFile(cached);
+        } catch (Throwable ignored) { }
         return url;
     }
 

@@ -322,6 +322,32 @@ public final class MediaE2ECrypto {
         }
     }
 
+    /** PERF: encrypts {@code in} into {@code dst} and returns the SHA-256 of the written ciphertext, computed
+     *  WHILE it is written (DigestOutputStream) — saves the second full read of the .enc file that a separate
+     *  {@link #sha256File} call costs. Does not close {@code in}. */
+    public static byte[] encryptStreamToFileWithDigest(InputStream in, java.io.File dst, byte[] key)
+            throws IOException, GeneralSecurityException {
+        final MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e); // unreachable — mandatory JCA algorithm
+        }
+        try (OutputStream out = new java.security.DigestOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(dst), CHUNK_SIZE), md)) {
+            encryptStream(in, out, key);
+        }
+        return md.digest();
+    }
+
+    /** File flavour of {@link #encryptStreamToFileWithDigest}. */
+    public static byte[] encryptFileWithDigest(java.io.File src, java.io.File dst, byte[] key)
+            throws IOException, GeneralSecurityException {
+        try (InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(src), CHUNK_SIZE)) {
+            return encryptStreamToFileWithDigest(in, dst, key);
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // Key envelope (what actually travels through the E2E text ratchet)
     // ─────────────────────────────────────────────────────────────────────
@@ -442,6 +468,20 @@ public final class MediaE2ECrypto {
         o.put("k", Base64.encodeToString(key, Base64.NO_WRAP));
         if (blurHash != null && !blurHash.isEmpty()) o.put("b", blurHash);
         if (inlineJpegB64 != null && !inlineJpegB64.isEmpty()) o.put("jt", inlineJpegB64);
+        return o.toString();
+    }
+
+    /** Video-note FULL E2E envelope: master key + ThumbHash + tiny inline JPEG poster ("jt") +
+     *  SHA-256 of the encrypted video file ("fd"). A non-null fullDigest is what tells the receiver
+     *  that the video file itself is ciphertext (PURPOSE_FULL subkey) and must be decrypted before play. */
+    public static String buildKeyEnvelopeJsonInlineJpeg(byte[] key, String blurHash,
+                                                        String inlineJpegB64, byte[] fullDigest) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("v", 2);
+        o.put("k", Base64.encodeToString(key, Base64.NO_WRAP));
+        if (blurHash != null && !blurHash.isEmpty()) o.put("b", blurHash);
+        if (inlineJpegB64 != null && !inlineJpegB64.isEmpty()) o.put("jt", inlineJpegB64);
+        if (fullDigest != null) o.put("fd", Base64.encodeToString(fullDigest, Base64.NO_WRAP));
         return o.toString();
     }
 

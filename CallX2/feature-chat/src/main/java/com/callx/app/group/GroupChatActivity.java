@@ -631,9 +631,14 @@ public class GroupChatActivity extends AppCompatActivity
         if (fwdTexts != null && !fwdTexts.isEmpty()) {
             // Multi-message forward (several separate messages forwarded at once)
             binding.getRoot().post(() -> {
+                // PERF (v1044): dispatched in ONE pass (was postDelayed(idx * 150 ms) = pure dead time); order is
+                // kept by a strictly increasing timestamp per message.
+                final long baseTs = System.currentTimeMillis();
+                final java.util.ArrayList<String> fwdItemMetaList = i.getStringArrayListExtra("forwardItemMetaList");
                 for (int idx = 0; idx < fwdTexts.size(); idx++) {
                     final int fi = idx;
-                    binding.getRoot().postDelayed(() -> {
+                    final long ts = baseTs + idx;
+                    {
                         String t  = fwdTexts.get(fi);
                         String tp = fwdTypes != null && fi < fwdTypes.size() ? fwdTypes.get(fi) : "text";
                         String mu = fwdMedias != null && fi < fwdMedias.size() ? fwdMedias.get(fi) : null;
@@ -644,6 +649,7 @@ public class GroupChatActivity extends AppCompatActivity
                         String groupJson = fwdMediaItemsJsonList != null && fi < fwdMediaItemsJsonList.size()
                                 ? fwdMediaItemsJsonList.get(fi) : "";
                         Message m2 = buildOutgoing();
+                        m2.timestamp = ts;
                         m2.forwardedFrom = groupName;
                         if ("multi_media".equals(tp) && groupJson != null && !groupJson.isEmpty()) {
                             m2.type = "multi_media";
@@ -683,13 +689,16 @@ public class GroupChatActivity extends AppCompatActivity
                             m2.type = tp; m2.mediaUrl = mu;
                             m2.imageUrl = "image".equals(tp) ? mu : null;
                             m2.fileName = fwdFileNames != null && fi < fwdFileNames.size() ? fwdFileNames.get(fi) : null;
+                            if (fwdItemMetaList != null && fi < fwdItemMetaList.size()) {
+                                com.callx.app.utils.ForwardMeta.applyFromJson(m2, fwdItemMetaList.get(fi));
+                            }
                             String preview = "image".equals(tp) ? "\uD83D\uDCF7 Photo (forwarded)"
                                            : "video".equals(tp) ? "\uD83C\uDFAC Video (forwarded)"
                                            : "audio".equals(tp) ? "\uD83C\uDFA4 Voice (forwarded)"
                                            : "\uD83D\uDCCE File (forwarded)";
                             pushMessage(m2, preview);
                         }
-                    }, idx * 150L);
+                    }
                 }
             });
         } else if (fwdText != null && !fwdText.isEmpty() && "text".equals(fwdType)) {
@@ -727,6 +736,7 @@ public class GroupChatActivity extends AppCompatActivity
                 m.imageUrl = "image".equals(m.type) ? fwdMedia : null;
                 m.fileName = fwdFileName;
                 m.forwardedFrom = groupName;
+                com.callx.app.utils.ForwardMeta.applyFromIntent(m, i);   // size / placeholder / duration from frame 1
                 if ("image".equals(m.type) && fwdVoiceUrl != null && !fwdVoiceUrl.isEmpty()) {
                     m.voiceUrl = fwdVoiceUrl;
                     m.voiceDuration = fwdVoiceDuration > 0 ? fwdVoiceDuration : null;
@@ -3659,6 +3669,7 @@ public class GroupChatActivity extends AppCompatActivity
         i.putExtra("forwardType",     m.type);
         i.putExtra("forwardMedia",    m.mediaUrl);
         i.putExtra("forwardFileName", m.fileName);
+        com.callx.app.utils.ForwardMeta.putSingle(i, m);
         // ── Voice Caption on Photo — group media is plaintext (no E2E), so
         // just carry the clip's URL/duration across as-is ──
         if (m.voiceUrl != null && !m.voiceUrl.isEmpty()) {
@@ -3753,6 +3764,7 @@ public class GroupChatActivity extends AppCompatActivity
         java.util.ArrayList<String> captions = new java.util.ArrayList<>();
         // Poll data serialized as JSON so polls can be forwarded with full structure
         java.util.ArrayList<String> pollJsonList = new java.util.ArrayList<>();
+        java.util.ArrayList<String> itemMetas = new java.util.ArrayList<>();
         selected.sort((a, b) -> Long.compare(a.timestamp, b.timestamp));
         for (com.callx.app.models.Message m : selected) {
             texts.add(m.text != null ? m.text : "");
@@ -3778,6 +3790,7 @@ public class GroupChatActivity extends AppCompatActivity
                 } catch (Exception ignored) {}
             }
             pollJsonList.add(pollJson);
+            itemMetas.add(com.callx.app.utils.ForwardMeta.itemJson(m));
         }
         Intent i = new Intent().setClassName(this, "com.callx.app.activities.ContactsActivity");
         i.putStringArrayListExtra("forwardTexts",     texts);
@@ -3787,6 +3800,7 @@ public class GroupChatActivity extends AppCompatActivity
         i.putStringArrayListExtra("forwardMediaItemsJsonList", mediaItemsJsonList);
         i.putStringArrayListExtra("forwardCaptionsList", captions);
         i.putStringArrayListExtra("forwardPollJsonList", pollJsonList);
+        i.putStringArrayListExtra("forwardItemMetaList", itemMetas);
         startActivity(i);
         pagingAdapter.exitMultiSelectMode();
     }

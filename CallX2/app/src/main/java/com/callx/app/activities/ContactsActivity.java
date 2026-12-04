@@ -245,7 +245,10 @@ public class ContactsActivity extends AppCompatActivity {
         } else {
             selectedUids.add(key);
         }
-        adapter.notifyDataSetChanged();
+        // PERF: only the tapped row changed — rebinding the whole list (avatars included) on every tap is wasted work.
+        int pos = filtered.indexOf(target);
+        if (pos >= 0) adapter.notifyItemChanged(pos, ContactsAdapter.PAYLOAD_SELECTION);
+        else adapter.notifyDataSetChanged();
         updateSendButton();
     }
 
@@ -264,7 +267,35 @@ public class ContactsActivity extends AppCompatActivity {
         }
     }
 
+    // ── Forward meta (v1044): everything the receiving chat needs so the forwarded bubble is correct from frame 1 ──
+    private static final String[] FORWARD_META_KEYS = {
+            "forwardBlurHash", "forwardMediaWidth", "forwardMediaHeight", "forwardDuration",
+            "forwardFileSize", "forwardInlineThumbB64", "forwardThumbnailUrl", "forwardFileName",
+            "forwardOriginalChatPartner", "forwardItemMetaList", "forwardPollJsonList"
+    };
+    /** One id per forward ACTION — every target chat passes it on so they share ONE encrypt + upload
+     *  (see MediaForwardReEncryptor). */
+    private String forwardJobId;
+
+    @SuppressWarnings({"unchecked", "deprecation"})
+    private void applyForwardMeta(Intent to) {
+        android.os.Bundle ex = getIntent() != null ? getIntent().getExtras() : null;
+        if (ex != null) {
+            for (String k : FORWARD_META_KEYS) {
+                if (!ex.containsKey(k) || to.hasExtra(k)) continue;
+                Object v = ex.get(k);
+                if (v instanceof String)       to.putExtra(k, (String) v);
+                else if (v instanceof Integer) to.putExtra(k, (Integer) v);
+                else if (v instanceof Long)    to.putExtra(k, (Long) v);
+                else if (v instanceof Boolean) to.putExtra(k, (Boolean) v);
+                else if (v instanceof ArrayList) to.putStringArrayListExtra(k, (ArrayList<String>) v);
+            }
+        }
+        if (forwardJobId != null) to.putExtra("forwardJobId", forwardJobId);
+    }
+
     private void sendToSelected() {
+        forwardJobId = java.util.UUID.randomUUID().toString();
         if (selectedUids.isEmpty()) {
             Toast.makeText(this, "Koi contact select nahi kiya", Toast.LENGTH_SHORT).show();
             return;
@@ -353,6 +384,7 @@ public class ContactsActivity extends AppCompatActivity {
             if (forwardReelShareOwnerPhoto != null) i.putExtra("forwardReelShareOwnerPhoto", forwardReelShareOwnerPhoto);
         }
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        applyForwardMeta(i);
         startActivity(i);
     }
 
@@ -369,6 +401,7 @@ public class ContactsActivity extends AppCompatActivity {
         i.putStringArrayListExtra("forwardMediaItemsJsonList", forwardMediaItemsJsonList);
         i.putStringArrayListExtra("forwardCaptionsList",       forwardCaptionsList);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        applyForwardMeta(i);
         startActivity(i);
     }
 
@@ -396,6 +429,7 @@ public class ContactsActivity extends AppCompatActivity {
             i.putExtra("forwardCaption",        forwardCaption);
         }
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        applyForwardMeta(i);
         startActivity(i);
     }
 
@@ -411,6 +445,7 @@ public class ContactsActivity extends AppCompatActivity {
         i.putStringArrayListExtra("forwardMediaItemsJsonList", forwardMediaItemsJsonList);
         i.putStringArrayListExtra("forwardCaptionsList",       forwardCaptionsList);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        applyForwardMeta(i);
         startActivity(i);
     }
 
@@ -575,6 +610,23 @@ public class ContactsActivity extends AppCompatActivity {
             View v = LayoutInflater.from(parent.getContext())
                 .inflate(R.layout.item_member_select, parent, false);
             return new VH(v);
+        }
+
+        static final Object PAYLOAD_SELECTION = new Object();
+
+        /** Selection-only partial rebind (checkbox + highlight) — skips the avatar pipeline entirely. */
+        @Override
+        public void onBindViewHolder(@NonNull VH h, int pos, @NonNull List<Object> payloads) {
+            if (!payloads.isEmpty() && payloads.contains(PAYLOAD_SELECTION)) {
+                boolean selected = selectedUids.contains(keyOf(list.get(pos)));
+                h.cbSelect.setChecked(selected);
+                h.itemView.setAlpha(selected ? 1.0f : 0.85f);
+                h.itemView.setBackgroundResource(selected
+                        ? android.R.color.holo_blue_light
+                        : android.R.color.transparent);
+                return;
+            }
+            super.onBindViewHolder(h, pos, payloads);
         }
 
         @Override

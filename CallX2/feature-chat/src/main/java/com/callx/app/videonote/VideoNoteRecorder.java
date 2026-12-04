@@ -45,7 +45,7 @@ import java.io.File;
 public final class VideoNoteRecorder {
 
     private static final String TAG = "VideoNoteRecorder";
-    private static final int TARGET_BITRATE = 1_500_000;
+    private static final int TARGET_BITRATE = 900_000;   // ~6.7 MB per 60 s: keeps the E2E raw upload < 10 MB without a transcode
 
     /**
      * Pre-built CameraX use cases. Building Preview/Recorder/VideoCapture is the

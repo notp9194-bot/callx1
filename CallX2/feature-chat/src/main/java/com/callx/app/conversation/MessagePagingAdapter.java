@@ -8121,9 +8121,34 @@ public class MessagePagingAdapter
                 if (!sent && m.mediaUrl != null && !m.mediaUrl.isEmpty()
                         && m.mediaUrl.startsWith("http")
                         && (m.mediaLocalPath == null || m.mediaLocalPath.isEmpty())) {
-                    com.callx.app.cache.UnifiedVideoCacheManager.preloadBytes(
-                            h.itemView.getContext().getApplicationContext(), m.mediaUrl,
-                            com.callx.app.cache.UnifiedVideoCacheManager.Module.CHAT, 300L * 1024L);
+                    final Context vnApp = h.itemView.getContext().getApplicationContext();
+                    final String vnUrl = m.mediaUrl;
+                    if (m.mediaKeyEnc != null && !m.mediaKeyEnc.isEmpty()) {
+                        // Full-E2E note: the file is ciphertext, so a head-prefetch into the player cache is useless.
+                        // Resolve the envelope (async) and, per the auto-download policy, download+decrypt the whole
+                        // (small, <10 MB) note into the media cache so the first tap plays instantly from disk.
+                        // Envelope without a digest = legacy plaintext note -> old head-prefetch.
+                        if (com.callx.app.utils.MediaCache.getCached(vnApp, vnUrl) == null) {
+                            resolveFullMediaKeyAsync(h.itemView.getContext(), m, sent, h, h.canvasBindToken,
+                                    (key, digest) -> {
+                                        if (key != null && digest != null) {
+                                            if (com.callx.app.utils.MediaAutoDownloadPolicy.shouldAutoDownload(vnApp, "video")) {
+                                                com.callx.app.utils.MediaCache.get(vnApp, vnUrl, key, digest,
+                                                        new com.callx.app.utils.MediaCache.Callback() {
+                                                            @Override public void onReady(java.io.File f) { }
+                                                            @Override public void onError(String reason) { }
+                                                        });
+                                            }
+                                        } else {
+                                            com.callx.app.cache.UnifiedVideoCacheManager.preloadBytes(vnApp, vnUrl,
+                                                    com.callx.app.cache.UnifiedVideoCacheManager.Module.CHAT, 300L * 1024L);
+                                        }
+                                    }, null);
+                        }
+                    } else {
+                        com.callx.app.cache.UnifiedVideoCacheManager.preloadBytes(vnApp, vnUrl,
+                                com.callx.app.cache.UnifiedVideoCacheManager.Module.CHAT, 300L * 1024L);
+                    }
                 }
             } else {
                 cv.bindVideo(null, m.caption, durText, timeStr, sent, isRead, isDelivered, vThumbUrl, vKnownRatio);
