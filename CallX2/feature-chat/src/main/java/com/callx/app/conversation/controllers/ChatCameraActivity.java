@@ -372,7 +372,11 @@ public class ChatCameraActivity extends AppCompatActivity {
             Recorder recorder = new Recorder.Builder()
                     .setQualitySelector(qualitySelector)
                     .build();
-            VideoCapture<Recorder> localVideoCapture = VideoCapture.withOutput(recorder);
+            // Front lens: the preview is mirrored, so mirror the RECORDED video too (what you saw = what is sent).
+            // ON_FRONT_ONLY follows the lens across camera flips (VideoCapture instance is reused on flip).
+            VideoCapture<Recorder> localVideoCapture = new VideoCapture.Builder<>(recorder)
+                    .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                    .build();
 
             // Hop back to main for the part CameraX/Lifecycle actually
             // requires there, plus any UI touch.
@@ -419,6 +423,9 @@ public class ChatCameraActivity extends AppCompatActivity {
 
     // ── Photo capture ────────────────────────────────────────────────────
 
+    private static final java.util.concurrent.ExecutorService MIRROR_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     private void capturePhoto() {
         if (imageCapture == null) return;
 
@@ -430,11 +437,24 @@ public class ChatCameraActivity extends AppCompatActivity {
 
         // Freeze the shutter briefly so a double-tap can't fire twice.
         btnShutter.setEnabled(false);
+        final boolean frontShot = lensFacing == CameraSelector.LENS_FACING_FRONT;
 
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(this),
                 new ImageCapture.OnImageSavedCallback() {
                     @Override public void onImageSaved(@NonNull ImageCapture.OutputFileResults results) {
                         Uri uri = results.getSavedUri();
+                        if (uri != null && frontShot) {
+                            // Front lens: preview is mirrored, the saved file is not → left/right looked swapped.
+                            // Bake the mirror into the pixels (off main thread), then hand the result back.
+                            MIRROR_EXEC.execute(() -> {
+                                com.callx.app.utils.FrontPhotoMirror.flipInPlace(getContentResolver(), uri);
+                                runOnUiThread(() -> {
+                                    btnShutter.setEnabled(true);
+                                    if (!isFinishing() && !isDestroyed()) finishWithResult(uri, false);
+                                });
+                            });
+                            return;
+                        }
                         btnShutter.setEnabled(true);
                         if (uri != null) finishWithResult(uri, false);
                         else Toast.makeText(ChatCameraActivity.this,

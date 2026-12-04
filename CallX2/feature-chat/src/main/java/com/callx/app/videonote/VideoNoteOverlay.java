@@ -165,6 +165,7 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
         textureView = new TextureView(act);
         textureView.setVisibility(View.GONE);
         circleHost.addView(textureView, new FrameLayout.LayoutParams(-1, -1));
+        CircleVideoFit.keepCovered(textureView, () -> player);   // cover-crop, not stretch, inside the circle
 
         playGlyph = new ImageView(act);
         playGlyph.setImageResource(R.drawable.ic_play);
@@ -485,6 +486,9 @@ public final class VideoNoteOverlay implements VideoNoteRecorder.Callback {
         player.setVideoTextureView(textureView);
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)));
         playerListener = new Player.Listener() {
+            @Override public void onVideoSizeChanged(@NonNull androidx.media3.common.VideoSize size) {
+                CircleVideoFit.cover(textureView, player);
+            }
             @Override public void onPlaybackStateChanged(int s) {
                 if (s == Player.STATE_ENDED && player != null) {
                     player.seekTo(trimStart);

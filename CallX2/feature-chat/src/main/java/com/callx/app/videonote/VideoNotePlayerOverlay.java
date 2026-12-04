@@ -131,6 +131,7 @@ public final class VideoNotePlayerOverlay {
 
         texture = new TextureView(act);
         clipCircle.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+        CircleVideoFit.keepCovered(texture, () -> player);   // cover-crop, not stretch, inside the circle
 
         thumbView = new ImageView(act);
         thumbView.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -213,6 +214,9 @@ public final class VideoNotePlayerOverlay {
                     .createMediaSource(MediaItem.fromUri((String) src0)));
         }
         listener = new Player.Listener() {
+            @Override public void onVideoSizeChanged(@NonNull androidx.media3.common.VideoSize size) {
+                CircleVideoFit.cover(texture, player);
+            }
             @Override public void onRenderedFirstFrame() { thumbView.setVisibility(View.GONE); }
             @Override public void onPlaybackStateChanged(int s) { if (s == Player.STATE_ENDED) close(); }
             @Override public void onIsPlayingChanged(boolean playing) {

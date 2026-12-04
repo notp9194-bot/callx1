@@ -71,7 +71,11 @@ public final class VideoNoteRecorder {
                         FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
                 .setTargetVideoEncodingBitRate(TARGET_BITRATE)
                 .build();
-        return new Kit(p, r, VideoCapture.withOutput(r));
+        // Front lens: the preview is mirrored, so mirror the recorded video too (what you saw = what is sent).
+        // ON_FRONT_ONLY follows the lens across camera flips.
+        return new Kit(p, r, new VideoCapture.Builder<>(r)
+                .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                .build());
     }
 
     /** Build the spare kit off the main thread (no-op if one is ready / being built). */
