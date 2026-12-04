@@ -70,6 +70,34 @@ public final class ChatInputBarContainer extends ViewGroup {
         fixedIconSlotPx = Math.round(FIXED_ICON_SLOT_DP * density);
         setClipChildren(false);
         setClipToPadding(false);
+        // v1030: the capsule is drawn here (not as the view background) so it can stop short of the detached
+        // mic/send circle that hangs off its right edge. Same drawable the layout used to set as background.
+        setWillNotDraw(false);
+        final android.graphics.drawable.Drawable d =
+                androidx.core.content.ContextCompat.getDrawable(context, R.drawable.bg_chat_input_capsule);
+        capsuleBg = d != null ? d.mutate() : null;
+    }
+
+    private final android.graphics.drawable.Drawable capsuleBg;
+    private int capsuleRightPx = -1;   // right edge of the capsule; < width while the mic circle hangs outside
+
+    /** Night-mode / theme recolour (ChatNightModeRefresher): capsule fill + hairline stroke. */
+    public void recolorCapsule(int fill, int stroke, int strokePx) {
+        if (capsuleBg instanceof android.graphics.drawable.GradientDrawable) {
+            final android.graphics.drawable.GradientDrawable g = (android.graphics.drawable.GradientDrawable) capsuleBg;
+            g.setColor(fill);
+            g.setStroke(strokePx, stroke);
+            invalidate();
+        }
+    }
+
+    @Override
+    protected void onDraw(android.graphics.Canvas canvas) {
+        super.onDraw(canvas);
+        if (capsuleBg == null) return;
+        final int right = capsuleRightPx > 0 ? Math.min(capsuleRightPx, getWidth()) : getWidth();
+        capsuleBg.setBounds(0, 0, right, getHeight());
+        capsuleBg.draw(canvas);
     }
 
     /**
@@ -245,6 +273,7 @@ public final class ChatInputBarContainer extends ViewGroup {
 
         View recording = recordingChild();
         if (recording != null && recording.getVisibility() != GONE) {
+            capsuleRightPx = width;      // recording bar owns the whole row; the mic circle is hidden meanwhile
             int childWidth = Math.max(0, width);
             recording.measure(
                     MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
@@ -264,6 +293,8 @@ public final class ChatInputBarContainer extends ViewGroup {
         int contentWidth = Math.max(0, width - horizontalInsetPx * 2);
         int onceWidth = fixedIconSlotPx;
         int iconWidth = 0;
+        int detachedExtra = 0;       // part of the icon bar (the mic circle + gap) that sits OUTSIDE the capsule
+        boolean detached = false;
 
         if (viewOnce != null && viewOnce.getVisibility() != GONE) {
             viewOnce.measure(
@@ -271,12 +302,25 @@ public final class ChatInputBarContainer extends ViewGroup {
                     MeasureSpec.makeMeasureSpec(fixedIconSlotPx, MeasureSpec.EXACTLY));
         }
 
+        // Capsule single-row height = the circle's diameter. Derived from the text line height (no layout pass needed).
+        int rowContent = fixedIconSlotPx;
+        if (message != null && message.getVisibility() != GONE && message instanceof TextView) {
+            final TextView mt = (TextView) message;
+            rowContent = Math.max(rowContent, mt.getLineHeight() + mt.getPaddingTop() + mt.getPaddingBottom());
+        }
+        final int circleDiameter = verticalInsetPx * 2 + rowContent;
+
         if (iconBar != null && iconBar.getVisibility() != GONE) {
+            if (iconBar instanceof ChatIconBarView) ((ChatIconBarView) iconBar).setMicDiameterPx(circleDiameter);
+            detachedExtra = iconBar instanceof ChatIconBarView ? ((ChatIconBarView) iconBar).getDetachedExtraPx() : 0;
+            detached = detachedExtra > 0;
             iconBar.measure(
                     MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.AT_MOST),
-                    MeasureSpec.makeMeasureSpec(fixedIconSlotPx, MeasureSpec.EXACTLY));
-            iconWidth = iconBar.getMeasuredWidth();
+                    MeasureSpec.makeMeasureSpec(detached ? circleDiameter : fixedIconSlotPx, MeasureSpec.EXACTLY));
+            iconWidth = iconBar.getMeasuredWidth() - detachedExtra;     // capsule-side part only
+            contentWidth = Math.max(0, width - detachedExtra - horizontalInsetPx * 2);
         }
+        capsuleRightPx = width - detachedExtra;
 
         final int narrow = Math.max(0,
                 contentWidth - onceWidth - iconWidth - horizontalInsetPx * 2);
@@ -326,7 +370,7 @@ public final class ChatInputBarContainer extends ViewGroup {
             if (viewOnce != null && viewOnce.getVisibility() != GONE) {
                 contentHeight = Math.max(contentHeight, viewOnce.getMeasuredHeight());
             }
-            if (iconBar != null && iconBar.getVisibility() != GONE) {
+            if (iconBar != null && iconBar.getVisibility() != GONE && !detached) {
                 contentHeight = Math.max(contentHeight, iconBar.getMeasuredHeight());
             }
         }
@@ -355,8 +399,13 @@ public final class ChatInputBarContainer extends ViewGroup {
         View message = directChild(R.id.et_message);
         View iconBar = directChild(R.id.chat_icon_bar);
 
+        final boolean detached = iconBar != null && iconBar.getVisibility() != GONE
+                && iconBar instanceof ChatIconBarView && ((ChatIconBarView) iconBar).getDetachedExtraPx() > 0;
+        final int detachedExtra = detached ? ((ChatIconBarView) iconBar).getDetachedExtraPx() : 0;
+        capsuleRightPx = width - detachedExtra;
+
         int contentLeft = horizontalInsetPx;
-        int contentRight = Math.max(contentLeft, width - horizontalInsetPx);
+        int contentRight = Math.max(contentLeft, capsuleRightPx - horizontalInsetPx);
         // Input row sits below the reply row (if any), centred in the remaining space.
         int centerY = replyHeight + (height - replyHeight) / 2;
 
@@ -377,9 +426,15 @@ public final class ChatInputBarContainer extends ViewGroup {
             if (iconBar != null && iconBar.getVisibility() != GONE) {
                 int cw = iconBar.getMeasuredWidth();
                 int ch = iconBar.getMeasuredHeight();
-                int ct = rowCenter - ch / 2;
-                iconBar.layout(rightEdge - cw, ct, rightEdge, ct + ch);
-                rightEdge -= cw;
+                if (detached) {
+                    // circle stays bottom-right, flush with the capsule's bottom edge
+                    iconBar.layout(width - cw, height - ch, width, height);
+                    rightEdge = iconBar.getLeft() + 0;
+                } else {
+                    int ct = rowCenter - ch / 2;
+                    iconBar.layout(rightEdge - cw, ct, rightEdge, ct + ch);
+                    rightEdge -= cw;
+                }
             }
             View expand = directChild(R.id.btn_expand_editor);
             if (expand != null && expand.getVisibility() != GONE) {
@@ -403,8 +458,15 @@ public final class ChatInputBarContainer extends ViewGroup {
         if (iconBar != null && iconBar.getVisibility() != GONE) {
             int childWidth = iconBar.getMeasuredWidth();
             int childHeight = iconBar.getMeasuredHeight();
-            int childLeft = contentRight - childWidth;
-            int childTop = centerY - childHeight / 2;
+            int childLeft;
+            int childTop;
+            if (detached) {
+                childLeft = width - childWidth;                 // flush right: circle hangs off the capsule
+                childTop = height - childHeight;                // bottom-aligned (grows upward with reply/multi-line)
+            } else {
+                childLeft = contentRight - childWidth;
+                childTop = centerY - childHeight / 2;
+            }
             iconBar.layout(childLeft, childTop,
                     childLeft + childWidth, childTop + childHeight);
             contentRight = Math.max(contentLeft, childLeft);

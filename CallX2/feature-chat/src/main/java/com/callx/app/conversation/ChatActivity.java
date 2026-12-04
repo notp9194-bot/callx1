@@ -1480,6 +1480,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         final int v = com.callx.app.utils.BubbleColorStore.sVersion;
         if (v == bubbleColorVersionApplied) return;
         bubbleColorVersionApplied = v;
+        binding.chatIconBar.setAccentColor(com.callx.app.chat.ui.ChatIconBarView.accentFor(this));   // mic/send circle follows the sent-bubble colour
         if (pagingAdapter != null) pagingAdapter.notifyBubbleColorChanged();
     }
 

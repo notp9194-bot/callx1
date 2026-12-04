@@ -70,7 +70,7 @@ public class ChatThemeController {
             }
         }
         binding.chatIconBar.setAccentColor(
-                com.callx.app.utils.FollowButtonStyler.primaryColor(delegate.getActivity()));
+                com.callx.app.chat.ui.ChatIconBarView.accentFor(delegate.getActivity()));
 
         if (reloadWallpaper) applyWallpaper();
     }

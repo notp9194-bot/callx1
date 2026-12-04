@@ -64,6 +64,16 @@ public class ChatIconBarView extends View {
     private final int iconInsetPx = Math.round(ICON_INSET_DP * density);
     private final int touchSlopPx;
 
+    // v1030: the mic/send circle is DETACHED from the capsule (WhatsApp / modern-messenger layout): it hangs off the
+    // capsule's right edge, as thick as the capsule's single-row height, and takes the chat's sent-bubble colour.
+    // The attach/camera/schedule icons stay inside the capsule. One view still owns all touch + animation logic.
+    private static final float OUTSIDE_GAP_DP = 8f;
+    private static final float INNER_RIGHT_PAD_DP = 4f;
+    private final int outsideGapPx = Math.round(OUTSIDE_GAP_DP * density);
+    private final int innerRightPadPx = Math.round(INNER_RIGHT_PAD_DP * density);
+    private int micDiameterPx = Math.round(50f * density);   // container overwrites with the real capsule height
+    private Paint micIconPaint;
+
     private final Rect attachRect = new Rect();
     private final Rect cameraRect = new Rect();
     private final Rect scheduleRect = new Rect();
@@ -136,7 +146,9 @@ public class ChatIconBarView extends View {
         // FollowButtonStyler.primaryColor / ReelSearchHistoryActivity#
         // styleFollowBtn) instead of the generic brand_primary, so the send
         // button matches the app's actual "primary action" color.
-        circlePaint.setColor(com.callx.app.utils.FollowButtonStyler.primaryColor(getContext()));
+        circlePaint.setColor(accentFor(getContext()));
+        micIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        applyMicIconTint(circlePaint.getColor());
         pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         pressPaint.setColor(Color.WHITE);
         pressPaint.setAlpha(40);
@@ -177,33 +189,61 @@ public class ChatIconBarView extends View {
 
     // ── Measure / layout ─────────────────────────────────────────────────
 
+    /** Capsule-side width: attach/camera (when expanded) + schedule (while composing) + the right inner padding. */
+    private int insideWidthPx() {
+        int n = (expandedLayout ? 2 : 0) + (scheduleVisible ? 1 : 0);
+        if (n == 0) return 0;
+        return n * slotSizePx + (n - 1) * gapPx + innerRightPadPx;
+    }
+
+    /** Width this view sticks OUT of the capsule: gap + the detached circle. 0 while mic/send is hidden. */
+    public int getDetachedExtraPx() {
+        return micSendVisible ? outsideGapPx + micDiameterPx : 0;
+    }
+
+    /** Container hands in the capsule's single-row height so the circle is exactly as thick as the capsule. */
+    public void setMicDiameterPx(int d) {
+        if (d <= 0 || d == micDiameterPx) return;
+        micDiameterPx = d;
+        invalidate();      // the container measures this view right after setting it — no requestLayout here
+    }
+
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int desiredWidth = expandedLayout
-                ? slotSizePx * 3 + gapPx * 2
-                : slotSizePx;
-        if (scheduleVisible) desiredWidth += slotSizePx + gapPx;
+        final int desiredWidth = insideWidthPx() + getDetachedExtraPx();
+        final int desiredHeight = micSendVisible ? micDiameterPx : slotSizePx;
         setMeasuredDimension(
                 resolveSizeAndState(desiredWidth, widthMeasureSpec, 0),
-                resolveSizeAndState(slotSizePx, heightMeasureSpec, 0));
+                resolveSizeAndState(desiredHeight, heightMeasureSpec, 0));
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        int top = (h - slotSizePx) / 2;
-        micSendRect.set(w - slotSizePx, top, w, top + slotSizePx);
-        int precedingLeft = micSendRect.left;
+        layoutRects(w, h);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        layoutRects(r - l, b - t);   // mic diameter / schedule / mic visibility can change without a size change
+    }
+
+    private void layoutRects(int w, int h) {
+        final int d = micDiameterPx;
+        final int micTop = (h - d) / 2;
+        micSendRect.set(w - d, micTop, w, micTop + d);
+        // Capsule's right edge sits `outsideGap` left of the circle; icons keep the old 4dp inner padding.
+        final int capsuleRight = micSendVisible ? micSendRect.left - outsideGapPx : w;
+        final int top = (h - slotSizePx) / 2;
+        int edge = capsuleRight - innerRightPadPx;
         if (scheduleVisible) {
-            int scheduleRight = precedingLeft - gapPx;
-            scheduleRect.set(scheduleRight - slotSizePx, top,
-                    scheduleRight, top + slotSizePx);
-            precedingLeft = scheduleRect.left;
+            scheduleRect.set(edge - slotSizePx, top, edge, top + slotSizePx);
+            edge = scheduleRect.left - gapPx;
         } else {
             scheduleRect.setEmpty();
         }
-        cameraRect.set(precedingLeft - gapPx - slotSizePx, top,
-                precedingLeft - gapPx, top + slotSizePx);
+        cameraRect.set(edge - slotSizePx, top, edge, top + slotSizePx);
         attachRect.set(cameraRect.left - gapPx - slotSizePx, top,
                 cameraRect.left - gapPx, top + slotSizePx);
     }
@@ -233,18 +273,27 @@ public class ChatIconBarView extends View {
         int cx = micSendRect.centerX();
         int cy = micSendRect.centerY();
         circlePaint.setAlpha(255);
-        canvas.drawCircle(cx, cy, slotSizePx / 2f, circlePaint);
+        canvas.drawCircle(cx, cy, micSendRect.width() / 2f, circlePaint);
 
         if (sendFraction < 0.995f) {
             int alpha = Math.round((1f - sendFraction) * 255);
             canvas.save();
             canvas.scale(micIconScale, micIconScale, cx, cy);
-            drawIcon(canvas, micIcon, micSendRect, alpha / 255f, 1f, micEnabled ? 255 : 100);
+            drawMicSendIcon(canvas, micIcon, cx, cy, alpha / 255f, micEnabled ? 255 : 100);
             canvas.restore();
         }
         if (sendFraction > 0.005f) {
-            drawIcon(canvas, sendIcon, micSendRect, sendFraction, 1f, sendEnabled ? 255 : 100);
+            drawMicSendIcon(canvas, sendIcon, cx, cy, sendFraction, sendEnabled ? 255 : 100);
         }
+    }
+
+    /** Mic/send glyph, centred in the (bigger) detached circle at its native bitmap size, tinted for contrast on the accent. */
+    private void drawMicSendIcon(Canvas canvas, Bitmap icon, int cx, int cy, float alpha, int baseAlpha) {
+        if (icon == null || alpha <= 0f) return;
+        final int half = Math.max(1, slotSizePx - iconInsetPx * 2) / 2;
+        iconDestRect.set(cx - half, cy - half, cx + half, cy + half);
+        micIconPaint.setAlpha(Math.round(alpha * baseAlpha));
+        canvas.drawBitmap(icon, null, iconDestRect, micIconPaint);
     }
 
     private void drawIcon(Canvas canvas, Bitmap icon, Rect slot, float alpha, float scale) {
@@ -411,8 +460,27 @@ public class ChatIconBarView extends View {
      *  background on btnSend/btnMic directly; now it just recolors this
      *  view's Paint). */
     public void setAccentColor(int color) {
+        if (circlePaint.getColor() == color) return;
         circlePaint.setColor(color);
+        applyMicIconTint(color);
         invalidate();
+    }
+
+    /** Mic/send glyph colour that stays readable on whatever accent the user picked (light bubble colours too). */
+    private void applyMicIconTint(int accent) {
+        if (micIconPaint == null) return;
+        micIconPaint.setColorFilter(new android.graphics.PorterDuffColorFilter(
+                com.callx.app.utils.BubbleColorStore.readableOn(accent), android.graphics.PorterDuff.Mode.SRC_IN));
+    }
+
+    /**
+     * v1030: the mic/send circle follows the SENT-bubble colour: a user-picked bubble colour when there is one, else the
+     * existing accent ({@code FollowButtonStyler.primaryColor}). Use everywhere this view's accent is (re)applied.
+     */
+    public static int accentFor(android.content.Context ctx) {
+        final int primary = com.callx.app.utils.FollowButtonStyler.primaryColor(ctx);
+        com.callx.app.utils.BubbleColorStore.ensureLoaded(ctx);
+        return com.callx.app.utils.BubbleColorStore.bubbleColor(true, primary);
     }
 
     /**
@@ -446,7 +514,10 @@ public class ChatIconBarView extends View {
      *  and camera are unaffected — matches the original controller, which
      *  never touched them for block state either. */
     public void setMicSendVisible(boolean visible) {
-        this.micSendVisible = visible;
+        if (this.micSendVisible != visible) {
+            this.micSendVisible = visible;
+            requestLayout();      // capsule width / circle presence change with it
+        }
         refreshScheduleVisibility();
         invalidate();
     }

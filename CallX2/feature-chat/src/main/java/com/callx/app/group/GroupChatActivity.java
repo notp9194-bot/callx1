@@ -769,6 +769,7 @@ public class GroupChatActivity extends AppCompatActivity
         final int v = com.callx.app.utils.BubbleColorStore.sVersion;
         if (v == bubbleColorVersionApplied) return;
         bubbleColorVersionApplied = v;
+        binding.chatIconBar.setAccentColor(com.callx.app.chat.ui.ChatIconBarView.accentFor(this));   // mic/send circle follows the sent-bubble colour
         if (pagingAdapter != null) pagingAdapter.notifyBubbleColorChanged();
     }
 
@@ -6457,7 +6458,7 @@ public class GroupChatActivity extends AppCompatActivity
         // instead of swapping a GradientDrawable background on separate
         // btnSend/btnMic ImageButtons.
         binding.chatIconBar.setAccentColor(
-                com.callx.app.utils.FollowButtonStyler.primaryColor(this));
+                com.callx.app.chat.ui.ChatIconBarView.accentFor(this));
 
         // Apply wallpaper
         applyWallpaper();

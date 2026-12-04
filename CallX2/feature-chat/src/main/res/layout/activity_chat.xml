@@ -409,8 +409,7 @@
                 android:layout_marginEnd="10dp"
                 android:layout_marginTop="6dp"
                 android:layout_marginBottom="12dp"
-                android:clipChildren="false"
-                android:background="@drawable/bg_chat_input_capsule">
+                android:clipChildren="false">
 
                     <!-- Input row — view-once toggle on the left, message
                          field in the middle, attach+camera grouped on the

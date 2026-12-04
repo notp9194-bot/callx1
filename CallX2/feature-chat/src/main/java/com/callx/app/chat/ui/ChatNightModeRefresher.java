@@ -60,7 +60,10 @@ public final class ChatNightModeRefresher {
             if (b.etMessage.getCurrentTextColor() != inputText) b.etMessage.setTextColor(inputText);
             if (b.etMessage.getCurrentHintTextColor() != muted) b.etMessage.setHintTextColor(muted);
         }
-        if (b.chatIconBar != null) b.chatIconBar.refreshTheme();
+        if (b.chatIconBar != null) {
+            b.chatIconBar.refreshTheme();
+            b.chatIconBar.setAccentColor(ChatIconBarView.accentFor(a));   // sent-bubble colour for the day/night in effect
+        }
 
         text(b.tvCharCount, muted);
         final int surface = ContextCompat.getColor(a, R.color.surface_input);
@@ -96,6 +99,11 @@ public final class ChatNightModeRefresher {
         if (capsule == null) return;
         final int fill = ContextCompat.getColor(a, R.color.chat_input_bar_bg);
         final int stroke = ContextCompat.getColor(a, R.color.divider);
+        if (capsule instanceof ChatInputBarContainer) {   // v1030: capsule is painted by the container itself
+            ((ChatInputBarContainer) capsule).recolorCapsule(fill, stroke,
+                    Math.max(1, Math.round(0.5f * a.getResources().getDisplayMetrics().density)));
+            return;
+        }
         final Drawable bg = capsule.getBackground();
         if (bg instanceof GradientDrawable) {
             final GradientDrawable g = (GradientDrawable) bg.mutate();
