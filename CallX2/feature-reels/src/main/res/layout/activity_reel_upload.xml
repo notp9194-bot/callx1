@@ -1,92 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Reel Upload — premium iOS-style wizard (white UI, purple accent, rounded cards).
+     Every view ID from the previous layout is preserved; only the look changed.
+     All icons are the app's existing drawables (ic_*). -->
 <LinearLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="?attr/colorSurface">
+    android:background="@color/ios_bg">
 
-    <com.google.android.material.appbar.AppBarLayout
+    <!-- Top bar: back arrow + centered title (iOS navigation bar) -->
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="?attr/colorSurface"
-        app:elevation="4dp">
+        android:layout_height="54dp"
+        android:background="@color/ios_bg"
+        app:navigationIcon="@drawable/ic_back"
+        app:navigationIconTint="@color/ios_text">
+        <TextView
+            android:id="@+id/tv_toolbar_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:text="New Reel"
+            android:textColor="@color/ios_text"
+            android:textSize="17sp"
+            android:textStyle="bold"
+            android:fontFamily="sans-serif-medium"/>
+    </com.google.android.material.appbar.MaterialToolbar>
 
-        <androidx.appcompat.widget.Toolbar
-            android:id="@+id/toolbar"
-            android:layout_width="match_parent"
-            android:layout_height="?attr/actionBarSize"
-            app:title="New Reel"
-            app:titleTextColor="@color/bar_on_background"
-            app:navigationIcon="@drawable/ic_back"/>
-    </com.google.android.material.appbar.AppBarLayout>
-
-    <!-- ── Step indicator (priority-ordered wizard: which "option screen" the
-         user is currently on) ─────────────────────────────────────────────
-         Reused from the Add Status screen's dot-stepper UI (same
-         bg_trim_gradient_button / bg_trim_circle_btn drawables from :core,
-         same active/inactive coloring logic) instead of the old thin
-         horizontal ProgressBar — same numbered-circle + connecting-line
-         look, just 4 dots here (this wizard has 4 steps, Status has 3). -->
+    <!-- Stepper: numbered circles joined by lines + centered step name -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:paddingTop="10dp"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:paddingTop="4dp"
         android:paddingBottom="10dp">
-
-        <!-- ✅ "Step X of Y" strip: shared premium gradient pill
-             (@drawable/bg_step_indicator_pill, in :core) + an uppercase step-name
-             label (tv_step_name) shown after the pill, no background of its own,
-             sized bigger than the pill text — same pattern as Reel Editor / Reel
-             Photo Editor. Pill padding/text size come from @dimen/step_pill_* in
-             :core. -->
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:layout_marginBottom="12dp">
-
-            <TextView
-                android:id="@+id/tv_step_title"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Step 1 of 4"
-                android:textColor="#FFFFFF"
-                android:textSize="@dimen/step_pill_text_size"
-                android:textStyle="bold"
-                android:letterSpacing="0.02"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="center"
-                android:background="@drawable/bg_step_indicator_pill"
-                android:paddingStart="@dimen/step_pill_padding_h"
-                android:paddingEnd="@dimen/step_pill_padding_h"
-                android:paddingTop="@dimen/step_pill_padding_v"
-                android:paddingBottom="@dimen/step_pill_padding_v"
-                android:maxLines="1"
-                android:ellipsize="end"/>
-
-            <TextView
-                android:id="@+id/tv_step_name"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:text="Media"
-                android:textAllCaps="true"
-                android:textColor="@color/trim_text_primary"
-                android:textSize="@dimen/step_name_text_size"
-                android:textStyle="bold"
-                android:letterSpacing="0.02"
-                android:fontFamily="sans-serif-medium"
-                android:maxLines="1"
-                android:ellipsize="end"/>
-
-        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/reel_upload_stepper"
@@ -94,19 +46,16 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical">
-
             <FrameLayout
-                android:layout_width="50dp"
-                android:layout_height="50dp">
-
+                android:layout_width="40dp"
+                android:layout_height="40dp">
                 <ImageView
                     android:id="@+id/step_ring_1"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:src="@drawable/bg_step_active_ring"
+                    android:src="@drawable/bg_ios_step_halo"
                     android:contentDescription="@null"
                     android:visibility="gone"/>
-
                 <TextView
                     android:id="@+id/step_dot_1"
                     android:layout_width="28dp"
@@ -114,10 +63,10 @@
                     android:layout_gravity="center"
                     android:gravity="center"
                     android:text="1"
-                    android:textSize="12sp"
-                    android:textColor="@color/white"
+                    android:textSize="13sp"
                     android:textStyle="bold"
-                    android:background="@drawable/bg_trim_gradient_button"/>
+                    android:textColor="@android:color/white"
+                    android:background="@drawable/bg_ios_step_on"/>
             </FrameLayout>
             <View
                 android:id="@+id/step_line_1"
@@ -125,19 +74,17 @@
                 android:layout_height="2dp"
                 android:layout_weight="1"
                 android:layout_marginHorizontal="6dp"
-                android:background="@color/trim_divider"/>
+                android:background="@color/ios_divider"/>
             <FrameLayout
-                android:layout_width="50dp"
-                android:layout_height="50dp">
-
+                android:layout_width="40dp"
+                android:layout_height="40dp">
                 <ImageView
                     android:id="@+id/step_ring_2"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:src="@drawable/bg_step_active_ring"
+                    android:src="@drawable/bg_ios_step_halo"
                     android:contentDescription="@null"
                     android:visibility="gone"/>
-
                 <TextView
                     android:id="@+id/step_dot_2"
                     android:layout_width="28dp"
@@ -145,10 +92,10 @@
                     android:layout_gravity="center"
                     android:gravity="center"
                     android:text="2"
-                    android:textSize="12sp"
-                    android:textColor="@color/trim_text_secondary"
+                    android:textSize="13sp"
                     android:textStyle="bold"
-                    android:background="@drawable/bg_trim_circle_btn"/>
+                    android:textColor="@color/ios_text_secondary"
+                    android:background="@drawable/bg_ios_step_off"/>
             </FrameLayout>
             <View
                 android:id="@+id/step_line_2"
@@ -156,19 +103,17 @@
                 android:layout_height="2dp"
                 android:layout_weight="1"
                 android:layout_marginHorizontal="6dp"
-                android:background="@color/trim_divider"/>
+                android:background="@color/ios_divider"/>
             <FrameLayout
-                android:layout_width="50dp"
-                android:layout_height="50dp">
-
+                android:layout_width="40dp"
+                android:layout_height="40dp">
                 <ImageView
                     android:id="@+id/step_ring_3"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:src="@drawable/bg_step_active_ring"
+                    android:src="@drawable/bg_ios_step_halo"
                     android:contentDescription="@null"
                     android:visibility="gone"/>
-
                 <TextView
                     android:id="@+id/step_dot_3"
                     android:layout_width="28dp"
@@ -176,10 +121,10 @@
                     android:layout_gravity="center"
                     android:gravity="center"
                     android:text="3"
-                    android:textSize="12sp"
-                    android:textColor="@color/trim_text_secondary"
+                    android:textSize="13sp"
                     android:textStyle="bold"
-                    android:background="@drawable/bg_trim_circle_btn"/>
+                    android:textColor="@color/ios_text_secondary"
+                    android:background="@drawable/bg_ios_step_off"/>
             </FrameLayout>
             <View
                 android:id="@+id/step_line_3"
@@ -187,19 +132,17 @@
                 android:layout_height="2dp"
                 android:layout_weight="1"
                 android:layout_marginHorizontal="6dp"
-                android:background="@color/trim_divider"/>
+                android:background="@color/ios_divider"/>
             <FrameLayout
-                android:layout_width="50dp"
-                android:layout_height="50dp">
-
+                android:layout_width="40dp"
+                android:layout_height="40dp">
                 <ImageView
                     android:id="@+id/step_ring_4"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:src="@drawable/bg_step_active_ring"
+                    android:src="@drawable/bg_ios_step_halo"
                     android:contentDescription="@null"
                     android:visibility="gone"/>
-
                 <TextView
                     android:id="@+id/step_dot_4"
                     android:layout_width="28dp"
@@ -207,13 +150,34 @@
                     android:layout_gravity="center"
                     android:gravity="center"
                     android:text="4"
-                    android:textSize="12sp"
-                    android:textColor="@color/trim_text_secondary"
+                    android:textSize="13sp"
                     android:textStyle="bold"
-                    android:background="@drawable/bg_trim_circle_btn"/>
+                    android:textColor="@color/ios_text_secondary"
+                    android:background="@drawable/bg_ios_step_off"/>
             </FrameLayout>
         </LinearLayout>
 
+        <TextView
+            android:id="@+id/tv_step_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:text="Step 1 of 4"
+            android:visibility="gone"/>
+
+        <TextView
+            android:id="@+id/tv_step_name"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="2dp"
+            android:text="Media"
+            android:textColor="@color/ios_text"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:fontFamily="sans-serif-medium"
+            android:maxLines="1"
+            android:ellipsize="end"/>
     </LinearLayout>
 
     <androidx.core.widget.NestedScrollView
@@ -221,1151 +185,1263 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:padding="16dp">
+        android:clipToPadding="false"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="16dp">
 
         <ViewFlipper
             android:id="@+id/step_flipper"
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
 
-            <!-- ═══════════════ STEP 1 · MEDIA (priority: what to post) ═══════════════ -->
+            <!-- ═══════════ STEP 1 · MEDIA ═══════════ -->
             <LinearLayout
                 android:id="@+id/step_media"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-            <!-- ── Media Type Toggle ───────────────────────────────────────────────
-                 Toggle between Video reel and Photo slideshow (up to 10 photos).
-            -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:orientation="horizontal"
-                android:layout_marginBottom="12dp"
-                android:background="@drawable/bg_reel_follow_btn"
-                android:padding="3dp">
-
-                <Button
-                    android:id="@+id/btn_media_type_video"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:text="Video"
-                    android:textSize="13sp"
-                    android:fontFamily="sans-serif-medium"
-                    android:background="@color/brand_primary"
-                    android:textColor="#FFFFFF"
-                    style="?attr/borderlessButtonStyle"/>
-
-                <Button
-                    android:id="@+id/btn_media_type_photos"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:text="Photos"
-                    android:textSize="13sp"
-                    android:fontFamily="sans-serif-medium"
-                    android:background="@android:color/transparent"
-                    android:textColor="@color/text_secondary"
-                    style="?attr/borderlessButtonStyle"/>
-            </LinearLayout>
-
-            <!-- Video preview card -->
-            <androidx.cardview.widget.CardView
-                android:id="@+id/card_video_preview"
-                android:layout_width="match_parent"
-                android:layout_height="220dp"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp"
-                android:layout_marginBottom="16dp">
-
-                <FrameLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:background="#000000">
-
-                    <androidx.media3.ui.PlayerView
-                        android:id="@+id/player_preview"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        app:use_controller="true"
-                        app:resize_mode="fit"/>
-
-                    <ImageView
-                        android:id="@+id/iv_thumb_preview"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:scaleType="centerCrop"
-                        android:contentDescription="Thumbnail preview"/>
-
-                    <!-- Tap to select video -->
-                    <LinearLayout
-                        android:id="@+id/layout_pick_video"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:orientation="vertical"
-                        android:gravity="center"
-                        android:background="#1A5B5BF6">
-
-                        <ImageView
-                            android:layout_width="48dp"
-                            android:layout_height="48dp"
-                            android:src="@drawable/ic_gallery"
-                            android:tint="@color/brand_primary"
-                            android:contentDescription="Pick video"/>
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="Tap to select video"
-                            android:textColor="@color/brand_primary"
-                            android:textSize="14sp"/>
-                    </LinearLayout>
-
-                    <!-- Compression progress overlay -->
-                    <LinearLayout
-                        android:id="@+id/layout_compression"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:orientation="vertical"
-                        android:gravity="center"
-                        android:background="#CC000000"
-                        android:visibility="gone">
-
-                        <ProgressBar
-                            android:id="@+id/progress_compress"
-                            style="@style/Widget.AppCompat.ProgressBar.Horizontal"
-                            android:layout_width="200dp"
-                            android:layout_height="wrap_content"
-                            android:max="100"
-                            android:progressTint="@color/brand_primary"/>
-
-                        <TextView
-                            android:id="@+id/tv_compress_status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="Compressing…"
-                            android:textColor="#FFFFFF"
-                            android:textSize="13sp"/>
-                    </LinearLayout>
-                </FrameLayout>
-            </androidx.cardview.widget.CardView>
-
-            <!-- ── MODERN Photo Slideshow Card ──────────────────────────────────────
-                 Hidden by default. Appears when user taps "Photos" tab.
-                 Instagram/TikTok level modern design.
-            -->
-            <androidx.cardview.widget.CardView
-                android:id="@+id/card_photos"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                app:cardCornerRadius="16dp"
-                app:cardElevation="4dp"
-                app:cardBackgroundColor="?attr/colorSurface"
-                android:layout_marginBottom="16dp"
-                android:visibility="gone">
-
+                <!-- Segmented control: Video | Photos -->
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical">
+                    android:layout_height="46dp"
+                    android:orientation="horizontal"
+                    android:layout_marginBottom="14dp"
+                    android:background="@drawable/bg_ios_segment_track"
+                    android:padding="3dp">
+                    <Button
+                        android:id="@+id/btn_media_type_video"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:text="Video"
+                        android:textSize="14sp"
+                        android:textAllCaps="false"
+                        android:fontFamily="sans-serif-medium"
+                        android:background="@drawable/bg_ios_segment_on"
+                        android:textColor="#FFFFFF"
+                        android:minHeight="0dp"
+                        style="?attr/borderlessButtonStyle"/>
+                    <Button
+                        android:id="@+id/btn_media_type_photos"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:text="Photos"
+                        android:textSize="14sp"
+                        android:textAllCaps="false"
+                        android:fontFamily="sans-serif-medium"
+                        android:background="@android:color/transparent"
+                        android:textColor="@color/ios_text"
+                        android:minHeight="0dp"
+                        style="?attr/borderlessButtonStyle"/>
+                </LinearLayout>
 
-                    <!-- Live Preview Canvas (black bg, shows slideshow preview) -->
+                <!-- Video preview / picker card (dashed drop zone until a video is chosen) -->
+                <androidx.cardview.widget.CardView
+                    android:id="@+id/card_video_preview"
+                    android:layout_width="match_parent"
+                    android:layout_height="240dp"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:cardBackgroundColor="@color/ios_surface"
+                    android:layout_marginBottom="18dp">
                     <FrameLayout
                         android:layout_width="match_parent"
-                        android:layout_height="200dp"
-                        android:background="#000000">
+                        android:layout_height="match_parent"
+                        android:background="@color/ios_surface">
 
-                        <!-- Empty state illustration -->
+                        <androidx.media3.ui.PlayerView
+                            android:id="@+id/player_preview"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            app:use_controller="true"
+                            app:resize_mode="fit"/>
+
+                        <ImageView
+                            android:id="@+id/iv_thumb_preview"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:scaleType="centerCrop"
+                            android:contentDescription="Thumbnail preview"/>
+
                         <LinearLayout
-                            android:id="@+id/layout_photo_empty_state"
+                            android:id="@+id/layout_pick_video"
                             android:layout_width="match_parent"
                             android:layout_height="match_parent"
                             android:orientation="vertical"
                             android:gravity="center"
-                            android:visibility="visible">
-
-                            <TextView
+                            android:background="@drawable/bg_ios_dashed_zone">
+                            <ImageView
                                 android:layout_width="64dp"
                                 android:layout_height="64dp"
-                                android:text="🖼️"
-                                android:textSize="40sp"
-                                android:gravity="center"/>
-
+                                android:src="@drawable/ic_reels_clapper_play"
+                                android:tint="@color/ios_purple"
+                                android:contentDescription="Pick video"/>
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Add photos to preview slideshow"
-                                android:textColor="#99FFFFFF"
-                                android:textSize="13sp"
-                                android:layout_marginTop="8dp"/>
+                                android:layout_marginTop="12dp"
+                                android:text="Tap to select video"
+                                android:textColor="@color/ios_text"
+                                android:textSize="16sp"
+                                android:textStyle="bold"
+                                android:fontFamily="sans-serif-medium"/>
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="Or drag and drop"
+                                android:textColor="@color/ios_text_secondary"
+                                android:textSize="12sp"/>
                         </LinearLayout>
 
-                        <!-- Selected count badge (top-right) -->
-                        <TextView
-                            android:id="@+id/tv_photo_count"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="0 / 10"
-                            android:textColor="#FFFFFF"
-                            android:textSize="12sp"
-                            android:fontFamily="sans-serif-medium"
-                            android:background="#BB000000"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:paddingVertical="4dp"
-                            android:layout_gravity="top|end"
-                            android:layout_margin="10dp"/>
+                        <LinearLayout
+                            android:id="@+id/layout_compression"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:orientation="vertical"
+                            android:gravity="center"
+                            android:background="#CC000000"
+                            android:visibility="gone">
+                            <ProgressBar
+                                android:id="@+id/progress_compress"
+                                style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+                                android:layout_width="200dp"
+                                android:layout_height="wrap_content"
+                                android:max="100"
+                                android:progressTint="@color/ios_purple"/>
+                            <TextView
+                                android:id="@+id/tv_compress_status"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:text="Compressing…"
+                                android:textColor="#FFFFFF"
+                                android:textSize="13sp"/>
+                        </LinearLayout>
                     </FrameLayout>
+                </androidx.cardview.widget.CardView>
 
-                    <!-- Thumbnail strip + Add button row -->
+                <!-- Photo slideshow card (shown when "Photos" is selected) -->
+                <androidx.cardview.widget.CardView
+                    android:id="@+id/card_photos"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:cardBackgroundColor="@color/ios_card"
+                    android:layout_marginBottom="18dp"
+                    android:visibility="gone">
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="vertical"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:paddingTop="14dp"
-                        android:paddingBottom="4dp">
+                        android:background="@drawable/bg_ios_card">
 
-                        <!-- Horizontal thumbnail row -->
-                        <HorizontalScrollView
+                        <FrameLayout
                             android:layout_width="match_parent"
-                            android:layout_height="88dp"
-                            android:scrollbars="none"
-                            android:layout_marginBottom="12dp">
-
+                            android:layout_height="180dp"
+                            android:background="@color/ios_surface">
                             <LinearLayout
-                                android:id="@+id/ll_photo_preview_container"
-                                android:layout_width="wrap_content"
+                                android:id="@+id/layout_photo_empty_state"
+                                android:layout_width="match_parent"
                                 android:layout_height="match_parent"
-                                android:orientation="horizontal"
-                                android:gravity="center_vertical"/>
-                        </HorizontalScrollView>
+                                android:orientation="vertical"
+                                android:gravity="center"
+                                android:visibility="visible">
+                                <ImageView
+                                    android:layout_width="48dp"
+                                    android:layout_height="48dp"
+                                    android:src="@drawable/ic_gallery"
+                                    android:tint="@color/ios_purple"
+                                    android:contentDescription="@null"/>
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Add photos to preview slideshow"
+                                    android:textColor="@color/ios_text_secondary"
+                                    android:textSize="13sp"
+                                    android:layout_marginTop="10dp"/>
+                            </LinearLayout>
+                            <TextView
+                                android:id="@+id/tv_photo_count"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="0 / 10"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
+                                android:fontFamily="sans-serif-medium"
+                                android:background="@drawable/bg_ios_purple_pill"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:paddingVertical="4dp"
+                                android:layout_gravity="top|end"
+                                android:layout_margin="10dp"/>
+                        </FrameLayout>
 
-                        <!-- Add Photos CTA -->
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btn_pick_photos"
-                            android:layout_width="match_parent"
-                            android:layout_height="48dp"
-                            android:text="+ Add Photos (up to 10)"
-                            android:textSize="14sp"
-                            android:textColor="#FFFFFF"
-                            app:backgroundTint="@color/brand_primary"
-                            app:cornerRadius="12dp"
-                            app:icon="@drawable/ic_gallery"
-                            app:iconGravity="textStart"
-                            app:iconTint="#FFFFFF"
-                            app:iconPadding="8dp"
-                            android:layout_marginBottom="4dp"
-                            style="@style/Widget.MaterialComponents.Button"/>
-
-                        <!-- Hint text -->
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="💡 Tap = caption  •  Long-press = reorder / remove  •  ★ = set cover"
-                            android:textColor="@color/text_secondary"
+                            android:orientation="vertical"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:paddingTop="14dp"
+                            android:paddingBottom="4dp">
+                            <HorizontalScrollView
+                                android:layout_width="match_parent"
+                                android:layout_height="88dp"
+                                android:scrollbars="none"
+                                android:layout_marginBottom="12dp">
+                                <LinearLayout
+                                    android:id="@+id/ll_photo_preview_container"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="match_parent"
+                                    android:orientation="horizontal"
+                                    android:gravity="center_vertical"/>
+                            </HorizontalScrollView>
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_pick_photos"
+                                android:layout_width="match_parent"
+                                android:layout_height="50dp"
+                                android:text="Add Photos (up to 10)"
+                                app:icon="@drawable/ic_gallery"
+                                app:iconGravity="textStart"
+                                app:iconPadding="8dp"
+                                style="@style/Widget.CallX.IosButton"
+                                android:textSize="15sp"
+                                app:cornerRadius="25dp"
+                                android:layout_marginBottom="4dp"/>
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="Tap = caption  •  Long-press = reorder / remove  •  ★ = set cover"
+                                android:textColor="@color/ios_text_secondary"
+                                android:textSize="11sp"
+                                android:gravity="center"
+                                android:layout_marginTop="6dp"
+                                android:layout_marginBottom="14dp"/>
+                        </LinearLayout>
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/ios_divider"
+                            android:layout_marginStart="14dp"
+                            android:layout_marginEnd="14dp"/>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:paddingTop="16dp"
+                            android:paddingBottom="16dp">
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Duration per photo"
+                        android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                        android:layout_marginBottom="10dp"/>
+                    <RadioGroup
+                        android:id="@+id/rg_photo_duration"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginBottom="18dp">
+                        <RadioButton
+                            android:id="@+id/rb_dur_2"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="2s"
+                            android:textSize="13sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_dur_3"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="3s"
+                            android:textSize="13sp"
+                            android:gravity="center"
+                            android:checked="true"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_dur_5"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="5s"
+                            android:textSize="13sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_dur_7"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="7s"
+                            android:textSize="13sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_dur_10"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="10s"
+                            android:textSize="13sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:textColor="@color/ios_chip_text"/>
+                    </RadioGroup>
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Transition style"
+                        android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                        android:layout_marginBottom="10dp"/>
+                    <RadioGroup
+                        android:id="@+id/rg_transition"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginBottom="18dp">
+                        <RadioButton
+                            android:id="@+id/rb_tr_fade"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Fade"
+                            android:textSize="12sp"
+                            android:gravity="center"
+                            android:checked="true"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_tr_slide"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Slide"
+                            android:textSize="12sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_tr_zoom"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Zoom"
+                            android:textSize="12sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_tr_none"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="None"
+                            android:textSize="12sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:textColor="@color/ios_chip_text"/>
+                    </RadioGroup>
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Photo filter"
+                        android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                        android:layout_marginBottom="10dp"/>
+                    <RadioGroup
+                        android:id="@+id/rg_photo_filter"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginBottom="18dp">
+                        <RadioButton
+                            android:id="@+id/rb_filter_normal"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Normal"
                             android:textSize="11sp"
                             android:gravity="center"
-                            android:layout_marginTop="6dp"
-                            android:layout_marginBottom="14dp"/>
+                            android:checked="true"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_filter_warm"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Warm"
+                            android:textSize="11sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_filter_cool"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Cool"
+                            android:textSize="11sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_filter_vivid"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="Vivid"
+                            android:textSize="11sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:layout_marginEnd="6dp"
+                            android:textColor="@color/ios_chip_text"/>
+                        <RadioButton
+                            android:id="@+id/rb_filter_bw"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="1"
+                            android:text="B&amp;W"
+                            android:textSize="11sp"
+                            android:gravity="center"
+                            android:button="@null"
+                            android:background="@drawable/selector_ios_chip"
+                            android:textColor="@color/ios_chip_text"/>
+                    </RadioGroup>
 
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:orientation="horizontal"
+                                android:gravity="center_vertical">
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="Auto-loop slideshow"
+                                    android:textColor="@color/ios_text"
+                                    android:textSize="15sp"/>
+                                <androidx.appcompat.widget.SwitchCompat
+                                    android:id="@+id/sw_auto_loop"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    app:thumbTint="@color/ios_switch_thumb"
+                                    app:trackTint="@color/ios_switch_track"
+                                    android:checked="false"/>
+                            </LinearLayout>
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_add_more_photos"
+                                android:layout_width="match_parent"
+                                android:layout_height="48dp"
+                                android:text="Add More Photos"
+                                android:layout_marginTop="8dp"
+                                app:icon="@drawable/ic_gallery"
+                                app:iconGravity="textStart"
+                                app:iconTint="@color/ios_purple"
+                                style="@style/Widget.CallX.IosButton.Outline"
+                                android:textSize="15sp"
+                                app:cornerRadius="24dp"/>
+                        </LinearLayout>
                     </LinearLayout>
+                </androidx.cardview.widget.CardView>
 
-                    <!-- Divider -->
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:background="@color/divider"
-                        android:layout_marginStart="14dp"
-                        android:layout_marginEnd="14dp"/>
-
-                    <!-- ── SETTINGS SECTION ─────────────────────────────── -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
+                <LinearLayout
+                    android:id="@+id/layout_video_info"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:visibility="gone"
+                    android:layout_marginBottom="14dp">
+                    <TextView
+                        android:id="@+id/tv_video_info"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:paddingTop="16dp"
-                        android:paddingBottom="16dp">
-
-                        <!-- Duration per photo (chip style) -->
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal"
-                            android:gravity="center_vertical"
-                            android:layout_marginBottom="8dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="⏱ Duration per photo"
-                                android:textColor="@color/text_primary"
-                                android:textSize="13sp"
-                                android:fontFamily="sans-serif-medium"/>
-                        </LinearLayout>
-
-                        <!-- Duration RadioGroup styled as chips -->
-                        <RadioGroup
-                            android:id="@+id/rg_photo_duration"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal"
-                            android:layout_marginBottom="16dp">
-
-                            <RadioButton
-                                android:id="@+id/rb_dur_2"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="2s"
-                                android:textSize="13sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="4dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_dur_3"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="3s"
-                                android:textSize="13sp"
-                                android:gravity="center"
-                                android:checked="true"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="4dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_dur_5"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="5s"
-                                android:textSize="13sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="4dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_dur_7"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="7s"
-                                android:textSize="13sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="4dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_dur_10"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="10s"
-                                android:textSize="13sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:textColor="@color/selector_chip_text"/>
-                        </RadioGroup>
-
-                        <!-- Transition style -->
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal"
-                            android:gravity="center_vertical"
-                            android:layout_marginBottom="8dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="✨ Transition style"
-                                android:textColor="@color/text_primary"
-                                android:textSize="13sp"
-                                android:fontFamily="sans-serif-medium"/>
-                        </LinearLayout>
-
-                        <RadioGroup
-                            android:id="@+id/rg_transition"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal"
-                            android:layout_marginBottom="16dp">
-
-                            <RadioButton
-                                android:id="@+id/rb_tr_fade"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="Fade"
-                                android:textSize="12sp"
-                                android:gravity="center"
-                                android:checked="true"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="4dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_tr_slide"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="Slide"
-                                android:textSize="12sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="4dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_tr_zoom"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="Zoom"
-                                android:textSize="12sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="4dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_tr_none"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="None"
-                                android:textSize="12sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:textColor="@color/selector_chip_text"/>
-                        </RadioGroup>
-
-                        <!-- Photo filter -->
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal"
-                            android:gravity="center_vertical"
-                            android:layout_marginBottom="8dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="🎨 Photo filter"
-                                android:textColor="@color/text_primary"
-                                android:textSize="13sp"
-                                android:fontFamily="sans-serif-medium"/>
-                        </LinearLayout>
-
-                        <RadioGroup
-                            android:id="@+id/rg_photo_filter"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal"
-                            android:layout_marginBottom="16dp">
-
-                            <RadioButton
-                                android:id="@+id/rb_filter_normal"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="Normal"
-                                android:textSize="11sp"
-                                android:gravity="center"
-                                android:checked="true"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="3dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_filter_warm"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="🌅Warm"
-                                android:textSize="11sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="3dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_filter_cool"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="❄Cool"
-                                android:textSize="11sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="3dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_filter_vivid"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="🎨Vivid"
-                                android:textSize="11sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:layout_marginEnd="3dp"
-                                android:textColor="@color/selector_chip_text"/>
-
-                            <RadioButton
-                                android:id="@+id/rb_filter_bw"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_weight="1"
-                                android:text="⬛B&amp;W"
-                                android:textSize="11sp"
-                                android:gravity="center"
-                                android:button="@null"
-                                android:background="@drawable/selector_chip_reel"
-                                android:textColor="@color/selector_chip_text"/>
-                        </RadioGroup>
-
-                        <!-- Auto-loop toggle row -->
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="48dp"
-                            android:orientation="horizontal"
-                            android:gravity="center_vertical"
-                            android:background="?attr/selectableItemBackground"
-                            android:layout_marginBottom="2dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="🔄  Auto-loop slideshow"
-                                android:textColor="@color/text_primary"
-                                android:textSize="13sp"/>
-
-                            <androidx.appcompat.widget.SwitchCompat
-                                android:id="@+id/sw_auto_loop"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:checked="false"/>
-                        </LinearLayout>
-
-                        <!-- Add More Photos (secondary) -->
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btn_add_more_photos"
-                            android:layout_width="match_parent"
-                            android:layout_height="44dp"
-                            android:text="+ Add More Photos"
-                            android:textSize="13sp"
-                            android:layout_marginTop="8dp"
-                            app:backgroundTint="#334D79FF"
-                            app:strokeColor="@color/brand_primary"
-                            app:strokeWidth="1dp"
-                            app:cornerRadius="10dp"
-                            app:icon="@drawable/ic_gallery"
-                            app:iconGravity="textStart"
-                            app:iconTint="@color/brand_primary"
-                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"/>
-
-                    </LinearLayout>
+                        android:layout_weight="1"
+                        android:textColor="@color/ios_text_secondary"
+                        android:textSize="12sp"/>
+                    <TextView
+                        android:id="@+id/tv_compression_savings"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/ios_purple"
+                        android:textSize="12sp"
+                        android:fontFamily="sans-serif-medium"/>
                 </LinearLayout>
-            </androidx.cardview.widget.CardView>
 
-
-                        <!-- Video info row -->
-            <LinearLayout
-                android:id="@+id/layout_video_info"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:visibility="gone"
-                android:layout_marginBottom="12dp">
-
-                <TextView
-                    android:id="@+id/tv_video_info"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp"/>
-
-                <TextView
-                    android:id="@+id/tv_compression_savings"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:textColor="@color/brand_accent"
-                    android:textSize="12sp"
-                    android:fontFamily="sans-serif-medium"/>
-            </LinearLayout>
-
-            <!-- Quality selector -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Video Quality"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:fontFamily="sans-serif-medium"
-                android:layout_marginBottom="6dp"/>
-
+                android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="10dp"/>
             <com.google.android.material.chip.ChipGroup
                 android:id="@+id/chip_quality"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 app:singleSelection="true"
                 app:selectionRequired="true"
-                android:layout_marginBottom="16dp">
-
+                app:chipSpacingHorizontal="8dp"
+                app:chipSpacingVertical="8dp"
+                android:layout_marginBottom="8dp">
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_low"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Low (360p)"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
+                    android:text="Low (360p)"/>
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_standard"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Standard (540p)"
-                    android:checked="true"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
+                    android:text="Standard (540p)" android:checked="true"/>
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_hd"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="HD (720p)"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
+                    android:text="HD (720p)"/>
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_fullhd"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Full HD (1080p)"
-                    style="@style/Widget.Material3.Chip.Filter"/>
+                    android:text="Full HD (1080p)"/>
             </com.google.android.material.chip.ChipGroup>
-
             </LinearLayout>
-            <!-- ═══════════════ /STEP 1 ═══════════════ -->
 
-            <!-- ═══════════════ STEP 2 · CAPTION & SOUND ═══════════════ -->
+            <!-- ═══════════ STEP 2 · CAPTION & SOUND ═══════════ -->
             <LinearLayout
                 android:id="@+id/step_caption"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-            <!-- Caption -->
-            <com.google.android.material.textfield.TextInputLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="Write a caption…"
-                style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                android:layout_marginBottom="12dp">
-
-                <com.google.android.material.textfield.TextInputEditText
-                    android:id="@+id/et_caption"
+                <com.google.android.material.textfield.TextInputLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:maxLines="4"
-                    android:maxLength="500"
-                    android:inputType="textMultiLine|textCapSentences"
-                    android:imeOptions="flagNoEnterAction"/>
-            </com.google.android.material.textfield.TextInputLayout>
+                    android:hint="Write a caption…"
+                    app:counterEnabled="true"
+                    app:counterMaxLength="500"
+                    style="@style/Widget.CallX.IosInput"
+                    android:layout_marginBottom="18dp">
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/et_caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minLines="4"
+                        android:maxLines="8"
+                        android:gravity="top|start"
+                        android:maxLength="500"
+                        android:textColor="@color/ios_text"
+                        android:inputType="textMultiLine|textCapSentences"
+                        android:imeOptions="flagNoEnterAction"/>
+                </com.google.android.material.textfield.TextInputLayout>
 
-            <!-- Music/Audio name -->
-            <com.google.android.material.textfield.TextInputLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:hint="Music / Audio name (optional)"
-                style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                android:layout_marginBottom="12dp">
+                <!-- (Music card is injected here programmatically — see injectAudioSection()) -->
 
-                <com.google.android.material.textfield.TextInputEditText
-                    android:id="@+id/et_music"
+                <com.google.android.material.textfield.TextInputLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:singleLine="true"
-                    android:imeOptions="actionDone"
-                    android:inputType="textCapWords"/>
-            </com.google.android.material.textfield.TextInputLayout>
-
+                    android:hint="Music / Audio name (optional)"
+                    app:startIconDrawable="@drawable/ic_music_note"
+                    app:startIconTint="@color/ios_purple"
+                    style="@style/Widget.CallX.IosInput"
+                    android:layout_marginBottom="12dp">
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/et_music"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:singleLine="true"
+                        android:textColor="@color/ios_text"
+                        android:imeOptions="actionDone"
+                        android:inputType="textCapWords"/>
+                </com.google.android.material.textfield.TextInputLayout>
             </LinearLayout>
-            <!-- ═══════════════ /STEP 2 ═══════════════ -->
 
-            <!-- ═══════════════ STEP 3 · AUDIENCE & PERMISSIONS ═══════════════ -->
+            <!-- ═══════════ STEP 3 · AUDIENCE & PERMISSIONS ═══════════ -->
             <LinearLayout
                 android:id="@+id/step_privacy"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
-
-            <!-- Audience selector -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Audience"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:fontFamily="sans-serif-medium"
-                android:layout_marginBottom="6dp"/>
-
+                android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="10dp"/>
             <com.google.android.material.chip.ChipGroup
                 android:id="@+id/chip_audience"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 app:singleSelection="true"
                 app:selectionRequired="true"
-                android:layout_marginBottom="24dp">
-
+                app:chipSpacingHorizontal="8dp"
+                app:chipSpacingVertical="8dp"
+                android:layout_marginBottom="22dp">
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_everyone"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Everyone"
-                    android:checked="true"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
+                    android:text="Everyone" android:checked="true" app:chipIcon="@drawable/ic_reel_explore" app:chipIconVisible="true" app:chipIconSize="18dp" app:chipMinHeight="46dp"/>
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_contacts_only"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Contacts Only"
-                    style="@style/Widget.Material3.Chip.Filter"/>
+                    android:text="Contacts Only" app:chipIcon="@drawable/ic_group" app:chipIconVisible="true" app:chipIconSize="18dp" app:chipMinHeight="46dp"/>
             </com.google.android.material.chip.ChipGroup>
-
-            <!-- ── Who can Duet ── -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Who can Duet"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:fontFamily="sans-serif-medium"
-                android:layout_marginBottom="6dp"
-                android:layout_marginTop="4dp"/>
-
+                android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="10dp"/>
             <com.google.android.material.chip.ChipGroup
                 android:id="@+id/chip_duet_level"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 app:singleSelection="true"
                 app:selectionRequired="true"
-                android:layout_marginBottom="16dp">
-
+                app:chipSpacingHorizontal="8dp"
+                app:chipSpacingVertical="8dp"
+                android:layout_marginBottom="22dp">
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_duet_everyone"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Everyone"
-                    android:checked="true"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
+                    android:text="Everyone" android:checked="true" app:chipIcon="@drawable/ic_reel_explore" app:chipIconVisible="true" app:chipIconSize="18dp"/>
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_duet_followers"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Followers"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
+                    android:text="Followers"/>
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_duet_off"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Off"
-                    style="@style/Widget.Material3.Chip.Filter"/>
+                    android:text="Off"/>
             </com.google.android.material.chip.ChipGroup>
-
-            <!-- ── Who can Stitch ── -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Who can Stitch"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:fontFamily="sans-serif-medium"
-                android:layout_marginBottom="6dp"/>
-
+                android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="10dp"/>
             <com.google.android.material.chip.ChipGroup
                 android:id="@+id/chip_stitch_level"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 app:singleSelection="true"
                 app:selectionRequired="true"
-                android:layout_marginBottom="24dp">
-
+                app:chipSpacingHorizontal="8dp"
+                app:chipSpacingVertical="8dp"
+                android:layout_marginBottom="22dp">
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_stitch_everyone"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Everyone"
-                    android:checked="true"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
+                    android:text="Everyone" android:checked="true" app:chipIcon="@drawable/ic_reel_explore" app:chipIconVisible="true" app:chipIconSize="18dp"/>
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chip_stitch_followers"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Followers"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chip_stitch_off"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Off"
-                    style="@style/Widget.Material3.Chip.Filter"/>
-            </com.google.android.material.chip.ChipGroup>
-
-            <!-- v790 — Remix credit (only when this reel is a Remix / Collab) -->
-            <TextView
-                android:id="@+id/tv_remix_credit"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
-                android:background="@drawable/rc_bg_note"
-                android:padding="12dp"
-                android:textColor="@color/rc_purple"
-                android:textSize="13sp"
-                android:textStyle="bold"
-                android:visibility="gone"/>
-
-            <!-- v790 — Who can Remix / Collab -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:layout_marginBottom="6dp"
-                android:fontFamily="sans-serif-medium"
-                android:text="Who can Remix &amp; Collab"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"/>
-
-            <com.google.android.material.chip.ChipGroup
-                android:id="@+id/chip_remix_level"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="16dp"
-                app:selectionRequired="true"
-                app:singleSelection="true">
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chip_remix_everyone"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:checked="true"
-                    android:text="Everyone"/>
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chip_remix_followers"
-                    style="@style/Widget.Material3.Chip.Filter"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Followers"/>
                 <com.google.android.material.chip.Chip
-                    android:id="@+id/chip_remix_approval"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Approval"/>
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chip_remix_off"
-                    style="@style/Widget.Material3.Chip.Filter"
+                    android:id="@+id/chip_stitch_off"
+                    style="@style/Widget.CallX.IosChip"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Off"/>
             </com.google.android.material.chip.ChipGroup>
 
-
+            <TextView
+                android:id="@+id/tv_remix_credit"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_ios_purple_soft_pill"
+                android:padding="12dp"
+                android:textColor="@color/ios_purple"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:visibility="gone"/>
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Who can Remix &amp; Collab"
+                android:textAppearance="@style/TextAppearance.CallX.IosSection"
+                android:layout_marginTop="0dp"
+                android:layout_marginBottom="10dp"/>
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/chip_remix_level"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:singleSelection="true"
+                app:selectionRequired="true"
+                app:chipSpacingHorizontal="8dp"
+                app:chipSpacingVertical="8dp"
+                android:layout_marginBottom="12dp">
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chip_remix_everyone"
+                    style="@style/Widget.CallX.IosChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Everyone" android:checked="true" app:chipIcon="@drawable/ic_reel_explore" app:chipIconVisible="true" app:chipIconSize="18dp"/>
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chip_remix_followers"
+                    style="@style/Widget.CallX.IosChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Followers"/>
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chip_remix_approval"
+                    style="@style/Widget.CallX.IosChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Approval"/>
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chip_remix_off"
+                    style="@style/Widget.CallX.IosChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Off"/>
+            </com.google.android.material.chip.ChipGroup>
             </LinearLayout>
-            <!-- ═══════════════ /STEP 3 ═══════════════ -->
 
-            <!-- ═══════════════ STEP 4 · DETAILS & POST (final step) ═══════════════ -->
+            <!-- ═══════════ STEP 4 · DETAILS & POST ═══════════ -->
             <LinearLayout
                 android:id="@+id/step_details"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-            <!-- Extra Details Divider -->
-            <View android:layout_width="match_parent" android:layout_height="1dp"
-                android:background="@color/divider" android:layout_marginVertical="8dp"/>
-
-            <!-- ── Duet Series picker (moved here from Step 3 · Audience &
-                 Permissions — this is a content/detail choice, same bucket
-                 as Tag People/Location/Collaborators below, not a permission
-                 setting like "Who can Duet") ── -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground"
-                android:layout_marginBottom="2dp">
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:src="@drawable/ic_duet_series"
-                    android:tint="@color/brand_primary"
-                    android:contentDescription="Series"
-                    android:layout_marginEnd="12dp"/>
-                <TextView
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Add to Duet Series"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"/>
+                    android:orientation="vertical"
+                    android:background="@drawable/bg_ios_card">
+                <LinearLayout
+                android:id="@+id/row_series_picker"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_green">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_duet_series"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Add to Duet Series"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
                 <TextView
                     android:id="@+id/tv_series_picker"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:maxWidth="150dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
                     android:text="None"
-                    android:textColor="@color/brand_primary"
+                    android:textColor="@color/ios_text_secondary"
                     android:textSize="13sp"
-                    android:fontFamily="sans-serif-medium"
-                    android:layout_marginEnd="4dp"/>
-                <ImageView
-                    android:layout_width="16dp"
-                    android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward"
-                    android:tint="@color/text_secondary"/>
-            </LinearLayout>
-
-            <LinearLayout android:id="@+id/btn_tag_people"
-                android:layout_width="match_parent" android:layout_height="52dp"
-                android:orientation="horizontal" android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground" android:layout_marginBottom="2dp">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:src="@drawable/ic_person" android:tint="@color/brand_primary"
-                    android:contentDescription="Tag" android:layout_marginEnd="12dp"/>
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:text="Tag People"
-                    android:textColor="@color/text_primary" android:textSize="14sp"/>
-                <TextView android:id="@+id/tv_tag_summary" android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" android:textColor="@color/text_secondary"
-                    android:textSize="12sp" android:layout_marginEnd="4dp"/>
-                <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward" android:tint="@color/text_secondary"
-                    android:contentDescription="Arrow"/>
-            </LinearLayout>
-
-            <LinearLayout android:id="@+id/btn_location_tag"
-                android:layout_width="match_parent" android:layout_height="52dp"
-                android:orientation="horizontal" android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground" android:layout_marginBottom="2dp">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:src="@drawable/ic_location"
-            android:tint="#FF4444"
-                    android:contentDescription="Location" android:layout_marginEnd="12dp"/>
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:text="Add Location"
-                    android:textColor="@color/text_primary" android:textSize="14sp"/>
-                <TextView android:id="@+id/tv_location_name" android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" android:textColor="@color/text_secondary"
-                    android:textSize="12sp" android:layout_marginEnd="4dp"/>
-                <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward" android:tint="@color/text_secondary"
-                    android:contentDescription="Arrow"/>
-            </LinearLayout>
-
-            <LinearLayout android:id="@+id/btn_add_collaborators"
-                android:layout_width="match_parent" android:layout_height="52dp"
-                android:orientation="horizontal" android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground" android:layout_marginBottom="2dp">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:src="@drawable/ic_person" android:tint="@color/brand_primary"
-                    android:contentDescription="Collaborators" android:layout_marginEnd="12dp"/>
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:text="Add Collaborators"
-                    android:textColor="@color/text_primary" android:textSize="14sp"/>
-                <TextView android:id="@+id/tv_collab_summary" android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" android:textColor="@color/text_secondary"
-                    android:textSize="12sp" android:layout_marginEnd="4dp"/>
-                <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward" android:tint="@color/text_secondary"
-                    android:contentDescription="Arrow"/>
-            </LinearLayout>
-
-            <LinearLayout android:id="@+id/btn_product_tag"
-                android:layout_width="match_parent" android:layout_height="52dp"
-                android:orientation="horizontal" android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground" android:layout_marginBottom="2dp">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:src="@drawable/ic_caption" android:tint="@color/brand_primary"
-                    android:contentDescription="Product" android:layout_marginEnd="12dp"/>
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:text="Tag Products"
-                    android:textColor="@color/text_primary" android:textSize="14sp"/>
-                <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward" android:tint="@color/text_secondary"
-                    android:contentDescription="Arrow"/>
-            </LinearLayout>
-
-            <LinearLayout android:id="@+id/btn_privacy_settings"
-                android:layout_width="match_parent" android:layout_height="52dp"
-                android:orientation="horizontal" android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground" android:layout_marginBottom="2dp">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:src="@drawable/ic_lock" android:tint="@color/brand_primary"
-                    android:contentDescription="Privacy" android:layout_marginEnd="12dp"/>
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:text="Privacy Settings"
-                    android:textColor="@color/text_primary" android:textSize="14sp"/>
-                <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward" android:tint="@color/text_secondary"
-                    android:contentDescription="Arrow"/>
-            </LinearLayout>
-
-            <LinearLayout android:id="@+id/btn_schedule"
-                android:layout_width="match_parent" android:layout_height="52dp"
-                android:orientation="horizontal" android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground" android:layout_marginBottom="2dp">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:src="@drawable/ic_calendar"
-            android:tint="#FF9500"
-                    android:contentDescription="Schedule" android:layout_marginEnd="12dp"/>
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:text="Schedule Post"
-                    android:textColor="@color/text_primary" android:textSize="14sp"/>
-                <TextView android:id="@+id/tv_schedule_time" android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" android:textColor="@color/text_secondary"
-                    android:textSize="12sp" android:layout_marginEnd="4dp"/>
-                <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward" android:tint="@color/text_secondary"
-                    android:contentDescription="Arrow"/>
-            </LinearLayout>
-
-            <LinearLayout android:id="@+id/btn_save_draft"
-                android:layout_width="match_parent" android:layout_height="52dp"
-                android:orientation="horizontal" android:gravity="center_vertical"
-                android:background="?attr/selectableItemBackground" android:layout_marginBottom="8dp">
-                <ImageView android:layout_width="24dp" android:layout_height="24dp"
-                    android:src="@drawable/ic_bookmark"
-            android:tint="#00C6FF"
-                    android:contentDescription="Draft" android:layout_marginEnd="12dp"/>
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:text="Save as Draft"
-                    android:textColor="@color/text_primary" android:textSize="14sp"/>
-                <ImageView android:layout_width="16dp" android:layout_height="16dp"
-                    android:src="@drawable/ic_arrow_forward" android:tint="@color/text_secondary"
-                    android:contentDescription="Arrow"/>
-            </LinearLayout>
-
-            <!-- Upload button — reuses the core Done-button style (same
-                 bg_trim_gradient_button_ripple as the Photo Editor's Done
-                 button and the Audio Mixer's Done button) instead of the
-                 old flat bg_reel_upload_btn. -->
-            <Button
-                android:id="@+id/btn_post_reel"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:text="Post Reel"
-                android:textSize="16sp"
-                android:background="@drawable/bg_trim_gradient_button_ripple"
-                android:textColor="#FFFFFF"
-                android:fontFamily="sans-serif-medium"/>
-
-            <!-- Upload progress -->
-            <LinearLayout
-                android:id="@+id/layout_upload_progress"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone"
-                android:layout_marginTop="12dp">
-
-                <ProgressBar
-                    android:id="@+id/progress_upload"
-                    style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+                    android:layout_marginEnd="6dp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                <View
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:max="100"
-                    android:progressTint="@color/brand_primary"/>
-
+                    android:layout_height="1dp"
+                    android:layout_marginStart="62dp"
+                    android:background="@color/ios_divider"/>
+                <LinearLayout
+                android:id="@+id/btn_tag_people"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_teal">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_person"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Tag People"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
                 <TextView
-                    android:id="@+id/tv_upload_status"
+                    android:id="@+id/tv_tag_summary"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Uploading…"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp"/>
+                    android:maxWidth="150dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text=""
+                    android:textColor="@color/ios_text_secondary"
+                    android:textSize="13sp"
+                    android:layout_marginEnd="6dp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="62dp"
+                    android:background="@color/ios_divider"/>
+                <LinearLayout
+                android:id="@+id/btn_location_tag"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_orange">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_location"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Add Location"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
+                <TextView
+                    android:id="@+id/tv_location_name"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxWidth="150dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text=""
+                    android:textColor="@color/ios_text_secondary"
+                    android:textSize="13sp"
+                    android:layout_marginEnd="6dp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="62dp"
+                    android:background="@color/ios_divider"/>
+                <LinearLayout
+                android:id="@+id/btn_add_collaborators"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_blue">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_person_add"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Add Collaborators"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
+                <TextView
+                    android:id="@+id/tv_collab_summary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxWidth="150dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text=""
+                    android:textColor="@color/ios_text_secondary"
+                    android:textSize="13sp"
+                    android:layout_marginEnd="6dp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="62dp"
+                    android:background="@color/ios_divider"/>
+                <LinearLayout
+                android:id="@+id/btn_product_tag"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_yellow">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_caption"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Tag Products"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="62dp"
+                    android:background="@color/ios_divider"/>
+                <LinearLayout
+                android:id="@+id/btn_privacy_settings"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_orange">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_lock"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Privacy Settings"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="62dp"
+                    android:background="@color/ios_divider"/>
+                <LinearLayout
+                android:id="@+id/btn_schedule"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_red">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_calendar"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Schedule Post"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
+                <TextView
+                    android:id="@+id/tv_schedule_time"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:maxWidth="150dp"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:text=""
+                    android:textColor="@color/ios_text_secondary"
+                    android:textSize="13sp"
+                    android:layout_marginEnd="6dp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginStart="62dp"
+                    android:background="@color/ios_divider"/>
+                <LinearLayout
+                android:id="@+id/btn_save_draft"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:background="?attr/selectableItemBackground">
+                    <FrameLayout
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_ios_icon_tile"
+                        android:backgroundTint="@color/ios_tile_blue">
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_gravity="center"
+                            android:src="@drawable/ic_bookmark"
+                            android:tint="#FFFFFF"
+                            android:contentDescription="@null"/>
+                    </FrameLayout>
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="12dp"
+                        android:text="Save as Draft"
+                        android:textColor="@color/ios_text"
+                        android:textSize="15sp"/>
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:src="@drawable/ic_arrow_forward"
+                        android:tint="@color/ios_text_secondary"
+                        android:contentDescription="@null"/>
+                </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
-
-            <View android:layout_width="match_parent" android:layout_height="32dp"/>
-
-            </LinearLayout>
-            <!-- ═══════════════ /STEP 4 ═══════════════ -->
-
         </ViewFlipper>
     </androidx.core.widget.NestedScrollView>
 
-    <!-- ── Fixed bottom step-navigation bar (Back / Next) ──────────────────── -->
+    <!-- Bottom action area (iOS style): upload progress / Post Reel / Next / Back -->
     <LinearLayout
         android:id="@+id/layout_step_nav"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:background="?attr/colorSurface"
-        android:elevation="8dp"
+        android:orientation="vertical"
+        android:background="@color/ios_bg"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
         android:paddingTop="10dp"
-        android:paddingBottom="10dp">
+        android:paddingBottom="14dp">
+
+        <LinearLayout
+            android:id="@+id/layout_upload_progress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone"
+            android:layout_marginBottom="10dp">
+            <ProgressBar
+                android:id="@+id/progress_upload"
+                style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="100"
+                android:progressTint="@color/ios_purple"/>
+            <TextView
+                android:id="@+id/tv_upload_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Uploading…"
+                android:textColor="@color/ios_text_secondary"
+                android:textSize="12sp"/>
+        </LinearLayout>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_post_reel"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:text="Post Reel"
+            app:icon="@drawable/ic_send"
+            app:iconGravity="textStart"
+            app:iconPadding="8dp"
+            android:visibility="gone"
+            style="@style/Widget.CallX.IosButton"/>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_step_next"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:text="Next"
+            app:icon="@drawable/ic_arrow_forward"
+            app:iconGravity="textEnd"
+            app:iconPadding="6dp"
+            style="@style/Widget.CallX.IosButton"/>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_step_back"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:layout_marginEnd="8dp"
+            android:layout_width="match_parent"
+            android:layout_height="54dp"
+            android:layout_marginTop="10dp"
             android:text="Back"
-            android:textColor="@color/brand_primary"
-            app:strokeColor="@color/brand_primary"
-            app:cornerRadius="10dp"
-            android:visibility="invisible"
-            style="@style/Widget.MaterialComponents.Button.OutlinedButton"/>
-
-        <Button
-            android:id="@+id/btn_step_next"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:text="Next"
-            android:textSize="15sp"
-            android:background="@drawable/bg_trim_gradient_button_ripple"
-            android:textColor="#FFFFFF"
-            android:fontFamily="sans-serif-medium"/>
+            android:visibility="gone"
+            style="@style/Widget.CallX.IosButton.Outline"/>
     </LinearLayout>
-
 </LinearLayout>

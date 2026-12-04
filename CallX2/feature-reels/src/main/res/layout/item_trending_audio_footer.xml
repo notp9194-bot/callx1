@@ -38,7 +38,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Couldn't load more"
-            android:textColor="#AAAAAA"
+            android:textColor="@color/ios_text_secondary"
             android:textSize="13sp"/>
         <TextView
             android:id="@+id/tv_footer_retry"
@@ -46,7 +46,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:text="Retry"
-            android:textColor="#FF3B5C"
+            android:textColor="@color/ios_purple"
             android:textSize="13sp"
             android:textStyle="bold"/>
     </LinearLayout>

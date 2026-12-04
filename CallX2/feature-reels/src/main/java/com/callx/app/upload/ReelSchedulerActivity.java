@@ -159,6 +159,13 @@ public class ReelSchedulerActivity extends AppCompatActivity {
         String formatted = new SimpleDateFormat(
             "EEE, MMM d yyyy 'at' h:mm a", Locale.US).format(scheduledCalendar.getTime());
         tvSelectedDateTime.setText(formatted);
+        // iOS-style cards show date and time separately
+        TextView tvDate = findViewById(R.id.tv_sched_date_value);
+        TextView tvTime = findViewById(R.id.tv_sched_time_value);
+        if (tvDate != null) tvDate.setText(new SimpleDateFormat("MMM d, yyyy", Locale.US)
+                .format(scheduledCalendar.getTime()));
+        if (tvTime != null) tvTime.setText(new SimpleDateFormat("hh:mm a", Locale.US)
+                .format(scheduledCalendar.getTime()));
     }
 
     private void saveSchedule() {

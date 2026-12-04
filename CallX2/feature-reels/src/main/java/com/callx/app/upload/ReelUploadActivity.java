@@ -405,12 +405,18 @@ public class ReelUploadActivity extends AppCompatActivity {
 
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
-        if (getSupportActionBar() != null) getSupportActionBar().setDisplayHomeAsUpEnabled(true);
-        toolbar.setNavigationOnClickListener(v -> finish());
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+            // iOS-style centered title lives in tv_toolbar_title
+            getSupportActionBar().setDisplayShowTitleEnabled(false);
+        }
+        // iOS-style navigation: the back arrow steps back through the wizard first
+        toolbar.setNavigationOnClickListener(v -> onBackPressed());
 
         bindViews();
         setupChipDefaults();
         setupStepWizard();
+        setupIosPolish();
 
         // ── Instagram-style @mention in caption ──────────────────────────────
         try {
@@ -498,50 +504,60 @@ public class ReelUploadActivity extends AppCompatActivity {
         // day/night colors used by the rest of this screen's card panel.
         layoutAudioCard = new android.widget.LinearLayout(this);
         layoutAudioCard.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.graphics.drawable.GradientDrawable cardBg = new android.graphics.drawable.GradientDrawable();
-        cardBg.setColor(androidx.core.content.ContextCompat.getColor(this,
-                com.callx.app.core.R.color.trim_subcard_bg));
-        cardBg.setCornerRadius(14 * dp);
-        cardBg.setStroke((int)(1 * dp), androidx.core.content.ContextCompat.getColor(this,
-                com.callx.app.core.R.color.trim_chip_stroke));
-        layoutAudioCard.setBackground(cardBg);
+        layoutAudioCard.setBackgroundResource(R.drawable.bg_ios_card_soft);
         layoutAudioCard.setPadding(dp14, dp12, dp14, dp12);
         android.widget.LinearLayout.LayoutParams cardLp =
             new android.widget.LinearLayout.LayoutParams(
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
                 android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardLp.setMargins(0, 0, 0, dp12);
+        cardLp.setMargins(0, 0, 0, (int)(18 * dp));
         layoutAudioCard.setLayoutParams(cardLp);
 
-        // ── Section header ──────────────────────────────────────────────────
+        // ── Section header: purple note icon + "Music" ─────────────────────
+        android.widget.LinearLayout headerRow = new android.widget.LinearLayout(this);
+        headerRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        headerRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        headerRow.setPadding(0, 0, 0, dp12);
+        android.widget.ImageView headerIcon = new android.widget.ImageView(this);
+        headerIcon.setImageResource(R.drawable.ic_music_note);
+        headerIcon.setColorFilter(ios(R.color.ios_purple));
+        android.widget.LinearLayout.LayoutParams hiLp =
+            new android.widget.LinearLayout.LayoutParams((int)(22 * dp), (int)(22 * dp));
+        hiLp.setMargins(0, 0, dp8, 0);
+        headerRow.addView(headerIcon, hiLp);
         android.widget.TextView tvHeader = new android.widget.TextView(this);
-        tvHeader.setText("🎵  Music");
-        tvHeader.setTextColor(androidx.core.content.ContextCompat.getColor(this,
-                com.callx.app.core.R.color.trim_text_primary));
-        tvHeader.setTextSize(13f);
+        tvHeader.setText("Music");
+        tvHeader.setTextColor(ios(R.color.ios_text));
+        tvHeader.setTextSize(16f);
         tvHeader.setTypeface(null, android.graphics.Typeface.BOLD);
-        tvHeader.setPadding(0, 0, 0, dp8);
-        layoutAudioCard.addView(tvHeader);
+        headerRow.addView(tvHeader);
+        layoutAudioCard.addView(headerRow);
 
         // ══ STATE A — no audio selected ═════════════════════════════════════
         layoutAudioEmpty = new android.widget.LinearLayout(this);
         layoutAudioEmpty.setOrientation(android.widget.LinearLayout.VERTICAL);
 
-        android.widget.Button btnAddMusic = new android.widget.Button(this);
-        btnAddMusic.setText("+ Add Music / Sound");
-        btnAddMusic.setTextColor(0xFFFFFFFF);
-        btnAddMusic.setTextSize(14f);
-        btnAddMusic.setAllCaps(false);
-        android.graphics.drawable.GradientDrawable addBtnBg = new android.graphics.drawable.GradientDrawable();
-        addBtnBg.setColor(0xFF5B5BF6);         // brand_primary purple
-        addBtnBg.setCornerRadius(24 * dp);
-        btnAddMusic.setBackground(addBtnBg);
-        android.widget.LinearLayout.LayoutParams addBtnLp =
-            new android.widget.LinearLayout.LayoutParams(
-                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, (int)(48 * dp));
-        btnAddMusic.setLayoutParams(addBtnLp);
-        btnAddMusic.setOnClickListener(v -> openTrendingAudioPicker());
-        layoutAudioEmpty.addView(btnAddMusic);
+        // Big lavender tile: waveform icon + "+ Add Music / Sound"
+        android.widget.LinearLayout addTile = new android.widget.LinearLayout(this);
+        addTile.setOrientation(android.widget.LinearLayout.VERTICAL);
+        addTile.setGravity(android.view.Gravity.CENTER);
+        addTile.setBackgroundResource(R.drawable.bg_ios_purple_soft_pill);
+        addTile.setClickable(true);
+        addTile.setFocusable(true);
+        android.widget.ImageView waveIcon = new android.widget.ImageView(this);
+        waveIcon.setImageResource(R.drawable.ic_waveform_mini);
+        waveIcon.setColorFilter(ios(R.color.ios_purple));
+        addTile.addView(waveIcon, new android.widget.LinearLayout.LayoutParams((int)(32 * dp), (int)(32 * dp)));
+        android.widget.TextView tvAdd = new android.widget.TextView(this);
+        tvAdd.setText("+ Add Music / Sound");
+        tvAdd.setTextColor(ios(R.color.ios_purple));
+        tvAdd.setTextSize(14f);
+        tvAdd.setTypeface(null, android.graphics.Typeface.BOLD);
+        tvAdd.setPadding(0, dp8, 0, 0);
+        addTile.addView(tvAdd);
+        addTile.setOnClickListener(v -> openTrendingAudioPicker());
+        layoutAudioEmpty.addView(addTile, new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, (int)(104 * dp)));
 
         layoutAudioCard.addView(layoutAudioEmpty);
 
@@ -557,7 +573,7 @@ public class ReelUploadActivity extends AppCompatActivity {
 
         android.widget.TextView tvNote = new android.widget.TextView(this);
         tvNote.setText("♪");
-        tvNote.setTextColor(0xFF7B7BFF);
+        tvNote.setTextColor(ios(R.color.ios_purple));
         tvNote.setTextSize(28f);
         tvNote.setPadding(0, 0, dp12, 0);
         trackInfoRow.addView(tvNote);
@@ -570,8 +586,7 @@ public class ReelUploadActivity extends AppCompatActivity {
         trackTextCol.setLayoutParams(colLp);
 
         tvAudioTrackName = new android.widget.TextView(this);
-        tvAudioTrackName.setTextColor(androidx.core.content.ContextCompat.getColor(this,
-                com.callx.app.core.R.color.trim_text_primary));
+        tvAudioTrackName.setTextColor(ios(R.color.ios_text));
         tvAudioTrackName.setTextSize(14f);
         tvAudioTrackName.setTypeface(null, android.graphics.Typeface.BOLD);
         tvAudioTrackName.setMaxLines(1);
@@ -579,8 +594,7 @@ public class ReelUploadActivity extends AppCompatActivity {
         trackTextCol.addView(tvAudioTrackName);
 
         tvAudioArtist = new android.widget.TextView(this);
-        tvAudioArtist.setTextColor(androidx.core.content.ContextCompat.getColor(this,
-                com.callx.app.core.R.color.trim_text_secondary));
+        tvAudioArtist.setTextColor(ios(R.color.ios_text_secondary));
         tvAudioArtist.setTextSize(12f);
         tvAudioArtist.setMaxLines(1);
         tvAudioArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -597,8 +611,7 @@ public class ReelUploadActivity extends AppCompatActivity {
 
         // Divider
         android.view.View divider = new android.view.View(this);
-        divider.setBackgroundColor(androidx.core.content.ContextCompat.getColor(this,
-                com.callx.app.core.R.color.trim_divider));
+        divider.setBackgroundColor(ios(R.color.ios_divider));
         android.widget.LinearLayout.LayoutParams divLp =
             new android.widget.LinearLayout.LayoutParams(
                 android.widget.LinearLayout.LayoutParams.MATCH_PARENT, (int)(1 * dp));
@@ -611,13 +624,13 @@ public class ReelUploadActivity extends AppCompatActivity {
         btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
         btnRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
 
-        android.widget.Button btnChange = makeAudioBtn("Change", 0xFF5B5BF6);
+        android.widget.Button btnChange = makeAudioBtn("Change", ios(R.color.ios_purple), android.graphics.Color.WHITE);
         btnChange.setOnClickListener(v -> openTrendingAudioPicker());
 
-        android.widget.Button btnMix = makeAudioBtn("🎛 Mix", 0xFF2E7D32);
+        android.widget.Button btnMix = makeAudioBtn("Mix", ios(R.color.ios_purple_soft), ios(R.color.ios_purple));
         btnMix.setOnClickListener(v -> openAudioMixerFromUpload());
 
-        android.widget.Button btnRemove = makeAudioBtn("Remove", 0xFFB71C1C);
+        android.widget.Button btnRemove = makeAudioBtn("Remove", ios(R.color.ios_danger_soft), ios(R.color.ios_danger));
         btnRemove.setOnClickListener(v -> clearSelectedAudio());
 
         android.widget.LinearLayout.LayoutParams btnLp =
@@ -643,17 +656,18 @@ public class ReelUploadActivity extends AppCompatActivity {
     }
 
     /** Builds a small rounded button for the audio action row. */
-    private android.widget.Button makeAudioBtn(String label, int color) {
+    private android.widget.Button makeAudioBtn(String label, int color, int textColor) {
         android.widget.Button b = new android.widget.Button(this);
         b.setText(label);
-        b.setTextColor(0xFFFFFFFF);
+        b.setTextColor(textColor);
+        b.setTypeface(null, android.graphics.Typeface.BOLD);
         b.setTextSize(12f);
         b.setAllCaps(false);
         b.setPadding(0, 0, 0, 0);
         float dp = getResources().getDisplayMetrics().density;
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
         bg.setColor(color);
-        bg.setCornerRadius(8 * dp);
+        bg.setCornerRadius(19 * dp);
         b.setBackground(bg);
         return b;
     }
@@ -914,6 +928,74 @@ public class ReelUploadActivity extends AppCompatActivity {
      * Every underlying view/field/click-listener from before is untouched —
      * this only controls which step of the ViewFlipper is visible.
      */
+    // ═══════════════════════════════════════════════════════════════════════
+    //  iOS-STYLE UI HELPERS (look only — no upload logic)
+    // ═══════════════════════════════════════════════════════════════════════
+
+    private int ios(int colorRes) {
+        return androidx.core.content.ContextCompat.getColor(this, colorRes);
+    }
+
+    private void setupIosPolish() {
+        // Whole "Add to Duet Series" row is tappable (previously only the value text)
+        View rowSeries = findViewById(R.id.row_series_picker);
+        if (rowSeries != null) rowSeries.setOnClickListener(v -> openSeriesPickerFromUpload());
+
+        // Option rows (Everyone / Followers / Off …) share the full width equally,
+        // like iOS segmented pills.
+        equalizeChipGroup(chipAudience);
+        equalizeChipGroup(chipDuetLevel);
+        equalizeChipGroup(chipStitchLevel);
+        equalizeChipGroup(chipRemixLevel);
+    }
+
+    /**
+     * If all chips of a ChipGroup fit on one row, share the leftover width between
+     * them so the row spans the full width (iOS segmented-pill look). If they don't
+     * fit, widths go back to wrap_content and the group wraps as usual — text is
+     * never truncated.
+     */
+    private void equalizeChipGroup(final ChipGroup group) {
+        if (group == null) return;
+        group.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+            int w = group.getWidth() - group.getPaddingLeft() - group.getPaddingRight();
+            int n = group.getChildCount();
+            if (w <= 0 || n == 0) return;
+            int gap = group.getChipSpacingHorizontal();
+            int[] nat = new int[n];
+            int sum = gap * (n - 1);
+            for (int i = 0; i < n; i++) {
+                View c = group.getChildAt(i);
+                c.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                          View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                nat[i] = c.getMeasuredWidth();
+                sum += nat[i];
+            }
+            boolean fits = sum <= w;
+            int extra = fits ? (w - sum) / n : 0;
+            boolean changed = false;
+            for (int i = 0; i < n; i++) {
+                android.view.ViewGroup.LayoutParams lp = group.getChildAt(i).getLayoutParams();
+                if (lp == null) continue;
+                int target = fits ? nat[i] + extra : android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+                if (lp.width != target) { lp.width = target; changed = true; }
+            }
+            if (changed) group.post(group::requestLayout);
+        });
+    }
+
+    /** Segmented control look for the Video | Photos toggle. */
+    private void styleSegment(Button on, Button off) {
+        if (on != null) {
+            on.setBackgroundResource(R.drawable.bg_ios_segment_on);
+            on.setTextColor(android.graphics.Color.WHITE);
+        }
+        if (off != null) {
+            off.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+            off.setTextColor(ios(R.color.ios_text));
+        }
+    }
+
     private void setupStepWizard() {
         stepFlipper  = findViewById(R.id.step_flipper);
         stepScrollContainer = findViewById(R.id.step_scroll_container);
@@ -1013,14 +1095,17 @@ public class ReelUploadActivity extends AppCompatActivity {
             tvStepName.setText(STEP_NAMES[currentStep]);
         }
         updateStepDots();
+        // iOS layout: steps 1-3 → one full-width "Next →"; last step →
+        // "Post Reel" with an outlined "Back" underneath (as in the design).
+        boolean isLastStep = currentStep == STEP_TITLES.length - 1;
         if (btnStepBack != null) {
-            btnStepBack.setVisibility(currentStep == 0 ? View.INVISIBLE : View.VISIBLE);
+            btnStepBack.setVisibility(isLastStep ? View.VISIBLE : View.GONE);
         }
         if (btnStepNext != null) {
-            // Last step (Details & Post) already has its own Post/Save-draft
-            // actions inside the step, so the shared Next button is hidden there.
-            boolean isLastStep = currentStep == STEP_TITLES.length - 1;
             btnStepNext.setVisibility(isLastStep ? View.GONE : View.VISIBLE);
+        }
+        if (btnPostReel != null) {
+            btnPostReel.setVisibility(isLastStep ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1035,30 +1120,24 @@ public class ReelUploadActivity extends AppCompatActivity {
         if (stepDots == null) return;
         for (int i = 0; i < stepDots.length; i++) {
             if (stepDots[i] == null) continue;
-            boolean active = i <= currentStep;
-            stepDots[i].setBackgroundResource(active
-                    ? com.callx.app.core.R.drawable.bg_trim_gradient_button
-                    : com.callx.app.core.R.drawable.bg_trim_circle_btn);
-            stepDots[i].setTextColor(androidx.core.content.ContextCompat.getColor(this,
-                    active ? com.callx.app.core.R.color.white
-                           : com.callx.app.core.R.color.trim_text_secondary));
+            boolean current = i == currentStep;
+            boolean done    = i < currentStep;
+            stepDots[i].setBackgroundResource(current ? R.drawable.bg_ios_step_on
+                    : done ? R.drawable.bg_ios_step_done : R.drawable.bg_ios_step_off);
+            stepDots[i].setTextColor(current || done
+                    ? android.graphics.Color.WHITE : ios(R.color.ios_text_secondary));
         }
-        if (stepLines == null) return;
-        for (int i = 0; i < stepLines.length; i++) {
-            if (stepLines[i] == null) continue;
-            stepLines[i].setBackgroundColor(androidx.core.content.ContextCompat.getColor(this,
-                    currentStep >= i + 1
-                            ? com.callx.app.core.R.color.trim_gradient_start
-                            : com.callx.app.core.R.color.trim_divider));
+        if (stepLines != null) {
+            for (int i = 0; i < stepLines.length; i++) {
+                if (stepLines[i] == null) continue;
+                stepLines[i].setBackgroundColor(currentStep >= i + 1
+                        ? ios(R.color.ios_purple_stroke) : ios(R.color.ios_divider));
+            }
         }
         updateActiveStepRing();
     }
 
-    /**
-     * ✅ NEW: spins a vibrant-green ring behind whichever step dot is the one
-     * currently in use (currentStep) — not the "passed" ones, just the live
-     * one — so it's obvious at a glance which step the person is on.
-     */
+    /** Soft static halo around the current step's circle (iOS look, no spinning). */
     private void updateActiveStepRing() {
         if (stepRings == null) return;
         if (activeStepRingSpin != null) {
@@ -1067,18 +1146,8 @@ public class ReelUploadActivity extends AppCompatActivity {
         }
         for (int i = 0; i < stepRings.length; i++) {
             if (stepRings[i] == null) continue;
-            if (i == currentStep) {
-                stepRings[i].setVisibility(View.VISIBLE);
-                stepRings[i].setRotation(0f);
-                activeStepRingSpin = android.animation.ObjectAnimator.ofFloat(
-                        stepRings[i], View.ROTATION, 0f, 360f);
-                activeStepRingSpin.setDuration(1400);
-                activeStepRingSpin.setRepeatCount(android.animation.ObjectAnimator.INFINITE);
-                activeStepRingSpin.setInterpolator(new android.view.animation.LinearInterpolator());
-                activeStepRingSpin.start();
-            } else {
-                stepRings[i].setVisibility(View.GONE);
-            }
+            stepRings[i].setRotation(0f);
+            stepRings[i].setVisibility(i == currentStep ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -1145,32 +1214,14 @@ public class ReelUploadActivity extends AppCompatActivity {
      */
     private void refreshPhotoChipGroup(android.widget.RadioGroup group, int checkedId) {
         if (group == null) return;
-        int SELECTED_BG   = 0xFF5B5BF6; // brand_primary
-        int UNSELECTED_BG = 0x1A5B5BF6; // 10% brand_primary
-        int SELECTED_TEXT = android.graphics.Color.WHITE;
-        // ✅ FIX (light/dark mode): was hardcoded 0xFF0F172A (light-mode
-        // text_primary only) — invisible against the 10%-brand-tint wash
-        // once that wash sits on a dark surface in night mode.
-        int UNSELECTED_TEXT = androidx.core.content.ContextCompat.getColor(this,
-                com.callx.app.core.R.color.trim_text_primary);
-
         for (int i = 0; i < group.getChildCount(); i++) {
             android.view.View child = group.getChildAt(i);
             if (!(child instanceof android.widget.RadioButton)) continue;
             android.widget.RadioButton rb = (android.widget.RadioButton) child;
             boolean selected = (rb.getId() == checkedId);
-
-            // Background
-            android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable();
-            bg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
-            bg.setCornerRadius(60f); // pill
-            bg.setColor(selected ? SELECTED_BG : UNSELECTED_BG);
-            if (!selected) {
-                bg.setStroke(2, 0x405B5BF6);
-            }
-            rb.setBackground(bg);
-            rb.setTextColor(selected ? SELECTED_TEXT : UNSELECTED_TEXT);
+            // iOS pill: soft purple + purple outline when selected
+            rb.setBackgroundResource(selected ? R.drawable.bg_ios_chip_on : R.drawable.bg_ios_chip_off);
+            rb.setTextColor(selected ? ios(R.color.ios_purple) : ios(R.color.ios_text));
         }
     }
 
@@ -1455,15 +1506,7 @@ public class ReelUploadActivity extends AppCompatActivity {
         if (cardVideoPreview  != null) cardVideoPreview.setVisibility(View.VISIBLE);
         if (layoutPickVideo   != null) layoutPickVideo.setVisibility(View.VISIBLE);
         if (cardPhotos        != null) cardPhotos.setVisibility(View.GONE);
-        if (btnMediaTypeVideo != null) {
-            btnMediaTypeVideo.setBackgroundResource(com.callx.app.reels.R.color.brand_primary);
-            btnMediaTypeVideo.setTextColor(android.graphics.Color.WHITE);
-        }
-        if (btnMediaTypePhotos != null) {
-            btnMediaTypePhotos.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-            btnMediaTypePhotos.setTextColor(androidx.core.content.ContextCompat.getColor(this,
-                    com.callx.app.core.R.color.trim_text_secondary));
-        }
+        styleSegment(btnMediaTypeVideo, btnMediaTypePhotos);
     }
 
     private void switchToPhotoMode() {
@@ -1477,15 +1520,7 @@ public class ReelUploadActivity extends AppCompatActivity {
         if (layoutPickVideo    != null) layoutPickVideo.setVisibility(View.GONE);
         if (cardPhotos         != null) cardPhotos.setVisibility(View.VISIBLE);
         if (playerPreview      != null) playerPreview.setVisibility(View.GONE);
-        if (btnMediaTypePhotos != null) {
-            btnMediaTypePhotos.setBackgroundResource(com.callx.app.reels.R.color.brand_primary);
-            btnMediaTypePhotos.setTextColor(android.graphics.Color.WHITE);
-        }
-        if (btnMediaTypeVideo != null) {
-            btnMediaTypeVideo.setBackgroundColor(android.graphics.Color.TRANSPARENT);
-            btnMediaTypeVideo.setTextColor(androidx.core.content.ContextCompat.getColor(this,
-                    com.callx.app.core.R.color.trim_text_secondary));
-        }
+        styleSegment(btnMediaTypePhotos, btnMediaTypeVideo);
     }
 
     // ── Permission ────────────────────────────────────────────────────────
@@ -1970,7 +2005,7 @@ public class ReelUploadActivity extends AppCompatActivity {
         tvCaptionBadge.setText("✎");
         tvCaptionBadge.setTextColor(0xFFFFFFFF);
         tvCaptionBadge.setTextSize(10f);
-        tvCaptionBadge.setBackgroundColor(0xCC5B5BF6);
+        tvCaptionBadge.setBackgroundColor(0xCC7C3AED);
         tvCaptionBadge.setPadding(5, 1, 5, 1);
         tvCaptionBadge.setTag("caption_badge");
         // Show badge if any editor metadata exists for this photo

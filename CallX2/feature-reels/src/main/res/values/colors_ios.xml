@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- iOS-style premium palette for the Reel upload flow (white UI, purple accent). -->
+<resources>
+    <color name="ios_bg">#FFFFFF</color>
+    <color name="ios_surface">#F5F2FF</color>
+    <color name="ios_card">#FFFFFF</color>
+    <color name="ios_purple">#7C3AED</color>
+    <color name="ios_purple_dark">#6D28D9</color>
+    <color name="ios_purple_soft">#EDE6FF</color>
+    <color name="ios_purple_stroke">#C9B5FB</color>
+    <color name="ios_text">#111118</color>
+    <color name="ios_text_secondary">#6E6E80</color>
+    <color name="ios_divider">#ECE8F7</color>
+    <color name="ios_stroke">#E4DEF5</color>
+    <color name="ios_dashed">#B79CF7</color>
+    <color name="ios_danger">#E5484D</color>
+    <color name="ios_danger_soft">#FDECEC</color>
+    <color name="ios_tile_green">#34C759</color>
+    <color name="ios_tile_teal">#30B0C7</color>
+    <color name="ios_tile_orange">#FF9500</color>
+    <color name="ios_tile_blue">#3B82F6</color>
+    <color name="ios_tile_yellow">#FFB300</color>
+    <color name="ios_tile_red">#FF5A5F</color>
+</resources>

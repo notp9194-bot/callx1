@@ -264,10 +264,10 @@ public class ReelTrendingAudioActivity extends AppCompatActivity {
         View indSounds = findViewById(R.id.ind_audio_sounds);
         if (tabSounds != null) tabSounds.setOnClickListener(v -> {
             if (indSounds != null) {
-                if (indTrending != null) indTrending.setVisibility(View.GONE);
-                if (indViral    != null) indViral.setVisibility(View.GONE);
-                if (indNew      != null) indNew.setVisibility(View.GONE);
-                if (indSaved    != null) indSaved.setVisibility(View.GONE);
+                if (indTrending != null) indTrending.setVisibility(View.INVISIBLE);
+                if (indViral    != null) indViral.setVisibility(View.INVISIBLE);
+                if (indNew      != null) indNew.setVisibility(View.INVISIBLE);
+                if (indSaved    != null) indSaved.setVisibility(View.INVISIBLE);
                 indSounds.setVisibility(View.VISIBLE);
             }
             currentTab = "sounds";
@@ -356,7 +356,8 @@ public class ReelTrendingAudioActivity extends AppCompatActivity {
             chip.setText(g);
             chip.setTextSize(12f);
             chip.setSingleLine(true);
-            chip.setPadding(dp14, dp4, dp14, dp4);
+            chip.setPadding(dp14, dp4 * 2, dp14, dp4 * 2);
+            chip.setGravity(android.view.Gravity.CENTER);
             chip.setClickable(true);
             // ♿/RTL: MarginLayoutParams.setMarginEnd() is direction-aware —
             // in an RTL locale (app has android:supportsRtl="true") the chip
@@ -405,13 +406,10 @@ public class ReelTrendingAudioActivity extends AppCompatActivity {
 
     private void setChipStyle(TextView chip, boolean active) {
         chip.setSelected(active); // ♿ backs the AccessibilityDelegate's checked state above
-        if (active) {
-            chip.setBackgroundResource(R.drawable.bg_speed_chip_active);
-            chip.setTextColor(0xFFFFFFFF);
-        } else {
-            chip.setBackgroundResource(R.drawable.bg_speed_chip);
-            chip.setTextColor(0xCCFFFFFF);
-        }
+        // iOS pill: soft purple + purple outline when active
+        chip.setBackgroundResource(active ? R.drawable.bg_ios_chip_on : R.drawable.bg_ios_chip_off);
+        chip.setTextColor(androidx.core.content.ContextCompat.getColor(this,
+                active ? R.color.ios_purple : R.color.ios_text));
     }
 
     /**
@@ -818,10 +816,13 @@ public class ReelTrendingAudioActivity extends AppCompatActivity {
         // 🛡️ a failed-page retry row from the previous tab shouldn't dangle
         // under a different tab's freshly-loaded rows
         if (adapter != null) adapter.setFooterState(AudioAdapter.FOOTER_NONE);
-        if (indTrending != null) indTrending.setVisibility("trending".equals(tab) ? View.VISIBLE : View.GONE);
-        if (indViral    != null) indViral.setVisibility("viral".equals(tab)        ? View.VISIBLE : View.GONE);
-        if (indNew      != null) indNew.setVisibility("new".equals(tab)            ? View.VISIBLE : View.GONE);
-        if (indSaved    != null) indSaved.setVisibility("saved".equals(tab)        ? View.VISIBLE : View.GONE);
+        // the "Sounds" tab has its own click handler (not switchTab) — clear its underline too
+        View indSoundsNow = findViewById(R.id.ind_audio_sounds);
+        if (indSoundsNow != null) indSoundsNow.setVisibility(View.INVISIBLE);
+        if (indTrending != null) indTrending.setVisibility("trending".equals(tab) ? View.VISIBLE : View.INVISIBLE);
+        if (indViral    != null) indViral.setVisibility("viral".equals(tab)        ? View.VISIBLE : View.INVISIBLE);
+        if (indNew      != null) indNew.setVisibility("new".equals(tab)            ? View.VISIBLE : View.INVISIBLE);
+        if (indSaved    != null) indSaved.setVisibility("saved".equals(tab)        ? View.VISIBLE : View.INVISIBLE);
         if ("saved".equals(tab)) resolveSavedTracks();
         String q = etSearch != null && etSearch.getText() != null
             ? etSearch.getText().toString().trim() : "";
