@@ -20,3 +20,22 @@ Not compiled/run here. Test: empty / one-line / multi-line text, reply row, voic
 getMicBoundsInView), blocked chat (mic hidden -> capsule full width), day/night toggle, change sent-bubble colour in settings
 (circle recolours live), very light + very dark bubble colours (glyph contrast), group chat, tablet/large font sizes.
 Not included: the "background strip behind the input bar" idea (pros/cons only was requested).
+
+## v1031 — input bar perf pass
+- ChatInputBarContainer: capsule drawable bounds are synced once per layout pass (only when changed) in syncCapsuleBounds();
+  onDraw just draws — no setBounds/invalidate work in the draw path.
+- Reviewed and deliberately NOT changed (already fine): ChatIconBarView.setHasText -> applySendState is already guarded
+  (no requestLayout when unchanged); getMicBoundsInView() is only called from excludeDragZoneFromSystemGestures (rare, not per
+  gesture frame); container onMeasure already measures text once per pass in the steady state (narrow in single-row, wide in
+  multi-row, second pass only on a mode flip, with hysteresis); accentFor()/ensureLoaded is a flag check (CallxApp preloads it).
+Not compiled/run here.
+
+## v1032 — first mic press no longer inflates the recording bar in-gesture
+- ChatMediaController.prewarmRecordingBar() (+ same in GroupChatActivity): on the first main-thread idle after the chat is up,
+  inflates the recording-bar ViewStub and sets it GONE (ChatInputBarContainer ignores a GONE recording child; beginRecording()
+  makes it visible exactly as before). Skipped if the screen is finishing / a recording already started. Cost moves from the
+  first mic press (inside the gesture) to idle time after open (~8 views + 2 custom waveform views, a few ms).
+- Baseline profile: ChatIconBarView, ChatInputBarContainer, waveform views, mic/recording methods of ChatMediaController.
+- Reviewed, nothing to change: RecordingWaveformView already uses a primitive ring buffer + postInvalidateOnAnimation.
+Not compiled/run here. Test: open chat -> first mic press-hold (no hitch, bar fades in as before), lock/cancel/send, chat open
+time (idle handler shouldn't be visible), blocked chat, group chat, rotate before first press.

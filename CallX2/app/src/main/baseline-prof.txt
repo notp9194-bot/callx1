@@ -2911,3 +2911,23 @@ Lcom/callx/app/utils/MediaSwipeReplyCloseHelper;
 Lcom/callx/app/utils/BubbleCropDrawable;
 Lcom/callx/app/utils/VideoOpenPrimer;
 Lcom/callx/app/activities/VideoShutter;
+
+# ── v1032: chat input bar (detached mic circle) + mic/recording path ──────────────────────────
+HSPLcom/callx/app/chat/ui/ChatIconBarView;->**(**)**
+HSPLcom/callx/app/chat/ui/ChatIconBarView$*;->**(**)**
+HSPLcom/callx/app/chat/ui/ChatInputBarContainer;->**(**)**
+HSPLcom/callx/app/chat/ui/RecordingWaveformView;->**(**)**
+HSPLcom/callx/app/chat/ui/VoiceNotePreviewWaveformView;->**(**)**
+HSPLcom/callx/app/conversation/controllers/ChatMediaController;->onMic**(**)**
+HSPLcom/callx/app/conversation/controllers/ChatMediaController;->beginRecording(**)**
+HSPLcom/callx/app/conversation/controllers/ChatMediaController;->recordingBar(**)**
+HSPLcom/callx/app/conversation/controllers/ChatMediaController;->prewarmRecordingBar(**)**
+Lcom/callx/app/chat/ui/ChatIconBarView;
+Lcom/callx/app/chat/ui/ChatInputBarContainer;
+Lcom/callx/app/chat/ui/RecordingWaveformView;
+HSPLcom/callx/app/utils/VoiceRecorder;->*(**)V
+HSPLcom/callx/app/utils/VoiceRecorder;->*(**)Z
+HSPLcom/callx/app/utils/VoiceRecorder;->*(**)J
+HSPLcom/callx/app/utils/VoiceRecorder$*;->*(**)V
+HSPLcom/callx/app/conversation/controllers/VoicePreviewPlayer;->*(**)V
+HSPLcom/callx/app/conversation/controllers/ChatMediaController$*;->*(**)V

@@ -41,8 +41,8 @@ import android.view.View;
  */
 public class RecordingWaveformView extends View {
 
-    private static final float BAR_GAP_DP  = 3f;
-    private static final float BAR_MIN_DP  = 2f;
+    private static final float BAR_GAP_DP  = 3.5f;
+    private static final float BAR_MIN_DP  = 3f;
 
     /** Generous ceiling for the widest usage (full-width own-recording bar
      *  on a large screen); the actual effective window is `capacity`,
@@ -90,8 +90,8 @@ public class RecordingWaveformView extends View {
         minBarHeightPx = BAR_MIN_DP * density;
         barPaint.setColor(0xFF4CAF50); // brand_primary — overridden via setBarColor() if needed
         dotPaint.setColor(0xFF4CAF50);
-        dotRadiusPx = 1.3f * density;
-        setMinimumHeight((int) (28 * density));
+        dotRadiusPx = 1.8f * density;
+        setMinimumHeight((int) (40 * density));
     }
 
     /** Optional — lets callers match theme colors instead of the hardcoded default. */
@@ -114,7 +114,7 @@ public class RecordingWaveformView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w <= 0) return;
         // ~3.5dp per bar (bar + gap) feels close to WhatsApp's density.
-        float slot = 3.5f * getResources().getDisplayMetrics().density;
+        float slot = 5f * getResources().getDisplayMetrics().density;
         capacity = Math.max(8, Math.min(MAX_CAPACITY, (int) (w / slot)));
         barWidthPx = Math.max(1.5f, slot - gapPx);
         // No buffer copy/trim needed — draw already only ever reads back

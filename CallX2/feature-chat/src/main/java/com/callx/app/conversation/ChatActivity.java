@@ -5430,6 +5430,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (mediaController != null) {
             mediaController.setPendingMediaController(pendingMedia);
             mediaController.prewarmAttachSheet();   // idle: pre-inflate sheet + warm recents cache/thumbs
+            mediaController.prewarmRecordingBar();  // idle: first mic press no longer inflates the recording bar
         }
         Runnable scheduleCurrentText = () -> {
             String text = binding.etMessage.getText().toString().trim();

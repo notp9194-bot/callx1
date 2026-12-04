@@ -113,8 +113,8 @@ import com.google.firebase.database.ValueEventListener;
  */
 public class RecordingPreviewController {
 
-    /** Publish every Nth self-sample (2 = ~200ms at the existing 100ms tick). */
-    private static final int PUBLISH_EVERY_N_SAMPLES = 2;
+    /** Publish every Nth self-sample (4 = ~400ms at the existing 100ms tick; v1033b: was 2). */
+    private static final int PUBLISH_EVERY_N_SAMPLES = 4;
 
     /** Quantization steps for the wire value — plenty for a waveform bar. */
     private static final int QUANT_STEPS = 31;
@@ -126,6 +126,8 @@ public class RecordingPreviewController {
     private int lastWrittenQuantized = -1;
     /** Resolved once instead of rebuilt on every publish call. */
     private DatabaseReference ourWaveRef;
+    /** v1033: onDisconnect().removeValue() is a server op — arm it once per recording, not on every sample. */
+    private boolean disconnectArmed = false;
 
     // ── Incoming ──────────────────────────────────────────────────────────
     private ValueEventListener recordingGateListener; // reuses chatRecording/{..} boolean
@@ -166,6 +168,7 @@ public class RecordingPreviewController {
         String partnerUid = delegate.getPartnerUid();
         if (chatId != null && uid != null) {
             ourWaveRef = FirebaseUtils.getChatRecordingWaveRef(chatId).child(uid);
+            disconnectArmed = false;
         }
         if (chatId != null && partnerUid != null && !partnerUid.isEmpty()) {
             partnerRecordingGateRef = FirebaseUtils.getChatRecordingRef(chatId).child(partnerUid);
@@ -274,13 +277,16 @@ public class RecordingPreviewController {
         if (clear) {
             lastWrittenQuantized = -1;
             ref.removeValue();
-            ref.onDisconnect().cancel();
+            if (disconnectArmed) { ref.onDisconnect().cancel(); disconnectArmed = false; }
             return;
         }
         if (quantized == lastWrittenQuantized) return; // redundant-write guard
         lastWrittenQuantized = quantized;
         ref.setValue(quantized);
-        ref.onDisconnect().removeValue(); // safety net: process killed mid-recording
+        if (!disconnectArmed) {
+            disconnectArmed = true;
+            ref.onDisconnect().removeValue(); // safety net: process killed mid-recording (armed once)
+        }
     }
 
     // ── Incoming: gate a lightweight wave listener on the EXISTING

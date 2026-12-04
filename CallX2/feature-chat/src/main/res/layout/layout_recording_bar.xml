@@ -27,8 +27,9 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingTop="4dp"
-    android:paddingBottom="4dp">
+    android:gravity="center_vertical"
+    android:paddingTop="6dp"
+    android:paddingBottom="6dp">
 
     <!-- ── Row 1a: live recording (dot + timer + scrolling waveform + slide-to-cancel) ── -->
     <LinearLayout
@@ -36,14 +37,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingEnd="10dp"
+        android:paddingStart="16dp"
+        android:paddingEnd="12dp"
         android:gravity="center_vertical">
 
         <ImageView
             android:id="@+id/iv_record_dot"
-            android:layout_width="10dp"
-            android:layout_height="10dp"
+            android:layout_width="14dp"
+            android:layout_height="14dp"
             android:background="@drawable/circle_reject"
             android:contentDescription="Recording"/>
 
@@ -51,19 +52,20 @@
             android:id="@+id/tv_record_timer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="10dp"
             android:text="00:00"
             android:textColor="@color/chat_input_text"
-            android:textSize="13sp"
+            android:textSize="18sp"
+            android:textStyle="bold"
             android:fontFamily="monospace"/>
 
         <com.callx.app.chat.ui.RecordingWaveformView
             android:id="@+id/waveform_recording"
             android:layout_width="0dp"
-            android:layout_height="28dp"
+            android:layout_height="40dp"
             android:layout_weight="1"
-            android:layout_marginStart="10dp"
-            android:layout_marginEnd="6dp"/>
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="8dp"/>
 
         <LinearLayout
             android:id="@+id/ll_slide_cancel"
@@ -74,8 +76,8 @@
 
             <ImageView
                 android:id="@+id/iv_slide_chevron"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
                 android:src="@drawable/ic_chevron_left"
                 app:tint="@color/text_muted"
                 android:contentDescription="Slide to cancel"/>
@@ -87,7 +89,7 @@
                 android:layout_marginStart="4dp"
                 android:text="@string/slide_to_cancel"
                 android:textColor="@color/text_muted"
-                android:textSize="12sp"/>
+                android:textSize="15sp"/>
         </LinearLayout>
     </LinearLayout>
 
@@ -98,7 +100,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingStart="14dp"
+        android:paddingStart="16dp"
         android:paddingEnd="14dp"
         android:paddingBottom="6dp"
         android:gravity="center_vertical"
@@ -106,9 +108,9 @@
 
         <ImageButton
             android:id="@+id/btn_preview_playpause"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:padding="4dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:padding="8dp"
             android:src="@drawable/ic_play"
             android:background="?attr/selectableItemBackgroundBorderless"
             app:tint="@color/brand_primary"
@@ -117,7 +119,7 @@
         <com.callx.app.chat.ui.VoiceNotePreviewWaveformView
             android:id="@+id/waveform_preview"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="52dp"
             android:layout_weight="1"
             android:layout_marginStart="10dp"
             android:layout_marginEnd="10dp"/>
@@ -129,7 +131,8 @@
             android:layout_marginEnd="4dp"
             android:text="00:00"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp"
+            android:textSize="16sp"
+            android:textStyle="bold"
             android:fontFamily="monospace"/>
 
         <!-- Trim preview loop toggle — repeats playback of just the
@@ -138,9 +141,9 @@
              dragging handles (Feature: trim preview loop toggle). -->
         <ImageButton
             android:id="@+id/btn_preview_loop"
-            android:layout_width="26dp"
-            android:layout_height="26dp"
-            android:padding="4dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:padding="7dp"
             android:src="@drawable/ic_preview_loop"
             android:background="?attr/selectableItemBackgroundBorderless"
             app:tint="@color/text_muted"
@@ -150,10 +153,10 @@
              (Feature: undo trim reset button). -->
         <ImageButton
             android:id="@+id/btn_preview_reset_trim"
-            android:layout_width="26dp"
-            android:layout_height="26dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_marginStart="2dp"
-            android:padding="4dp"
+            android:padding="7dp"
             android:src="@drawable/ic_media_edit_undo"
             android:background="?attr/selectableItemBackgroundBorderless"
             app:tint="@color/text_muted"
@@ -166,17 +169,17 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingEnd="10dp"
+        android:paddingStart="16dp"
+        android:paddingEnd="12dp"
         android:paddingTop="22dp"
         android:gravity="center_vertical"
         android:visibility="gone">
 
         <ImageButton
             android:id="@+id/btn_record_delete"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:padding="9dp"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:padding="13dp"
             android:src="@drawable/ic_record_delete"
             android:background="@drawable/circle_reject"
             android:contentDescription="Delete recording"/>
@@ -184,10 +187,10 @@
         <LinearLayout
             android:id="@+id/btn_pause_resume"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="52dp"
             android:layout_weight="1"
-            android:layout_marginStart="10dp"
-            android:layout_marginEnd="10dp"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
             android:orientation="horizontal"
             android:gravity="center"
             android:background="@drawable/bg_pill_record_action"
@@ -196,8 +199,8 @@
 
             <ImageView
                 android:id="@+id/iv_pause_resume_icon"
-                android:layout_width="18dp"
-                android:layout_height="18dp"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
                 android:src="@drawable/ic_pause"
                 app:tint="@color/brand_primary"
                 android:contentDescription="@null"/>
@@ -209,15 +212,15 @@
                 android:layout_marginStart="8dp"
                 android:text="@string/record_pause"
                 android:textColor="@color/brand_primary"
-                android:textSize="14sp"
+                android:textSize="17sp"
                 android:textStyle="bold"/>
         </LinearLayout>
 
         <ImageButton
             android:id="@+id/btn_record_send"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:padding="9dp"
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:padding="13dp"
             android:src="@drawable/ic_send"
             app:tint="@color/white"
             android:background="@drawable/circle_primary"

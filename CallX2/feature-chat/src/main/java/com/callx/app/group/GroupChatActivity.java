@@ -2653,6 +2653,7 @@ public class GroupChatActivity extends AppCompatActivity
             scheduleCurrentText.run();
         });
         attachMicGesture();
+        prewarmRecordingBar();   // idle: first mic press no longer inflates the recording bar
 
         // ── @Mention suggest (group) ───────────────────────────────────────
         // Wire "Seen by" strip → GroupReadByActivity
@@ -5844,6 +5845,17 @@ public class GroupChatActivity extends AppCompatActivity
             binding.stubRecordingBar.inflate(); // triggers the OnInflateListener set in attachMicGesture()
         }
         return recordingBarBinding;
+    }
+
+    /** Idle pre-inflate of the recording bar (inflated GONE) — the first mic press no longer inflates it in-gesture. */
+    private void prewarmRecordingBar() {
+        if (recordingBarBinding != null) return;
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (!isFinishing() && !isDestroyed() && recordingBarBinding == null) {
+                recordingBar().getRoot().setVisibility(View.GONE);
+            }
+            return false; // one-shot
+        });
     }
 
     private void attachMicGesture() {

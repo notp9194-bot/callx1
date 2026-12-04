@@ -91,13 +91,20 @@ public final class ChatInputBarContainer extends ViewGroup {
         }
     }
 
+    /** PERF: bounds are set once per layout pass (and only when they changed), never in the draw path. */
+    private void syncCapsuleBounds(int width, int height) {
+        if (capsuleBg == null) return;
+        final int right = capsuleRightPx > 0 ? Math.min(capsuleRightPx, width) : width;
+        final android.graphics.Rect b = capsuleBg.getBounds();
+        if (b.left == 0 && b.top == 0 && b.right == right && b.bottom == height) return;
+        capsuleBg.setBounds(0, 0, right, height);
+        invalidate();
+    }
+
     @Override
     protected void onDraw(android.graphics.Canvas canvas) {
         super.onDraw(canvas);
-        if (capsuleBg == null) return;
-        final int right = capsuleRightPx > 0 ? Math.min(capsuleRightPx, getWidth()) : getWidth();
-        capsuleBg.setBounds(0, 0, right, getHeight());
-        capsuleBg.draw(canvas);
+        if (capsuleBg != null && !capsuleBg.getBounds().isEmpty()) capsuleBg.draw(canvas);
     }
 
     /**
@@ -134,6 +141,8 @@ public final class ChatInputBarContainer extends ViewGroup {
     // v957: the four static input children are looked up once (they never change after inflate) instead of
     // a child scan on every measure/layout pass (~8 scans per keystroke-driven pass).
     private View cViewOnce, cMessage, cIconBar, cExpand;
+    /** Total height of the last single-row idle measure (0 while multi-line) — see the recording branch of onMeasure. */
+    private int idleRowHeightPx = 0;
 
     private View directChild(int id) {
         if (id == R.id.et_message) return cMessage != null ? cMessage : (cMessage = scanChild(id));
@@ -278,6 +287,14 @@ public final class ChatInputBarContainer extends ViewGroup {
             recording.measure(
                     MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            // v1033b: keep the row exactly as tall as the idle single-row input, so pressing the mic (and releasing it)
+            // does not resize the container -> no re-layout of the message list. The bar is centred (gravity in xml).
+            final int minRow = idleRowHeightPx;
+            if (minRow > 0 && recording.getMeasuredHeight() < minRow) {
+                recording.measure(
+                        MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(minRow, MeasureSpec.EXACTLY));
+            }
             int desiredWidth = childWidth;
             int desiredHeight = replyHeight + recording.getMeasuredHeight();
             setMeasuredDimension(
@@ -377,6 +394,7 @@ public final class ChatInputBarContainer extends ViewGroup {
 
         int desiredWidth = Math.max(0, width);
         int desiredHeight = replyHeight + verticalInsetPx * 2 + contentHeight;
+        idleRowHeightPx = multi ? 0 : desiredHeight - replyHeight;   // v1033b: reference height for the recording bar
         setMeasuredDimension(
                 resolveSize(desiredWidth, widthMeasureSpec),
                 resolveSize(desiredHeight, heightMeasureSpec));
@@ -391,6 +409,8 @@ public final class ChatInputBarContainer extends ViewGroup {
 
         View recording = recordingChild();
         if (recording != null && recording.getVisibility() != GONE) {
+            capsuleRightPx = width;
+            syncCapsuleBounds(width, height);
             recording.layout(0, replyHeight, width, height);
             return;
         }
@@ -403,6 +423,7 @@ public final class ChatInputBarContainer extends ViewGroup {
                 && iconBar instanceof ChatIconBarView && ((ChatIconBarView) iconBar).getDetachedExtraPx() > 0;
         final int detachedExtra = detached ? ((ChatIconBarView) iconBar).getDetachedExtraPx() : 0;
         capsuleRightPx = width - detachedExtra;
+        syncCapsuleBounds(width, height);
 
         int contentLeft = horizontalInsetPx;
         int contentRight = Math.max(contentLeft, capsuleRightPx - horizontalInsetPx);

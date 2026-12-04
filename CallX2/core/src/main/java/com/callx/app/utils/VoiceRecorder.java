@@ -4,6 +4,8 @@ import android.content.Context;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.core.content.FileProvider;
 
@@ -11,6 +13,9 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * VoiceRecorder — thin wrapper around MediaRecorder for voice messages.
@@ -45,7 +50,7 @@ public class VoiceRecorder {
     private MediaRecorder mediaRecorder;
     private File          currentSegmentFile;
     private File          dir;
-    private long          startedAt;
+    private volatile long startedAt;
     /** Application context, kept only for resume()'s Context-aware
      *  MediaRecorder(Context) constructor on API 31+ — set in start(). */
     private Context appContext;
@@ -54,7 +59,7 @@ public class VoiceRecorder {
      *  BEFORE the current (possibly still running) segment. Rolled into
      *  getDuration() so the timer/waveform stay correct across pause/resume
      *  instead of resetting or double-counting the paused gap. */
-    private long elapsedBeforeSegment = 0L;
+    private volatile long elapsedBeforeSegment = 0L;
     private boolean paused = false;
 
     /** Every segment finalized so far (i.e. every completed pause), in
@@ -67,6 +72,108 @@ public class VoiceRecorder {
     private File cachedPreviewFile;
 
     public VoiceRecorder() {}
+
+    // ── v1033: async start (mic press no longer blocks the gesture) ─────────
+    // MediaRecorder prepare()+start() (encoder init, file create, mic open) is 30-150 ms of blocking work.
+    // startAsync() runs it on a dedicated single thread so the UI (bar, haptic, animations) reacts instantly.
+    // All state-changing methods are synchronized, so stop/cancel/pause queue safely behind an in-flight start.
+    private static final ExecutorService START_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "voice-rec-start");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /** Bumped by startAsync/cancel/stop so a start that is still queued after a quick release never starts. */
+    private final AtomicInteger epoch = new AtomicInteger();
+    private volatile boolean starting = false;
+
+    public interface StartCallback { void onStarted(boolean ok); }
+
+    public interface PauseCallback { void onPaused(boolean ok, String previewPath); }
+
+    private static volatile boolean prewarmed = false;
+
+    /** v1033b: idle-time warm-up (cache dir + native MediaRecorder JNI/class init). Does NOT open the mic. */
+    public static void prewarm(Context ctx) {
+        if (prewarmed) return;
+        prewarmed = true;
+        final Context app = ctx.getApplicationContext();
+        START_EXEC.execute(() -> {
+            try {
+                File d = new File(app.getCacheDir(), "voice");
+                if (!d.exists()) d.mkdirs();
+                MediaRecorder mr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        ? new MediaRecorder(app) : new MediaRecorder();
+                mr.release();
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** Main-thread call. Finalizes the segment (stop+release), builds the preview file (merge when paused more than once)
+     *  — all off the main thread. Callback on main with the preview path (null when nothing playable). */
+    public void pauseAsync(PauseCallback cb) {
+        final int my = epoch.get();
+        START_EXEC.execute(() -> {
+            boolean ok = false;
+            String path = null;
+            synchronized (VoiceRecorder.this) {
+                if (epoch.get() == my) {
+                    ok = pause();
+                    if (ok) path = getOutputFilePathForPreview();
+                }
+            }
+            final boolean r = ok;
+            final String p = path;
+            if (cb != null) MAIN.post(() -> cb.onPaused(r, p));
+        });
+    }
+
+    /** Main-thread call. New segment recorder is created/started off the main thread. */
+    public void resumeAsync(StartCallback cb) {
+        final int my = epoch.get();
+        starting = true;
+        START_EXEC.execute(() -> {
+            boolean ok = false;
+            try {
+                synchronized (VoiceRecorder.this) {
+                    if (epoch.get() == my) ok = resume();
+                }
+            } finally {
+                starting = false;
+            }
+            final boolean res = ok;
+            if (cb != null) MAIN.post(() -> cb.onStarted(res));
+        });
+    }
+
+    /** Main-thread call, never blocks: a queued start is skipped immediately, the file cleanup runs on the recorder thread. */
+    public void cancelAsync() {
+        epoch.incrementAndGet();
+        START_EXEC.execute(this::cleanup);
+    }
+
+    /** True from startAsync() until the background start finished (or was skipped). */
+    public boolean isStarting() { return starting; }
+
+    /** Main-thread call. Callback is posted to the main thread; ok=false when failed OR cancelled before it ran. */
+    public void startAsync(Context ctx, StartCallback cb) {
+        final Context app = ctx.getApplicationContext();
+        final int my = epoch.incrementAndGet();
+        elapsedBeforeSegment = 0L;
+        starting = true;
+        START_EXEC.execute(() -> {
+            boolean ok = false;
+            try {
+                synchronized (VoiceRecorder.this) {
+                    if (epoch.get() == my) ok = start(app);
+                }
+            } finally {
+                starting = false;
+            }
+            final boolean res = ok;
+            if (cb != null) MAIN.post(() -> cb.onStarted(res));
+        });
+    }
 
     /** Pause/resume needs API 24 for MediaRecorder itself to be safely
      *  stop()-able and restart()-able mid-gesture on some OEM builds —
@@ -84,7 +191,7 @@ public class VoiceRecorder {
      *  it becomes an immediately-playable file for the preview player, then
      *  waits for resume()/stop() before continuing. No-op if not currently
      *  recording or already paused, or on APIs below 24. */
-    public boolean pause() {
+    public synchronized boolean pause() {
         if (mediaRecorder == null || paused || !isPauseResumeSupported()) return false;
         try {
             mediaRecorder.stop();
@@ -111,7 +218,7 @@ public class VoiceRecorder {
     }
 
     /** Resume recording into a brand-new segment file. No-op if not paused. */
-    public boolean resume() {
+    public synchronized boolean resume() {
         if (!paused || dir == null || !isPauseResumeSupported()) return false;
         try {
             currentSegmentFile = new File(dir, "vm_" + System.currentTimeMillis() + ".m4a");
@@ -141,7 +248,7 @@ public class VoiceRecorder {
      * finalized segments together (cached) otherwise. Null if nothing has
      * been finalized yet (e.g. paused before the minimum segment length).
      */
-    public String getOutputFilePathForPreview() {
+    public synchronized String getOutputFilePathForPreview() {
         if (segments.isEmpty()) return null;
         if (segments.size() == 1) return segments.get(0).getAbsolutePath();
         if (cachedPreviewFile != null && cachedPreviewFile.exists()) {
@@ -162,7 +269,7 @@ public class VoiceRecorder {
      * Start recording to a temp .m4a file in the app cache.
      * @return true if recording started successfully, false on failure.
      */
-    public boolean start(Context ctx) {
+    public synchronized boolean start(Context ctx) {
         try {
             appContext = ctx.getApplicationContext();
             dir = new File(ctx.getCacheDir(), "voice");
@@ -245,6 +352,7 @@ public class VoiceRecorder {
      * Returns null if nothing was recorded or the file is empty.
      */
     public File stopToFile(Context ctx) {
+        epoch.incrementAndGet(); // a still-queued async start must not begin after a stop
         // Finalize whatever's still actively recording (if not already
         // paused) so it becomes part of the segment list.
         if (mediaRecorder != null) {
@@ -288,6 +396,7 @@ public class VoiceRecorder {
     /** Total recorded duration in ms, correct across any number of
      *  pause()/resume() cycles — does NOT include time spent paused. */
     public long getDuration() {
+        if (starting) return elapsedBeforeSegment; // async start/resume not finished yet — startedAt is not valid
         long current = paused ? 0L : (System.currentTimeMillis() - startedAt);
         return elapsedBeforeSegment + current;
     }
@@ -300,7 +409,7 @@ public class VoiceRecorder {
      * IllegalStateException in edge cases around start/stop).
      */
     public int getMaxAmplitudeSafe() {
-        if (mediaRecorder == null) return 0;
+        if (starting || mediaRecorder == null) return 0;
         try {
             return mediaRecorder.getMaxAmplitude();
         } catch (IllegalStateException e) {
@@ -311,10 +420,11 @@ public class VoiceRecorder {
     /** Cancel and discard the current recording (including any earlier
      *  paused segments) without saving. */
     public void cancel() {
+        epoch.incrementAndGet(); // a still-queued async start must not begin after a cancel
         cleanup();
     }
 
-    private void cleanup() {
+    private synchronized void cleanup() {
         try { if (mediaRecorder != null) mediaRecorder.release(); } catch (Exception ignored) {}
         mediaRecorder = null;
         if (currentSegmentFile != null && currentSegmentFile.exists()) currentSegmentFile.delete();

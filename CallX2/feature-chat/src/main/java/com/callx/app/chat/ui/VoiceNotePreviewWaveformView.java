@@ -89,11 +89,11 @@ public class VoiceNotePreviewWaveformView extends View {
     }
 
     private static final int BARS_ON_SCREEN = 56;
-    private static final float BAR_GAP_DP = 2.5f;
-    private static final float BAR_MIN_DP = 2f;
-    private static final float THUMB_RADIUS_DP = 5f;
+    private static final float BAR_GAP_DP = 3f;
+    private static final float BAR_MIN_DP = 3f;
+    private static final float THUMB_RADIUS_DP = 7f;
 
-    private static final float HANDLE_WIDTH_DP = 10f;
+    private static final float HANDLE_WIDTH_DP = 12f;
     private static final float HANDLE_CAP_RADIUS_DP = 3f;
     /** Hit-test radius around each handle — wider than the drawn handle so
      *  it's easy to grab with a fingertip. */
@@ -180,9 +180,9 @@ public class VoiceNotePreviewWaveformView extends View {
         handleCapRadiusPx = HANDLE_CAP_RADIUS_DP * density;
         handleTouchSlopPx = HANDLE_TOUCH_SLOP_DP * density;
         tapSlopPx = TAP_SLOP_DP * density;
-        badgePadH = 4 * density;
-        badgePadV = 2 * density;
-        badgeTextSizePx = 8.5f * density;
+        badgePadH = 5 * density;
+        badgePadV = 3 * density;
+        badgeTextSizePx = 11f * density;
         playedPaint.setColor(0xFF4CAF50);   // brand_primary — matches RecordingWaveformView default
         unplayedPaint.setColor(0x664CAF50); // same hue, muted — the "not yet played" portion
         thumbPaint.setColor(Color.WHITE);
@@ -193,7 +193,7 @@ public class VoiceNotePreviewWaveformView extends View {
         badgeTextPaint.setColor(Color.WHITE);
         badgeTextPaint.setTextSize(badgeTextSizePx);
         badgeTextPaint.setTextAlign(Paint.Align.CENTER);
-        setMinimumHeight((int) (28 * density));
+        setMinimumHeight((int) (40 * density));
 
         scaleGestureDetector = new ScaleGestureDetector(getContext(), new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScaleBegin(ScaleGestureDetector detector) {

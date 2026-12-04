@@ -140,6 +140,45 @@ public class VoicePreviewPlayer {
         }
     }
 
+    public interface PreparedCallback { void onPrepared(boolean ok); }
+
+    /** v1033b: non-blocking twin of prepare() — MediaPlayer.prepare() used to block the main thread on every pause. */
+    public void prepareAsync(String filePath, PreparedCallback cb) {
+        release();
+        trimStartFrac = 0f;
+        trimEndFrac = 1f;
+        try {
+            final MediaPlayer mp = new MediaPlayer();
+            player = mp;
+            mp.setDataSource(filePath);
+            mp.setOnPreparedListener(m -> {
+                if (player != m) return;
+                durationMs = m.getDuration();
+                prepared = true;
+                m.setOnCompletionListener(done -> {
+                    handler.removeCallbacks(progressTick);
+                    if (loopEnabled) {
+                        seekTo(trimStartFrac);
+                        try { done.start(); } catch (IllegalStateException ignored) {}
+                        if (listener != null) listener.onProgress(trimStartFrac);
+                        handler.postDelayed(progressTick, 50L);
+                    } else if (listener != null) {
+                        listener.onPlaybackFinished();
+                    }
+                });
+                if (cb != null) cb.onPrepared(true);
+            });
+            mp.setOnErrorListener((m, what, extra) -> {
+                if (player == m) { prepared = false; if (cb != null) cb.onPrepared(false); }
+                return true;
+            });
+            mp.prepareAsync();
+        } catch (IOException | IllegalStateException e) {
+            prepared = false;
+            if (cb != null) cb.onPrepared(false);
+        }
+    }
+
     public boolean isPrepared() {
         return prepared;
     }

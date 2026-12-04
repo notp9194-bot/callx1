@@ -189,7 +189,46 @@ public class ChatMediaController {
      *  to build the frozen, whole-clip waveform in the paused preview.
      *  Separate from RecordingWaveformView's own ring buffer, which only
      *  ever keeps the last few seconds for the live scrolling effect. */
-    private final List<Float> allAmplitudeSamples = new ArrayList<>();
+    // v1033: primitive growable buffer instead of List<Float> (no boxing per 100 ms tick).
+    private float[] ampBuf = new float[600];
+    private int ampCount = 0;
+    private void addAmp(float v) {
+        if (ampCount == ampBuf.length) ampBuf = java.util.Arrays.copyOf(ampBuf, ampCount * 2);
+        ampBuf[ampCount++] = v;
+    }
+
+    // v1033: timer text is rewritten only when the displayed second changes (was String.format + setText 10x/sec).
+    private int lastTimerSec = -1;
+    private void updateTimer(android.widget.TextView tv, long ms) {
+        int sec = (int) (ms / 1000);
+        if (sec == lastTimerSec) return;
+        lastTimerSec = sec;
+        tv.setText(formatTimer(ms));
+    }
+
+    // v1033: reusable objects (no per-press allocation)
+    private static final OvershootInterpolator OVERSHOOT = new OvershootInterpolator();
+    private static final android.util.Property<com.callx.app.chat.ui.ChatIconBarView, Float> MIC_SCALE =
+            new android.util.Property<com.callx.app.chat.ui.ChatIconBarView, Float>(Float.class, "micIconScale") {
+                @Override public Float get(com.callx.app.chat.ui.ChatIconBarView v) { return v.getMicIconScale(); }
+                @Override public void set(com.callx.app.chat.ui.ChatIconBarView v, Float f) { v.setMicIconScale(f); }
+            };
+    private ObjectAnimator micScaleAnim;
+    private android.graphics.drawable.Drawable lockOpenDrawable, lockClosedDrawable;
+    private final int[] exBarLoc = new int[2], exRootLoc = new int[2];
+    private final android.graphics.Rect exRect = new android.graphics.Rect();
+    private final List<android.graphics.Rect> exList = Collections.singletonList(exRect);
+    private int startToken = 0;
+    private int pauseToken = 0;
+
+    private android.graphics.drawable.Drawable lockOpen() {
+        if (lockOpenDrawable == null) lockOpenDrawable = ContextCompat.getDrawable(activity, R.drawable.ic_record_lock_open);
+        return lockOpenDrawable;
+    }
+    private android.graphics.drawable.Drawable lockClosed() {
+        if (lockClosedDrawable == null) lockClosedDrawable = ContextCompat.getDrawable(activity, R.drawable.ic_record_lock_closed);
+        return lockClosedDrawable;
+    }
 
     /** Plays back the paused-but-unsent clip so the user can preview it
      *  before Resume/Send (Feature: pause/resume/play/adjust/send). */
@@ -512,6 +551,26 @@ public class ChatMediaController {
 
     // Pre-inflated attach sheet + warmed Recents cache/thumbnails (see AttachSheetPrewarmPool).
     private AttachSheetPrewarmPool attachPool;
+
+    /**
+     * Call once after the chat screen is up: inflates the recording-bar ViewStub on the first main-thread idle, so the
+     * first mic press no longer pays the inflate (~8 views + 2 custom waveform views) inside the press gesture.
+     * Inflated GONE — ChatInputBarContainer ignores a GONE recording child, and beginRecording() makes it visible
+     * exactly as before. Skipped if the screen is gone or a recording already started.
+     */
+    public void prewarmRecordingBar() {
+        final ActivityChatBinding b = delegate.getBinding();
+        if (b == null || recordingBarBinding != null) return;
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()
+                    && recordingBarBinding == null && recordState == RecordState.IDLE) {
+                recordingBar(b).getRoot().setVisibility(View.GONE);
+                lockOpen(); lockClosed();   // v1033: resolve the two lock drawables at idle, not in the press
+                VoiceRecorder.prewarm(activity);   // v1033b: cache dir + MediaRecorder native init off the press path
+            }
+            return false; // one-shot
+        });
+    }
 
     /** Call once after the chat screen is up: warms the attach sheet on idle, off the tap path. */
     public void prewarmAttachSheet() {
@@ -3258,10 +3317,15 @@ public class ChatMediaController {
      *  icon is drawn inside the combined canvas view instead of being its
      *  own ImageButton. */
     private void animateMicScale(ActivityChatBinding binding, float target, android.view.animation.Interpolator interpolator) {
-        ObjectAnimator anim = ObjectAnimator.ofFloat(binding.chatIconBar, "micIconScale", target);
-        anim.setDuration(150);
-        anim.setInterpolator(interpolator);
-        anim.start();
+        if (micScaleAnim == null) {
+            micScaleAnim = ObjectAnimator.ofFloat(binding.chatIconBar, MIC_SCALE, target);
+            micScaleAnim.setDuration(150);
+            micScaleAnim.setInterpolator(OVERSHOOT);
+        } else {
+            micScaleAnim.cancel();
+            micScaleAnim.setFloatValues(binding.chatIconBar.getMicIconScale(), target);
+        }
+        micScaleAnim.start();
     }
 
     private static String mediaPreview(String type, String fileName) {
@@ -3412,10 +3476,12 @@ public class ChatMediaController {
 
     private void beginRecording() {
         ActivityChatBinding binding = delegate.getBinding();
-        if (!recorder.start(activity)) {
-            Toast.makeText(activity, "Couldn't start recording", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        // v1033: MediaRecorder prepare()+start() runs on a background thread — the UI below reacts in the same frame.
+        final int token = ++startToken;
+        recorder.startAsync(activity, ok -> {
+            if (ok || token != startToken || recordState == RecordState.IDLE) return;
+            abortFailedStart();
+        });
         recordState = RecordState.DRAGGING;
         dragAxis = null;
         delegate.setRecording(true);
@@ -3425,7 +3491,7 @@ public class ChatMediaController {
         binding.cvInputCapsule.setInputContentVisible(false);
         rb.getRoot().setAlpha(0f);
         rb.getRoot().setVisibility(View.VISIBLE);
-        rb.getRoot().animate().alpha(1f).setDuration(120).start();
+        rb.getRoot().animate().alpha(1f).setDuration(120).withLayer().start();
 
         rb.llSlideCancel.setVisibility(View.VISIBLE);
         rb.llSlideCancel.setTranslationX(0f);
@@ -3434,36 +3500,59 @@ public class ChatMediaController {
         rb.llRecordTopPreview.setVisibility(View.GONE);
         rb.llRecordTopLive.setVisibility(View.VISIBLE);
         rb.tvRecordTimer.setText("00:00");
+        lastTimerSec = 0;
         rb.waveformRecording.reset();
         rb.waveformPreview.reset();
-        allAmplitudeSamples.clear();
+        ampCount = 0;
         startDotBlink(rb.ivRecordDot);
 
         binding.cvRecordLock.setTranslationY(0f);
         binding.cvRecordLock.setAlpha(0f);
         binding.cvRecordLock.setVisibility(View.VISIBLE);
         binding.cvRecordLock.animate().alpha(1f).setDuration(120).start();
-        binding.ivRecordLockIcon.setImageResource(R.drawable.ic_record_lock_open);
+        binding.ivRecordLockIcon.setImageDrawable(lockOpen());
 
-        animateMicScale(binding, 1.15f, new OvershootInterpolator());
+        animateMicScale(binding, 1.15f, OVERSHOOT);
         binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
 
         excludeDragZoneFromSystemGestures(binding);
 
         if (recordingListener != null) recordingListener.onRecordingStateChanged(true);
 
-        recordTickRunnable = () -> {
-            if (recordState == RecordState.IDLE) return;
-            rb.tvRecordTimer.setText(formatTimer(recorder.getDuration()));
-            float level = normalizeAmplitude(recorder.getMaxAmplitudeSafe());
-            rb.waveformRecording.pushLevel(level);
-            allAmplitudeSamples.add(level);
-            // Same sample, forwarded to the partner-facing preview — no
-            // second call to recorder.getMaxAmplitudeSafe(), no second timer.
-            if (amplitudeListener != null) amplitudeListener.onAmplitudeSample(level);
-            recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
+        startTick(rb);
+    }
+
+    /** One shared 100 ms tick (timer text only when the second changes, no boxing). Used by begin + resume. */
+    private void startTick(final LayoutRecordingBarBinding rb) {
+        recordHandler.removeCallbacks(recordTickRunnable == null ? NOOP : recordTickRunnable);
+        recordTickRunnable = new Runnable() {
+            @Override public void run() {
+                if (recordState != RecordState.DRAGGING && recordState != RecordState.LOCKED_RECORDING) return;
+                if (!recorder.isStarting()) {   // wait for the async recorder start (no fake samples)
+                    updateTimer(rb.tvRecordTimer, recorder.getDuration());
+                    float level = normalizeAmplitude(recorder.getMaxAmplitudeSafe());
+                    rb.waveformRecording.pushLevel(level);
+                    addAmp(level);
+                    // Same sample, forwarded to the partner-facing preview — no second poll.
+                    if (amplitudeListener != null) amplitudeListener.onAmplitudeSample(level);
+                }
+                recordHandler.postDelayed(this, AMPLITUDE_POLL_MS);
+            }
         };
         recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
+    }
+    private static final Runnable NOOP = () -> {};
+
+    /** Async recorder start failed after the UI already entered recording mode — roll the UI back. */
+    private void abortFailedStart() {
+        ActivityChatBinding binding = delegate.getBinding();
+        recordState = RecordState.IDLE;
+        delegate.setRecording(false);
+        stopDotBlink();
+        recordHandler.removeCallbacksAndMessages(null);
+        resetRecordingUi(binding);
+        Toast.makeText(activity, "Couldn't start recording", Toast.LENGTH_SHORT).show();
+        if (recordingListener != null) recordingListener.onRecordingStateChanged(false);
     }
 
     /** Handles one ACTION_MOVE sample. dx/dy are raw-screen deltas from the
@@ -3514,7 +3603,7 @@ public class ChatMediaController {
         ActivityChatBinding binding = delegate.getBinding();
         LayoutRecordingBarBinding rb = recordingBar(binding);
         binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-        binding.ivRecordLockIcon.setImageResource(R.drawable.ic_record_lock_closed);
+        binding.ivRecordLockIcon.setImageDrawable(lockClosed());
 
         binding.cvRecordLock.animate()
                 .alpha(0f)
@@ -3523,7 +3612,7 @@ public class ChatMediaController {
                 .withEndAction(() -> binding.cvRecordLock.setVisibility(View.GONE))
                 .start();
 
-        animateMicScale(binding, 1f, new OvershootInterpolator());
+        animateMicScale(binding, 1f, OVERSHOOT);
 
         rb.llSlideCancel.animate().alpha(0f).setDuration(150)
                 .withEndAction(() -> rb.llSlideCancel.setVisibility(View.INVISIBLE)).start();
@@ -3559,70 +3648,82 @@ public class ChatMediaController {
      *  play/adjust/send). No-op (silently) below API 24, where the Pause
      *  button is hidden entirely — see lockRecording(). */
     private void pauseRecording() {
-        if (!recorder.pause()) return;
-        ActivityChatBinding binding = delegate.getBinding();
-        LayoutRecordingBarBinding rb = recordingBar(binding);
-
+        if (!VoiceRecorder.isPauseResumeSupported()) return;
+        final ActivityChatBinding binding = delegate.getBinding();
+        final LayoutRecordingBarBinding rb = recordingBar(binding);
+        final int token = ++pauseToken;
+        // v1033b: UI switches in the same frame; stop+release, preview merge and MediaPlayer prepare run off the main thread.
+        final long snapMs = recorder.getDuration();
         recordState = RecordState.LOCKED_PAUSED;
         recordHandler.removeCallbacksAndMessages(null);
         stopDotBlink();
 
-        float[] samples = new float[allAmplitudeSamples.size()];
-        for (int i = 0; i < samples.length; i++) samples[i] = allAmplitudeSamples.get(i);
-        rb.waveformPreview.setSamples(samples);
-        // Fresh preview each pause — start with the full clip selected,
-        // not whatever trim window was left over from an earlier pause
-        // (resumeRecording() appends more audio, changing what the old
-        // fractions would even point at).
+        rb.waveformPreview.setSamples(java.util.Arrays.copyOf(ampBuf, ampCount));
         rb.waveformPreview.setTrimRange(0f, 1f);
         rb.waveformPreview.setProgress(0f);
-        previewTotalDurationMs = recorder.getDuration();
-        rb.tvPreviewTimer.setText(formatTimer(previewTotalDurationMs));
-        // Duration badges on the trim handles (Feature: visual duration
-        // badge on handles) need to know the clip length to convert their
-        // fraction into mm:ss.
-        rb.waveformPreview.setTotalDurationMs((int) previewTotalDurationMs);
-
-        String path = recorder.getOutputFilePathForPreview();
-        boolean prepared = path != null && previewPlayer.prepare(path);
-        rb.waveformPreview.setDraggable(prepared);
+        previewTotalDurationMs = snapMs;
+        rb.tvPreviewTimer.setText(formatTimer(snapMs));
+        rb.waveformPreview.setTotalDurationMs((int) snapMs);
+        rb.waveformPreview.setDraggable(false);   // enabled once the preview player is prepared
         rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play);
-        // Fresh pause: loop-preview always starts off, same as trim range.
         previewPlayer.setLoopEnabled(false);
         setLoopButtonUi(rb, false);
-
         rb.llRecordTopLive.setVisibility(View.GONE);
         rb.llRecordTopPreview.setVisibility(View.VISIBLE);
         setPauseResumeUi(rb, false /* showResume */);
+
+        recorder.pauseAsync((ok, path) -> {
+            if (token != pauseToken || recordState != RecordState.LOCKED_PAUSED) return;
+            if (!ok) {   // pause failed — back to live recording UI
+                recordState = RecordState.LOCKED_RECORDING;
+                rb.llRecordTopPreview.setVisibility(View.GONE);
+                rb.llRecordTopLive.setVisibility(View.VISIBLE);
+                setPauseResumeUi(rb, true);
+                startDotBlink(rb.ivRecordDot);
+                startTick(rb);
+                return;
+            }
+            final long total = recorder.getDuration();
+            previewTotalDurationMs = total;
+            rb.tvPreviewTimer.setText(formatTimer(total));
+            rb.waveformPreview.setTotalDurationMs((int) total);
+            if (path == null) return;
+            previewPlayer.prepareAsync(path, prepared -> {
+                if (token != pauseToken || recordState != RecordState.LOCKED_PAUSED) return;
+                rb.waveformPreview.setDraggable(prepared);
+            });
+        });
     }
 
     /** Resumes recording into the SAME output file (MediaRecorder#resume
      *  appends in place — no merge step) and switches back to the live
      *  waveform, with a gap marker dropped in to mark where the pause was. */
     private void resumeRecording() {
-        ActivityChatBinding binding = delegate.getBinding();
-        LayoutRecordingBarBinding rb = recordingBar(binding);
+        final ActivityChatBinding binding = delegate.getBinding();
+        final LayoutRecordingBarBinding rb = recordingBar(binding);
+        final int token = ++pauseToken;
 
         previewPlayer.release();
-        if (!recorder.resume()) return;
-
-        recordState = RecordState.LOCKED_RECORDING;
+        recordState = RecordState.LOCKED_RECORDING;   // v1033b: UI first, recorder segment starts off the main thread
         rb.llRecordTopPreview.setVisibility(View.GONE);
         rb.llRecordTopLive.setVisibility(View.VISIBLE);
         setPauseResumeUi(rb, true /* showPause */);
         startDotBlink(rb.ivRecordDot);
         rb.waveformRecording.pushGapMarker();
+        startTick(rb);
 
-        recordTickRunnable = () -> {
-            if (recordState != RecordState.LOCKED_RECORDING && recordState != RecordState.DRAGGING) return;
-            rb.tvRecordTimer.setText(formatTimer(recorder.getDuration()));
-            float level = normalizeAmplitude(recorder.getMaxAmplitudeSafe());
-            rb.waveformRecording.pushLevel(level);
-            allAmplitudeSamples.add(level);
-            if (amplitudeListener != null) amplitudeListener.onAmplitudeSample(level);
-            recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
-        };
-        recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
+        recorder.resumeAsync(ok -> {
+            if (ok || token != pauseToken || recordState != RecordState.LOCKED_RECORDING) return;
+            // resume failed — back to the paused preview UI
+            recordState = RecordState.LOCKED_PAUSED;
+            recordHandler.removeCallbacksAndMessages(null);
+            stopDotBlink();
+            rb.llRecordTopLive.setVisibility(View.GONE);
+            rb.llRecordTopPreview.setVisibility(View.VISIBLE);
+            setPauseResumeUi(rb, false);
+            rb.waveformPreview.setDraggable(false);
+            Toast.makeText(activity, "Couldn't resume recording", Toast.LENGTH_SHORT).show();
+        });
     }
 
     /** Play/pause the paused-preview playback (does NOT affect the
@@ -3771,7 +3872,7 @@ public class ChatMediaController {
         stopDotBlink();
         recordHandler.removeCallbacksAndMessages(null);
         previewPlayer.release();
-        recorder.cancel();
+        recorder.cancelAsync();   // v1033b: never blocks the release gesture on an in-flight start
         resetRecordingUi(binding);
         binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.REJECT);
         Toast.makeText(activity, "Hold the mic to record a voice message", Toast.LENGTH_SHORT).show();
@@ -3785,7 +3886,7 @@ public class ChatMediaController {
         stopDotBlink();
         recordHandler.removeCallbacksAndMessages(null);
         previewPlayer.release();
-        recorder.cancel();
+        recorder.cancelAsync();   // v1033b: never blocks the release gesture on an in-flight start
         resetRecordingUi(binding);
         Toast.makeText(activity, "Recording cancelled", Toast.LENGTH_SHORT).show();
         if (recordingListener != null) recordingListener.onRecordingStateChanged(false);
@@ -3795,9 +3896,9 @@ public class ChatMediaController {
         dragAxis = null;
         LayoutRecordingBarBinding rb = recordingBar(binding);
 
-        animateMicScale(binding, 1f, new OvershootInterpolator());
+        animateMicScale(binding, 1f, OVERSHOOT);
 
-        rb.getRoot().animate().alpha(0f).setDuration(120).withEndAction(() -> {
+        rb.getRoot().animate().alpha(0f).setDuration(120).withLayer().withEndAction(() -> {
             rb.getRoot().setVisibility(View.GONE);
             rb.getRoot().setAlpha(1f);
             binding.cvInputCapsule.setInputContentVisible(true);
@@ -3821,7 +3922,7 @@ public class ChatMediaController {
 
         rb.waveformRecording.reset();
         rb.waveformPreview.reset();
-        allAmplitudeSamples.clear();
+        ampCount = 0;
 
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
             binding.getRoot().setSystemGestureExclusionRects(java.util.Collections.emptyList());
@@ -3840,22 +3941,18 @@ public class ChatMediaController {
         android.graphics.Rect micLocal = binding.chatIconBar.getMicBoundsInView();
         if (iconBar.getWidth() == 0 || root.getWidth() == 0) return;
 
-        int[] barLoc  = new int[2];
-        int[] rootLoc = new int[2];
+        final int[] barLoc = exBarLoc, rootLoc = exRootLoc;
         iconBar.getLocationInWindow(barLoc);
         root.getLocationInWindow(rootLoc);
         int micX = barLoc[0] + micLocal.left;
         int micY = barLoc[1] + micLocal.top;
 
         int pad = (int) (16f * activity.getResources().getDisplayMetrics().density);
-        int left   = micX - rootLoc[0] - (int) maxCancelDragPx - pad;
-        int top    = micY - rootLoc[1] - (int) maxLockDragPx - pad;
-        int right  = micX - rootLoc[0] + micLocal.width() + pad;
-        int bottom = micY - rootLoc[1] + micLocal.height() + pad;
-
-        android.graphics.Rect rect = new android.graphics.Rect(
-                Math.max(0, left), Math.max(0, top), right, bottom);
-        root.setSystemGestureExclusionRects(java.util.Collections.singletonList(rect));
+        exRect.set(Math.max(0, micX - rootLoc[0] - (int) maxCancelDragPx - pad),
+                Math.max(0, micY - rootLoc[1] - (int) maxLockDragPx - pad),
+                micX - rootLoc[0] + micLocal.width() + pad,
+                micY - rootLoc[1] + micLocal.height() + pad);
+        root.setSystemGestureExclusionRects(exList);
     }
 
     // PERF ADV: this alpha blink runs INFINITE-repeat for the entire
@@ -3892,8 +3989,14 @@ public class ChatMediaController {
     }
 
     private static String formatTimer(long ms) {
-        long totalSec = ms / 1000;
-        return String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60);
+        long s = ms / 1000, m = s / 60;
+        s %= 60;
+        StringBuilder sb = new StringBuilder(5);
+        if (m < 10) sb.append('0');
+        sb.append(m).append(':');
+        if (s < 10) sb.append('0');
+        sb.append(s);
+        return sb.toString();
     }
 
     /** MediaRecorder.getMaxAmplitude() is linear 0..32767 — a log curve
