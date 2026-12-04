@@ -113,6 +113,10 @@ public class GroupChatActivity extends AppCompatActivity
     // INITIAL_LOAD=20 matches the persisted last-message snapshot.
     private static final int    PAGE_SIZE     = 15;
     private static final int    INITIAL_LOAD  = 20; // matches the disk snapshot
+    // PERF: bounded paging window so a very long scroll-back doesn't keep growing pages/layouts.
+    // Must stay >= PAGE_SIZE + 2*PREFETCH_DIST (=75) and above the keyset source's 400-row
+    // anchored-refresh window (MAX_PRESERVED_BEFORE_CONTEXT) so a refresh never trims itself.
+    private static final int    MAX_PAGED_ITEMS = 600;
     private static final int    PREFETCH_DIST = 30;
     private static final int    REQ_AUDIO     = 200;
 
@@ -1869,7 +1873,7 @@ public class GroupChatActivity extends AppCompatActivity
         if (isFinishing() || isDestroyed() || binding == null || pagingMediator == null) return;
         if (currentPagingLiveSource != null) pagingMediator.removeSource(currentPagingLiveSource);
         Pager<MessageCursor, MessageEntity> pager = new Pager<>(
-                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, INITIAL_LOAD),
+                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, INITIAL_LOAD, MAX_PAGED_ITEMS),
                 initialKey,
                 () -> {
                     com.callx.app.db.paging.MessageKeysetPagingSource source =

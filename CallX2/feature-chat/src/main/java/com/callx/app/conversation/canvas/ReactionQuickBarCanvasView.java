@@ -107,7 +107,7 @@ public class ReactionQuickBarCanvasView extends View {
     }
 
     private float spToPx(float sp) {
-        return sp * getResources().getDisplayMetrics().scaledDensity;
+        return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, sp, getResources().getDisplayMetrics());
     }
 
     public void setListener(OnEmojiPickListener l) {

@@ -217,12 +217,20 @@ public class MessageBubbleCanvasView extends View {
     // once EmojiCompat has actually finished loading — a pre-ready fallback
     // (plain text) must never get frozen into the cache.
     private static final android.util.LruCache<String, CharSequence> BODY_SPAN_CACHE =
-            new android.util.LruCache<>(256);
+            new android.util.LruCache<>(heapScaledEntries(256, 1024));
     private static final int BODY_SPAN_CACHE_MAX_LEN = 2000;
     /** v829: markdown-only results (EmojiCompat not ready yet, i.e. chat opened right after cold start).
      *  Avoids re-running MarkdownFormatter per bind; emoji pass is applied on top once EmojiCompat loads. */
     private static final android.util.LruCache<String, CharSequence> BODY_MD_CACHE =
-            new android.util.LruCache<>(256);
+            new android.util.LruCache<>(heapScaledEntries(256, 1024));
+
+    /** PERF: entry-count LRU sizing scaled to the VM heap (maxMemory/ (1MB*4) entries),
+     *  clamped to [min, max] so low-RAM devices keep the old size and big-heap devices get more hits. */
+    static int heapScaledEntries(int min, int max) {
+        long heapMb = Runtime.getRuntime().maxMemory() >> 20;
+        long n = heapMb * 4L;   // 256MB heap -> 1024
+        return (int) Math.max(min, Math.min(max, n));
+    }
 
     static CharSequence formatBody(String raw) {
         if (raw == null || raw.isEmpty()) return raw == null ? "" : raw;
@@ -260,8 +268,8 @@ public class MessageBubbleCanvasView extends View {
     // content per frame's worth of layout/bind work (fewer bind calls per
     // screenful during a fling). Kept modest (8→6) so tap targets and text
     // legibility aren't hurt.
-    static final float V_PADDING_DP      = 6f;
-    static final float TEXT_SIZE_SP      = 15f;
+    static final float V_PADDING_DP      = 8f;
+    static final float TEXT_SIZE_SP      = 16f;
 
     // ── Read-more / Read-less collapse feature ───────────────────────────
     // Messages longer than MAX_COLLAPSED_LINES are truncated with an
@@ -269,12 +277,12 @@ public class MessageBubbleCanvasView extends View {
     // bubble — mirrors WhatsApp's long-message collapse behaviour.
     static final int   MAX_COLLAPSED_LINES      = 10;
     static final float READ_MORE_ROW_HEIGHT_DP  = 22f;
-    static final float READ_MORE_TEXT_SP        = 12.5f;
+    static final float READ_MORE_TEXT_SP        = 13f;
     static final float FOOTER_GAP_DP     = 4f;
-    static final float FOOTER_TEXT_SP    = 11f;
+    static final float FOOTER_TEXT_SP    = 12f;
     static final float TICK_GAP_DP       = 3f;
-    static final float TICK_SIZE_DP      = 12f;
-    static final float MAX_BUBBLE_WIDTH_FRACTION = 0.78f;
+    static final float TICK_SIZE_DP      = 14f;
+    static final float MAX_BUBBLE_WIDTH_FRACTION = 0.75f;
 
     // ── Reply-preview strip — mirrors ll_reply_preview in
     // item_message_sent/received.xml exactly (margins, sizes, colors) ──
@@ -309,8 +317,8 @@ public class MessageBubbleCanvasView extends View {
         BubbleTailDrawable.sShadowSkipped = false;
         return true;
     }
-    static final float REPLY_SENDER_SIZE_SP  = 11f;
-    static final float REPLY_TEXT_SIZE_SP    = 12f;
+    static final float REPLY_SENDER_SIZE_SP  = 12f;
+    static final float REPLY_TEXT_SIZE_SP    = 13f;
     static final float REPLY_THUMB_SIZE_DP   = 44f;
     static final float REPLY_THUMB_MARGIN_DP = 4f;
     static final float REPLY_GAP_TO_MESSAGE_DP = 2f; // gap between reply strip and message text below it
@@ -403,7 +411,7 @@ public class MessageBubbleCanvasView extends View {
     static final float AUDIO_BTN_SIZE_DP       = 40f;
     static final float AUDIO_ROW_GAP_DP        = 8f;  // button↔waveform and waveform↔duration gaps
     static final float AUDIO_DUR_WIDTH_DP      = 36f;
-    static final float AUDIO_DUR_TEXT_SP       = 11f;
+    static final float AUDIO_DUR_TEXT_SP       = 12f;
     static final float AUDIO_WAVEFORM_HEIGHT_DP = 28f;
     static final int   AUDIO_BAR_COUNT         = 28;
     static final float AUDIO_BAR_GAP_RATIO     = 0.45f; // fraction of each bar's slot left as gap
@@ -420,7 +428,7 @@ public class MessageBubbleCanvasView extends View {
     // a negative margin so it overlaps without covering the text/footer.
     // Same treatment for sent and received (both layouts constrain it
     // identically to the bubble's end/bottom). ──
-    static final float REACTIONS_TEXT_SP      = 28f;
+    static final float REACTIONS_TEXT_SP      = 24f;
     static final float REACTIONS_MARGIN_END_DP = 4f;
     static final float REACTIONS_OVERLAP_DP   = 14f; // how far the badge hangs below the bubble's bottom edge (matches layout_marginBottom="-14dp")
     static final int   REACTIONS_SHADOW_COLOR = 0x66000000;
@@ -432,13 +440,13 @@ public class MessageBubbleCanvasView extends View {
     // bubble), so rather than reproduce that half-finished/sent-only
     // placement, this anchors the label to the BUBBLE's own top-end corner
     // — works symmetrically for sent and received alike. ──
-    static final float PINNED_LABEL_TEXT_SP = 10f;
+    static final float PINNED_LABEL_TEXT_SP = 11f;
     static final int   PINNED_LABEL_COLOR   = 0xFFE65100;
     static final String PINNED_LABEL_TEXT   = "📌 Pinned";
     static final float PINNED_LABEL_GAP_DP  = 2f; // gap between label and bubble top
-    static final float GROUP_SENDER_TEXT_SP = 11f; // matches tv_sender_name in item_message_received.xml
+    static final float GROUP_SENDER_TEXT_SP = 12f; // matches tv_sender_name in item_message_received.xml
     // Admin/creator badge pill after the sender name (see groupSenderBadge).
-    static final float GROUP_BADGE_TEXT_SP   = 9f;
+    static final float GROUP_BADGE_TEXT_SP   = 10f;
     static final float GROUP_BADGE_GAP_DP    = 5f;   // name → pill
     static final float GROUP_BADGE_PAD_H_DP  = 4f;
     static final float GROUP_BADGE_PAD_V_DP  = 1.5f;
@@ -478,12 +486,12 @@ public class MessageBubbleCanvasView extends View {
     // (presence keyed in computeSizeSignature — the number/photos of the
     // circles never change the measured size, only what gets drawn). ──
     static final int   SEEN_BY_MAX_AVATARS       = 5;    // circle slots (avatars + optional "+N" chip share this budget in the adapter)
-    static final float SEEN_BY_AVATAR_SIZE_DP    = 14f;
+    static final float SEEN_BY_AVATAR_SIZE_DP    = 18f;
     static final float SEEN_BY_AVATAR_OVERLAP_DP = 4f;
     static final float SEEN_BY_TOP_GAP_DP        = 3f;
     static final float SEEN_BY_BOTTOM_GAP_DP     = 1f;
     static final float SEEN_BY_END_MARGIN_DP     = 6f;
-    static final float SEEN_BY_CHIP_TEXT_SP      = 7f;
+    static final float SEEN_BY_CHIP_TEXT_SP      = 10f;
     static final float SEEN_BY_TOUCH_SLOP_DP     = 8f;   // hit-target padding around the (tiny) strip
     static final int   SEEN_BY_RING_COLOR        = 0xB3FFFFFF;
     static final int   SEEN_BY_CHIP_COLOR        = 0xFF9E9E9E;
@@ -492,7 +500,7 @@ public class MessageBubbleCanvasView extends View {
     // item_message_received.xml ("↪ Forwarded from X", 11sp italic, #888888).
     // Stacked directly below the pinned-label/group-sender row (same
     // constraintTop_toBottomOf relationship the legacy layout uses). ──
-    static final float FORWARDED_LABEL_TEXT_SP = 11f;
+    static final float FORWARDED_LABEL_TEXT_SP = 12f;
     static final int   FORWARDED_LABEL_COLOR   = 0xFFB89B4A; // COLOR: muted champagne-gold tint (ties into the gold signature, softer than the full-strength accent so it doesn't compete with ticks/waveform)
 
     // ── Deleted-message placeholder — mirrors bindMessage()'s
@@ -504,7 +512,7 @@ public class MessageBubbleCanvasView extends View {
     // ── Disappearing-message countdown — mirrors tv_expiry's text/size/color
     // from item_message_sent/received.xml ("⏳ mm:ss", 9sp, gold), drawn in
     // the footer row just before the timestamp. ──
-    static final float EXPIRY_TEXT_SP = 9f;
+    static final float EXPIRY_TEXT_SP = 11f;
     static final int   EXPIRY_COLOR   = 0xFFFFCC00;
     static final float EXPIRY_GAP_DP  = 4f;
 
@@ -1362,8 +1370,18 @@ public class MessageBubbleCanvasView extends View {
     private static final Object sPrewarmLock = new Object();
     private static final java.util.ArrayDeque<CachedTextLayout> sPrewarmQ = new java.util.ArrayDeque<>();
 
+    // PERF/CORRECTNESS: true sp conversion (TypedValue honours Android 14+ non-linear
+    // font scaling; DisplayMetrics.scaledDensity is deprecated and goes stale there, which
+    // made precomputed StaticLayouts break lines differently from onMeasure -> re-layout jank).
+    // sAppMetrics is the app's own DisplayMetrics (captured by the first view instance);
+    // Resources.getSystem() is only the fallback before any view exists. The object is
+    // updated in place by the framework, and refreshed on onConfigurationChanged().
+    private static volatile android.util.DisplayMetrics sAppMetrics;
     private static float sp2pxStatic(float sp) {
-        return sp * android.content.res.Resources.getSystem().getDisplayMetrics().scaledDensity;
+        android.util.DisplayMetrics dm = sAppMetrics;
+        if (dm == null) dm = android.content.res.Resources.getSystem().getDisplayMetrics();
+        return android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, sp, dm);
     }
 
     // Some paints in this view (reelCaptionPaint, locationAddressTextPaint,
@@ -1807,7 +1825,8 @@ public class MessageBubbleCanvasView extends View {
     private String footerTimeTextWidthCacheRef;
     private float footerTimeTextWidthCache;
     float footerTimeTextWidth() {
-        if (footerTimeText != footerTimeTextWidthCacheRef) {
+        final String ref = footerTimeTextWidthCacheRef;
+        if (ref == null || !footerTimeText.equals(ref)) {   // equals() short-circuits on identity
             footerTimeTextWidthCache = footerPaint.measureText(footerTimeText);
             footerTimeTextWidthCacheRef = footerTimeText;
         }
@@ -2283,7 +2302,7 @@ public class MessageBubbleCanvasView extends View {
     // layout passes; only a message's very first-ever appearance still
     // pays the one-time square→real transition.
     private static final android.util.LruCache<String, Float> MEDIA_ASPECT_CACHE =
-            new android.util.LruCache<>(1000);
+            new android.util.LruCache<>(heapScaledEntries(1000, 4000));
     /**
      * Lets the adapter's Glide callback record a decoded image/video-thumb's
      * aspect ratio into MEDIA_ASPECT_CACHE even when the ViewHolder that
@@ -9005,7 +9024,7 @@ public class MessageBubbleCanvasView extends View {
             sLastKnownPollOptionWidth = optTextW;
             if (pollEnvKey == 0) {
                 pollEnvKey = (Float.floatToIntBits(density) * 31
-                        + Float.floatToIntBits(getContext().getResources().getDisplayMetrics().scaledDensity)) | 1;
+                        + Float.floatToIntBits(getContext().getResources().getConfiguration().fontScale)) | 1;
             }
 
             final int n = pollOptions.length;
@@ -11224,7 +11243,11 @@ public class MessageBubbleCanvasView extends View {
             replyExpiredPaint.setTextAlign(Paint.Align.CENTER);
             replyExpiredPaint.setFakeBoldText(true);
             // Text size and baseline offset are constants for this view — computed once, not per draw.
-            replyExpiredPaint.setTextSize(9f * getResources().getDisplayMetrics().scaledDensity);
+            replyExpiredPaint.setTextSize(spToPx(11f));
+            // Widest label ("Expired") must fit the thumb; shrink once (init-time only) if a big font scale overflows it.
+            final float maxW = REPLY_THUMB_SIZE_DP * density - 4f * density;
+            final float wideW = replyExpiredPaint.measureText("Expired");
+            if (wideW > maxW) replyExpiredPaint.setTextSize(replyExpiredPaint.getTextSize() * maxW / wideW);
             replyExpiredPaint.getFontMetrics(bigReactionFmScratch);
             expiredBaselineDy = -(bigReactionFmScratch.ascent + bigReactionFmScratch.descent) / 2f;
         }
@@ -11602,7 +11625,10 @@ public class MessageBubbleCanvasView extends View {
         super.onConfigurationChanged(newConfig);
         com.callx.app.utils.BubbleColorStore.syncUiMode(newConfig.uiMode);   // v930
         fwdDarkCached = ChatThemeManager.isDarkMode(getContext());
-        scaledDensityCached = -1f;   // font scale may have changed
+        dmCached = null;             // font scale may have changed -> re-fetch metrics
+        sAppMetrics = null;
+        replyExpiredPaint = null;    // rebuilt lazily at the new font scale
+        footerTimeTextWidthCacheRef = null;
         invalidate();
     }
 
@@ -12025,15 +12051,17 @@ public class MessageBubbleCanvasView extends View {
 
     // PERF: scaledDensity cached (was a getResources().getDisplayMetrics() lookup on
     // every call, incl. from draw paths). Reset on config change (font scale).
-    private float scaledDensityCached = -1f;
+    private android.util.DisplayMetrics dmCached;
 
     float spToPx(float sp) {
-        float sd = scaledDensityCached;
-        if (sd <= 0f) {
-            sd = getContext().getResources().getDisplayMetrics().scaledDensity;
-            scaledDensityCached = sd;
+        android.util.DisplayMetrics dm = dmCached;
+        if (dm == null) {
+            dm = getContext().getResources().getDisplayMetrics();
+            dmCached = dm;
+            sAppMetrics = dm;
         }
-        return sp * sd;
+        return android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, sp, dm);
     }
 
     /**

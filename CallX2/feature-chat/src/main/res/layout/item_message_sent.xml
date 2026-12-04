@@ -33,7 +33,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="📌 Pinned"
-        android:textSize="10sp"
+        android:textSize="11sp"
         android:textColor="#E65100"
         android:layout_marginBottom="1dp"
         android:visibility="gone"
@@ -46,7 +46,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:text="↪ Forwarded"
-        android:textSize="11sp"
+        android:textSize="12sp"
         android:textStyle="italic"
         android:textColor="#888888"
         android:layout_marginBottom="1dp"
@@ -128,7 +128,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:textColor="#FFD54F"
-                    android:textSize="11sp"
+                    android:textSize="12sp"
                     android:textStyle="bold"
                     android:maxLines="1"
                     android:ellipsize="end"/>
@@ -138,7 +138,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:textColor="#DDFFFFFF"
-                    android:textSize="12sp"
+                    android:textSize="13sp"
                     android:maxLines="2"
                     android:ellipsize="end"/>
 
@@ -160,7 +160,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="  edited"
-            android:textSize="10sp"
+            android:textSize="11sp"
             android:textColor="#AAFFFFFF"
             android:textStyle="italic"
             android:paddingStart="10dp"
@@ -196,7 +196,7 @@
                 android:paddingTop="4dp"
                 android:paddingBottom="2dp"
                 android:textColor="@color/bubble_sent_text"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:includeFontPadding="false"
                 android:lineSpacingExtra="0dp"
                 android:breakStrategy="simple"
@@ -346,7 +346,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:textColor="#FFCC00"
-                    android:textSize="9sp"
+                    android:textSize="11sp"
                     android:layout_marginEnd="2dp"
                     android:visibility="gone"/>
 
@@ -355,7 +355,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="⭐"
-                    android:textSize="9sp"
+                    android:textSize="11sp"
                     android:layout_marginEnd="2dp"
                     android:visibility="gone"/>
 
@@ -364,14 +364,14 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:textColor="@color/bubble_time_sent"
-                    android:textSize="9sp"/>
+                    android:textSize="12sp"/>
 
                 <TextView
                     android:id="@+id/tv_status"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="2dp"
-                    android:textSize="12sp"
+                    android:textSize="13sp"
                     android:visibility="gone"/>
 
             </LinearLayout>
@@ -402,7 +402,7 @@
                 android:paddingBottom="2dp"
                 android:text="🎧 listening…"
                 android:textColor="#FFFFFF"
-                android:textSize="10sp"
+                android:textSize="11sp"
                 android:textStyle="bold"
                 android:visibility="gone"/>
 
@@ -466,7 +466,7 @@
             android:layout_height="wrap_content"
             android:text="1"
             android:textColor="@color/text_muted"
-            android:textSize="11sp"/>
+            android:textSize="12sp"/>
 
     </LinearLayout>
 
@@ -496,7 +496,7 @@
             android:id="@+id/tv_reactions"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textSize="28sp"/>
+            android:textSize="24sp"/>
 
     </LinearLayout>
 

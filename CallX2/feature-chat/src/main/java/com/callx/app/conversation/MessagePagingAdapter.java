@@ -4130,7 +4130,7 @@ public class MessagePagingAdapter
                     ? (float) m.mediaWidth / m.mediaHeight : 0f;
             final android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                    .prewarmPlaceholderBlur(th, ratio, Math.round(dm.widthPixels * 0.70f), dm.density);
+                    .prewarmPlaceholderBlur(th, ratio, Math.round(dm.widthPixels * 0.75f), dm.density);
         } catch (Throwable ignored) { }
     }
 
@@ -4797,7 +4797,7 @@ public class MessagePagingAdapter
         }
         // ── Apply 70% screen-width cap ──
         int screenW = parent.getContext().getResources().getDisplayMetrics().widthPixels;
-        int maxW = (int) (screenW * 0.70f);
+        int maxW = (int) (screenW * 0.75f);
         if (vh.tvMessage != null) vh.tvMessage.setMaxWidth(maxW);
         // llAudio / llFile / flVideo / llLinkPreview / llPoll are now ViewStubs —
         // their LayoutParams are set via android:layout_width in the stub tag

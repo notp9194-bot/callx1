@@ -162,6 +162,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private static final int    PAGE_SIZE     = 15;
     private static final int    PREFETCH_DIST = 30;
     private static final int    INITIAL_LOAD  = 20;
+    // PERF: bounded paging window so a very long scroll-back doesn't keep growing pages/layouts.
+    // Must stay >= PAGE_SIZE + 2*PREFETCH_DIST (=75) and above the keyset source's 400-row
+    // anchored-refresh window (MAX_PRESERVED_BEFORE_CONTEXT) so a refresh never trims itself.
+    private static final int    MAX_PAGED_ITEMS = 600;
     private static final int    MAX_MESSAGE_LENGTH = 4000;
     // Threshold above which the send button shows a "Send as Text / Send as
     // .txt file" choice instead of immediately pushing the message — mirrors
@@ -3783,7 +3787,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         com.callx.app.repository.ChatRepository chatRepository =
                 com.callx.app.repository.ChatRepository.getInstance(this);
         Pager<com.callx.app.db.paging.MessageCursor, MessageEntity> pager = new Pager<>(
-                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, INITIAL_LOAD),
+                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, INITIAL_LOAD, MAX_PAGED_ITEMS),
                 initialKey,
                 new com.callx.app.db.paging.MessageRemoteMediator(
                         chatRepository, chatId, PAGE_SIZE,

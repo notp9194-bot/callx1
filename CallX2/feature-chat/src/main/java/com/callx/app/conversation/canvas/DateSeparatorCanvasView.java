@@ -52,7 +52,7 @@ public class DateSeparatorCanvasView extends View {
     private static final float CHIP_PAD_H_DP = 12f;
     private static final float CHIP_PAD_V_DP = 3f;
     private static final float CHIP_RADIUS_DP = 10f;
-    private static final float TEXT_SP = 11f;
+    private static final float TEXT_SP = 12f;
     // Dark theme: solid #3A3A4A + white text (unchanged). Light theme: soft
     // white pill + muted slate text, like WhatsApp's light system chips.
     private static final int CHIP_COLOR_DARK = 0xFF3A3A4A;

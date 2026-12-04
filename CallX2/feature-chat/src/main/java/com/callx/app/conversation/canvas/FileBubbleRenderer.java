@@ -161,7 +161,7 @@ final class FileBubbleRenderer {
         float textRight = aLeft - rowPad;
         float textColW = Math.max(1f, textRight - textLeft);
         // File name
-        host.textPaint.setTextSize(host.spToPx(13f));
+        host.textPaint.setTextSize(host.spToPx(14f));
         host.textPaint.setTypeface(Typeface.DEFAULT_BOLD);
         host.textPaint.setColor(host.sent ? 0xFF1A1A1A : 0xFF1A1A1A);
         String displayName;
@@ -180,17 +180,17 @@ final class FileBubbleRenderer {
         float nameLineH = host.textPaint.getFontSpacing();
         float metaLineH;
         {
-            host.textPaint.setTextSize(host.spToPx(10f));
+            host.textPaint.setTextSize(host.spToPx(11f));
             host.textPaint.setTypeface(Typeface.DEFAULT);
             metaLineH = host.textPaint.getFontSpacing();
-            host.textPaint.setTextSize(host.spToPx(13f));
+            host.textPaint.setTextSize(host.spToPx(14f));
             host.textPaint.setTypeface(Typeface.DEFAULT_BOLD);
         }
         float totalTxtH = nameLineH + 2f * host.density + metaLineH;
         float nameY = top + (host.fileCardHeight - totalTxtH) / 2f + nameLineH * 0.85f;
         canvas.drawText(displayName, textLeft, nameY, host.textPaint);
         // Meta (size · type)
-        host.textPaint.setTextSize(host.spToPx(10f));
+        host.textPaint.setTextSize(host.spToPx(11f));
         host.textPaint.setTypeface(Typeface.DEFAULT);
         host.textPaint.setColor(0xFF888888);
         float metaY = nameY + 2f * host.density + metaLineH * 0.85f;
