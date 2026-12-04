@@ -39,7 +39,7 @@
          as a distinct pill). Kept separate from surface_input so changing
          this never affects other screens' text fields. -->
     <!-- Lifted from #1C1C1E (1.2:1 vs black) to #2C2C2E (1.5:1) so the pill reads as a distinct surface. -->
-    <color name="chat_input_bar_bg">#2C2C2E</color>
+    <color name="chat_input_bar_bg">#1F2C34</color>
     <!-- Input-bar readability tokens (dark): hint ~4.3:1 on the pill (was text_muted #555555 2.3:1),
          stroke visible against the pill (divider #1F1F1F vanished). -->
     <color name="chat_input_hint">#8E8E93</color>
