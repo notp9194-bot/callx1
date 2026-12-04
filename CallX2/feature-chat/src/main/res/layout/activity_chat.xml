@@ -440,7 +440,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:hint="@string/hint_message"
-                            android:textColorHint="@color/text_muted"
+                            android:textColorHint="@color/chat_input_hint"
                             android:textColor="@color/chat_input_text"
                             android:background="@color/transparent"
                             android:paddingTop="8dp"

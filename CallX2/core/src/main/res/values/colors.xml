@@ -49,6 +49,10 @@
          already use). Kept separate from surface_input so changing this
          never affects those other screens. -->
     <color name="chat_input_bar_bg">#E9E9EB</color>
+    <!-- Input-bar readability tokens (light): hint ~4.0:1 on the pill (was text_muted 2.1:1),
+         stroke visible against the pill (divider #E2E8F0 vanished on #E9E9EB). -->
+    <color name="chat_input_hint">#6B7280</color>
+    <color name="chat_input_stroke">#D1D5DB</color>
     <!-- Skeleton/shimmer loading placeholders (e.g. reel comments list before
          first page loads). Distinct from surface_input so the placeholder is
          visible against a white/near-white surface. -->

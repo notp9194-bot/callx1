@@ -58,7 +58,8 @@ public final class ChatNightModeRefresher {
         if (b.etMessage != null) {
             final int inputText = ContextCompat.getColor(a, R.color.chat_input_text);
             if (b.etMessage.getCurrentTextColor() != inputText) b.etMessage.setTextColor(inputText);
-            if (b.etMessage.getCurrentHintTextColor() != muted) b.etMessage.setHintTextColor(muted);
+            final int hint = ContextCompat.getColor(a, R.color.chat_input_hint);
+            if (b.etMessage.getCurrentHintTextColor() != hint) b.etMessage.setHintTextColor(hint);
         }
         if (b.chatIconBar != null) {
             b.chatIconBar.refreshTheme();
@@ -98,7 +99,7 @@ public final class ChatNightModeRefresher {
     private static void recolorCapsule(Activity a, @Nullable View capsule) {
         if (capsule == null) return;
         final int fill = ContextCompat.getColor(a, R.color.chat_input_bar_bg);
-        final int stroke = ContextCompat.getColor(a, R.color.divider);
+        final int stroke = ContextCompat.getColor(a, R.color.chat_input_stroke);
         if (capsule instanceof ChatInputBarContainer) {   // v1030: capsule is painted by the container itself
             ((ChatInputBarContainer) capsule).recolorCapsule(fill, stroke,
                     Math.max(1, Math.round(0.5f * a.getResources().getDisplayMetrics().density)));

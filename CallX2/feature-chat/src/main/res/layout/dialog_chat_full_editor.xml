@@ -15,7 +15,7 @@
         android:hint="@string/hint_message"
         android:inputType="textMultiLine|textCapSentences"
         android:textColor="@color/chat_input_text"
-        android:textColorHint="@color/text_muted"
+        android:textColorHint="@color/chat_input_hint"
         android:textSize="17sp"
         android:paddingStart="16dp"
         android:paddingEnd="64dp"

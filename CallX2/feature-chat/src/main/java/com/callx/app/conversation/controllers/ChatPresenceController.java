@@ -206,6 +206,11 @@ public class ChatPresenceController {
      *  write even though the value never actually changes from `true`. */
     private Boolean lastWrittenTypingValue = null;
 
+    /** True when our typing flag was last written as true (lets callers skip per-keystroke calls). */
+    public boolean isOurTypingActive() {
+        return Boolean.TRUE.equals(lastWrittenTypingValue);
+    }
+
     public void setOurTypingStatus(boolean typing) {
         if (lastWrittenTypingValue != null && lastWrittenTypingValue == typing) {
             // No-op write avoided — still re-publish the reply target below

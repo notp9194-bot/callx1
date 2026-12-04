@@ -61,7 +61,12 @@ public class ComposeLinkPreviewController {
 
     /** v958: allocation-free entry — only copies to a String once the text actually looks URL-ish. */
     public void onTextChanged(CharSequence text) {
-        if (text == null || !mayContainUrl(text)) {
+        onTextChanged(text, text != null && mayContainUrl(text));
+    }
+
+    /** PERF: caller already ran mayContainUrl() for this frame — don't scan the whole field a second time. */
+    public void onTextChanged(CharSequence text, boolean urlPossible) {
+        if (text == null || !urlPossible) {
             if (pendingFetch != null) {
                 handler.removeCallbacks(pendingFetch);
                 pendingFetch = null;

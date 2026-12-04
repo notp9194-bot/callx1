@@ -630,11 +630,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private ChatEmojiBurstController emojiBurstController;
     private ChatPinController      pinController;
     private TextWatcher messageTextWatcher; // PERF-FIX: stored so it can be detached in onDestroy()
-    // PERF FIX (input bar re-bind on every keystroke): cache the last error
-    // text so setError() is skipped when the rendered error is unchanged.
-    private String lastMessageErrorText = null;
     private String lastCharCountText = null;
     private Integer lastCharCountColor = null;
+    // PERF: char-count colours resolved once per uiMode (day/night) instead of ContextCompat.getColor per frame.
+    private int cachedCountUiMode = -1;
+    private int cachedCountErrorColor;
+    private int cachedCountMutedColor;
     private MessageEditHistoryController editHistoryController;
     private ChatReactionController reactionController;
     private ChatPollController     pollController;
@@ -2330,6 +2331,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 MessagePagingAdapter.prewarmReplyThumb(b);   // v923: sent bubble's first bind = sync pool hit
             });
         }
+        if (presenceController != null) presenceController.publishTypingReplyTarget();   // cheap no-op if unchanged
         if (restoringReply) return;   // v819: silent restore after recreate — no keyboard / analytics
         binding.etMessage.requestFocus();
         // WhatsApp-style: swiping to reply should pop the keyboard back up
@@ -2352,7 +2354,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // save after a restore is skipped when the text is unchanged; any other edit saves as usual.
     private String restoredDraft = null;
 
-    private void saveDraft() {
+    private void saveDraft(boolean includeRoom) {
         if (db == null || chatId == null || binding == null) return;
         String draftText = binding.etMessage.getText() != null
                 ? binding.etMessage.getText().toString() : "";
@@ -2361,7 +2363,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             restoredDraft = null;
             if (unchanged) return;
         }
-        safeIoExecute(() -> persistDraft(draftText));
+        if (includeRoom) safeIoExecute(() -> persistDraft(draftText));
+        else safeIoExecute(() -> persistDraftMirrorOnly(draftText));
     }
 
     // v961: draft is persisted in TWO places — Room (source of truth, as before) and DraftStore
@@ -2372,9 +2375,19 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     }
 
     private void persistDraft(String text) {
+        persistDraftMirrorOnly(text);
+        // PERF: skip the Room write when it already holds this exact value.
+        if (db != null && chatId != null && !text.equals(lastRoomDraft)) {
+            db.chatDao().saveDraft(chatId, text);
+            lastRoomDraft = text;
+        }
+    }
+
+    private volatile String lastRoomDraft = null;
+
+    private void persistDraftMirrorOnly(String text) {
         final String key = draftKey();
         if (key != null) com.callx.app.utils.DraftStore.save(getApplicationContext(), key, text);
-        if (db != null && chatId != null) db.chatDao().saveDraft(chatId, text);
     }
 
     /** Synchronous first-frame draft restore (called from setupInputBar). Room restore still runs later. */
@@ -2415,7 +2428,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             return;
         }
         pendingDraftSave = null;
-        saveDraft();
+        saveDraft(false);   // PERF: while typing, only the cheap SharedPreferences mirror is written
     }
 
     /** Flushes the latest field value immediately when the chat leaves view. */
@@ -2424,7 +2437,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             draftSaveHandler.removeCallbacks(pendingDraftSave);
             pendingDraftSave = null;
         }
-        saveDraft();
+        saveDraft(true);    // leaving the chat: Room (source of truth) is updated once
     }
 
     private void restoreDraft() {
@@ -5568,9 +5581,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     binding.tvCharCount.setText(countText);
                     lastCharCountText = countText;
                 }
-                int countColor = ContextCompat.getColor(
-                        ChatActivity.this,
-                        remaining < 0 ? R.color.error_red : R.color.text_muted);
+                final int uiMode = getResources().getConfiguration().uiMode;
+                if (uiMode != cachedCountUiMode) {
+                    cachedCountUiMode = uiMode;
+                    cachedCountErrorColor = ContextCompat.getColor(ChatActivity.this, R.color.error_red);
+                    cachedCountMutedColor = ContextCompat.getColor(ChatActivity.this, R.color.text_muted);
+                }
+                int countColor = remaining < 0 ? cachedCountErrorColor : cachedCountMutedColor;
                 if (lastCharCountColor == null || lastCharCountColor != countColor) {
                     binding.tvCharCount.setTextColor(countColor);
                     lastCharCountColor = countColor;
@@ -5578,20 +5595,16 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             }
         }
 
-        boolean overLimit = remaining < 0;
-        String errorText = overLimit
-                ? "Limit exceeded! (" + Math.abs(remaining) + " extra)" : null;
-        if (errorText == null ? lastMessageErrorText != null
-                : !errorText.equals(lastMessageErrorText)) {
-            binding.etMessage.setError(errorText);
-            lastMessageErrorText = errorText;
-        }
+        // PERF: no EditText.setError() popup (extra window + layout); the red char counter above shows the limit.
 
         // ChatPresenceController also guards at the Firebase boundary. This
         // call stays on every frame so the 2-second idle timeout moves with
         // typing, while only first-true and empty-state transitions write.
         if (hasText) {
-            if (presenceController != null) presenceController.setOurTypingStatus(true);
+            // PERF: only call into the presence controller on the false->true flip, not on every frame.
+            if (presenceController != null && !presenceController.isOurTypingActive()) {
+                presenceController.setOurTypingStatus(true);
+            }
             // v957: re-arm the 2s idle timer at most every 400ms (was: remove+post on EVERY frame of typing);
             // the stop still fires 1.6-2.0s after the last keystroke.
             final long nowMs = android.os.SystemClock.uptimeMillis();
@@ -5605,14 +5618,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             typingHandler.removeCallbacks(stopTypingRunnable);
             if (presenceController != null) presenceController.setOurTypingStatus(false);
         }
-        final boolean linkPossible = composeLinkPreview != null
-                || com.callx.app.chat.ui.ComposeLinkPreviewController.mayContainUrl(changedText);
+        // PERF: one scan of the field per frame; the result is handed to the controller below.
+        final boolean linkPossible =
+                com.callx.app.chat.ui.ComposeLinkPreviewController.mayContainUrl(changedText);
         // v958: both consumers take the live CharSequence — no per-frame String copy of the whole field
         // (the link preview copies only once the text looks URL-ish; live typing only when a write is due).
         if (liveTypingController != null) liveTypingController.onOurTextChanged(changedText);
         scheduleDraftSave();
         if (composeLinkPreview == null && linkPossible) ensureComposeLinkPreviewController();
-        if (composeLinkPreview != null) composeLinkPreview.onTextChanged(changedText);
+        if (composeLinkPreview != null) composeLinkPreview.onTextChanged(changedText, linkPossible);
     }
 
     /**
@@ -5794,7 +5808,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // v956: staged media (strip above the input bar) goes out now, the typed text is its caption.
         if (pendingMedia != null && pendingMedia.hasPending()) {
             if (text.length() > MAX_MESSAGE_LENGTH) {
-                binding.etMessage.setError("Caption too long! Max " + MAX_MESSAGE_LENGTH + " characters allowed.");
+                Toast.makeText(this, "Caption too long! Max " + MAX_MESSAGE_LENGTH + " characters allowed.", Toast.LENGTH_SHORT).show();
                 return;
             }
             if (mentionController != null) mentionController.dismissSuggestions();
@@ -5807,8 +5821,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
         if (text.isEmpty()) return;
         if (text.length() > MAX_MESSAGE_LENGTH) {
-            binding.etMessage.setError("Message too long! Max " + MAX_MESSAGE_LENGTH + " characters allowed.");
-            Toast.makeText(this, "Message too long!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Message too long! Max " + MAX_MESSAGE_LENGTH + " characters allowed.", Toast.LENGTH_SHORT).show();
             return;
         }
 

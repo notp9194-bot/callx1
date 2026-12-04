@@ -48,6 +48,9 @@ import com.callx.app.chat.R;
  * code keeps working unchanged, just retargeted at this view.
  */
 public class ChatIconBarView extends View {
+    // PERF: shared instance — no interpolator allocation per collapse.
+    private static final DecelerateInterpolator COLLAPSE_DECELERATE = new DecelerateInterpolator();
+
 
     public interface MicTouchListener {
         boolean onMicTouch(View v, MotionEvent event);
@@ -671,7 +674,7 @@ public class ChatIconBarView extends View {
         } else {
             expandAnimator = ValueAnimator.ofFloat(attachCameraFraction, 0f);
             expandAnimator.setDuration(200);
-            expandAnimator.setInterpolator(new DecelerateInterpolator());
+            expandAnimator.setInterpolator(COLLAPSE_DECELERATE);
             expandAnimator.addUpdateListener(a -> {
                 attachCameraFraction = (float) a.getAnimatedValue();
                 invalidate();
