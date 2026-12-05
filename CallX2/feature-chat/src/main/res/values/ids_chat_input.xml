@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- v960: the capsule's expand-editor button is created lazily (first time the text passes 10 lines)
-         instead of being inflated on every chat open; its id is declared here. -->
-    <item name="btn_expand_editor" type="id"/>
-</resources>

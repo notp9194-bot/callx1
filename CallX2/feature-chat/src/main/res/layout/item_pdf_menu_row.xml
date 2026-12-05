@@ -12,7 +12,7 @@
         android:id="@+id/pdf_menu_icon"
         android:layout_width="22dp"
         android:layout_height="22dp"
-        android:tint="@color/pdf_text"/>
+        android:tint="@color/text_primary"/>
 
     <TextView
         android:id="@+id/pdf_menu_label"
@@ -20,6 +20,6 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="18dp"
         android:layout_weight="1"
-        android:textColor="@color/pdf_text"
+        android:textColor="@color/text_primary"
         android:textSize="16sp"/>
 </LinearLayout>

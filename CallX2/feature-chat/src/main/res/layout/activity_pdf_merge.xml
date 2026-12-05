@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/pdf_bg"
+    android:background="@color/surface_card"
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
@@ -21,9 +21,9 @@
             android:layout_height="84dp"
             android:layout_gravity="center_horizontal"
             android:padding="22dp"
-            android:background="@drawable/bg_pdf_tile"
+            android:background="@drawable/bg_qa_card_light"
             android:src="@drawable/ic_post_add"
-            android:tint="@color/pdf_accent"/>
+            android:tint="@color/brand_primary"/>
 
         <TextView
             android:layout_width="wrap_content"
@@ -33,7 +33,7 @@
             android:layout_marginBottom="12dp"
             android:gravity="center"
             android:text="@string/pdf_merge_hint"
-            android:textColor="@color/pdf_text"
+            android:textColor="@color/text_primary"
             android:textSize="16sp"
             android:textStyle="bold"/>
 
@@ -41,10 +41,10 @@
             android:id="@+id/pdf_add_files"
             android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:background="@drawable/bg_pdf_dashed"
+            android:background="@drawable/bg_poll_add_option_dashed"
             android:gravity="center"
             android:text="@string/pdf_add_files"
-            android:textColor="@color/pdf_accent"
+            android:textColor="@color/brand_primary"
             android:textSize="15sp"
             android:textStyle="bold"/>
 
@@ -62,7 +62,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:text="@string/pdf_drag_to_reorder"
-            android:textColor="@color/pdf_text_dim"
+            android:textColor="@color/text_secondary"
             android:textSize="12sp"
             android:visibility="gone"/>
     </LinearLayout>
@@ -72,7 +72,7 @@
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
         android:layout_height="4dp"
-        android:progressTint="@color/pdf_accent"
+        android:progressTint="@color/brand_primary"
         android:visibility="invisible"/>
 
     <TextView
@@ -80,11 +80,12 @@
         android:layout_width="match_parent"
         android:layout_height="52dp"
         android:layout_margin="16dp"
-        android:background="@drawable/bg_pdf_btn"
+        android:background="@drawable/bg_trim_gradient_button"
+        android:alpha="0.45"
         android:enabled="false"
         android:gravity="center"
         android:text="@string/pdf_merge"
-        android:textColor="@color/pdf_on_accent"
+        android:textColor="@color/text_on_primary"
         android:textSize="16sp"
         android:textStyle="bold"/>
 </LinearLayout>

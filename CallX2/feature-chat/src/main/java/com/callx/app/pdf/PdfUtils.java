@@ -139,10 +139,18 @@ public final class PdfUtils {
     public static File toLocalFile(Context c, Uri uri) throws IOException {
         File local = asLocalFile(c, uri);
         if (local != null) return local;
-        File out = new File(inDir(c), System.nanoTime() + "_" + safeName(stripExt(name(c, uri))) + ".pdf");
-        try (InputStream in = open(c, uri); OutputStream os = new FileOutputStream(out)) {
+        long sz = size(c, uri);
+        // same uri + same size → pichhli copy reuse (bade PDF dobara copy nahi hote)
+        File out = sz > 0
+                ? new File(inDir(c), Integer.toHexString(uri.toString().hashCode()) + "_" + sz + ".pdf")
+                : new File(inDir(c), System.nanoTime() + "_" + safeName(stripExt(name(c, uri))) + ".pdf");
+        if (sz > 0 && out.exists() && out.length() == sz) return out;
+        File part = new File(out.getPath() + ".part");
+        try (InputStream in = open(c, uri); OutputStream os = new FileOutputStream(part)) {
             copy(in, os);
         }
+        if (!part.renameTo(out)) { copyFile(part, out); //noinspection ResultOfMethodCallIgnored
+            part.delete(); }
         return out;
     }
 
@@ -252,7 +260,6 @@ public final class PdfUtils {
                 Uri u = Uri.parse(p[0]);
                 File lf = asLocalFile(c, u);
                 if (lf != null && !lf.exists()) continue;
-                if (lf == null && !canOpen(c, u)) continue;
                 long sz = 0, t = 0;
                 try { sz = Long.parseLong(p[2]); t = Long.parseLong(p[3]); } catch (NumberFormatException ignored) {}
                 if (seen.add(p[0])) out.add(new PdfItem(u, p[1], lf != null ? lf.length() : sz, t));
@@ -273,6 +280,17 @@ public final class PdfUtils {
             }
         } catch (Exception ignored) { /* permission na ho to sirf apni list dikhegi */ }
         return out;
+    }
+
+    /** Open fail hone par recents se hata do (list me check ki jagah lazily). */
+    public static synchronized void removeRecent(Context c, Uri uri) {
+        try {
+            SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            StringBuilder sb = new StringBuilder();
+            for (String line : sp.getString(KEY, "").split("\n"))
+                if (!line.isEmpty() && !line.startsWith(uri.toString() + "\t")) sb.append(line).append('\n');
+            sp.edit().putString(KEY, sb.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     private static boolean canOpen(Context c, Uri u) {

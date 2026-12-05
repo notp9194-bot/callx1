@@ -75,6 +75,8 @@ public class PdfViewerActivity extends PdfBaseActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable hideBadge = () -> { if (badge != null) badge.setVisibility(View.GONE); };
     private boolean closed;
+    private int lastPage = -1, lastPct = -1;
+    private BottomSheetDialog menuSheet;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -115,7 +117,8 @@ public class PdfViewerActivity extends PdfBaseActivity {
 
         zoom.setListener(new ZoomLayout.Listener() {
             @Override public void onZoom(float scale, boolean settled) {
-                zoomPct.setText(String.format(Locale.US, "%d%%", Math.round(scale * 100)));
+                int pct = Math.round(scale * 100);
+                if (pct != lastPct) { lastPct = pct; zoomPct.setText(pct + "%"); }
                 if (settled && adapter != null) adapter.setQuality(scale > 1.3f ? 2 : 1);
             }
             @Override public void onSingleTap() {
@@ -147,7 +150,7 @@ public class PdfViewerActivity extends PdfBaseActivity {
                 findViewById(R.id.pdf_progress).setVisibility(View.GONE);
                 if (ready != null) { onOpened(ready); return; }
                 if (failure instanceof PdfPageSource.PasswordRequiredException) askPassword(target, false);
-                else { toast(R.string.pdf_open_failed); finish(); }
+                else { PdfUtils.removeRecent(app, target); toast(R.string.pdf_open_failed); finish(); }
             });
         });
     }
@@ -173,15 +176,21 @@ public class PdfViewerActivity extends PdfBaseActivity {
         badge.setText(String.format(Locale.US, "1 / %d", pc));
         PdfUtils.addRecent(this, uri, name, sz);
         rv.post(this::updateBadge);
+        // baaki pages ke asli sizes background me (pehla paint pehle ho chuka)
+        PdfExec.IO.execute(() -> {
+            final boolean differs = s.loadSizes();
+            if (differs) PdfExec.postMain(() -> { if (!isFinishing() && adapter != null && src == s) adapter.notifyDataSetChanged(); });
+        });
     }
 
     private void updateBadge() {
         if (src == null || badge == null) return;
         View c = rv.findChildViewUnder(rv.getWidth() / 2f, rv.getHeight() / 2f);
         int pos = c != null ? rv.getChildAdapterPosition(c) : lm.findFirstVisibleItemPosition();
-        if (pos < 0) return;
+        if (pos < 0 || pos == lastPage) return;       // sirf page badalne par kaam
+        lastPage = pos;
         adapter.setFocusPage(pos);
-        badge.setText(String.format(Locale.US, "%d / %d", pos + 1, src.getPageCount()));
+        badge.setText((pos + 1) + " / " + src.getPageCount());
         badge.setVisibility(View.VISIBLE);
         ui.removeCallbacks(hideBadge);
         ui.postDelayed(hideBadge, 1400);
@@ -277,10 +286,12 @@ public class PdfViewerActivity extends PdfBaseActivity {
 
     private void showMenu() {
         if (src == null) return;
+        if (menuSheet != null) { menuSheet.show(); return; }     // ek baar bana, phir reuse
         final BottomSheetDialog sheet = new BottomSheetDialog(this);
+        menuSheet = sheet;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ContextCompat.getColor(this, R.color.pdf_bg));
+        root.setBackgroundColor(ContextCompat.getColor(this, R.color.surface_card));
         root.setPadding(0, dp(8), 0, dp(12));
 
         addRow(root, R.drawable.ic_share_reel, R.string.pdf_share_pdf, () -> { sheet.dismiss(); share(); });
@@ -306,10 +317,10 @@ public class PdfViewerActivity extends PdfBaseActivity {
         TextView cancel = new TextView(this);
         cancel.setText(R.string.pdf_cancel);
         cancel.setGravity(android.view.Gravity.CENTER);
-        cancel.setTextColor(ContextCompat.getColor(this, R.color.pdf_on_accent));
+        cancel.setTextColor(ContextCompat.getColor(this, R.color.text_on_primary));
         cancel.setTextSize(16);
         cancel.setTypeface(cancel.getTypeface(), android.graphics.Typeface.BOLD);
-        cancel.setBackgroundResource(R.drawable.bg_pdf_btn);
+        cancel.setBackgroundResource(R.drawable.bg_trim_gradient_button);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         lp.setMargins(dp(16), dp(10), dp(16), 0);
         cancel.setOnClickListener(v -> sheet.dismiss());

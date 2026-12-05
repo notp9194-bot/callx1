@@ -60,14 +60,14 @@ public class PdfCompressActivity extends PdfBaseActivity {
         scan = null;
         estimate.setText(R.string.pdf_dash);
         note.setText("");
-        primaryBtn.setEnabled(false);
+        setBtn(false);
         final Context app = getApplicationContext();
         PdfExec.IO.execute(() -> {
             final PdfEngine.ImageScan s = PdfEngine.scanImages(app, u);
             PdfExec.postMain(() -> {
                 if (isFinishing() || u != input) return;
                 scan = s;
-                primaryBtn.setEnabled(true);
+                setBtn(true);
                 updateEstimate();
             });
         });
@@ -92,7 +92,7 @@ public class PdfCompressActivity extends PdfBaseActivity {
         final Uri in = input;
         final int lv = level;
         setBusy(true);
-        primaryBtn.setEnabled(false);
+        setBtn(false);
         PdfExec.IO.execute(() -> {
             File out = null;
             String err = null;
@@ -103,7 +103,7 @@ public class PdfCompressActivity extends PdfBaseActivity {
             PdfExec.postMain(() -> {
                 if (isFinishing()) return;
                 setBusy(false);
-                primaryBtn.setEnabled(true);
+                setBtn(true);
                 if (res == null) { toast(msg != null ? msg : getString(R.string.pdf_op_failed)); return; }
                 if (inputSize > 0 && res.length() >= inputSize) {
                     //noinspection ResultOfMethodCallIgnored

@@ -85,6 +85,11 @@ public final class PdfEngine {
         }
     }
 
+    /** pdfbox ka pehli-baar ka init (glyph/resource load) background me pehle hi kar lo. */
+    public static void prewarm(final Context c) {
+        PdfExec.IO.execute(() -> init(c));
+    }
+
     private static PdfException wrap(Throwable t, String what) {
         if (t instanceof PdfException) return (PdfException) t;
         if (t instanceof InvalidPasswordException)

@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_margin="6dp"
-    android:background="@drawable/bg_pdf_card"
+    android:background="@drawable/bg_trim_subcard"
     android:clickable="true"
     android:focusable="true"
     android:foreground="?attr/selectableItemBackground"
@@ -17,8 +17,8 @@
         android:layout_width="48dp"
         android:layout_height="48dp"
         android:padding="12dp"
-        android:background="@drawable/bg_pdf_icon_tile"
-        android:tint="@color/pdf_accent"/>
+        android:background="@drawable/bg_qa_card_light"
+        android:tint="@color/brand_primary"/>
 
     <TextView
         android:id="@+id/pdf_tool_title"
@@ -26,7 +26,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:gravity="center"
-        android:textColor="@color/pdf_text"
+        android:textColor="@color/text_primary"
         android:textSize="14sp"
         android:textStyle="bold"/>
 
@@ -36,6 +36,6 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
         android:gravity="center"
-        android:textColor="@color/pdf_text_dim"
+        android:textColor="@color/text_secondary"
         android:textSize="12sp"/>
 </LinearLayout>

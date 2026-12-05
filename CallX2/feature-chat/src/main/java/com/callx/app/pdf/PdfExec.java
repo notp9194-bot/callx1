@@ -5,12 +5,16 @@ import android.os.Looper;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * PDF module ke saare background kaam yahin se chalte hain — UI thread par kuch bhi heavy nahi.
- *  RENDER : single thread (PdfRenderer thread-safe nahi hai, ek time par ek hi page open ho sakta hai)
+ *  RENDER : single thread, LIFO queue (PdfRenderer thread-safe nahi; sabse naya = jo page abhi
+ *           dikh raha hai, wo pehle render hota hai; fast scroll me purane tasks peeche reh jaate hain)
  *  IO     : 2 threads (merge / compress / convert / copy)
  */
 public final class PdfExec {
@@ -28,8 +32,14 @@ public final class PdfExec {
         };
     }
 
+    /** offer() = offerFirst → ThreadPoolExecutor ka queue LIFO ban jaata hai. */
+    private static final class LifoQueue extends LinkedBlockingDeque<Runnable> {
+        @Override public boolean offer(Runnable r) { return super.offerFirst(r); }
+    }
+
     public static final ExecutorService RENDER =
-            Executors.newSingleThreadExecutor(factory("pdf-render", Thread.NORM_PRIORITY));
+            new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new LifoQueue(),
+                    factory("pdf-render", Thread.NORM_PRIORITY));
     public static final ExecutorService IO =
             Executors.newFixedThreadPool(2, factory("pdf-io", Thread.NORM_PRIORITY - 1));
 

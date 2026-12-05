@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- AttachChipView: one flat View that draws the colored circle + icon + label of an attach-sheet chip. -->
-    <declare-styleable name="AttachChipView">
-        <attr name="attachChipColor" format="color"/>
-        <attr name="attachChipIcon" format="reference"/>
-        <attr name="attachChipLabel" format="string"/>
-    </declare-styleable>
-</resources>

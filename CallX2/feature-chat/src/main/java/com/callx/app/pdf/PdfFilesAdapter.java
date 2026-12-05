@@ -30,6 +30,7 @@ final class PdfFilesAdapter extends RecyclerView.Adapter<PdfFilesAdapter.VH> {
     private final boolean removable;
     private final Listener listener;
     private final DateFormat df = DateFormat.getDateInstance(DateFormat.SHORT);
+    private final Date tmpDate = new Date();
 
     PdfFilesAdapter(boolean removable, Listener l) {
         this.removable = removable;
@@ -69,11 +70,11 @@ final class PdfFilesAdapter extends RecyclerView.Adapter<PdfFilesAdapter.VH> {
         PdfItem it = items.get(pos);
         h.name.setText(it.name);
         String size = it.size > 0 ? PdfUtils.human(it.size) : "";
-        String date = it.dateMs > 0 ? df.format(new Date(it.dateMs)) : "";
+        String date = it.dateMs > 0 ? fmt(it.dateMs) : "";
         h.meta.setText(size.isEmpty() ? date : date.isEmpty() ? size : size + " • " + date);
         h.check.setVisibility(removable ? View.GONE : View.VISIBLE);
         h.remove.setVisibility(removable ? View.VISIBLE : View.GONE);
-        h.check.setSelected(it.selected);
+        h.check.setChecked(it.selected);
         h.itemView.setOnClickListener(v -> {
             int p = h.getBindingAdapterPosition();
             if (p >= 0) listener.onClick(items.get(p), p);
@@ -89,17 +90,19 @@ final class PdfFilesAdapter extends RecyclerView.Adapter<PdfFilesAdapter.VH> {
         });
     }
 
+    private String fmt(long ms) { tmpDate.setTime(ms); return df.format(tmpDate); }
+
     @Override public int getItemCount() { return items.size(); }
 
     static final class VH extends RecyclerView.ViewHolder {
         final TextView name, meta;
-        final View check;
+        final android.widget.CheckBox check;
         final ImageView remove;
         VH(View v) {
             super(v);
             name = v.findViewById(R.id.pdf_row_name);
             meta = v.findViewById(R.id.pdf_row_meta);
-            check = v.findViewById(R.id.pdf_row_check);
+            check = (android.widget.CheckBox) v.findViewById(R.id.pdf_row_check);
             remove = v.findViewById(R.id.pdf_row_remove);
         }
     }
