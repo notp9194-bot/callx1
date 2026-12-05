@@ -291,7 +291,7 @@ public class MessageBubbleCanvasView extends View {
     static final float REPLY_PADDING_H_DP    = 8f;   // inner horizontal padding (text column)
     static final float REPLY_PADDING_V_DP    = 4f;   // inner vertical padding (text column)
     static final float REPLY_MIN_HEIGHT_DP   = 36f;
-    static final float REPLY_CORNER_RADIUS_DP = 6f;
+    static final float REPLY_CORNER_RADIUS_DP = 8f;
 
     // ── v926 PERF: corner radii in px, computed once per density (not dp*density on every draw) ──
     private static float sCpxDensity = -1f, sCpxReply, sCpxMedia;
@@ -319,7 +319,7 @@ public class MessageBubbleCanvasView extends View {
     }
     static final float REPLY_SENDER_SIZE_SP  = 12f;
     static final float REPLY_TEXT_SIZE_SP    = 13f;
-    static final float REPLY_THUMB_SIZE_DP   = 44f;
+    static final float REPLY_THUMB_SIZE_DP   = 40f;
     static final float REPLY_THUMB_MARGIN_DP = 4f;
     static final float REPLY_GAP_TO_MESSAGE_DP = 2f; // gap between reply strip and message text below it
 
@@ -11126,8 +11126,12 @@ public class MessageBubbleCanvasView extends View {
         // v853: pressed tint is drawn in the overlay layer (drawReplyPressedOverlay)
 
         int replyBar = Math.round(REPLY_BAR_WIDTH_DP * density);
-        canvas.drawRect(replyBoxRect.left, replyBoxRect.top,
-                replyBoxRect.left + replyBar, replyBoxRect.bottom, replyBarPaint);
+        // Accent bar follows the rounded corner of the card (clip to the bar strip, draw the card shape).
+        canvas.save();
+        canvas.clipRect(replyBoxRect.left, replyBoxRect.top,
+                replyBoxRect.left + replyBar, replyBoxRect.bottom);
+        canvas.drawRoundRect(replyBoxRect, r, r, replyBarPaint);
+        canvas.restore();
 
         int replyPadH = Math.round(REPLY_PADDING_H_DP * density);
         int replyPadV = Math.round(REPLY_PADDING_V_DP * density);

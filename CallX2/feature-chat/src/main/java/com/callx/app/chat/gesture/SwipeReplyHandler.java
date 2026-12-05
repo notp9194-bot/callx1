@@ -1,15 +1,14 @@
 package com.callx.app.chat.gesture;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
-import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Canvas;
+import android.graphics.Rect;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -27,6 +26,9 @@ import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
+import androidx.dynamicanimation.animation.FloatValueHolder;
+import androidx.dynamicanimation.animation.SpringAnimation;
+import androidx.dynamicanimation.animation.SpringForce;
 import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -58,6 +60,10 @@ import java.util.Locale;
  * The row only ever moves via translationX (no layout pass) and always springs back —
  * ItemTouchHelper's own swipe-dismiss is disabled (threshold/velocity unreachable).
  *
+ * v1048 pass: light engine ON by default, no hardware layer (translationX/scale are RenderNode
+ * properties), overlay invalidates only the chip rect, spring-back (SpringAnimation), solid surface chip
+ * that fills with the accent on arm, 0.98 drag scale, API 34 threshold haptics, one reply-target pulse.
+ *
  * v905 perf pass:
  *  - Hardware layer ONLY on heavy rows (image/video/gif/sticker/multi_media/file). Text rows move by
  *    translationX alone (RenderNode property, no re-record), so a layer there was pure cost.
@@ -84,7 +90,11 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
      * the row + overlay only. Flip to true, compare the SwipePerf log, and re-test long-press, taps,
      * vertical scroll and horizontal-scrolling children before keeping it on.
      */
-    public static boolean USE_LIGHT_ENGINE = false;
+    public static boolean USE_LIGHT_ENGINE = true;
+    /** Row scales to ~0.98 while dragging (RenderNode property, no layer, no layout). */
+    public static boolean ENABLE_DRAG_SCALE = true;
+    /** Replied-to row gets one soft accent pulse right after the reply starts. */
+    public static boolean ENABLE_REPLY_PULSE = true;
 
     // ── Geometry (dp) ──────────────────────────────────────────────────────
     private static final float TRIGGER_DP     = 60f;   // finger travel that arms the reply
@@ -98,6 +108,10 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
     private static final float ICON_SMALL_DP  = 17f;
     private static final float ICON_BIG_DP    = 21f;
     private static final long  RECOVER_MS     = 120L;
+    private static final float DRAG_SCALE_MIN = 0.98f;
+    private static final float SPRING_DAMPING  = 0.7f;
+    private static final float SPRING_STIFFNESS = 1200f;
+    private static final float ICON_START_SCALE = 0.6f;
     private static final long  DEBOUNCE_MS    = 350L;
     private static final long  POP_MS         = 180L;  // icon/chip "pop" when the reply arms
     private static final float POP_CHIP_DP    = 3f;    // extra chip radius at full pop
@@ -105,7 +119,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
     private static final Interpolator POP_OUT = new DecelerateInterpolator();
 
     private static final int COLOR_FALLBACK = 0xFF4CAF50; // brand_primary
-    private static final long FIRE_SAFETY_MS = RECOVER_MS + 80L;   // fallback if clearView never comes
+    private static final long FIRE_SAFETY_MS = RECOVER_MS + 200L;   // fallback if clearView never comes
     private static final long SLOW_FRAME_NS  = 20_000_000L;        // > ~1 dropped frame at 60Hz
     private static final long IDLE_GAP_NS    = 100_000_000L;       // finger still: not a real frame gap
     private static final String PERF_TAG     = "SwipePerf";
@@ -146,7 +160,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
     private long                  lastT;
     private long                  lastTriggerTime = 0L;
     private int                   accent = COLOR_FALLBACK;   // chat theme colour (cached; refreshTheme())
-    private boolean               dragHeavy;                 // heavy row -> hardware layer used
+    private boolean               dragHeavy;                 // heavy row -> arm-time thumb prefetch
 
     // Reveal overlay (chip + icon painted outside RecyclerView's canvas)
     private RevealOverlay overlay;
@@ -155,6 +169,11 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
     private float         revealProgress, revealSigned;
     private boolean       revealIsSent;
     private final int[]   locA = new int[2], locB = new int[2];
+    private float         ovOffX, ovOffY;                 // rv -> overlay offset, cached per drag
+    private final Rect    dirty = new Rect(), prevDirty = new Rect();
+    private boolean       hasPrevDirty;
+    private int           surfaceColor = 0xFFFFFFFF;
+    private PorterDuffColorFilter iconFilterWhite;
 
     // Deferred reply dispatch
     private FireTask pendingFire;
@@ -216,6 +235,13 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
         chipPaint.setStyle(Paint.Style.FILL);
         debuggable = (ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         accent = readAccent();
+        surfaceColor = readSurface();
+    }
+
+    private int readSurface() {
+        final int night = ctx.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return night == android.content.res.Configuration.UI_MODE_NIGHT_YES ? 0xFF2A3942 : 0xFFFFFFFF;
     }
 
     private int readAccent() {
@@ -224,7 +250,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
     }
 
     /** Call when the chat theme colour changes (e.g. onResume); drags never look it up themselves. */
-    public void refreshTheme() { accent = readAccent(); }
+    public void refreshTheme() { accent = readAccent(); surfaceColor = readSurface(); }
 
     /** Rows whose bubble is expensive to re-rasterise: a hardware layer pays off only for these. */
     private static boolean isHeavy(@Nullable Message m) {
@@ -347,8 +373,8 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
             }
 
             boolean nowArmed = absDx >= triggerPx;
+            if (nowArmed != armed) fireThresholdHaptic(item, nowArmed);   // tick once per crossing
             if (nowArmed && !armed) {
-                fireHaptic(item, false);                     // tick once, as it crosses
                 // Arm-time prefetch: decode the reply-bar thumbnail now, while the finger is still
                 // down, so it is already in Glide's memory cache when the reply bar shows.
                 if (dragHeavy && dragMsg != null) {
@@ -364,6 +390,10 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
 
         // Row moves by translationX only — zero layout passes. (Layer: see beginDrag, heavy rows only.)
         if (item.getTranslationX() != signed) SwipeOptimizer.setTranslationXSafe(item, signed);
+        if (ENABLE_DRAG_SCALE && vh == dragVh) {
+            final float sc = 1f - (1f - DRAG_SCALE_MIN) * Math.min(1f, absDx / triggerPx);
+            if (item.getScaleX() != sc) { item.setScaleX(sc); item.setScaleY(sc); }
+        }
 
         // Reveal chip + icon in the strip the row uncovers.
         final long now = SystemClock.uptimeMillis();
@@ -376,7 +406,10 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
             // Drag row: chip lives on the overlay view, RecyclerView's canvas stays untouched.
             revealItem = item; revealProgress = progress; revealSigned = signed; revealIsSent = dragIsSent;
             updateOverlay(show);
-            if (popRunning(now)) overlay.postInvalidateOnAnimation();
+            if (popRunning(now) && show) {
+                computeChipRect(dirty);
+                overlay.postInvalidateOnAnimation(dirty.left, dirty.top, dirty.right, dirty.bottom);
+            }
         } else {
             // Older row still recovering (or no overlay available): classic in-canvas draw.
             if (show && c != null) {
@@ -396,11 +429,18 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
         dragPos      = vh.getBindingAdapterPosition();
         dragMsg      = getMessageAt(dragPos);   // captured once, used at release
         dragIsSent   = dragMsg != null && currentUid != null && currentUid.equals(dragMsg.senderId);
-        // Hardware layer only where re-rasterising the bubble is costly; set once, before the first move.
+        // No hardware layer: translationX/scale are RenderNode properties, a layer only adds an
+        // offscreen buffer per swipe. dragHeavy now only gates the arm-time thumbnail prefetch.
         dragHeavy = isHeavy(dragMsg);
-        if (dragHeavy && vh.itemView.getLayerType() != View.LAYER_TYPE_HARDWARE) {
-            SwipeOptimizer.enableHardwareLayer(vh.itemView);
+        if (ENABLE_DRAG_SCALE) {
+            final View iv = vh.itemView;
+            final boolean rtl = iv.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            final boolean anchorRight = dragIsSent != rtl;      // sent bubble hugs the right edge
+            iv.setPivotX(anchorRight ? iv.getWidth() : 0f);
+            iv.setPivotY(iv.getHeight() / 2f);
         }
+        cacheOverlayOffset();
+        hasPrevDirty = false;
         perfLastNs = 0L; perfWorstNs = 0L; perfFrames = 0; perfSlow = 0;
         velocity     = 0f;
         lastAbsDx    = 0f;
@@ -420,7 +460,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
                 fired           = true;
                 lastTriggerTime = now;
                 fireHaptic(item, true);
-                final FireTask task = new FireTask(rv, dragMsg, dragPos);
+                final FireTask task = new FireTask(rv, dragVh, dragMsg, dragPos);
                 pendingFire = task;
                 // Reply bar + keyboard change layout: let the spring-back finish first
                 // (clearView posts the task); the delayed post is only a safety net.
@@ -433,9 +473,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
     @Override
     public void clearView(@NonNull RecyclerView rv, @NonNull RecyclerView.ViewHolder vh) {
         super.clearView(rv, vh);
-        if (vh.itemView.getLayerType() == View.LAYER_TYPE_HARDWARE) {
-            SwipeOptimizer.clearHardwareLayer(vh.itemView);
-        }
+        if (vh.itemView.getScaleX() != 1f) { vh.itemView.setScaleX(1f); vh.itemView.setScaleY(1f); }
         SwipeOptimizer.springBack(vh.itemView);
 
         // Fallback: view cleared before any non-active frame was drawn.
@@ -482,25 +520,45 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
         final float cy    = item.getTop() + item.getHeight() / 2f;
         final int   color = accent;
 
-        // pop is 0..1 (+ a little overshoot on arm): chip grows/brightens, icon scales small->big.
+        // pop is 0..1 (+ a little overshoot on arm). Look: surface-colour disc with accent icon that
+        // fills with the accent colour (white icon) once the reply is armed.
         final float popC = Math.max(0f, Math.min(1f, pop));
-        float chipProgress = Math.min(1f, progress * 1.3f);
-        int chipAlpha = (int) (0x33 * chipProgress + 0x22 * popC);
-        chipPaint.setColor((color & 0x00FFFFFF) | (chipAlpha << 24));
-        c.drawCircle(cx, cy, chipBasePx + chipGrowPx * chipProgress + popChipPx * pop, chipPaint);
+        final float chipProgress = Math.min(1f, progress * 1.3f);
+        final float chipScale = ICON_START_SCALE + (1f - ICON_START_SCALE) * chipProgress;
+        final int fill = lerpColor(surfaceColor, color, popC);
+        final int alpha = (int) (255 * chipProgress);
+        chipPaint.setColor((fill & 0x00FFFFFF) | (alpha << 24));
+        final float radius = (chipBasePx + chipGrowPx * chipProgress + popChipPx * pop) * chipScale;
+        c.drawCircle(cx, cy, radius, chipPaint);
 
         if (replyIcon != null) {
-            float sz = iconSmallPx + (iconBigPx - iconSmallPx) * pop;
+            // icon: 0.6 -> 1 with the drag, then the arm "pop" overshoots it
+            final float iconScale = ICON_START_SCALE + (1f - ICON_START_SCALE) * Math.min(1f, progress);
+            float sz = (iconSmallPx + (iconBigPx - iconSmallPx) * pop) * iconScale;
             int   h  = (int) (sz / 2f);
             replyIcon.setBounds((int) cx - h, (int) cy - h, (int) cx + h, (int) cy + h);
             replyIcon.setAlpha((int) (255 * Math.min(1f, progress * 1.6f)));
-            if (iconFilter == null || iconFilterColor != color) {   // PERF: no per-frame alloc
-                iconFilter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
-                iconFilterColor = color;
+            if (popC > 0.5f) {                                       // armed: white icon on accent disc
+                if (iconFilterWhite == null) iconFilterWhite = new PorterDuffColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN);
+                replyIcon.setColorFilter(iconFilterWhite);
+            } else {
+                if (iconFilter == null || iconFilterColor != color) {   // PERF: no per-frame alloc
+                    iconFilter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+                    iconFilterColor = color;
+                }
+                replyIcon.setColorFilter(iconFilter);
             }
-            replyIcon.setColorFilter(iconFilter);
             replyIcon.draw(c);
         }
+    }
+
+    private static int lerpColor(int a, int b, float t) {
+        if (t <= 0f) return a;
+        if (t >= 1f) return b;
+        final int ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+        final int br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+        return 0xFF000000 | ((int) (ar + (br - ar) * t) << 16)
+                | ((int) (ag + (bg - ag) * t) << 8) | (int) (ab + (bb - ab) * t);
     }
 
     // ── Pop animation (own clock, driven from onChildDraw) ─────────────────
@@ -532,6 +590,18 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
 
     // ── Haptic ─────────────────────────────────────────────────────────────
 
+    /** Arm / disarm tick: API 34 gesture-threshold constants, old KEYBOARD_PRESS below that. */
+    private void fireThresholdHaptic(View v, boolean activate) {
+        if (!ENABLE_HAPTICS) return;
+        if (Build.VERSION.SDK_INT >= 34) {
+            v.performHapticFeedback(activate
+                    ? HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+                    : HapticFeedbackConstants.GESTURE_THRESHOLD_DEACTIVATE);
+        } else if (activate) {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_PRESS);
+        }
+    }
+
     private void fireHaptic(View v, boolean heavy) {
         if (!ENABLE_HAPTICS) return;
         v.performHapticFeedback(heavy
@@ -552,7 +622,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
 
     /**
      * Own touch tracking: decides horizontal-vs-vertical by slop, owns the gesture once horizontal,
-     * moves the row (translationX) and the overlay chip, and springs back with a ValueAnimator.
+     * moves the row (translationX) and the overlay chip, and springs back with a SpringAnimation (damping 0.7).
      * Nothing here invalidates the RecyclerView. All reply logic (arm / release / defer / perf)
      * is the same {@link #processFrame} the ItemTouchHelper path uses.
      */
@@ -564,7 +634,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
         private float downX, downY, rawDx;
         private int   pointerId = -1;
         private boolean engaged;
-        private ValueAnimator recover;
+        private SpringAnimation recover;
 
         LightEngine(RecyclerView rv) {
             this.rv = rv;
@@ -575,7 +645,7 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
         public boolean onInterceptTouchEvent(@NonNull RecyclerView r, @NonNull MotionEvent e) {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN: {
-                    if (recover != null) recover.end();      // previous row snaps home (reply still fires)
+                    if (recover != null) recover.skipToEnd();   // previous row snaps home (reply still fires)
                     cand = null;
                     engaged = false;
                     final View child = r.findChildViewUnder(e.getX(), e.getY());
@@ -657,20 +727,33 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
             startRecover(vh, rawDx);
         }
 
-        private void startRecover(@NonNull final RecyclerView.ViewHolder vh, final float from) {
-            final ValueAnimator a = ValueAnimator.ofFloat(1f, 0f);
-            a.setDuration(RECOVER_MS);
-            a.setInterpolator(new DecelerateInterpolator());
-            a.addUpdateListener(anim ->
-                    processFrame(null, rv, vh, from * (Float) anim.getAnimatedValue(), false));
-            a.addListener(new AnimatorListenerAdapter() {
-                private boolean done;
-                @Override public void onAnimationEnd(Animator animation) {
-                    if (done) return;
-                    done = true;
-                    if (recover == a) recover = null;
-                    clearView(rv, vh);                       // layer off, row home, fire reply, hide chip
+        /** Inverse of visualAbs(): raw finger distance that produces a given visual translation. */
+        private float rawFromVisual(float visAbs) {
+            if (visAbs <= triggerPx) return visAbs;
+            return triggerPx + (visAbs - triggerPx) / 0.25f;
+        }
+
+        private void startRecover(@NonNull final RecyclerView.ViewHolder vh, final float fromRaw) {
+            final float dir = fromRaw >= 0f ? 1f : -1f;
+            final float fromVis = dir * visualAbs(Math.abs(fromRaw));
+            if (Math.abs(fromVis) < 0.5f) { clearView(rv, vh); return; }
+            final SpringAnimation a = new SpringAnimation(new FloatValueHolder(fromVis));
+            a.setSpring(new SpringForce(0f)
+                    .setDampingRatio(SPRING_DAMPING)
+                    .setStiffness(SPRING_STIFFNESS));
+            a.setMinimumVisibleChange(0.5f);   // px
+            a.addUpdateListener((anim, value, velocity) -> {
+                if (value * dir > 0f) {
+                    processFrame(null, rv, vh, dir * rawFromVisual(Math.abs(value)), false);
+                } else {
+                    // small bounce past rest: just the row, the chip is already gone
+                    SwipeOptimizer.setTranslationXSafe(vh.itemView, value);
                 }
+            });
+            a.addEndListener((anim, canceled, value, velocity) -> {
+                if (recover == a) recover = null;
+                vh.itemView.setTranslationX(0f);
+                clearView(rv, vh);                           // scale off, fire reply, hide chip
             });
             recover = a;
             a.start();
@@ -746,22 +829,50 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
         }
     }
 
+    /** rv -> overlay offset; read once per drag (the list does not move while the finger is swiping). */
+    private void cacheOverlayOffset() {
+        final RecyclerView rv = overlayRv;
+        final RevealOverlay ov = overlay;
+        if (rv == null || ov == null) return;
+        rv.getLocationInWindow(locA);
+        ov.getLocationInWindow(locB);
+        ovOffX = locA[0] - locB[0];
+        ovOffY = locA[1] - locB[1];
+    }
+
+    /** Chip bounds (+ margin) in overlay coordinates, for dirty-rect invalidation. */
+    private void computeChipRect(@NonNull Rect out) {
+        final View item = revealItem;
+        if (item == null) { out.setEmpty(); return; }
+        final float strip = Math.abs(revealSigned);
+        final float off   = Math.min(strip * 0.5f, iconMaxCxPx);
+        final float cx    = (revealSigned >= 0f ? item.getLeft() + off : item.getRight() - off) + ovOffX;
+        final float cy    = item.getTop() + item.getHeight() / 2f + ovOffY;
+        final float r     = chipBasePx + chipGrowPx + popChipPx * 1.4f + 3f * chipBasePx / CHIP_BASE_DP;
+        out.set((int) (cx - r), (int) (cy - r), (int) Math.ceil(cx + r), (int) Math.ceil(cy + r));
+    }
+
     private void updateOverlay(boolean show) {
         final RevealOverlay ov = overlay;
         if (ov == null) return;
         final boolean was = ov.active;
         ov.active = show;
-        if (show || was) ov.invalidate();
+        if (!show && !was) return;
+        // Invalidate only where the chip was + where it is now, never the whole screen overlay.
+        computeChipRect(dirty);
+        if (hasPrevDirty) dirty.union(prevDirty);
+        if (dirty.isEmpty()) { ov.invalidate(); return; }
+        ov.invalidate(dirty.left, dirty.top, dirty.right, dirty.bottom);
+        computeChipRect(prevDirty);
+        hasPrevDirty = show;
     }
 
     private void paintOverlay(Canvas c, RevealOverlay ov) {
         final RecyclerView rv = overlayRv;
         final View item = revealItem;
         if (rv == null || item == null) return;
-        rv.getLocationInWindow(locA);
-        ov.getLocationInWindow(locB);
         c.save();
-        c.translate(locA[0] - locB[0], locA[1] - locB[1]);
+        c.translate(ovOffX, ovOffY);
         c.clipRect(0, 0, rv.getWidth(), rv.getHeight());
         drawReveal(c, item, revealProgress, revealSigned, revealIsSent,
                 popAt(SystemClock.uptimeMillis()));
@@ -772,11 +883,14 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
 
     private final class FireTask implements Runnable {
         private final RecyclerView rv;
+        private final RecyclerView.ViewHolder vh;
         private final Message msg;
         private final int pos;
         private boolean done;
 
-        FireTask(RecyclerView rv, Message msg, int pos) { this.rv = rv; this.msg = msg; this.pos = pos; }
+        FireTask(RecyclerView rv, RecyclerView.ViewHolder vh, Message msg, int pos) {
+            this.rv = rv; this.vh = vh; this.msg = msg; this.pos = pos;
+        }
 
         @Override public void run() {
             if (done) return;
@@ -785,6 +899,11 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
             if (pendingFire == this) pendingFire = null;
             if (!rv.isAttachedToWindow()) return;           // screen gone while the row was recovering
             if (listener != null) listener.onSwipeReply(msg, pos);
+            // One soft pulse on the replied-to bubble (only if the holder still shows that row).
+            if (ENABLE_REPLY_PULSE && vh != null && vh.getBindingAdapterPosition() == pos) {
+                try { com.callx.app.chat.ui.MessageHighlightAnimator.pulseReplyTarget(vh.itemView, accent); }
+                catch (Throwable ignored) {}
+            }
         }
     }
 

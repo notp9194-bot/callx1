@@ -629,7 +629,7 @@ public class MessagePagingAdapter
     // thumbnail share Glide's plain centerCrop() memory/disk cache entry
     // with other centerCrop thumbnails (video/link/reel) instead of a
     // separate transformed-bitmap cache key per corner radius.
-    private static final float REPLY_THUMB_CORNER_DP = 14f;
+    private static final float REPLY_THUMB_CORNER_DP = 8f;
     private static volatile float sReplyThumbCornerPx = -1f;
     private static final ViewOutlineProvider REPLY_THUMB_OUTLINE = new ViewOutlineProvider() {
         @Override
@@ -9056,6 +9056,38 @@ public class MessagePagingAdapter
         });
     }
 
+    // Cached per-sender tint lists for the quote block background (12% alpha) — no allocation per bind.
+    private static final android.util.SparseArray<android.content.res.ColorStateList> QUOTE_TINT_CACHE =
+            new android.util.SparseArray<>();
+
+    private static void applyQuoteTint(@NonNull VH h, int senderColor) {
+        final boolean night = (h.itemView.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        final int key = senderColor ^ (night ? 0x1 : 0);
+        if (h.lastReplyTintKey == key) return;                  // same sender colour as last bind: nothing to do
+        h.lastReplyTintKey = key;
+        // Dark mode: lift the accent toward white so name + bar keep contrast on the dark bubble.
+        int c = senderColor;
+        if (night) {
+            final int r = ((c >> 16) & 0xFF), g = ((c >> 8) & 0xFF), b = (c & 0xFF);
+            c = 0xFF000000 | ((r + (255 - r) * 35 / 100) << 16) | ((g + (255 - g) * 35 / 100) << 8)
+                    | (b + (255 - b) * 35 / 100);
+        }
+        final int tintKey = c;
+        android.content.res.ColorStateList csl;
+        synchronized (QUOTE_TINT_CACHE) {
+            csl = QUOTE_TINT_CACHE.get(tintKey);
+            if (csl == null) {
+                csl = android.content.res.ColorStateList.valueOf((c & 0x00FFFFFF) | (0x1F << 24)); // ~12%
+                QUOTE_TINT_CACHE.put(tintKey, csl);
+            }
+        }
+        h.llReplyPreview.setBackgroundTintList(csl);
+        h.viewReplyQuoteBar.setBackgroundColor(c);
+        if (h.tvReplySender != null) h.tvReplySender.setTextColor(c);
+    }
+
     private void bindMessage(@NonNull VH h, @NonNull Message m, int position) {
         Context ctx = h.itemView.getContext();
         boolean sent = currentUid.equals(m.senderId);
@@ -9207,6 +9239,10 @@ public class MessagePagingAdapter
                 if (h.tvReplySender != null)
                     h.tvReplySender.setText(
                             m.replyToSenderName != null ? m.replyToSenderName : "");
+                // Received bubbles: quote block takes the original sender's colour (12% bg, accent bar + name).
+                if (h.viewReplyQuoteBar != null && !(currentUid != null && currentUid.equals(m.senderId))) {
+                    applyQuoteTint(h, com.callx.app.chat.ui.ReplyPreviewBinder.colorFor(m.replyToSenderName));
+                }
                 if (h.tvReplyText != null)
                     h.tvReplyText.setText(
                             m.replyToText != null ? m.replyToText : "[Original message]");
@@ -13538,6 +13574,8 @@ public class MessagePagingAdapter
         TextView     btnAudioSpeed;
         // SwipeReplySystem v1: reply preview views
         LinearLayout llReplyPreview;
+        View         viewReplyQuoteBar;
+        int          lastReplyTintKey;      // sender colour (+night bit) currently applied to the quote block
         TextView     tvReplySender, tvReplyText;
         ImageView    ivReplyThumb;
         // Reactions row (ll_reactions / tv_reactions in both item layouts)
@@ -13647,6 +13685,7 @@ public class MessagePagingAdapter
             ivPollIcon = null;
             // SwipeReplySystem v1
             llReplyPreview = v.findViewById(R.id.ll_reply_preview);
+            viewReplyQuoteBar = v.findViewById(R.id.view_reply_quote_bar);
             tvReplySender  = v.findViewById(R.id.tv_reply_sender);
             tvReplyText    = v.findViewById(R.id.tv_reply_text);
             ivReplyThumb   = v.findViewById(R.id.iv_reply_thumb);

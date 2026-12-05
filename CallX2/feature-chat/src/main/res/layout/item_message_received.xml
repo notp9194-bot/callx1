@@ -101,7 +101,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:background="@drawable/bg_reply_preview_received"
+            android:background="@drawable/bg_reply_quote_tint"
+            android:backgroundTint="#1F8E8E8E"
+            android:clipToOutline="true"
             android:layout_margin="4dp"
             android:minWidth="120dp"
             android:clickable="true"
@@ -109,6 +111,7 @@
             android:visibility="gone">
 
             <View
+                android:id="@+id/view_reply_quote_bar"
                 android:layout_width="3dp"
                 android:layout_height="match_parent"
                 android:background="@color/brand_primary"
@@ -121,8 +124,8 @@
                 android:orientation="vertical"
                 android:paddingStart="8dp"
                 android:paddingEnd="8dp"
-                android:paddingTop="4dp"
-                android:paddingBottom="4dp">
+                android:paddingTop="5dp"
+                android:paddingBottom="5dp">
 
                 <TextView
                     android:id="@+id/tv_reply_sender"
@@ -147,8 +150,8 @@
 
             <ImageView
                 android:id="@+id/iv_reply_thumb"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:scaleType="centerCrop"
                 android:layout_margin="4dp"
                 android:visibility="gone"/>

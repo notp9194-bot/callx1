@@ -94,6 +94,30 @@ public class MessageHighlightAnimator {
         anim.start();
     }
 
+    /**
+     * One soft accent pulse on the bubble a reply was just started for (swipe-to-reply feedback).
+     * Same foreground-overlay technique as {@link #flashHighlight}, but a single gentle pulse in
+     * the chat accent colour (not the amber "jump here" flash).
+     */
+    public static void pulseReplyTarget(@NonNull View rowView, int accentColor) {
+        View target = rowView.findViewById(R.id.ll_bubble);
+        if (target == null) target = rowView;
+        final View t = target;
+        final ColorDrawable overlay = new ColorDrawable(accentColor);
+        overlay.setAlpha(0);
+        t.setForeground(overlay);
+        ValueAnimator anim = ValueAnimator.ofInt(0, 70, 0);
+        anim.setDuration(520L);
+        anim.setInterpolator(new DecelerateInterpolator());
+        anim.addUpdateListener(a -> overlay.setAlpha((int) a.getAnimatedValue()));
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (t.getForeground() == overlay) t.setForeground(null);
+            }
+        });
+        anim.start();
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // FLOATING INDICATOR SHOW/HIDE (scroll-to-latest FAB + "new messages" chip)
     // ─────────────────────────────────────────────────────────────────────
