@@ -79,7 +79,6 @@
                     android:layout_weight="1"
                     android:background="@drawable/bg_pdf_seg"
                     android:gravity="center"
-                    android:selected="true"
                     android:text="@string/pdf_level_medium"
                     android:textColor="@color/pdf_text"
                     android:textStyle="bold"/>

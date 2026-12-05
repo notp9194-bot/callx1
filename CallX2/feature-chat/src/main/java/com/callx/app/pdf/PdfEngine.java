@@ -426,7 +426,7 @@ public final class PdfEngine {
         Bitmap bm = null, scaled = null;
         try {
             if (img.isStencil() || img.getMask() != null || img.getSoftMask() != null) return null;
-            int oldLen = img.getCOSObject().getLength();
+            long oldLen = img.getCOSObject().getLength();
             if (oldLen > 0 && oldLen < MIN_IMAGE_BYTES) return null;
             bm = img.getImage();
             if (bm == null) return null;
@@ -438,7 +438,7 @@ public final class PdfEngine {
                 scaled = Bitmap.createScaledBitmap(bm, Math.max(1, Math.round(w * f)), Math.max(1, Math.round(h * f)), true);
             }
             PDImageXObject n = JPEGFactory.createFromImage(d, scaled, QUALITY[level]);
-            int newLen = n.getCOSObject().getLength();
+            long newLen = n.getCOSObject().getLength();
             if (oldLen > 0 && newLen > 0 && newLen >= oldLen) return null;   // bada ho gaya → purani image rehne do
             return n;
         } catch (Throwable t) {
