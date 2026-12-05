@@ -2189,7 +2189,8 @@ public class MessageBubbleCanvasView extends View {
     static final float MEDIA_FOOTER_STRIP_DP = 22f;
     final RectF mediaFooterRect = new RectF();
     boolean hasFooterStrip() {
-        return isMedia && !mediaHasCaption && !hasVoiceStrip();
+        // v1059: captionless ALBUM gets the same live strip below the grid as single media.
+        return (isMedia && !mediaHasCaption && !hasVoiceStrip()) || (isMediaGroup && !groupHasCaption);
     }
     // v853: every other footer (text / caption media / caption album / audio / file) is also drawn LIVE.
     // drawFooter() now only records where the footer goes (anchor); drawFooterLive() paints it from the
@@ -4747,8 +4748,9 @@ public class MessageBubbleCanvasView extends View {
                 return true;
             }
         } else if (isMediaGroup && !groupHasCaption) {
-            if (mediaPillRect.isEmpty()) return false;
-            r.set(mediaPillRect.left - 4f * d, mediaPillRect.top - 4f * d, mediaPillRect.right + 4f * d, mediaPillRect.bottom + 4f * d);
+            if (mediaFooterRect.isEmpty()) return false;
+            r.set(mediaFooterRect.left - 16f * d, mediaFooterRect.top - 4f * d,
+                    mediaFooterRect.right + 16f * d, mediaFooterRect.bottom + 4f * d);
             return true;
         } else if (isReelShare) {
             if (mediaPillRect.isEmpty()) return false;
@@ -6086,7 +6088,7 @@ public class MessageBubbleCanvasView extends View {
             if (isMediaGroup && !fullBubbleDirty && !staticPictureDirty
                     && groupVisibleCount == newVisible && groupBitmaps.length == newVisible
                     && groupRemaining == newTotal - GROUP_MAX_VISIBLE
-                    && sent == isSent && read == isRead && delivered == isDelivered
+                    && sent == isSent
                     && boundEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)
                     && (caption != null ? caption : "").equals(messageText)
                     && (timeText != null ? timeText : "").equals(footerTimeText)
@@ -6094,6 +6096,9 @@ public class MessageBubbleCanvasView extends View {
                     && sameGroupItems(newItems, newVisible)) {
                 this.groupItems = newItems; // equal content -> adopt the caller's list so the next compare is an identity hit
                 groupLastBindIdentical = true;
+                // v1059: a read/delivered flip on an otherwise identical album is a live-strip dirty-rect redraw only
+                // (same as single media's setDeliveryStatus path) — never a re-record of the grid.
+                if (read != isRead || delivered != isDelivered) setDeliveryStatus(isRead, isDelivered);
                 if (requestLayoutIfSizeChanged()) {
                     groupCaptionLayout = null; // recomputed in onMeasure
                     invalidate();
@@ -7218,8 +7223,29 @@ public class MessageBubbleCanvasView extends View {
         if (groupBitmaps[index] == bitmap) return; // v856: same instance -> no re-record
         if (com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.bitmap(bitmap, false);
         groupBitmaps[index] = bitmap;
-        if (trySwapGroupBitmapFast()) return;   // v893
+        // v1059: several cells of one album usually land within the same frame (decode threads / Glide callbacks
+        // post back-to-back). Re-recording the grid node once per cell = up to 6 records; queue ONE for this frame.
+        if (groupSwapQueued) return;
+        if (groupFastSwapEligible()) {
+            groupSwapQueued = true;
+            postOnAnimation(groupSwapRunnable);   // runs before this frame's traversal -> no added latency
+            return;
+        }
         invalidate();
+    }
+
+    private boolean groupSwapQueued;
+    private final Runnable groupSwapRunnable = new Runnable() {
+        @Override public void run() {
+            groupSwapQueued = false;
+            if (!isMediaGroup) return;
+            if (!trySwapGroupBitmapFast()) invalidate();   // same fallback as before for any state change in between
+        }
+    };
+
+    /** Cheap pre-check mirroring the head of trySwapGroupBitmapFast() (no recording here). */
+    private boolean groupFastSwapEligible() {
+        return SUPPORTS_RENDER_NODE && groupInnerInOuter && isMediaGroup && !fullBubbleDirty && !isLayoutRequested();
     }
 
     /**
@@ -7384,8 +7410,10 @@ public class MessageBubbleCanvasView extends View {
     /** v854: redraw only the album grid rect (cell badges / pill live in the overlay). */
     private void invalidateGroupGrid() {
         if (groupContentRect.isEmpty()) { invalidate(); return; }
+        // v1059: the footer strip (pending-upload clock tick) sits right below the grid -> include it.
+        final float bottom = mediaFooterRect.isEmpty() ? groupContentRect.bottom : mediaFooterRect.bottom;
         invalidate((int) groupContentRect.left - 2, (int) groupContentRect.top - 2,
-                (int) Math.ceil(groupContentRect.right) + 2, (int) Math.ceil(groupContentRect.bottom) + 2);
+                (int) Math.ceil(groupContentRect.right) + 2, (int) Math.ceil(bottom) + 2);
     }
 
     /** Circular retry arrow for failed upload cells (shared with the single-media failed gate). */
@@ -9291,13 +9319,29 @@ public class MessageBubbleCanvasView extends View {
                 hasLongText = false;
             }
 
-            bubbleContentWidth = Math.min(
-                    Math.max(gridW, Math.max(replyBoxContentWidth, groupCaptionWidth)), maxTextWidth);
-            // Captionless groups keep the tight vPad margin around the grid
-            // (translucent pill overlay handles the timestamp there);
-            // captioned groups get the same margin plus the caption+footer
-            // block below, exactly like the captioned single-image bubble.
-            bubbleHeight = replyBoxHeight + replyGap + vPad + gridH + vPad + groupCaptionBlockHeight;
+            // v1059: album bubble now uses the same tight 2dp frame as single
+            // media (MEDIA_TIGHT_INSET_DP) on left/right/top (+bottom when
+            // captionless) instead of the 12dp/8dp text-style padding. Caption
+            // + footer keep the normal hPad (see MediaGroupRenderer).
+            final int groupTight = Math.round(MEDIA_TIGHT_INSET_DP * density);
+            final int groupTextW = Math.max(replyBoxContentWidth, groupCaptionWidth);
+            final boolean groupDrivesWidth = groupTextW <= 0
+                    || gridW + groupTight * 2 >= groupTextW + hPad * 2;
+            if (groupDrivesWidth) {
+                mediaWidthPad = groupTight;
+                bubbleContentWidth = gridW;
+            } else {
+                mediaWidthPad = hPad;
+                bubbleContentWidth = Math.min(groupTextW, maxTextWidth);
+            }
+            // Captionless: 2dp top, footer strip + 2dp bottom.
+            // Captioned: 2dp top, then caption+footer block below (keeps the
+            // old bottom spacing so caption/footer never collide).
+            // Captionless: 2dp + grid + live time/tick strip (22dp, same as single media) + 2dp.
+            bubbleHeight = replyBoxHeight + replyGap + groupTight + gridH
+                    + (groupHasCaption ? vPad
+                            : Math.round(MEDIA_FOOTER_STRIP_DP * density) + groupTight)
+                    + groupCaptionBlockHeight;
 
         } else if (isFileBubble) {
             // ── File card (fixed 240dp wide) ─────────────────────────────────
@@ -9747,30 +9791,26 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (isMediaGroup) {
-            float gridTop = bubbleTop + replyBoxHeight + replyGap + vPad;
-            layoutGroupCells(bubbleLeft + hPad, gridTop);
+            final int groupTightL = Math.round(MEDIA_TIGHT_INSET_DP * density);
+            float gridTop = bubbleTop + replyBoxHeight + replyGap + groupTightL;
+            layoutGroupCells(bubbleLeft + groupTightL, gridTop);
             // groupContentRect is just the grid's own bounds — the caption
             // (when present) is a separate row below it, not part of this
             // rect, so it never overlaps the images. gridH comes from
             // onMeasure's cachedGroupGridH — same groupVisibleCount always
             // gives the same result, so no need to recompute + reallocate here.
             int groupGridH = cachedGroupGridH;
-            groupContentRect.set(bubbleLeft + hPad, gridTop,
-                    bubbleLeft + bubbleWidth - hPad, gridTop + groupGridH);
+            groupContentRect.set(bubbleLeft + groupTightL, gridTop,
+                    bubbleLeft + groupTightL + cachedGroupGridW, gridTop + groupGridH);
 
+            // v1059: no overlay pill on the album any more — time/ticks live in a slim strip BELOW the grid
+            // (drawn live via MediaRenderer.drawFooterStrip(), exactly like single media).
+            mediaPillRect.setEmpty();
             if (!groupHasCaption) {
-                float pillPadH = MEDIA_PILL_PADDING_H_DP * density;
-                float pillPadV = MEDIA_PILL_PADDING_V_DP * density;
-                float pillMargin = MEDIA_PILL_MARGIN_DP * density;
-                float pillTextW = mediaPillTextPaint.measureText(footerTimeText)
-                        + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
-                        + expiryReserveWidth();
-                float pillH = spToPx(FOOTER_TEXT_SP) + pillPadV * 2;
-                mediaPillRect.set(
-                        groupContentRect.right - pillMargin - pillTextW - pillPadH * 2,
-                        groupContentRect.bottom - pillMargin - pillH,
-                        groupContentRect.right - pillMargin,
-                        groupContentRect.bottom - pillMargin);
+                mediaFooterRect.set(groupContentRect.left, groupContentRect.bottom, groupContentRect.right,
+                        groupContentRect.bottom + Math.round(MEDIA_FOOTER_STRIP_DP * density));
+            } else {
+                mediaFooterRect.setEmpty();
             }
         }
 
@@ -10500,7 +10540,9 @@ public class MessageBubbleCanvasView extends View {
             }
         } else if (isMediaGroup) {
             mediaGroupRenderer.drawCellBadgesLive(canvas); // v854
-            if (!groupHasCaption && !mediaPillRect.isEmpty()) mediaGroupRenderer.drawPill(canvas);
+            if (!mediaFooterRect.isEmpty() && hasFooterStrip()) {
+                mediaRenderer.drawFooterStrip(canvas); // v1059: live strip under the grid — never baked into the node
+            }
         } else if (isReelShare) {
             if (!mediaPillRect.isEmpty()) reelShareRenderer.drawPill(canvas);
         }

@@ -142,8 +142,11 @@ public final class BubbleBitmapPipeline {
     private static final ConcurrentHashMap<String, Boolean> PRELOAD_INFLIGHT = new ConcurrentHashMap<>();
     private static final ThreadPoolExecutor PRELOAD_EXEC;
     static {
-        PRELOAD_EXEC = new ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<Runnable>(16), new NamedFactory("bubble-preload"),
+        // v1059: albums enqueue up to 6 cell decodes per row (look-ahead + chat-open warm) -> a 16-slot queue dropped
+        // most of them. 48 slots, and a 2nd background thread on >=6-core devices (still BACKGROUND priority).
+        final int preloadThreads = Runtime.getRuntime().availableProcessors() >= 6 ? 2 : 1;
+        PRELOAD_EXEC = new ThreadPoolExecutor(preloadThreads, preloadThreads, 30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<Runnable>(48), new NamedFactory("bubble-preload"),
                 new java.util.concurrent.RejectedExecutionHandler() {
                     @Override public void rejectedExecution(Runnable r, ThreadPoolExecutor ex) {
                         // Queue full: drop the NEW task (it is the least urgent) and free its key.

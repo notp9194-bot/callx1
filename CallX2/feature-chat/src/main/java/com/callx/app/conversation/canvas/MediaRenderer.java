@@ -406,8 +406,10 @@ final class MediaRenderer {
         if (!host.hasFooterStrip()) return;
         final float d = host.density;
         final RectF f = host.mediaFooterRect;
-        f.set(host.mediaRect.left, host.mediaRect.bottom, host.mediaRect.right,
-                host.mediaRect.bottom + MessageBubbleCanvasView.MEDIA_FOOTER_STRIP_DP * d);
+        // v1059: shared by captionless single media and captionless album (anchor = grid rect).
+        final RectF anchor = host.isMediaGroup ? host.groupContentRect : host.mediaRect;
+        f.set(anchor.left, anchor.bottom, anchor.right,
+                anchor.bottom + MessageBubbleCanvasView.MEDIA_FOOTER_STRIP_DP * d);
         final float pad = 4f * d;
         final float cy = f.centerY();
         final float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * d : 0f;
@@ -419,7 +421,8 @@ final class MediaRenderer {
         if (host.hasExpiry) canvas.drawText(host.expiryText, timeX - host.expiryReserveWidth(), base, host.expiryPaint);
         if (host.sent) {
             // Sent + gated = upload queued/running/failed -> pending clock instead of the tick.
-            host.drawTick(canvas, rightX - MessageBubbleCanvasView.TICK_SIZE_DP * d, base, host.mediaGated, true);
+            host.drawTick(canvas, rightX - MessageBubbleCanvasView.TICK_SIZE_DP * d, base,
+                    host.isMediaGroup ? host.hasPendingGroupUpload() : host.mediaGated, true);
         }
     }
 

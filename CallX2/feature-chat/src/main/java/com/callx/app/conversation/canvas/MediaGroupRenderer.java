@@ -316,19 +316,24 @@ final class MediaGroupRenderer {
             // MediaRenderer's single-image caption path exactly.
             float captionTop = host.groupContentRect.bottom + MessageBubbleCanvasView.MEDIA_CAPTION_GAP_DP * host.density;
             canvas.save();
-            canvas.translate(host.groupContentRect.left, captionTop);
+            // v1059: grid sits at the tight 2dp inset, caption/footer keep the normal text hPad.
+            final float capLeft = host.bubbleRect.left
+                    + MessageBubbleCanvasView.H_PADDING_DP * host.density;
+            final float capRight = host.bubbleRect.right
+                    - MessageBubbleCanvasView.H_PADDING_DP * host.density;
+            canvas.translate(capLeft, captionTop);
             host.groupCaptionLayout.draw(canvas);
             canvas.restore();
 
             // ── Read-more / Read-less strip (long caption) ────────────
             if (host.hasLongText) {
-                host.drawReadMoreStrip(canvas, host.groupContentRect.left,
+                host.drawReadMoreStrip(canvas, capLeft,
                         captionTop + host.groupCaptionLayout.getHeight());
             } else {
                 host.readMoreRect.setEmpty();
             }
 
-            host.drawFooter(canvas, host.bubbleRect.bottom - vPad * 0.4f, host.groupContentRect.right);
+            host.drawFooter(canvas, host.bubbleRect.bottom - vPad * 0.4f, capRight);
         } else {
             host.readMoreRect.setEmpty();
             // v853: the captionless time/tick pill is drawn LIVE from the overlay layer (drawPill()).

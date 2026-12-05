@@ -814,6 +814,29 @@ public class MessagePagingAdapter
         AUDIO_WARM_DONE.add(url);
     }
 
+    // v1059: sent-album cells keep their original local path (item "localPath") -> decode that instead of
+    // re-fetching the remote thumb. Only plain file paths / file:// are used (content:// may have lost permission).
+    private static final android.util.LruCache<String, java.io.File> LOCAL_ITEM_FILE =
+            new android.util.LruCache<>(128);
+
+    @Nullable
+    private static java.io.File localItemFile(java.util.Map<String, Object> item) {
+        final Object lp = item.get("localPath");
+        if (!(lp instanceof String)) return null;
+        String path = (String) lp;
+        if (path.startsWith("file://")) path = path.substring(7);
+        if (path.isEmpty() || path.charAt(0) != '/') return null;
+        final java.io.File hit = LOCAL_ITEM_FILE.get(path);
+        if (hit != null) {
+            if (hit.exists()) return hit;
+            LOCAL_ITEM_FILE.remove(path);
+            return null;
+        }
+        final java.io.File f = new java.io.File(path);
+        if (f.isFile() && f.length() > 0) { LOCAL_ITEM_FILE.put(path, f); return f; }
+        return null;
+    }
+
     private static java.io.File getCachedFileFast(android.content.Context ctx, String url) {
         if (url == null || url.isEmpty()) return null;
         final int gen = com.callx.app.utils.MediaCache.generation();
@@ -935,8 +958,9 @@ public class MessagePagingAdapter
     private static final android.util.LruCache<String, android.graphics.Bitmap> SEEN_THUMB_BITMAP_CACHE =
             newBitmapPool(64);
     // Each grid cell is small, but one bind can request up to nine cells.
+    // v1059: was heap/64 (~4MB on a 256MB heap = only 2-3 albums) -> scroll-back re-decoded cells + blank flash.
     private static final android.util.LruCache<String, android.graphics.Bitmap> MEDIA_GRID_BITMAP_CACHE =
-            newBitmapPool(64);
+            newBitmapPool(20);
     private static final android.util.LruCache<String, android.graphics.Bitmap> GIF_BITMAP_CACHE =
             newBitmapPool(64);
     private static final android.util.LruCache<String, android.graphics.Bitmap> STICKER_BITMAP_CACHE =
@@ -1499,7 +1523,7 @@ public class MessagePagingAdapter
         final Message m = peek(position);
         if (m == null || !"multi_media".equals(m.type) || m.mediaItems == null || m.mediaItems.isEmpty()) return;
         if (Boolean.TRUE.equals(m.deleted)) return;
-        if (currentUid != null && currentUid.equals(m.senderId)) return; // sent albums render from local files
+        final boolean sentAlbum = currentUid != null && currentUid.equals(m.senderId);
         final String id = m.messageId != null ? m.messageId : m.id;
         if (id != null) {
             if (albumPreloaded.contains(id)) return;
@@ -1519,7 +1543,20 @@ public class MessagePagingAdapter
             final String cellUrl = urlObj instanceof String ? (String) urlObj : "";
             final String cellThumb = thumbObj instanceof String ? (String) thumbObj : "";
             final boolean isImageCell = "image".equals(mediaType);
-            if (isImageCell && !cellUrl.isEmpty() && getCachedFileFast(ctx, cellUrl) != null) continue; // local decode path
+            // v1059: local cells (received+downloaded, or sent with local original) used to be skipped here, so they
+            // were first decoded at bind time. Pre-decode them off-thread straight into MEDIA_GRID_BITMAP_CACHE
+            // (same key bind() reads: path + px suffix) -> bind becomes a sync cache hit, no blank flash.
+            final java.io.File localFile = !isImageCell ? null
+                    : (sentAlbum ? localItemFile(item)
+                                 : (cellUrl.isEmpty() ? null : getCachedFileFast(ctx, cellUrl)));
+            if (localFile != null) {
+                final String lkey = localFile.getAbsolutePath() + gbc.sfx[i];
+                if (MEDIA_GRID_BITMAP_CACHE.get(lkey) == null) {
+                    preDecodeGridCell(lkey, localFile, gbc.px[i][0], gbc.px[i][1]);
+                }
+                continue;
+            }
+            if (sentAlbum) continue; // sent without a usable local file: bind() loads the remote thumb itself
             final String loadUrl;
             if (!cellThumb.isEmpty()) loadUrl = cellThumb;
             else if (isImageCell && !cellUrl.isEmpty()) loadUrl = com.callx.app.utils.CloudinaryUploader.deriveThumbUrl(cellUrl, 200, "webp");
@@ -3839,6 +3876,7 @@ public class MessagePagingAdapter
         // Media viewer asks this adapter, at CLOSE time, where the media it is showing sits now.
         com.callx.app.utils.MediaViewerRectProvider.register(this);
         sWarmAppContext = recyclerView.getContext().getApplicationContext();
+        registerGridTrim(sWarmAppContext); // v1059
         sWarmUid = currentUid;
         sWarmDecodeBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 4 : 8);
         sWarmGridBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 6 : 12); // v1058
@@ -4099,40 +4137,72 @@ public class MessagePagingAdapter
     private static final java.util.concurrent.atomic.AtomicInteger sWarmGridBudget =
             new java.util.concurrent.atomic.AtomicInteger(0);
 
-    /** v1058: IO-thread prep for a multi_media row. Best-effort; mirrors the bind path's key + decode size exactly. */
+    /**
+     * v1059: ONE pre-decode path for album cells (warm on IO thread + look-ahead). Decodes at the exact px/key
+     * bind() reads, on the low-priority preload thread, and publishes on main (dedupes against a bind-time decode
+     * that won the race and returns the loser to the inBitmap pool).
+     */
+    private static void preDecodeGridCell(@NonNull final String key, @NonNull final java.io.File f,
+                                          final int tw, final int th) {
+        BubbleBitmapPipeline.runPreload(key, () -> {
+            if (MEDIA_GRID_BITMAP_CACHE.get(key) != null) return;
+            final Bitmap b = BubbleBitmapPipeline.decodeBlocking(f, tw, th);
+            if (b == null) return;
+            BubbleBitmapPipeline.postMain(() -> {
+                final Bitmap existing = MEDIA_GRID_BITMAP_CACHE.get(key);
+                if (existing != null && !existing.isRecycled()) {
+                    BubbleBitmapPipeline.recycleUnused(b);
+                    return;
+                }
+                putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, key, b);
+            });
+        });
+    }
+
+    /** v1058/v1059: IO-thread prep for a multi_media row (received-downloaded AND sent-local cells). Best-effort. */
     private static void warmAlbumBind(final Context ctx, @NonNull final Message m) {
         final java.util.List<java.util.Map<String, Object>> items = m.mediaItems;
         if (items == null || items.isEmpty() || Boolean.TRUE.equals(m.deleted)) return;
         final GroupBindCache gbc = groupBindCache(ctx, m, items);
         final String uid = sWarmUid;
-        if (uid != null && uid.equals(m.senderId)) return; // sent albums render from local files, no cache probe
+        final boolean sentAlbum = uid != null && uid.equals(m.senderId);
         final int visible = Math.min(items.size(), gbc.px.length);
         for (int i = 0; i < visible; i++) {
             final java.util.Map<String, Object> item = items.get(i);
             final Object mt = item.get("mediaType");
             if (mt != null && !"image".equals(mt)) continue; // video/audio/file cells: no local decode in the bind path
-            final Object u = item.get("url");
-            if (!(u instanceof String) || ((String) u).isEmpty()) continue;
-            final java.io.File f = getCachedFileFast(ctx, (String) u);   // stat here, memo hit at bind
+            final java.io.File f;
+            if (sentAlbum) {
+                f = localItemFile(item);
+            } else {
+                final Object u = item.get("url");
+                if (!(u instanceof String) || ((String) u).isEmpty()) continue;
+                f = getCachedFileFast(ctx, (String) u);   // stat here, memo hit at bind
+            }
             if (f == null) continue;
             final String key = f.getAbsolutePath() + gbc.sfx[i];
             if (MEDIA_GRID_BITMAP_CACHE.get(key) != null) continue;
             if (sWarmGridBudget.getAndDecrement() <= 0) return;
-            final int tw = gbc.px[i][0], th = gbc.px[i][1];
-            BubbleBitmapPipeline.runPreload(key, () -> {
-                if (MEDIA_GRID_BITMAP_CACHE.get(key) != null) return;
-                final Bitmap b = BubbleBitmapPipeline.decodeBlocking(f, tw, th);
-                if (b == null) return;
-                BubbleBitmapPipeline.postMain(() -> {
-                    final Bitmap existing = MEDIA_GRID_BITMAP_CACHE.get(key);
-                    if (existing != null && !existing.isRecycled()) {
-                        BubbleBitmapPipeline.recycleUnused(b);
-                        return;
-                    }
-                    putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, key, b);
-                });
-            });
+            preDecodeGridCell(key, f, gbc.px[i][0], gbc.px[i][1]);
         }
+    }
+
+    // v1059: the grid pool is now heap/20 — give memory back under pressure instead of waiting for an OOM.
+    private static volatile boolean sTrimRegistered;
+    private static void registerGridTrim(@NonNull final Context appCtx) {
+        if (sTrimRegistered) return;
+        sTrimRegistered = true;
+        appCtx.registerComponentCallbacks(new android.content.ComponentCallbacks2() {
+            @Override public void onTrimMemory(int level) {
+                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                    MEDIA_GRID_BITMAP_CACHE.evictAll();
+                } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                    MEDIA_GRID_BITMAP_CACHE.trimToSize(Math.max(1, MEDIA_GRID_BITMAP_CACHE.size() / 2));
+                }
+            }
+            @Override public void onConfigurationChanged(@NonNull android.content.res.Configuration c) { }
+            @Override public void onLowMemory() { MEDIA_GRID_BITMAP_CACHE.evictAll(); }
+        });
     }
 
     public static void warmMediaBindCaches(@Nullable Message m) {
@@ -7659,6 +7729,7 @@ public class MessagePagingAdapter
 
                 java.io.File cachedFile = (!sent && isImageCell && !cellUrl.isEmpty())
                         ? getCachedFileFast(ctx, cellUrl) : null;
+                if (sent && isImageCell) cachedFile = localItemFile(item); // v1059: sent album -> local original
 
                 String loadUrl;
                 if (cachedFile != null) {
