@@ -85,6 +85,16 @@ public final class PdfEngine {
         }
     }
 
+    /**
+     * PDFBox ka pehla init (glyph list / resources) bhaari hai. Tools screen khulte hi background me
+     * garam kar do taaki merge/split/etc. ka pehla tap late na ho. Dobara bulana free hai.
+     */
+    public static void prewarm(Context c) {
+        if (inited) return;
+        final Context app = c.getApplicationContext();
+        PdfExec.IO.execute(() -> { try { init(app); } catch (Throwable ignored) { } });
+    }
+
     private static PdfException wrap(Throwable t, String what) {
         if (t instanceof PdfException) return (PdfException) t;
         if (t instanceof InvalidPasswordException)

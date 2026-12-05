@@ -13,6 +13,11 @@ import android.widget.FrameLayout;
  * Pinch / double-tap zoom + horizontal pan, GPU transform se (koi re-layout / re-render nahi
  * jab tak gesture chal raha hai). Child ko H/scale height di jaati hai taaki scale ke baad bhi
  * poori screen bhare aur child ka vertical scroll bina kisi hack ke chale.
+ *
+ * Perf: pinch / animation ke dauran sirf scale+translate (RenderNode property) lagta hai — requestLayout
+ * NAHI hota. Child ki height ({@code H / layoutScale}) sirf gesture khatam hone par (settled) ek baar
+ * badalti hai. Gesture ke beech scale < layoutScale ho to neeche thodi der khaali patti dikh sakti hai
+ * (settle par theek ho jaati hai); scale > layoutScale par kuch nahi dikhta (parent clip karta hai).
  */
 public class ZoomLayout extends FrameLayout {
 
@@ -25,6 +30,7 @@ public class ZoomLayout extends FrameLayout {
     public static final float MIN = 1f, MAX = 4f;
 
     private float scale = 1f;
+    private float layoutScale = 1f;          // child ki height is scale par measure hui hai
     private float tx = 0f;
     private Listener listener;
     private final ScaleGestureDetector scaleDetector;
@@ -46,6 +52,7 @@ public class ZoomLayout extends FrameLayout {
             }
             @Override public void onScaleEnd(ScaleGestureDetector d) {
                 scaling = false;
+                commitLayout();
                 if (listener != null) listener.onZoom(scale, true);
             }
         });
@@ -71,7 +78,7 @@ public class ZoomLayout extends FrameLayout {
         View ch = getChildAt(0);
         if (ch != null) {
             ch.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(h / scale)), MeasureSpec.EXACTLY));
+                    MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(h / layoutScale)), MeasureSpec.EXACTLY));
         }
     }
 
@@ -100,12 +107,19 @@ public class ZoomLayout extends FrameLayout {
         s = Math.max(MIN, Math.min(MAX, s));
         if (s == scale && !settled) return;
         float contentX = (focusX - tx) / scale;          // child coords
-        float old = scale;
         scale = s;
         tx = focusX - contentX * scale;
-        if (old != scale) requestLayout(); else apply();
-        apply();
+        apply();                                          // sirf transform — relayout nahi
+        if (settled) commitLayout();
         if (listener != null) listener.onZoom(scale, settled);
+    }
+
+    /** Gesture khatam: child ki height ek baar naye scale ke hisaab se. */
+    private void commitLayout() {
+        if (layoutScale != scale) {
+            layoutScale = scale;
+            requestLayout();
+        }
     }
 
     public void zoomBy(float factor) { setScale(scale * factor, getWidth() / 2f, true); }

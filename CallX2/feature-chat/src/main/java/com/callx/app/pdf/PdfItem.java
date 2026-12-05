@@ -9,6 +9,8 @@ public final class PdfItem {
     public final long size;
     public final long dateMs;
     public boolean selected;
+    /** Row ka "size • date" text — ek baar banta hai (bind par Date/format dobara nahi). */
+    public String meta;
 
     public PdfItem(Uri uri, String name, long size, long dateMs) {
         this.uri = uri;

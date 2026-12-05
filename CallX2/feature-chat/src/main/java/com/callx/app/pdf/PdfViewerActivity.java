@@ -7,7 +7,9 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.MessageQueue;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.print.PageRange;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
@@ -73,8 +75,29 @@ public class PdfViewerActivity extends PdfBaseActivity {
     private TextView badge, zoomPct, fileMeta, fileName;
     private View card, zoomBar;
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Runnable hideBadge = () -> { if (badge != null) badge.setVisibility(View.GONE); };
     private boolean closed;
+
+    // badge: scroll ke har pixel par kaam nahi — sirf page badalne par text; hide ke liye ek hi timer
+    private static final long BADGE_HIDE_MS = 1400;
+    private int lastBadgePos = -1;
+    private long lastScrollMs;
+    private boolean hideScheduled;
+    private String pageSuffix = "";
+    private final Runnable hideCheck = new Runnable() {
+        @Override public void run() {
+            hideScheduled = false;
+            long idle = SystemClock.uptimeMillis() - lastScrollMs;
+            if (idle >= BADGE_HIDE_MS) { if (badge != null) badge.setVisibility(View.GONE); }
+            else { hideScheduled = true; ui.postDelayed(this, BADGE_HIDE_MS - idle); }
+        }
+    };
+
+    // zoom % text sirf tab set ho jab percent badle
+    private int lastPct = -1;
+
+    // menu sheet ek baar bana ke reuse (tap par rows inflate nahi)
+    private BottomSheetDialog menuSheet;
+    private boolean menuSheetReadOnly;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -115,7 +138,8 @@ public class PdfViewerActivity extends PdfBaseActivity {
 
         zoom.setListener(new ZoomLayout.Listener() {
             @Override public void onZoom(float scale, boolean settled) {
-                zoomPct.setText(String.format(Locale.US, "%d%%", Math.round(scale * 100)));
+                int pct = Math.round(scale * 100);
+                if (pct != lastPct) { lastPct = pct; zoomPct.setText(pct + "%"); }
                 if (settled && adapter != null) adapter.setQuality(scale > 1.3f ? 2 : 1);
             }
             @Override public void onSingleTap() {
@@ -136,7 +160,7 @@ public class PdfViewerActivity extends PdfBaseActivity {
             PdfPageSource s = null;
             Throwable err = null;
             try {
-                s = new PdfPageSource(app, target);
+                s = new PdfPageSource(app, target, true);   // lazy sizes + bitmap pool
             } catch (Throwable t) {
                 err = t;
             }
@@ -153,38 +177,58 @@ public class PdfViewerActivity extends PdfBaseActivity {
     }
 
     private void onOpened(PdfPageSource s) {
+        if (adapter != null) adapter.destroy();
         if (src != null) { final PdfPageSource old = src; PdfExec.RENDER.execute(old::close); }
         src = s;
+        lastBadgePos = -1;
         int w = Math.max(1, getResources().getDisplayMetrics().widthPixels);
         adapter = new PdfPagesAdapter(s, w);
         lm = new LinearLayoutManager(this);
         rv.setLayoutManager(lm);
-        rv.setItemViewCacheSize(2);
+        rv.setItemViewCacheSize(3);
+        rv.getRecycledViewPool().setMaxRecycledViews(0, 6);
         rv.setHasFixedSize(true);
         rv.setItemAnimator(null);
         rv.setAdapter(adapter);
         rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override public void onScrolled(RecyclerView r, int dx, int dy) { updateBadge(); }
         });
-        long sz = PdfUtils.size(this, uri);
-        int pc = s.getPageCount();
-        fileMeta.setText((sz > 0 ? PdfUtils.human(sz) + " • " : "")
+        final PdfPagesAdapter ad = adapter;
+        s.scanSizesAsync((start, count) -> { if (adapter == ad) ad.onSizesChanged(start, count); });
+
+        final long sz = s.file.length();                    // local copy ka size = original ka size (stat, binder nahi)
+        final int pc = s.getPageCount();
+        pageSuffix = " / " + pc;
+        fileMeta.setText((sz > 0 ? PdfUtils.human(sz) + " \u2022 " : "")
                 + getResources().getQuantityString(R.plurals.pdf_pages, pc, pc));
-        badge.setText(String.format(Locale.US, "1 / %d", pc));
-        PdfUtils.addRecent(this, uri, name, sz);
+        badge.setText("1" + pageSuffix);
+        final Context app = getApplicationContext();
+        final Uri ru = uri;
+        final String rn = name;
+        PdfExec.IO.execute(() -> PdfUtils.addRecent(app, ru, rn, sz));   // SharedPreferences main thread par nahi
         rv.post(this::updateBadge);
+        // menu sheet idle me pehle se bana lo — tap par sirf show()
+        Looper.myQueue().addIdleHandler(new MessageQueue.IdleHandler() {
+            @Override public boolean queueIdle() {
+                if (!isFinishing() && !isDestroyed() && src != null) ensureMenuSheet();
+                return false;
+            }
+        });
     }
 
     private void updateBadge() {
-        if (src == null || badge == null) return;
+        if (src == null || badge == null || lm == null) return;
         View c = rv.findChildViewUnder(rv.getWidth() / 2f, rv.getHeight() / 2f);
         int pos = c != null ? rv.getChildAdapterPosition(c) : lm.findFirstVisibleItemPosition();
         if (pos < 0) return;
-        adapter.setFocusPage(pos);
-        badge.setText(String.format(Locale.US, "%d / %d", pos + 1, src.getPageCount()));
-        badge.setVisibility(View.VISIBLE);
-        ui.removeCallbacks(hideBadge);
-        ui.postDelayed(hideBadge, 1400);
+        lastScrollMs = SystemClock.uptimeMillis();
+        if (pos != lastBadgePos) {                          // page badla tabhi text / focus
+            lastBadgePos = pos;
+            adapter.setFocusPage(pos);
+            badge.setText((pos + 1) + pageSuffix);
+        }
+        if (badge.getVisibility() != View.VISIBLE) badge.setVisibility(View.VISIBLE);
+        if (!hideScheduled) { hideScheduled = true; ui.postDelayed(hideCheck, BADGE_HIDE_MS); }
     }
 
     private void askGoTo() {
@@ -277,6 +321,14 @@ public class PdfViewerActivity extends PdfBaseActivity {
 
     private void showMenu() {
         if (src == null) return;
+        ensureMenuSheet();
+        menuSheet.show();
+    }
+
+    private void ensureMenuSheet() {
+        if (menuSheet != null && menuSheetReadOnly == readOnly) return;
+        if (menuSheet != null) menuSheet.dismiss();
+        menuSheetReadOnly = readOnly;
         final BottomSheetDialog sheet = new BottomSheetDialog(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -316,7 +368,7 @@ public class PdfViewerActivity extends PdfBaseActivity {
         root.addView(cancel, lp);
 
         sheet.setContentView(root);
-        sheet.show();
+        menuSheet = sheet;
     }
 
     private void exportImages() {
@@ -429,6 +481,8 @@ public class PdfViewerActivity extends PdfBaseActivity {
     protected void onDestroy() {
         super.onDestroy();
         ui.removeCallbacksAndMessages(null);
+        if (menuSheet != null) { menuSheet.dismiss(); menuSheet = null; }
+        if (adapter != null) adapter.destroy();
         if (!closed && src != null) {
             closed = true;
             final PdfPageSource s = src;

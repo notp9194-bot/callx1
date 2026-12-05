@@ -58,6 +58,8 @@ public final class PdfUtils {
     // ── names / sizes ────────────────────────────────────────────────────
     public static String name(Context c, Uri uri) {
         if ("file".equals(uri.getScheme()) && uri.getPath() != null) return new File(uri.getPath()).getName();
+        File lf = asLocalFile(c, uri);                       // apni FileProvider ki file: binder query nahi
+        if (lf != null) return lf.getName();
         String n = null;
         try (Cursor q = c.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (q != null && q.moveToFirst()) n = q.getString(0);
@@ -71,6 +73,8 @@ public final class PdfUtils {
 
     public static long size(Context c, Uri uri) {
         if ("file".equals(uri.getScheme()) && uri.getPath() != null) return new File(uri.getPath()).length();
+        File lf = asLocalFile(c, uri);
+        if (lf != null) return lf.length();
         try (Cursor q = c.getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
             if (q != null && q.moveToFirst() && !q.isNull(0)) return q.getLong(0);
         } catch (Exception ignored) {}
@@ -135,15 +139,66 @@ public final class PdfUtils {
         return in;
     }
 
-    /** Uri ko cache/pdf_in me copy karta hai (agar pehle se local file hai to wahi lauta deta hai). */
+    /**
+     * Uri ko cache/pdf_in me copy karta hai (agar pehle se local file hai to wahi lauta deta hai).
+     * Content URI ke liye copy ka naam (uri-hash, size, last-modified) se bante hain: same file dobara
+     * kholo to poori copy dobara nahi hoti. Size ya last-modified pata na ho to purani tarah har baar copy
+     * (galat stale file dikhne se bachne ke liye).
+     */
     public static File toLocalFile(Context c, Uri uri) throws IOException {
         File local = asLocalFile(c, uri);
         if (local != null) return local;
-        File out = new File(inDir(c), System.nanoTime() + "_" + safeName(stripExt(name(c, uri))) + ".pdf");
-        try (InputStream in = open(c, uri); OutputStream os = new FileOutputStream(out)) {
+        long size = size(c, uri);
+        long mtime = lastModified(c, uri);
+        String nm = safeName(stripExt(name(c, uri)));
+        File out;
+        if (size > 0 && mtime > 0) {
+            out = new File(inDir(c), "u" + Long.toHexString(fnv64(uri.toString())) + "_" + size + "_" + mtime + "_" + nm + ".pdf");
+            if (out.isFile() && out.length() == size) {
+                //noinspection ResultOfMethodCallIgnored
+                out.setLastModified(System.currentTimeMillis());     // 7-din trim se bachao
+                return out;
+            }
+        } else {
+            out = new File(inDir(c), System.nanoTime() + "_" + nm + ".pdf");
+        }
+        File tmp = new File(inDir(c), out.getName() + "." + System.nanoTime() + ".part");
+        try (InputStream in = open(c, uri); OutputStream os = new FileOutputStream(tmp)) {
             copy(in, os);
+        } catch (IOException | RuntimeException e) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw e;
+        }
+        if (!tmp.renameTo(out)) {                                    // rename fail: tmp hi use karo
+            return tmp;
         }
         return out;
+    }
+
+    private static long fnv64(String s) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < s.length(); i++) { h ^= s.charAt(i); h *= 0x100000001b3L; }
+        return h;
+    }
+
+    /** Provider se last-modified (ms). Pata na chale to 0. */
+    private static long lastModified(Context c, Uri uri) {
+        try {
+            String col = null;
+            long mult = 1L;
+            if (android.provider.DocumentsContract.isDocumentUri(c, uri)) {
+                col = android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED;
+            } else if ("media".equals(uri.getAuthority())) {
+                col = MediaStore.MediaColumns.DATE_MODIFIED;       // seconds
+                mult = 1000L;
+            }
+            if (col == null) return 0L;
+            try (Cursor q = c.getContentResolver().query(uri, new String[]{col}, null, null, null)) {
+                if (q != null && q.moveToFirst() && !q.isNull(0)) return q.getLong(0) * mult;
+            }
+        } catch (Exception ignored) {}
+        return 0L;
     }
 
     public static void copy(InputStream in, OutputStream out) throws IOException {
@@ -239,23 +294,45 @@ public final class PdfUtils {
         } catch (Exception ignored) {}
     }
 
-    /** Recent PDFs: pehle hamari apni (picked/generated), phir MediaStore. Background thread par bulao. */
+    private static final class Rec {
+        final Uri uri; final String raw, name; final long size, time; final File local;
+        java.util.concurrent.Future<Boolean> ok;      // sirf content URI ke liye
+        Rec(Uri u, String raw, String name, long size, long time, File local) {
+            this.uri = u; this.raw = raw; this.name = name; this.size = size; this.time = time; this.local = local;
+        }
+    }
+
+    /**
+     * Recent PDFs: pehle hamari apni (picked/generated), phir MediaStore. Background thread par bulao.
+     * Content URIs ka "khul sakti hai?" check ab parallel (PdfExec.CHECK) — pehle ek ke baad ek stream khulti thi.
+     */
     public static List<PdfItem> loadRecents(Context c, int limit) {
         List<PdfItem> out = new ArrayList<>();
         java.util.HashSet<String> seen = new java.util.HashSet<>();
         try {
             String s = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "");
+            final Context app = c.getApplicationContext();
+            List<Rec> recs = new ArrayList<>();
             for (String line : s.split("\n")) {
                 if (line.isEmpty()) continue;
                 String[] p = line.split("\t");
                 if (p.length < 4) continue;
-                Uri u = Uri.parse(p[0]);
+                final Uri u = Uri.parse(p[0]);
                 File lf = asLocalFile(c, u);
                 if (lf != null && !lf.exists()) continue;
-                if (lf == null && !canOpen(c, u)) continue;
                 long sz = 0, t = 0;
                 try { sz = Long.parseLong(p[2]); t = Long.parseLong(p[3]); } catch (NumberFormatException ignored) {}
-                if (seen.add(p[0])) out.add(new PdfItem(u, p[1], lf != null ? lf.length() : sz, t));
+                Rec r = new Rec(u, p[0], p[1], sz, t, lf);
+                if (lf == null) r.ok = PdfExec.CHECK.submit(() -> canOpen(app, u));
+                recs.add(r);
+            }
+            for (Rec r : recs) {
+                if (r.ok != null) {
+                    boolean good;
+                    try { good = r.ok.get(); } catch (Exception e) { good = false; }
+                    if (!good) continue;
+                }
+                if (seen.add(r.raw)) out.add(new PdfItem(r.uri, r.name, r.local != null ? r.local.length() : r.size, r.time));
                 if (out.size() >= limit) return out;
             }
         } catch (Exception ignored) {}

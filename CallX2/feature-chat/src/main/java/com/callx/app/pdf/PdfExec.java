@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * PDF module ke saare background kaam yahin se chalte hain — UI thread par kuch bhi heavy nahi.
  *  RENDER : single thread (PdfRenderer thread-safe nahi hai, ek time par ek hi page open ho sakta hai)
  *  IO     : 2 threads (merge / compress / convert / copy)
+ *  CHECK  : 4 threads, sirf chhote parallel checks ke liye (recents validate). IO se alag taaki
+ *           IO thread par chalta code CHECK ka wait kare to deadlock na ho.
  */
 public final class PdfExec {
     private PdfExec() {}
@@ -32,6 +34,9 @@ public final class PdfExec {
             Executors.newSingleThreadExecutor(factory("pdf-render", Thread.NORM_PRIORITY));
     public static final ExecutorService IO =
             Executors.newFixedThreadPool(2, factory("pdf-io", Thread.NORM_PRIORITY - 1));
+
+    public static final ExecutorService CHECK =
+            Executors.newFixedThreadPool(4, factory("pdf-check", Thread.NORM_PRIORITY - 1));
 
     public static void main(Runnable r) {
         if (Looper.myLooper() == Looper.getMainLooper()) r.run(); else MAIN.post(r);

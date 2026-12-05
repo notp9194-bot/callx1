@@ -189,12 +189,41 @@ public abstract class PdfBaseActivity extends AppCompatActivity {
         return t;
     }
 
+    private int rowBgRes = -1;
+    private int rowTextColor;
+
+    /**
+     * Menu / result sheet ki row. XML inflate nahi — seedha views (9 rows ka parse+inflate bach jaata hai),
+     * ripple background ek baar resolve karke reuse.
+     */
     protected final void addRow(ViewGroup parent, @DrawableRes int icon, @StringRes int label, Runnable click) {
-        View row = LayoutInflater.from(this).inflate(R.layout.item_pdf_menu_row, parent, false);
-        ((ImageView) row.findViewById(R.id.pdf_menu_icon)).setImageResource(icon);
-        ((TextView) row.findViewById(R.id.pdf_menu_label)).setText(label);
+        if (rowBgRes == -1) {
+            android.util.TypedValue tv = new android.util.TypedValue();
+            getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true);
+            rowBgRes = tv.resourceId;
+            rowTextColor = ContextCompat.getColor(this, R.color.pdf_text);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(20), 0, dp(20), 0);
+        if (rowBgRes != 0) row.setBackgroundResource(rowBgRes);
+
+        ImageView ic = new ImageView(this);
+        ic.setImageResource(icon);
+        ic.setColorFilter(rowTextColor);
+        row.addView(ic, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+        TextView tx = new TextView(this);
+        tx.setText(label);
+        tx.setTextColor(rowTextColor);
+        tx.setTextSize(16);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginStart(dp(18));
+        row.addView(tx, tlp);
+
         row.setOnClickListener(v -> click.run());
-        parent.addView(row);
+        parent.addView(row, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
     }
 
     protected final void setSelectedLevel(int selected, View... segs) {

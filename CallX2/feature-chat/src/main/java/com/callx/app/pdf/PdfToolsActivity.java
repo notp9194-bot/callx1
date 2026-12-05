@@ -100,6 +100,7 @@ public class PdfToolsActivity extends PdfBaseActivity {
         setContentView(R.layout.activity_pdf_tools);
         initChrome(R.string.pdf_tools_title);
         findViewById(R.id.pdf_cancel).setOnClickListener(v -> finish());
+        PdfEngine.prewarm(this);                       // PDFBox background me garam
 
         RecyclerView rv = findViewById(R.id.pdf_tools_list);
         GridLayoutManager glm = new GridLayoutManager(this, 2);

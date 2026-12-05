@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        feature-chat ka AndroidManifest in themes ko refer karta hai, par asli definitions :app ki
+        themes.xml me hain. Library ka verify<Variant>Resources task library ko akela link karta hai,
+        isliye wahan "style/... not found" aata tha.
+
+        Ye sirf fallback hain taaki library akeli resolve ho sake. :app me wahi naam define hain aur
+        resource merge me app ki definition library se upar rehti hai, to final APK me app wali
+        themes hi use hoti hain (behaviour change nahi).
+    -->
+    <style name="Theme.MediaEdit" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowActivityTransitions">true</item>
+        <item name="android:windowContentTransitions">true</item>
+    </style>
+
+    <style name="Theme.App" parent="Theme.Material3.DayNight.NoActionBar" />
+
+    <style name="Theme.CallX.NoActionBar" parent="Theme.Material3.DayNight.NoActionBar" />
+</resources>
