@@ -31,6 +31,14 @@
 
         <!-- In-app .txt file viewer — WhatsApp-level "view after send" for
              large-text-sent-as-file messages (see TextFileViewerActivity). -->
+        <!-- PDF tools module -->
+        <activity android:name="com.callx.app.pdf.PdfToolsActivity" android:exported="false" android:theme="@style/Theme.CallX.NoActionBar" android:screenOrientation="portrait"/>
+        <activity android:name="com.callx.app.pdf.PdfSendActivity" android:exported="false" android:theme="@style/Theme.CallX.NoActionBar" android:screenOrientation="portrait"/>
+        <activity android:name="com.callx.app.pdf.PdfCompressActivity" android:exported="false" android:theme="@style/Theme.CallX.NoActionBar" android:screenOrientation="portrait"/>
+        <activity android:name="com.callx.app.pdf.PdfMergeActivity" android:exported="false" android:theme="@style/Theme.CallX.NoActionBar" android:screenOrientation="portrait"/>
+        <activity android:name="com.callx.app.pdf.PdfConvertActivity" android:exported="false" android:theme="@style/Theme.CallX.NoActionBar" android:screenOrientation="portrait"/>
+        <activity android:name="com.callx.app.pdf.PdfPageToolActivity" android:exported="false" android:theme="@style/Theme.CallX.NoActionBar" android:screenOrientation="portrait"/>
+        <activity android:name="com.callx.app.pdf.PdfViewerActivity" android:exported="false" android:theme="@style/Theme.CallX.NoActionBar" android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name="com.callx.app.conversation.TextFileViewerActivity"
             android:exported="false"
             android:parentActivityName="com.callx.app.conversation.ChatActivity"/>

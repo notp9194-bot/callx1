@@ -7034,6 +7034,13 @@ public class MessagePagingAdapter
                         return;
                     }
 
+                    // PDFs open in the in-app PDF viewer (fast PdfRenderer, zoom, share/print/etc.)
+                    if ("application/pdf".equalsIgnoreCase(mimeForOpen)
+                            || fileNameForOpen.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) {
+                        com.callx.app.pdf.PdfViewerActivity.start(ctx, uri, fileNameForOpen, true, false);
+                        return;
+                    }
+
                     android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW);
                     intent.setDataAndType(uri, mimeForOpen.isEmpty() ? "*/*" : mimeForOpen);
                     intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION

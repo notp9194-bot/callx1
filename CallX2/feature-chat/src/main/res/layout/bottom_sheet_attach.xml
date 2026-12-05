@@ -248,8 +248,13 @@
             android:background="@drawable/bg_attach_chip"
             app:attachChipColor="#8B5CF6" app:attachChipIcon="@drawable/ic_mic" app:attachChipLabel="@string/attach_opt_audio"/>
 
-        <!-- spacers to keep the Audio chip the same width as rows above -->
-        <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" android:layout_marginEnd="4dp"/>
+        <com.callx.app.chat.ui.AttachChipView android:id="@+id/opt_pdf"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+            android:paddingTop="10dp" android:paddingBottom="10dp"
+            android:background="@drawable/bg_attach_chip"
+            app:attachChipColor="#E53935" app:attachChipIcon="@drawable/ic_pdf" app:attachChipLabel="@string/attach_opt_pdf"/>
+
+        <!-- spacers to keep the chips the same width as rows above -->
         <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" android:layout_marginEnd="4dp"/>
         <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1"/>
 

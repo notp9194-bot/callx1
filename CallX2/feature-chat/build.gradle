@@ -31,6 +31,8 @@ dependencies {
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    // PDF tools (merge/split/extract/rotate/watermark/password/compress). Pure Java, koi .so nahi (~4-6 MB).
+    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
     // v612: on-device scroll jank telemetry (ChatJankMonitor, debuggable builds only)
     implementation 'androidx.metrics:metrics-performance:1.0.0-beta01'
     implementation 'androidx.customview:customview:1.1.0' // ExploreByTouchHelper (poll TalkBack)

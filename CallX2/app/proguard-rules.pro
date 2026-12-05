@@ -119,3 +119,12 @@
 # ── Debug info (keep line numbers for crash reports) ─────────────
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# ── PDF tools (pdfbox-android) ───────────────────────────────────
+-dontwarn com.gemalto.jp2.**
+-dontwarn org.apache.pdfbox.**
+-dontwarn com.tom_roush.pdfbox.**
+-keep class com.tom_roush.pdfbox.pdmodel.font.** { *; }
+-keep class com.tom_roush.pdfbox.filter.** { *; }
+-keep class com.tom_roush.pdfbox.android.** { *; }
+-keep class com.tom_roush.fontbox.** { *; }

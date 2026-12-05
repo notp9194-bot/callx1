@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/pdf_bg"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
+
+    <include layout="@layout/layout_pdf_header"/>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:overScrollMode="never">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <ImageView
+                android:layout_width="96dp"
+                android:layout_height="96dp"
+                android:layout_gravity="center_horizontal"
+                android:padding="26dp"
+                android:background="@drawable/bg_pdf_tile"
+                android:src="@drawable/ic_media_edit_adjust"
+                android:tint="@color/pdf_accent"/>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="16dp"
+                android:gravity="center"
+                android:text="@string/pdf_compress_hint"
+                android:textColor="@color/pdf_text"
+                android:textSize="16sp"
+                android:textStyle="bold"/>
+
+            <include layout="@layout/layout_pdf_picker"/>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/pdf_compression_level"
+                android:textColor="@color/pdf_text"
+                android:textSize="16sp"
+                android:textStyle="bold"/>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/pdf_lvl_low"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pdf_seg"
+                    android:gravity="center"
+                    android:text="@string/pdf_level_low"
+                    android:textColor="@color/pdf_text"
+                    android:textStyle="bold"/>
+
+                <TextView
+                    android:id="@+id/pdf_lvl_med"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="3dp"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pdf_seg"
+                    android:gravity="center"
+                    android:selected="true"
+                    android:text="@string/pdf_level_medium"
+                    android:textColor="@color/pdf_text"
+                    android:textStyle="bold"/>
+
+                <TextView
+                    android:id="@+id/pdf_lvl_high"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_pdf_seg"
+                    android:gravity="center"
+                    android:text="@string/pdf_level_high"
+                    android:textColor="@color/pdf_text"
+                    android:textStyle="bold"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/bg_pdf_tile"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/pdf_estimated_size"
+                        android:textColor="@color/pdf_text_dim"
+                        android:textSize="13sp"/>
+
+                    <TextView
+                        android:id="@+id/pdf_estimate"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="@string/pdf_dash"
+                        android:textColor="@color/pdf_text"
+                        android:textSize="16sp"
+                        android:textStyle="bold"/>
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:src="@drawable/ic_check_circle"
+                    android:tint="@color/pdf_accent"/>
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/pdf_compress_note"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:textColor="@color/pdf_text_dim"
+                android:textSize="12sp"/>
+        </LinearLayout>
+    </ScrollView>
+
+    <ProgressBar
+        android:id="@+id/pdf_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="4dp"
+        android:progressTint="@color/pdf_accent"
+        android:visibility="invisible"/>
+
+    <TextView
+        android:id="@+id/pdf_primary_btn"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_margin="16dp"
+        android:background="@drawable/bg_pdf_btn"
+        android:enabled="false"
+        android:gravity="center"
+        android:text="@string/pdf_compress"
+        android:textColor="@color/pdf_on_accent"
+        android:textSize="16sp"
+        android:textStyle="bold"/>
+</LinearLayout>

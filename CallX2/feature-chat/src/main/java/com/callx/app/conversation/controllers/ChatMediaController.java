@@ -81,6 +81,7 @@ public class ChatMediaController {
     private ActivityResultLauncher<String>  videoPicker;
     private ActivityResultLauncher<String>  audioPicker;
     private ActivityResultLauncher<String>  filePicker;
+    private ActivityResultLauncher<Intent>  pdfToolsLauncher;
     private ActivityResultLauncher<Intent>  moreAppsChooser;
     private ActivityResultLauncher<Intent>  chatCameraLauncher;
     private ActivityResultLauncher<String>  wallpaperPicker;
@@ -405,6 +406,15 @@ public class ChatMediaController {
                 new ActivityResultContracts.GetContent(),
                 uri -> { if (uri != null) uploadAndSend(uri, "audio", "raw", null); });
 
+        pdfToolsLauncher = activity.registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                r -> {
+                    if (r.getResultCode() != android.app.Activity.RESULT_OK || r.getData() == null) return;
+                    java.util.ArrayList<Uri> l = r.getData().getParcelableArrayListExtra(com.callx.app.pdf.PdfUtils.EXTRA_URIS);
+                    if (l == null) return;
+                    for (Uri u : l) uploadAndSend(u, "file", "raw", com.callx.app.pdf.PdfUtils.name(activity, u));
+                });
+
         filePicker = activity.registerForActivityResult(
                 new ActivityResultContracts.GetContent(),
                 uri -> {
@@ -618,6 +628,14 @@ public class ChatMediaController {
         // renders/plays through the existing play/pause + waveform bubble
         // (MessageBubbleCanvasView#bindAudio / MessagePagingAdapter#toggleAudio)
         // instead of a new UI.
+        View optPdf = v.findViewById(R.id.opt_pdf);
+        if (optPdf != null) {
+            optPdf.setOnClickListener(x -> {
+                sheet.dismiss();
+                pdfToolsLauncher.launch(new Intent(activity, com.callx.app.pdf.PdfToolsActivity.class)
+                        .putExtra(com.callx.app.pdf.PdfUtils.EXTRA_CHAT_MODE, true));
+            });
+        }
         View optAudio = v.findViewById(R.id.opt_audio);
         if (optAudio != null) {
             optAudio.setOnClickListener(x -> { sheet.dismiss(); audioPicker.launch("audio/*"); });

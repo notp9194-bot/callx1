@@ -330,6 +330,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     // ── Media pickers ──────────────────────────────────────────────────────
     private ActivityResultLauncher<String> imagePicker, videoPicker, audioPicker, filePicker, stickerPicker;
+    private ActivityResultLauncher<Intent> pdfToolsLauncher;
     private ActivityResultLauncher<Intent> moreAppsChooser;
     // Attach sheet's recent-media strip/grid — one background thread, reused across sheet opens.
     private final java.util.concurrent.ExecutorService attachMediaExecutor =
@@ -4900,6 +4901,13 @@ public class GroupChatActivity extends AppCompatActivity
                 uri -> { if (uri != null) uploadAndSend(uri, "video", "video", null); });
         audioPicker = registerForActivityResult(new ActivityResultContracts.GetContent(),
                 uri -> { if (uri != null) uploadAndSend(uri, "audio", "raw", null); });
+        pdfToolsLauncher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),
+                r -> {
+                    if (r.getResultCode() != RESULT_OK || r.getData() == null) return;
+                    java.util.ArrayList<Uri> l = r.getData().getParcelableArrayListExtra(com.callx.app.pdf.PdfUtils.EXTRA_URIS);
+                    if (l == null) return;
+                    for (Uri u : l) uploadAndSend(u, "file", "raw", com.callx.app.pdf.PdfUtils.name(this, u));
+                });
         filePicker  = registerForActivityResult(new ActivityResultContracts.GetContent(),
                 uri -> { if (uri != null)
                     uploadAndSend(uri, "file", "raw", FileUtils.fileName(this, uri)); });
@@ -5025,6 +5033,14 @@ public class GroupChatActivity extends AppCompatActivity
         View optLocation = v.findViewById(R.id.opt_location);
         if (optLocation != null) {
             optLocation.setOnClickListener(x -> { sheet.dismiss(); locationShareController.launch(); });
+        }
+        View optPdf = v.findViewById(R.id.opt_pdf);
+        if (optPdf != null) {
+            optPdf.setOnClickListener(x -> {
+                sheet.dismiss();
+                pdfToolsLauncher.launch(new Intent(this, com.callx.app.pdf.PdfToolsActivity.class)
+                        .putExtra(com.callx.app.pdf.PdfUtils.EXTRA_CHAT_MODE, true));
+            });
         }
         View optAudio = v.findViewById(R.id.opt_audio);
         if (optAudio != null) {
