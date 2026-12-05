@@ -1526,7 +1526,7 @@ public class GroupChatActivity extends AppCompatActivity
                         default:
                             return null;
                     }
-                });
+                }, position -> pagingAdapter.preloadAlbumAt(this, position)); // v1057: album cells at their real decode size
         com.callx.app.chat.performance.SwipeOptimizer.disableChangeAnimations(binding.rvMessages);
         binding.rvMessages.setItemAnimator(null);
         binding.rvMessages.setNestedScrollingEnabled(false);

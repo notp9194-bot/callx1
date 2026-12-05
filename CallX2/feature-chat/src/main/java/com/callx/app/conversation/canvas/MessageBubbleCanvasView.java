@@ -6075,6 +6075,33 @@ public class MessageBubbleCanvasView extends View {
      */
     public void bindMediaGroup(java.util.List<GridItem> items, @Nullable String caption, String timeText,
                                 boolean isSent, boolean isRead, boolean isDelivered) {
+        // v1056: identical rebind (scroll back / tick payload refresh / same row re-bound) on an already-recorded
+        // album: nothing visible changed, so keep the decoded cell bitmaps + gate state, don't reset flags and
+        // don't invalidate() (which would discard the cached RenderNode and re-record every cell).
+        // Signature: cell content, caption, time, sent/read/delivered, theme epoch, text colour (+ not dirty).
+        {
+            final java.util.List<GridItem> newItems = items != null ? items : java.util.Collections.<GridItem>emptyList();
+            final int newTotal = newItems.size();
+            final int newVisible = Math.min(newTotal, GROUP_MAX_VISIBLE);
+            if (isMediaGroup && !fullBubbleDirty && !staticPictureDirty
+                    && groupVisibleCount == newVisible && groupBitmaps.length == newVisible
+                    && groupRemaining == newTotal - GROUP_MAX_VISIBLE
+                    && sent == isSent && read == isRead && delivered == isDelivered
+                    && boundEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)
+                    && (caption != null ? caption : "").equals(messageText)
+                    && (timeText != null ? timeText : "").equals(footerTimeText)
+                    && textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)
+                    && sameGroupItems(newItems, newVisible)) {
+                this.groupItems = newItems; // equal content -> adopt the caller's list so the next compare is an identity hit
+                groupLastBindIdentical = true;
+                if (requestLayoutIfSizeChanged()) {
+                    groupCaptionLayout = null; // recomputed in onMeasure
+                    invalidate();
+                }
+                return;
+            }
+        }
+        groupLastBindIdentical = false;
         lastBindWasPlainText = false;
         this.isMedia = false;
         this.isMediaGroup = true;
@@ -6093,7 +6120,9 @@ public class MessageBubbleCanvasView extends View {
         int total = this.groupItems.size();
         this.groupVisibleCount = Math.min(total, GROUP_MAX_VISIBLE);
         this.groupRemaining = total - GROUP_MAX_VISIBLE; // used only if > 0
-        this.groupBitmaps = new Bitmap[groupVisibleCount];
+        // v1056: reuse the bitmap array when the cell count matches (nulled in place) instead of a fresh allocation.
+        if (this.groupBitmaps.length == groupVisibleCount) java.util.Arrays.fill(this.groupBitmaps, null);
+        else this.groupBitmaps = new Bitmap[groupVisibleCount];
         for (int gi = 0; gi < groupVisibleCount; gi++) {
             groupAspects[gi] = MediaGroupLayout.normalize(this.groupItems.get(gi).aspect);
         }
@@ -6106,11 +6135,20 @@ public class MessageBubbleCanvasView extends View {
         this.groupGateActive = false;
         this.groupGatePendingCount = 0;
         this.groupGatePendingSizeText = null;
-        this.groupCellPending = new boolean[groupVisibleCount];
-        this.groupCellDownloading = new boolean[groupVisibleCount];
-        this.groupCellProgress = new int[groupVisibleCount];
+        // v1056: the view owns these arrays (setters replace them with their own fresh ones, never share the
+        // caller's), so a same-size bind clears them in place instead of allocating four new arrays.
+        if (this.groupCellPending.length == groupVisibleCount && this.groupCellDownloading.length == groupVisibleCount
+                && this.groupCellProgress.length == groupVisibleCount && this.groupCellFailed.length == groupVisibleCount) {
+            java.util.Arrays.fill(this.groupCellPending, false);
+            java.util.Arrays.fill(this.groupCellDownloading, false);
+            java.util.Arrays.fill(this.groupCellFailed, false);
+        } else {
+            this.groupCellPending = new boolean[groupVisibleCount];
+            this.groupCellDownloading = new boolean[groupVisibleCount];
+            this.groupCellProgress = new int[groupVisibleCount];
+            this.groupCellFailed = new boolean[groupVisibleCount];
+        }
         java.util.Arrays.fill(this.groupCellProgress, -1);
-        this.groupCellFailed = new boolean[groupVisibleCount];
         this.groupHasCaption = caption != null && !caption.isEmpty();
         this.messageText = groupHasCaption ? caption : "";
         this.messageTextSpanned = formatBody(this.messageText);
@@ -7146,6 +7184,35 @@ public class MessageBubbleCanvasView extends View {
         invalidate();
     }
 
+    // v1056: set by bindMediaGroup(): true when the last call took the identical-rebind early return.
+    private boolean groupLastBindIdentical = false;
+
+    private boolean sameGroupItems(java.util.List<GridItem> next, int visible) {
+        if (next == groupItems) return true;
+        for (int i = 0; i < visible; i++) {
+            if (!groupItems.get(i).sameContent(next.get(i))) return false;
+        }
+        return true;
+    }
+
+    /** v1056: true when the last bindMediaGroup() was an identical rebind (bitmaps / gate state were kept). */
+    public boolean wasLastGroupBindIdentical() { return groupLastBindIdentical; }
+
+    /** v1056: every visible cell that carries a thumbnail (image/video) already holds a decoded bitmap. */
+    public boolean areGroupBitmapsReady() {
+        final int n = groupVisibleCount;
+        if (n <= 0 || groupBitmaps.length != n || groupItems.size() < n) return false;
+        for (int i = 0; i < n; i++) {
+            final GridItem it = groupItems.get(i);
+            if (it.isAudio || it.isFile) continue;
+            if (groupBitmaps[i] == null) return false;
+        }
+        return true;
+    }
+
+    /** v1056: the master "Download N photos" pill is currently armed. */
+    public boolean isGroupGateActive() { return groupGateActive; }
+
     public void setMediaGroupBitmap(int index, @Nullable Bitmap bitmap) {
         if (index < 0 || index >= groupBitmaps.length) return;
         if (groupBitmaps[index] == bitmap) return; // v856: same instance -> no re-record
@@ -7189,6 +7256,16 @@ public class MessageBubbleCanvasView extends View {
                 if (groupCellPending[i] || groupCellDownloading[i] || groupCellFailed[i]) { anyLive = true; break; }
             }
             if (!anyNew && !anyLive) return;
+        } else if (groupGateActive && groupCellPending.length == n && groupCellDownloading.length == n
+                && groupCellFailed.length == n && cellNeedsDownload != null
+                && java.util.Objects.equals(totalSizeText, groupGatePendingSizeText)) {
+            // v1056: gate already armed with exactly these pending cells, nothing mid-download/failed -> identical re-arm, skip.
+            boolean same = true;
+            for (int i = 0; i < n; i++) {
+                final boolean want = i < cellNeedsDownload.length && cellNeedsDownload[i];
+                if (groupCellPending[i] != want || groupCellDownloading[i] || groupCellFailed[i]) { same = false; break; }
+            }
+            if (same) return;
         }
         this.groupGatePendingSizeText = totalSizeText;
         this.groupCellPending = new boolean[n];

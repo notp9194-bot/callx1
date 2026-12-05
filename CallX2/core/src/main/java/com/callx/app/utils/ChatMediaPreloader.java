@@ -59,6 +59,11 @@ public final class ChatMediaPreloader {
         @Nullable String getPreloadUrl(int position);
     }
 
+    /** v1057: optional extra per-position work for rows that need several differently-sized loads (albums). */
+    public interface PositionHook {
+        void onPreloadPosition(int position);
+    }
+
     /**
      * Default preload size (thumbnail-jaisa) ke saath attach karta hai.
      *
@@ -99,6 +104,18 @@ public final class ChatMediaPreloader {
             int preloadHeight,
             int maxPreload,
             @NonNull UrlProvider urlProvider) {
+        return attach(context, recyclerView, preloadWidth, preloadHeight, maxPreload, urlProvider, null);
+    }
+
+    /** Same as above plus a {@link PositionHook} called for every position in the look-ahead window. */
+    public static RecyclerView.OnScrollListener attach(
+            @NonNull Context context,
+            @NonNull RecyclerView recyclerView,
+            int preloadWidth,
+            int preloadHeight,
+            int maxPreload,
+            @NonNull UrlProvider urlProvider,
+            @Nullable PositionHook hook) {
 
         final Context appContext = context.getApplicationContext();
         final AdaptiveChatScrollPolicy policy = new AdaptiveChatScrollPolicy(appContext);
@@ -154,6 +171,7 @@ public final class ChatMediaPreloader {
                 else start = Math.max(start, end - count + 1);
 
                 for (int position = start; position <= end; position++) {
+                    if (hook != null) hook.onPreloadPosition(position);
                     String url = urlProvider.getPreloadUrl(position);
                     if (url == null || url.isEmpty() || !requestedUrls.add(url)) continue;
                     Glide.with(appContext)

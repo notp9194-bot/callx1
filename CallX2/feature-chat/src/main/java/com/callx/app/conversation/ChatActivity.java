@@ -3225,7 +3225,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         default:
                             return null;
                     }
-                });
+                }, position -> pagingAdapter.preloadAlbumAt(this, position)); // v1057: album cells at their real decode size
         SwipeOptimizer.disableChangeAnimations(binding.rvMessages);
         // WHATSAPP-STYLE FIX: kill the default ItemAnimator entirely.
         // WHATSAPP-STYLE ANIMATOR: Instead of disabling animations completely,

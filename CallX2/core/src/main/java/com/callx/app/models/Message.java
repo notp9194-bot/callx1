@@ -92,6 +92,10 @@ public class Message {
     public transient byte cachedHasUrl = 0;
     public transient String cachedUrlSrc = null;
 
+    /** v1056: memo owned by {@code MessagePagingAdapter} for multi_media rows (GridItem list + per-cell decode px),
+     *  keyed inside by the identity of {@link #mediaItems} + density. Typed Object so core needn't know the adapter's class. */
+    public transient Object cachedGroupBind = null;
+
     /**
      * v443: scratch slots owned by {@code MessagePagingAdapter#bindSeenByAvatars}
      * — the memoized "Seen by" strip result for this row and the adapter epoch

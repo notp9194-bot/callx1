@@ -519,8 +519,10 @@ public class MediaCache {
      */
     public static File getCached(Context ctx, String url) {
         if (ctx == null || url == null || url.isEmpty()) return null;
-        File f = cacheFileFor(ctx, url);
-        return (f != null && f.exists() && f.length() > 0) ? f : null;
+        // v1058: hot path (chat bind / warm): memoized dir + memoized file name, ONE stat (length() is 0 for a
+        // missing file). Was: cacheDir() = ~5 syscalls + 4 Log.d concats, URL parse, MD5 w/ String.format, 2 stats.
+        File f = lookupFileFor(ctx, url);
+        return (f != null && f.length() > 0) ? f : null;
     }
 
     /**
@@ -923,32 +925,45 @@ public class MediaCache {
     private static File cacheFileFor(Context ctx, String url) {
         File dir = cacheDir(ctx);
         if (dir == null) return null;
-        String ext = extensionFor(url);
-        return new File(dir, md5(url) + ext);
+        return new File(dir, nameFor(url));
     }
+
+    // v1058: read-only lookups don't need the dir-exists/canWrite checks (a missing dir simply means "not cached");
+    // writers keep using cacheFileFor()/cacheDir() which still create + verify it.
+    private static volatile File sDirMemo;
+    private static final android.util.LruCache<String, String> NAME_MEMO = new android.util.LruCache<>(1024);
+
+    private static File lookupFileFor(Context ctx, String url) {
+        File dir = sDirMemo;
+        if (dir == null) {
+            dir = cacheDir(ctx);   // also fills sDirMemo
+            if (dir == null) return null;
+        }
+        return new File(dir, nameFor(url));
+    }
+
+    /** md5(url) + extension, memoized (URL parse + digest + hex were recomputed on every probe). */
+    private static String nameFor(String url) {
+        String n = NAME_MEMO.get(url);
+        if (n == null) {
+            n = md5(url) + extensionFor(url);
+            NAME_MEMO.put(url, n);
+        }
+        return n;
+    }
+
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private static File cacheDir(Context ctx) {
         try {
-            File appCache = ctx.getCacheDir();
-            Log.d(TAG, "App cache dir: " + appCache.getAbsolutePath() + " | exists=" + appCache.exists() + " | writable=" + appCache.canWrite());
-            
-            File dir = new File(appCache, DIR_NAME);
-            Log.d(TAG, "MediaCache dir: " + dir.getAbsolutePath() + " | exists=" + dir.exists());
-            
-            if (!dir.exists()) {
-                boolean created = dir.mkdirs();
-                Log.d(TAG, "Cache dir creation result: " + created + " for " + dir.getAbsolutePath());
-                if (!created) {
-                    Log.e(TAG, "Failed to create cache directory!");
-                    return null;
-                }
+            File dir = new File(ctx.getCacheDir(), DIR_NAME);
+            if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory()) {
+                Log.e(TAG, "Failed to create cache directory!");
+                return null;
             }
-            
-            boolean isDir = dir.isDirectory();
-            boolean canWrite = dir.canWrite();
-            Log.d(TAG, "Cache dir final: isDir=" + isDir + " | canWrite=" + canWrite);
-            
-            return isDir ? dir : null;
+            if (!dir.isDirectory()) return null;
+            sDirMemo = dir;
+            return dir;
         } catch (Exception e) {
             Log.e(TAG, "Cache dir error: " + e.getMessage(), e);
             return null;
@@ -971,9 +986,12 @@ public class MediaCache {
         try {
             MessageDigest md = MessageDigest.getInstance("MD5");
             byte[] bytes = md.digest(input.getBytes("UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            for (byte b : bytes) sb.append(String.format("%02x", b));
-            return sb.toString();
+            char[] out = new char[bytes.length * 2];
+            for (int i = 0; i < bytes.length; i++) {
+                out[i * 2] = HEX[(bytes[i] >> 4) & 0xF];
+                out[i * 2 + 1] = HEX[bytes[i] & 0xF];
+            }
+            return new String(out);
         } catch (Exception e) {
             return String.valueOf(input.hashCode());
         }

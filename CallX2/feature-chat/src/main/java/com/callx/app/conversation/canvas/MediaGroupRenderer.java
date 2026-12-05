@@ -32,6 +32,15 @@ final class MediaGroupRenderer {
     private int cachedGateLabelCount = -1;
     private String cachedGateLabelSize;
 
+    // v1056: play triangle built ONCE around (0,0) for the current radius and stamped per cell with a translate
+    // (was Path.reset() + moveTo + 2x lineTo + close on every video cell, every re-record). Own Path: the host's
+    // groupPlayTrianglePath is shared with MediaRenderer's single-video glyph.
+    private final android.graphics.Path playTriPath = new android.graphics.Path();
+    private float playTriR = -1f;
+    // v1056: "+N" overflow label — string rebuilt only when N changes.
+    private String moreLabel;
+    private int moreLabelCount = -1;
+
     private final MessageBubbleCanvasView host;
 
     MediaGroupRenderer(MessageBubbleCanvasView host) {
@@ -169,12 +178,18 @@ final class MediaGroupRenderer {
                 canvas.drawCircle(cx, cy, circleR - host.groupPlayRingPaint.getStrokeWidth() / 2f, host.groupPlayRingPaint);
 
                 float triR = (MessageBubbleCanvasView.GROUP_PLAY_TRIANGLE_DP * host.density) / 2f;
-                host.groupPlayTrianglePath.reset();
-                host.groupPlayTrianglePath.moveTo(cx - triR * 0.5f, cy - triR * 0.8f);
-                host.groupPlayTrianglePath.lineTo(cx - triR * 0.5f, cy + triR * 0.8f);
-                host.groupPlayTrianglePath.lineTo(cx + triR * 0.9f, cy);
-                host.groupPlayTrianglePath.close();
-                canvas.drawPath(host.groupPlayTrianglePath, host.groupPlayTrianglePaint);
+                if (playTriR != triR) {
+                    playTriPath.reset();
+                    playTriPath.moveTo(-triR * 0.5f, -triR * 0.8f);
+                    playTriPath.lineTo(-triR * 0.5f, triR * 0.8f);
+                    playTriPath.lineTo(triR * 0.9f, 0f);
+                    playTriPath.close();
+                    playTriR = triR;
+                }
+                canvas.save();
+                canvas.translate(cx, cy);
+                canvas.drawPath(playTriPath, host.groupPlayTrianglePaint);
+                canvas.restore();
 
                 boolean hasItemCaption = item.caption != null && !item.caption.isEmpty();
                 if (item.duration != null && !item.duration.isEmpty()) {
@@ -240,7 +255,11 @@ final class MediaGroupRenderer {
 
             if (isLastOverlay) {
                 canvas.drawRoundRect(rect, cellR, cellR, host.groupMoreOverlayPaint);
-                canvas.drawText("+" + host.groupRemaining, rect.centerX(),
+                if (moreLabelCount != host.groupRemaining) {
+                    moreLabelCount = host.groupRemaining;
+                    moreLabel = "+" + moreLabelCount;
+                }
+                canvas.drawText(moreLabel, rect.centerX(),
                         rect.centerY() - (host.groupMoreTextPaint.ascent() + host.groupMoreTextPaint.descent()) / 2f,
                         host.groupMoreTextPaint);
             }

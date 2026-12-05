@@ -49,4 +49,17 @@ public final class GridItem {
         this.label = label;
         this.aspect = aspect;
     }
+
+    /** True when every field that affects drawing/layout is equal (used by the identical-rebind skip). */
+    public boolean sameContent(@Nullable GridItem o) {
+        if (o == this) return true;
+        if (o == null) return false;
+        return isVideo == o.isVideo && isAudio == o.isAudio && isFile == o.isFile
+                && aspect == o.aspect
+                && eq(duration, o.duration) && eq(caption, o.caption) && eq(label, o.label);
+    }
+
+    private static boolean eq(@Nullable String a, @Nullable String b) {
+        return a == null ? b == null : a.equals(b);
+    }
 }

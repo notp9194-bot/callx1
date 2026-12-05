@@ -1378,6 +1378,158 @@ public class MessagePagingAdapter
         return new int[]{60, 60};
     }
 
+    /** v1056: shared all-false array for SENT groups' setGroupDownloadGate() (read-only; never written). */
+    private static final boolean[] GROUP_ALL_FALSE = new boolean[com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE];
+
+    /** v1056: per-Message memo for an album row: the GridItem list + the per-cell decode px. */
+    private static final class GroupBindCache {
+        java.util.List<java.util.Map<String, Object>> src;
+        int size;
+        float density;
+        java.util.List<com.callx.app.conversation.canvas.GridItem> grid;
+        int[][] px;
+        String[] sfx;   // "@WxH" per cell: pool-key suffix built once (was 3 concats per cell per bind)
+    }
+
+    /**
+     * Returns the memoized {@link GroupBindCache} for {@code m}, rebuilding it only when the media list identity,
+     * its size or the display density changed. Same GridItem content + same px as the old per-bind code.
+     */
+    private static GroupBindCache groupBindCache(android.content.Context ctx, Message m,
+                                                 java.util.List<java.util.Map<String, Object>> items) {
+        final float density = ctx.getResources().getDisplayMetrics().density;
+        final int total = items != null ? items.size() : 0;
+        final Object cached = m.cachedGroupBind;
+        if (cached instanceof GroupBindCache) {
+            final GroupBindCache c = (GroupBindCache) cached;
+            if (c.src == items && c.size == total && c.density == density) return c;
+        }
+        final int visible = Math.min(total, com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE);
+        // v1057: a paging reload hands us a fresh Message with a freshly parsed mediaItems list (identity miss above).
+        // Look the album up by message id and, if every visible cell still matches by content, adopt that entry
+        // (no GridItem / px rebuild).
+        final String lruKey = m.messageId != null ? m.messageId : m.id;
+        if (lruKey != null && items != null) {
+            final GroupBindCache hit = GROUP_BIND_LRU.get(lruKey);
+            if (hit != null && hit.size == total && hit.density == density && hit.grid.size() == visible) {
+                boolean same = true;
+                for (int i = 0; i < visible && same; i++) same = gridCellMatches(hit.grid.get(i), items.get(i));
+                if (same) {
+                    hit.src = items;
+                    m.cachedGroupBind = hit;
+                    return hit;
+                }
+            }
+        }
+        final java.util.ArrayList<com.callx.app.conversation.canvas.GridItem> grid = new java.util.ArrayList<>(visible);
+        for (int i = 0; i < visible; i++) {
+            java.util.Map<String, Object> item = items.get(i);
+            Object mtObj = item.get("mediaType");
+            String mt = mtObj instanceof String ? (String) mtObj : "";
+            boolean isVideoCell = "video".equals(mt);
+            boolean isAudioCell = "audio".equals(mt);
+            boolean isFileCell  = "file".equals(mt);
+            Object durObj = item.get("duration");
+            String dur = durObj instanceof String ? (String) durObj : null;
+            Object capObj = item.get("caption");
+            String cap = capObj instanceof String ? (String) capObj : null;
+            // Label under the glyph for audio/file cells — audio duration (falls back to "Audio"),
+            // or file name (falls back to "File") — mirrors MediaGroupLayoutHelper.buildCell().
+            String cellLabel = null;
+            if (isAudioCell) {
+                cellLabel = (dur == null || dur.isEmpty()) ? "Audio" : dur;
+            } else if (isFileCell) {
+                Object fnObj = item.get("fileName");
+                String fn = fnObj instanceof String ? (String) fnObj : null;
+                cellLabel = (fn == null || fn.isEmpty()) ? "File" : fn;
+            }
+            grid.add(new com.callx.app.conversation.canvas.GridItem(
+                    isVideoCell, isAudioCell, isFileCell, dur, cap, cellLabel,
+                    (isAudioCell || isFileCell) ? 1f : com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(item)));
+        }
+        final GroupBindCache c = new GroupBindCache();
+        c.src = items;
+        c.size = total;
+        c.density = density;
+        c.grid = grid;
+        c.px = groupCellPxAll(ctx, items);
+        c.sfx = new String[c.px.length];
+        for (int i = 0; i < c.px.length; i++) c.sfx[i] = "@" + c.px[i][0] + "x" + c.px[i][1];
+        m.cachedGroupBind = c;
+        if (lruKey != null) GROUP_BIND_LRU.put(lruKey, c);
+        return c;
+    }
+
+    /** v1057: album memo shared across Message instances of the same id (paging reload). ~48 recent albums. */
+    private static final android.util.LruCache<String, GroupBindCache> GROUP_BIND_LRU =
+            new android.util.LruCache<>(48);
+
+    /** Same derivation as the GridItem builder in groupBindCache(), compared field by field (no allocation). */
+    private static boolean gridCellMatches(com.callx.app.conversation.canvas.GridItem g, java.util.Map<String, Object> item) {
+        if (item == null) return false;
+        Object mtObj = item.get("mediaType");
+        String mt = mtObj instanceof String ? (String) mtObj : "";
+        final boolean v = "video".equals(mt), a = "audio".equals(mt), f = "file".equals(mt);
+        if (g.isVideo != v || g.isAudio != a || g.isFile != f) return false;
+        Object durObj = item.get("duration");
+        String dur = durObj instanceof String ? (String) durObj : null;
+        Object capObj = item.get("caption");
+        String cap = capObj instanceof String ? (String) capObj : null;
+        if (!java.util.Objects.equals(g.duration, dur) || !java.util.Objects.equals(g.caption, cap)) return false;
+        String label = null;
+        if (a) label = (dur == null || dur.isEmpty()) ? "Audio" : dur;
+        else if (f) {
+            Object fnObj = item.get("fileName");
+            String fn = fnObj instanceof String ? (String) fnObj : null;
+            label = (fn == null || fn.isEmpty()) ? "File" : fn;
+        }
+        if (!java.util.Objects.equals(g.label, label)) return false;
+        final float asp = (a || f) ? 1f : com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(item);
+        return g.aspect == asp;
+    }
+
+    // v1057: album look-ahead. ChatMediaPreloader preloads ONE url per row at 200x200, which never matched an album
+    // cell's real (layout-derived) decode size, so albums were not preloaded at all. This warms each RECEIVED,
+    // not-yet-local cell with the exact request bind() will issue (same url derivation, THUMB_RGB565, override px).
+    private final java.util.HashSet<String> albumPreloaded = new java.util.HashSet<>();
+
+    /** Called by ChatMediaPreloader for every row in its look-ahead window. Cheap no-op for non-albums. */
+    public void preloadAlbumAt(@NonNull Context ctx, int position) {
+        if (position < 0 || position >= getItemCount()) return;
+        final Message m = peek(position);
+        if (m == null || !"multi_media".equals(m.type) || m.mediaItems == null || m.mediaItems.isEmpty()) return;
+        if (Boolean.TRUE.equals(m.deleted)) return;
+        if (currentUid != null && currentUid.equals(m.senderId)) return; // sent albums render from local files
+        final String id = m.messageId != null ? m.messageId : m.id;
+        if (id != null) {
+            if (albumPreloaded.contains(id)) return;
+            if (albumPreloaded.size() > 64) albumPreloaded.clear();
+            albumPreloaded.add(id);
+        }
+        final java.util.List<java.util.Map<String, Object>> items = m.mediaItems;
+        final GroupBindCache gbc = groupBindCache(ctx, m, items);   // also warms the bind memo
+        final int visible = Math.min(items.size(), com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE);
+        final com.bumptech.glide.RequestManager gm = glide(ctx);
+        for (int i = 0; i < visible && i < gbc.px.length; i++) {
+            final java.util.Map<String, Object> item = items.get(i);
+            final Object mtObj = item.get("mediaType");
+            final String mediaType = mtObj instanceof String ? (String) mtObj : "image";
+            if ("audio".equals(mediaType) || "file".equals(mediaType)) continue;
+            final Object urlObj = item.get("url"), thumbObj = item.get("thumbUrl");
+            final String cellUrl = urlObj instanceof String ? (String) urlObj : "";
+            final String cellThumb = thumbObj instanceof String ? (String) thumbObj : "";
+            final boolean isImageCell = "image".equals(mediaType);
+            if (isImageCell && !cellUrl.isEmpty() && getCachedFileFast(ctx, cellUrl) != null) continue; // local decode path
+            final String loadUrl;
+            if (!cellThumb.isEmpty()) loadUrl = cellThumb;
+            else if (isImageCell && !cellUrl.isEmpty()) loadUrl = com.callx.app.utils.CloudinaryUploader.deriveThumbUrl(cellUrl, 200, "webp");
+            else continue; // video without thumb: never pull the raw mp4 for a look-ahead
+            final int[] px = gbc.px[i];
+            if (MEDIA_GRID_BITMAP_CACHE.get(poolKey(loadUrl, px[0], px[1])) != null) continue;
+            gm.asBitmap().load(loadUrl).apply(THUMB_RGB565).override(px[0], px[1]).preload();
+        }
+    }
+
     private static void seenThumbPx(android.content.Context ctx) {
         float density = ctx.getResources().getDisplayMetrics().density;
         sSeenThumbPxW = Math.max((int) (SEEN_THUMB_W_DP_MIRROR * density * 1.15f), 100);
@@ -3689,6 +3841,7 @@ public class MessagePagingAdapter
         sWarmAppContext = recyclerView.getContext().getApplicationContext();
         sWarmUid = currentUid;
         sWarmDecodeBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 4 : 8);
+        sWarmGridBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 6 : 12); // v1058
         sWarmVideoBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 3 : 6); // v878/v880
         attachMediaPreloader(recyclerView);
         GlobalVoicePlaybackManager.getInstance().addListener(globalPlaybackListener);
@@ -3942,6 +4095,45 @@ public class MessagePagingAdapter
     private static final java.util.concurrent.atomic.AtomicInteger sWarmDecodeBudget =
             new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile String sWarmUid;
+    // v1058: separate per-chat-open budget for album cell pre-decodes (reset on attach).
+    private static final java.util.concurrent.atomic.AtomicInteger sWarmGridBudget =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /** v1058: IO-thread prep for a multi_media row. Best-effort; mirrors the bind path's key + decode size exactly. */
+    private static void warmAlbumBind(final Context ctx, @NonNull final Message m) {
+        final java.util.List<java.util.Map<String, Object>> items = m.mediaItems;
+        if (items == null || items.isEmpty() || Boolean.TRUE.equals(m.deleted)) return;
+        final GroupBindCache gbc = groupBindCache(ctx, m, items);
+        final String uid = sWarmUid;
+        if (uid != null && uid.equals(m.senderId)) return; // sent albums render from local files, no cache probe
+        final int visible = Math.min(items.size(), gbc.px.length);
+        for (int i = 0; i < visible; i++) {
+            final java.util.Map<String, Object> item = items.get(i);
+            final Object mt = item.get("mediaType");
+            if (mt != null && !"image".equals(mt)) continue; // video/audio/file cells: no local decode in the bind path
+            final Object u = item.get("url");
+            if (!(u instanceof String) || ((String) u).isEmpty()) continue;
+            final java.io.File f = getCachedFileFast(ctx, (String) u);   // stat here, memo hit at bind
+            if (f == null) continue;
+            final String key = f.getAbsolutePath() + gbc.sfx[i];
+            if (MEDIA_GRID_BITMAP_CACHE.get(key) != null) continue;
+            if (sWarmGridBudget.getAndDecrement() <= 0) return;
+            final int tw = gbc.px[i][0], th = gbc.px[i][1];
+            BubbleBitmapPipeline.runPreload(key, () -> {
+                if (MEDIA_GRID_BITMAP_CACHE.get(key) != null) return;
+                final Bitmap b = BubbleBitmapPipeline.decodeBlocking(f, tw, th);
+                if (b == null) return;
+                BubbleBitmapPipeline.postMain(() -> {
+                    final Bitmap existing = MEDIA_GRID_BITMAP_CACHE.get(key);
+                    if (existing != null && !existing.isRecycled()) {
+                        BubbleBitmapPipeline.recycleUnused(b);
+                        return;
+                    }
+                    putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, key, b);
+                });
+            });
+        }
+    }
 
     public static void warmMediaBindCaches(@Nullable Message m) {
         final Context ctx = sWarmAppContext;
@@ -3966,6 +4158,12 @@ public class MessagePagingAdapter
                     final java.io.File gf = getCachedFileFast(ctx, gu);
                     if (gf != null) warmDecodeGifSticker(ctx, gu, gf, "gif".equals(m.type));
                 }
+                return;
+            }
+            // v1058: albums — stat every cell, build the GridItem/px memo and pre-decode the first received cells
+            // into MEDIA_GRID_BITMAP_CACHE here (IO thread), so the first on-screen bind is a pool hit.
+            if ("multi_media".equals(m.type)) {
+                warmAlbumBind(ctx, m);
                 return;
             }
             if (!image && !video) return;
@@ -7416,35 +7614,11 @@ public class MessagePagingAdapter
         } else if (isMultiMedia) {
             final java.util.List<java.util.Map<String, Object>> items = m.mediaItems;
             final int total = items != null ? items.size() : 0;
-            java.util.List<com.callx.app.conversation.canvas.GridItem> gridItems =
-                    new java.util.ArrayList<>();
             int visible = Math.min(total, com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE);
-            for (int i = 0; i < visible; i++) {
-                java.util.Map<String, Object> item = items.get(i);
-                Object mtObj = item.get("mediaType");
-                String mt = mtObj instanceof String ? (String) mtObj : "";
-                boolean isVideoCell = "video".equals(mt);
-                boolean isAudioCell = "audio".equals(mt);
-                boolean isFileCell  = "file".equals(mt);
-                Object durObj = item.get("duration");
-                String dur = durObj instanceof String ? (String) durObj : null;
-                Object capObj = item.get("caption");
-                String cap = capObj instanceof String ? (String) capObj : null;
-                // Label under the glyph for audio/file cells — audio
-                // duration (falls back to "Audio"), or file name (falls
-                // back to "File") — mirrors MediaGroupLayoutHelper.buildCell().
-                String cellLabel = null;
-                if (isAudioCell) {
-                    cellLabel = (dur == null || dur.isEmpty()) ? "Audio" : dur;
-                } else if (isFileCell) {
-                    Object fnObj = item.get("fileName");
-                    String fn = fnObj instanceof String ? (String) fnObj : null;
-                    cellLabel = (fn == null || fn.isEmpty()) ? "File" : fn;
-                }
-                gridItems.add(new com.callx.app.conversation.canvas.GridItem(
-                        isVideoCell, isAudioCell, isFileCell, dur, cap, cellLabel,
-                        (isAudioCell || isFileCell) ? 1f : com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(item)));
-            }
+            // v1056: GridItem list + per-cell decode px are memoized on the Message (keyed by mediaItems identity +
+            // size + density) -> a scroll-back rebind allocates/computes nothing here.
+            final GroupBindCache gbc = groupBindCache(ctx, m, items);
+            final java.util.List<com.callx.app.conversation.canvas.GridItem> gridItems = gbc.grid;
             cv.bindMediaGroup(gridItems, m.caption, timeStr, sent, isRead, isDelivered);
             cv.setDeletedStyle(false); // clears any italic/dim state a recycled view carried from a deleted message
             wireCaptionReadMore(h, cv, m.messageId); // caption read-more/read-less
@@ -7455,9 +7629,15 @@ public class MessagePagingAdapter
             // local copy straight away with no gate; an un-cached one
             // shows a lightweight thumb and gets marked pending so
             // setGroupDownloadGate() can put up the master pill.
-            boolean[] cellPending = new boolean[visible];
-            final int[][] gcAll = groupCellPxAll(ctx, items);   // one layout pass for the whole album
-            for (int i = 0; i < visible; i++) {
+            // v1056: sent groups never mark cells pending -> share one immutable all-false array (the view only reads it).
+            boolean[] cellPending = sent ? GROUP_ALL_FALSE : new boolean[visible];
+            final int[][] gcAll = gbc.px;   // one layout pass for the whole album (memoized)
+            // v1056: identical rebind of an album whose cells are all already decoded and which has no armed
+            // download gate: the view kept its bitmaps/shaders/gate state, so there is nothing to load, probe or
+            // re-arm. (Anything partial / gated still takes the full path below, exactly as before.)
+            final boolean groupReuse = cv.wasLastGroupBindIdentical() && cv.areGroupBitmapsReady()
+                    && !cv.isGroupGateActive();
+            for (int i = 0; i < (groupReuse ? 0 : visible); i++) {
                 java.util.Map<String, Object> item = items.get(i);
                 Object urlObj = item.get("url");
                 Object thumbObj = item.get("thumbUrl");
@@ -7519,7 +7699,7 @@ public class MessagePagingAdapter
                     // cell now, not a constant 240×240) so the same file
                     // reused across different grid slots/layouts can't hit a
                     // wrong-size cached bitmap.
-                    String cellPoolKey = cachedFile.getAbsolutePath() + "@" + gcPx[0] + "x" + gcPx[1];
+                    final String cellPoolKey = cachedFile.getAbsolutePath() + gbc.sfx[Math.min(cellIndex, gbc.sfx.length - 1)];
                     android.graphics.Bitmap cellHit = MEDIA_GRID_BITMAP_CACHE.get(cellPoolKey);
                     if (cellHit != null && !cellHit.isRecycled()) {
                         cv.setMediaGroupBitmap(cellIndex, cellHit);
@@ -7543,7 +7723,8 @@ public class MessagePagingAdapter
                     }
                 } else if (loadUrl != null && !loadUrl.isEmpty()) {
                     final String finalLoadUrl = loadUrl;
-                    android.graphics.Bitmap cellHit = MEDIA_GRID_BITMAP_CACHE.get(poolKey(finalLoadUrl, gcPx[0], gcPx[1]));
+                    final String remoteKey = finalLoadUrl + gbc.sfx[Math.min(cellIndex, gbc.sfx.length - 1)]; // == poolKey(url,w,h)
+                    android.graphics.Bitmap cellHit = MEDIA_GRID_BITMAP_CACHE.get(remoteKey);
                     if (cellHit != null && !cellHit.isRecycled()) {
                         cv.setMediaGroupBitmap(cellIndex, cellHit);
                     } else {
@@ -7551,7 +7732,7 @@ public class MessagePagingAdapter
                                 .into(h.prepareBitmapTarget(glide(ctx), TARGET_MEDIA_GRID_BASE + cellIndex,
                                         new BitmapReadyCallback() {
                                     @Override public void onReady(@NonNull Bitmap resource) {
-                                        putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, poolKey(finalLoadUrl, gcPx[0], gcPx[1]), resource);
+                                        putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, remoteKey, resource);
                                         if (h.canvasBindToken != myToken) return;
                                         cv.setMediaGroupBitmap(cellIndex, resource);
                                     }
@@ -7572,15 +7753,17 @@ public class MessagePagingAdapter
             long pendingBytes = 0L;
             boolean allSizesKnown = true;
             boolean anyPending = false;
-            for (int pi = 0; pi < visible; pi++) {
+            for (int pi = 0; pi < (groupReuse ? 0 : visible); pi++) {
                 if (!cellPending[pi]) continue;
                 anyPending = true;
                 Object fs = items.get(pi).get("fileSize");
                 long fb = fs instanceof Number ? ((Number) fs).longValue() : 0L;
                 if (fb > 0) pendingBytes += fb; else { allSizesKnown = false; break; }
             }
-            cv.setGroupDownloadGate(cellPending,
-                    anyPending && allSizesKnown ? formatFileSize(pendingBytes) : null);
+            if (!groupReuse) {
+                cv.setGroupDownloadGate(cellPending,
+                        anyPending && allSizesKnown ? formatFileSize(pendingBytes) : null);
+            }
             // v603: a SENT group that is still uploading (spinner/% per cell) or has failed cells (retry
             // arrow) — restored here after a rebind/scroll the same way a sent image's gate is.
             applyGroupUploadState(cv, m, sent, false);
