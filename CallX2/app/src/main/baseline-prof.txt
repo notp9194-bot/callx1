@@ -2967,3 +2967,17 @@ HSPLcom/callx/app/conversation/controllers/ChatLiveTypingController;->**(**)**
 HSPLcom/callx/app/conversation/controllers/ChatPresenceController;->**(**)**
 Lcom/callx/app/conversation/controllers/ChatLiveTypingController;
 Lcom/callx/app/conversation/controllers/ChatPresenceController;
+# v1048 swipe-reply polish: light engine, spring recover, chip overlay, reply pulse
+HSPLcom/callx/app/chat/gesture/SwipeReplyHandler;->*(**)**
+HSPLcom/callx/app/chat/gesture/SwipeReplyHandler$LightEngine;->*(**)**
+HSPLcom/callx/app/chat/gesture/SwipeReplyHandler$RevealOverlay;->*(**)**
+HSPLcom/callx/app/chat/gesture/SwipeReplyHandler$FireTask;->*(**)**
+HSPLcom/callx/app/chat/performance/SwipeOptimizer;->*(**)**
+HSPLcom/callx/app/chat/ui/MessageHighlightAnimator;->pulseReplyTarget(**)V
+HSPLandroidx/dynamicanimation/animation/SpringAnimation;->*(**)**
+HSPLandroidx/dynamicanimation/animation/SpringForce;->*(**)**
+HSPLandroidx/dynamicanimation/animation/DynamicAnimation;->*(**)**
+HSPLandroidx/dynamicanimation/animation/FloatValueHolder;->*(**)**
+Lcom/callx/app/chat/gesture/SwipeReplyHandler$LightEngine;
+Lcom/callx/app/chat/gesture/SwipeReplyHandler$RevealOverlay;
+Lcom/callx/app/chat/gesture/SwipeReplyHandler$FireTask;

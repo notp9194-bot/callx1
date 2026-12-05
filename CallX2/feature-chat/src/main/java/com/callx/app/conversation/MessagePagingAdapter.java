@@ -3524,6 +3524,9 @@ public class MessagePagingAdapter
      * after a same-size refresh) is validated and falls back to one repair
      * scan; subsequent callbacks use the repaired entry.
      */
+    /** Indexed id -> adapter position (O(1) when already indexed / bound). RecyclerView.NO_POSITION (-1) if unknown. */
+    public int positionOfMessage(@Nullable String id) { return findMessagePositionById(id); }
+
     private int findMessagePositionById(String id) {
         if (id == null || id.isEmpty()) return RecyclerView.NO_POSITION;
         ensureMessagePositionIndexGeneration();

@@ -7025,24 +7025,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             }
             return;
         }
-        int pos = -1;
-        for (int i = 0; i < pagingAdapter.getItemCount(); i++) {
-            Message m = pagingAdapter.peek(i);
-            if (m != null && (messageId.equals(m.id) || messageId.equals(m.messageId))) {
-                pos = i; break;
-            }
-        }
+        // PERF: indexed lookup (O(1) when bound/indexed) instead of a main-thread peek() scan of the whole list.
+        int pos = pagingAdapter.positionOfMessage(messageId);
         if (pos >= 0) {
             // FAB is shown with the animated helper; null tells the (shared) legacy helper not to
                 // force VISIBLE/alpha=1 itself, which would desync the animator's state tag.
                 MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
                 MessageHighlightAnimator.scrollAndHighlight(binding.rvMessages, pos, null);
-            final int highlightPos = pos; // lambda below needs an effectively-final capture
-            binding.rvMessages.postDelayed(() -> {
-                if (binding == null) return; // PERF-FIX: guard against post firing after onDestroy() nulls binding
-                RecyclerView.ViewHolder vh = binding.rvMessages.findViewHolderForAdapterPosition(highlightPos);
-                if (vh != null) MessageHighlightAnimator.flashHighlight(vh.itemView);
-            }, SCROLL_SETTLE_DELAY_MS);
+            // Flash as soon as the scrolled-to row is laid out (no fixed timer that can miss a slow layout).
+            MessageHighlightAnimator.flashWhenLaidOut(binding.rvMessages, pos);
         } else {
             final String cId = chatId;
             safeIoExecute(() -> {
@@ -7098,26 +7089,14 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         final kotlin.jvm.functions.Function0<kotlin.Unit>[] listenerHolder = new kotlin.jvm.functions.Function0[1];
         listenerHolder[0] = () -> {
             pagingAdapter.removeOnPagesUpdatedListener(listenerHolder[0]);
-            int pos = -1;
-            int count = pagingAdapter.getItemCount();
-            for (int i = 0; i < count; i++) {
-                Message m = pagingAdapter.peek(i);
-                if (m != null && (messageId.equals(m.id) || messageId.equals(m.messageId))) {
-                    pos = i;
-                    break;
-                }
-            }
+            int pos = pagingAdapter.positionOfMessage(messageId);   // PERF: indexed, no peek() scan
             if (pos >= 0) {
                 final int fpos = pos;
                 binding.rvMessages.post(() -> {
                     if (binding == null) return; // PERF-FIX: guard — this whole chain is async across a Pager reload
                     MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
                     MessageHighlightAnimator.scrollAndHighlight(binding.rvMessages, fpos, null);
-                    binding.rvMessages.postDelayed(() -> {
-                        if (binding == null) return;
-                        RecyclerView.ViewHolder vh = binding.rvMessages.findViewHolderForAdapterPosition(fpos);
-                        if (vh != null) MessageHighlightAnimator.flashHighlight(vh.itemView);
-                    }, SCROLL_SETTLE_DELAY_MS);
+                    MessageHighlightAnimator.flashWhenLaidOut(binding.rvMessages, fpos);
                 });
             } else {
                 // Should not happen — the anchor page is built to always

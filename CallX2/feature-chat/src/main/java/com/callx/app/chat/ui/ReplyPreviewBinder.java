@@ -373,6 +373,17 @@ public final class ReplyPreviewBinder {
         bind(ctx, bar, senderName, p, thumbUrl, 0);
     }
 
+    // PERF: ColorStateList.valueOf allocates on every call; the reply bar only ever needs a handful of colours.
+    private static final android.util.SparseArray<ColorStateList> TINT_CACHE = new android.util.SparseArray<>();
+
+    private static ColorStateList tint(int color) {
+        synchronized (TINT_CACHE) {
+            ColorStateList c = TINT_CACHE.get(color);
+            if (c == null) { c = ColorStateList.valueOf(color); TINT_CACHE.put(color, c); }
+            return c;
+        }
+    }
+
     /** @param accentColor colour for the accent line + sender name; 0 = leave as is. */
     public static void bind(@NonNull Context ctx, @NonNull View bar, @Nullable String senderName,
                             @NonNull Preview p, @Nullable String thumbUrl, int accentColor) {
@@ -391,16 +402,26 @@ public final class ReplyPreviewBinder {
                 name.setTextColor(accentColor);
             }
         }
-        if (accent != null && accentColor != 0) accent.setBackgroundColor(accentColor);
+        // PERF: setBackgroundColor allocates a ColorDrawable — skip when this bar already shows the colour.
+        if (accent != null && accentColor != 0
+                && !Integer.valueOf(accentColor).equals(accent.getTag(R.id.view_reply_accent))) {
+            accent.setBackgroundColor(accentColor);
+            accent.setTag(R.id.view_reply_accent, accentColor);
+        }
         if (text != null) setTextIfChanged(text, clip(p.text));
 
         final int secondary = ContextCompat.getColor(ctx, R.color.text_secondary);
         if (icon != null) {
             if (p.iconRes != 0) {
-                icon.setImageResource(p.iconRes);
-                ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(secondary));
-                icon.setVisibility(View.VISIBLE);
-            } else {
+                // PERF: same icon + colour already applied -> no drawable inflate, no tint list.
+                final long iconKey = ((long) p.iconRes << 32) | (secondary & 0xFFFFFFFFL);
+                if (!Long.valueOf(iconKey).equals(icon.getTag(R.id.iv_reply_bar_type))) {
+                    icon.setImageResource(p.iconRes);
+                    ImageViewCompat.setImageTintList(icon, tint(secondary));
+                    icon.setTag(R.id.iv_reply_bar_type, iconKey);
+                }
+                if (icon.getVisibility() != View.VISIBLE) icon.setVisibility(View.VISIBLE);
+            } else if (icon.getVisibility() != View.GONE) {
                 icon.setVisibility(View.GONE);
             }
         }
@@ -436,12 +457,17 @@ public final class ReplyPreviewBinder {
         // Close button: translucent dark disc + white X when it sits over the thumbnail,
         // plain muted X otherwise.
         if (close != null) {
-            if (hasThumb) {
-                close.setBackgroundResource(R.drawable.bg_chat_reply_close);
-                ImageViewCompat.setImageTintList(close, ColorStateList.valueOf(0xFFFFFFFF));
-            } else {
-                close.setBackground(null);
-                ImageViewCompat.setImageTintList(close, ColorStateList.valueOf(secondary));
+            // PERF: only restyle when the look actually changes (thumb <-> no thumb / colour change).
+            final int closeKey = hasThumb ? 1 : (secondary == 1 ? 2 : secondary);
+            if (!Integer.valueOf(closeKey).equals(close.getTag(R.id.btn_cancel_reply))) {
+                if (hasThumb) {
+                    close.setBackgroundResource(R.drawable.bg_chat_reply_close);
+                    ImageViewCompat.setImageTintList(close, tint(0xFFFFFFFF));
+                } else {
+                    close.setBackground(null);
+                    ImageViewCompat.setImageTintList(close, tint(secondary));
+                }
+                close.setTag(R.id.btn_cancel_reply, closeKey);
             }
         }
     }

@@ -4517,27 +4517,14 @@ public class GroupChatActivity extends AppCompatActivity
                         new kotlin.jvm.functions.Function0[1];
                 listenerHolder[0] = () -> {
                     pagingAdapter.removeOnPagesUpdatedListener(listenerHolder[0]);
-                    int pos = -1;
-                    int loadedCount = pagingAdapter.getItemCount();
-                    for (int i = 0; i < loadedCount; i++) {
-                        com.callx.app.models.Message m = pagingAdapter.peek(i);
-                        if (m != null && (messageId.equals(m.id) || messageId.equals(m.messageId))) {
-                            pos = i;
-                            break;
-                        }
-                    }
+                    int pos = pagingAdapter.positionOfMessage(messageId);   // PERF: indexed, no peek() scan
                     if (pos >= 0) {
                         final int fpos = pos;
                         binding.rvMessages.post(() -> {
                             com.callx.app.chat.ui.MessageHighlightAnimator.scrollAndHighlight(
                                     binding.rvMessages, fpos, binding.fabBackToLatest);
-                            binding.rvMessages.postDelayed(() -> {
-                                RecyclerView.ViewHolder vh =
-                                        binding.rvMessages.findViewHolderForAdapterPosition(fpos);
-                                if (vh != null) {
-                                    com.callx.app.chat.ui.MessageHighlightAnimator.flashHighlight(vh.itemView);
-                                }
-                            }, 150L);
+                            com.callx.app.chat.ui.MessageHighlightAnimator.flashWhenLaidOut(
+                                    binding.rvMessages, fpos);
                         });
                     } else {
                         android.widget.Toast.makeText(GroupChatActivity.this,

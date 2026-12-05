@@ -67,31 +67,9 @@ public class MessageHighlightAnimator {
      * don't expose that id (call-entry rows, etc).
      */
     public static void flashHighlight(@NonNull View rowView) {
-        View target = rowView.findViewById(R.id.ll_bubble);
-        if (target == null) target = rowView;
-        final View flashTarget = target;
-
-        final ColorDrawable overlay = new ColorDrawable(FLASH_COLOR);
-        overlay.setAlpha(0);
-        // Additive overlay via foreground — never touches the bubble's own
-        // background drawable (theme-swapped, sent/received/has-reply shape),
-        // same technique already used for the "someone is replying to this"
-        // glow (see MessagePagingAdapter's bg_reply_target_highlight usage).
-        flashTarget.setForeground(overlay);
-
-        // Two quick pulses (up, down, up, down) reads as a deliberate
-        // "here it is" flash rather than a single fade a user might miss.
-        ValueAnimator anim = ValueAnimator.ofInt(0, FLASH_MAX_ALPHA, 0, FLASH_MAX_ALPHA, 0);
-        anim.setDuration(FLASH_DURATION_MS);
-        anim.setInterpolator(new DecelerateInterpolator());
-        anim.addUpdateListener(a -> overlay.setAlpha((int) a.getAnimatedValue()));
-        anim.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator animation) {
-                // Only clear if nothing newer (a second rapid jump) replaced it.
-                if (flashTarget.getForeground() == overlay) flashTarget.setForeground(null);
-            }
-        });
-        anim.start();
+        // Two quick pulses (up, down, up, down) reads as a deliberate "here it is" flash.
+        runForegroundPulse(bubbleTarget(rowView), FLASH_COLOR, FLASH_DURATION_MS,
+                0, FLASH_MAX_ALPHA, 0, FLASH_MAX_ALPHA, 0);
     }
 
     /**
@@ -100,21 +78,64 @@ public class MessageHighlightAnimator {
      * the chat accent colour (not the amber "jump here" flash).
      */
     public static void pulseReplyTarget(@NonNull View rowView, int accentColor) {
-        View target = rowView.findViewById(R.id.ll_bubble);
-        if (target == null) target = rowView;
-        final View t = target;
-        final ColorDrawable overlay = new ColorDrawable(accentColor);
+        runForegroundPulse(bubbleTarget(rowView), accentColor, 520L, 0, 70, 0);
+    }
+
+    /**
+     * Flashes the row at {@code position} as soon as it is laid out after a scroll request, instead of
+     * a fixed timer that silently misses the row when the layout is slow. Retries for a few frames
+     * (the scroll is applied by the next layout pass), then gives up quietly.
+     */
+    public static void flashWhenLaidOut(@NonNull final RecyclerView rv, final int position) {
+        rv.post(new Runnable() {
+            int frames;
+            @Override public void run() {
+                if (!rv.isAttachedToWindow()) return;
+                final RecyclerView.ViewHolder vh = rv.findViewHolderForAdapterPosition(position);
+                if (vh != null && !rv.isLayoutRequested()) {
+                    flashHighlight(vh.itemView);
+                } else if (++frames <= 10) {
+                    rv.postOnAnimation(this);
+                }
+            }
+        });
+    }
+
+    /** ll_bubble hugs the bubble shape; falls back to the whole row for types without that id. */
+    @NonNull
+    private static View bubbleTarget(@NonNull View rowView) {
+        View t = rowView.findViewById(R.id.ll_bubble);
+        return t != null ? t : rowView;
+    }
+
+    // PERF: one shared stateless interpolator for every pulse (no allocation per call).
+    private static final DecelerateInterpolator PULSE_INTERP = new DecelerateInterpolator();
+
+    /**
+     * Shared foreground-overlay pulse. Never touches the bubble's own background drawable. A pulse that
+     * is still running on the same view is cancelled first, so rapid jumps/replies never stack animators.
+     */
+    private static void runForegroundPulse(@NonNull final View target, int color, long durationMs,
+                                           @NonNull int... alphas) {
+        final Object prev = target.getTag(R.id.ll_bubble);
+        if (prev instanceof ValueAnimator) ((ValueAnimator) prev).cancel();   // its end listener clears its overlay
+
+        final ColorDrawable overlay = new ColorDrawable(color);
         overlay.setAlpha(0);
-        t.setForeground(overlay);
-        ValueAnimator anim = ValueAnimator.ofInt(0, 70, 0);
-        anim.setDuration(520L);
-        anim.setInterpolator(new DecelerateInterpolator());
+        target.setForeground(overlay);
+
+        final ValueAnimator anim = ValueAnimator.ofInt(alphas);
+        anim.setDuration(durationMs);
+        anim.setInterpolator(PULSE_INTERP);
         anim.addUpdateListener(a -> overlay.setAlpha((int) a.getAnimatedValue()));
         anim.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
-                if (t.getForeground() == overlay) t.setForeground(null);
+                // Only clear if nothing newer replaced it.
+                if (target.getForeground() == overlay) target.setForeground(null);
+                if (target.getTag(R.id.ll_bubble) == animation) target.setTag(R.id.ll_bubble, null);
             }
         });
+        target.setTag(R.id.ll_bubble, anim);
         anim.start();
     }
 
