@@ -524,17 +524,10 @@ public class MessageBubbleCanvasView extends View {
     // SENT groups of plain image/video items (no audio/file cells, no
     // per-item captions) reach this — received groups keep the manual
     // download-gate UI on the old path, same precedent as single images. ──
-    static final int GROUP_SINGLE_W    = 240;
-    static final int GROUP_SINGLE_H    = 200;
-    static final int GROUP_PAIR_CELL   = 118;
-    static final int GROUP_THREE_TOP_W = 240;
-    static final int GROUP_THREE_TOP_H = 140;
-    static final int GROUP_THREE_BOT   = 116;
-    static final int GROUP_GRID2_CELL  = 118;
-    static final int GROUP_GRID3_CELL  = 78;
+    // Cell geometry now comes from MediaGroupLayout (aspect-ratio driven, cached per bind).
     static final int GROUP_GAP         = 2;
     static final int GROUP_CORNER_R    = 4; // per-cell radius (matches buildCell's 4dp)
-    static final int GROUP_MAX_VISIBLE = 9; // 3x3 cap; beyond this, last cell shows "+N"
+    static final int GROUP_MAX_VISIBLE = MediaGroupLayout.MAX_VISIBLE; // hybrid cap; beyond this, last cell shows "+N"
     static final float GROUP_CAPTION_SCRIM_H_DP = 40f;
     static final float GROUP_CAPTION_TEXT_SP    = 14f;
     // PREMIUM REDESIGN (v32): the play glyph is now a "glass" disc (soft
@@ -2817,6 +2810,12 @@ public class MessageBubbleCanvasView extends View {
     // wasted work, plus a `new int[2]` allocation each time. onMeasure now
     // stores its result here so onLayout just reads it back.
     int cachedGroupGridW, cachedGroupGridH;
+    // Hybrid album layout (see MediaGroupLayout): computed ONCE per bind (+ on density change), then
+    // onMeasure/onLayout just read it. [0]=W,[1]=H, then l,t,r,b per cell relative to the grid origin.
+    private final float[] groupLayoutBuf = new float[MediaGroupLayout.outLength()];
+    private final float[] groupAspects = new float[MediaGroupLayout.MAX_VISIBLE];
+    private boolean groupLayoutDirty = true;
+    private float groupLayoutDensity = -1f;
     int groupRemaining = 0; // >0 only on the last visible cell when total > GROUP_MAX_VISIBLE
     boolean groupHasCaption = false;
     StaticLayout groupCaptionLayout;
@@ -6095,6 +6094,10 @@ public class MessageBubbleCanvasView extends View {
         this.groupVisibleCount = Math.min(total, GROUP_MAX_VISIBLE);
         this.groupRemaining = total - GROUP_MAX_VISIBLE; // used only if > 0
         this.groupBitmaps = new Bitmap[groupVisibleCount];
+        for (int gi = 0; gi < groupVisibleCount; gi++) {
+            groupAspects[gi] = MediaGroupLayout.normalize(this.groupItems.get(gi).aspect);
+        }
+        groupLayoutDirty = true;
         // Gate state is cleared here and only re-armed by an explicit
         // setGroupDownloadGate() call right after bind — for SENT groups
         // (or a RECEIVED group with nothing left to fetch) that call is
@@ -9768,50 +9771,28 @@ public class MessageBubbleCanvasView extends View {
      * traded for simpler/robust hit-testing in a Canvas-drawn grid).
      */
     private int[] computeGroupGridDims(int n) {
-        int gap = dp(GROUP_GAP);
         if (n <= 0) return new int[]{0, 0};
-        if (n == 1) return new int[]{dp(GROUP_SINGLE_W), dp(GROUP_SINGLE_H)};
-        if (n == 2) return new int[]{dp(GROUP_PAIR_CELL) * 2 + gap, dp(GROUP_PAIR_CELL)};
-        if (n == 3) return new int[]{dp(GROUP_THREE_TOP_W), dp(GROUP_THREE_TOP_H) + gap + dp(GROUP_THREE_BOT)};
-        if (n == 4) return new int[]{dp(GROUP_GRID2_CELL) * 2 + gap, dp(GROUP_GRID2_CELL) * 2 + gap};
-        int rows = (int) Math.ceil(n / 3f);
-        return new int[]{dp(GROUP_GRID3_CELL) * 3 + gap * 2, dp(GROUP_GRID3_CELL) * rows + gap * (rows - 1)};
+        ensureGroupLayout();
+        return new int[]{Math.round(groupLayoutBuf[0]), Math.round(groupLayoutBuf[1])};
+    }
+
+    private void ensureGroupLayout() {
+        if (!groupLayoutDirty && groupLayoutDensity == density) return;
+        MediaGroupLayout.compute(groupAspects, groupVisibleCount, density, groupLayoutBuf);
+        groupLayoutDensity = density;
+        groupLayoutDirty = false;
     }
 
     /** Fills groupRects[0..groupVisibleCount) with absolute on-screen cell
      *  positions, anchored at (originX, originY) = top-left of the grid area. */
     private void layoutGroupCells(float originX, float originY) {
-        int n = groupVisibleCount;
-        int gap = dp(GROUP_GAP);
+        final int n = groupVisibleCount;
         if (n <= 0) return;
-        if (n == 1) {
-            groupRects[0].set(originX, originY, originX + dp(GROUP_SINGLE_W), originY + dp(GROUP_SINGLE_H));
-        } else if (n == 2) {
-            int c = dp(GROUP_PAIR_CELL);
-            groupRects[0].set(originX, originY, originX + c, originY + c);
-            groupRects[1].set(originX + c + gap, originY, originX + c + gap + c, originY + c);
-        } else if (n == 3) {
-            int tw = dp(GROUP_THREE_TOP_W), th = dp(GROUP_THREE_TOP_H), bc = dp(GROUP_THREE_BOT);
-            groupRects[0].set(originX, originY, originX + tw, originY + th);
-            float rowTop = originY + th + gap;
-            groupRects[1].set(originX, rowTop, originX + bc, rowTop + bc);
-            groupRects[2].set(originX + bc + gap, rowTop, originX + bc + gap + bc, rowTop + bc);
-        } else if (n == 4) {
-            int c = dp(GROUP_GRID2_CELL);
-            for (int i = 0; i < 4; i++) {
-                int row = i / 2, col = i % 2;
-                float left = originX + col * (c + gap);
-                float top  = originY + row * (c + gap);
-                groupRects[i].set(left, top, left + c, top + c);
-            }
-        } else {
-            int c = dp(GROUP_GRID3_CELL);
-            for (int i = 0; i < n; i++) {
-                int row = i / 3, col = i % 3;
-                float left = originX + col * (c + gap);
-                float top  = originY + row * (c + gap);
-                groupRects[i].set(left, top, left + c, top + c);
-            }
+        ensureGroupLayout();
+        final float[] b = groupLayoutBuf;
+        for (int i = 0; i < n; i++) {
+            final int o = 2 + 4 * i;
+            groupRects[i].set(originX + b[o], originY + b[o + 1], originX + b[o + 2], originY + b[o + 3]);
         }
     }
 

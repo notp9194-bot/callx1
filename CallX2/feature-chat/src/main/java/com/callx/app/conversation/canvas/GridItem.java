@@ -19,6 +19,8 @@ public final class GridItem {
     // (falls back to "Audio") or the file name (falls back to "File") —
     // mirrors MediaGroupLayoutHelper.buildCell()'s isAudio||isFile branch.
     public final String label;
+    // width/height of the media as known from message metadata; 0 = unknown (layout treats as 1:1).
+    public final float aspect;
 
     public GridItem(boolean isVideo, @Nullable String duration) {
         this(isVideo, duration, null);
@@ -32,11 +34,19 @@ public final class GridItem {
      *  image/video/audio/file (see MessagePagingAdapter.isCanvasEligible). */
     public GridItem(boolean isVideo, boolean isAudio, boolean isFile,
                      @Nullable String duration, @Nullable String caption, @Nullable String label) {
+        this(isVideo, isAudio, isFile, duration, caption, label, 0f);
+    }
+
+    /** Same as above plus the cell's known aspect ratio (width/height; 0 if unknown). */
+    public GridItem(boolean isVideo, boolean isAudio, boolean isFile,
+                     @Nullable String duration, @Nullable String caption, @Nullable String label,
+                     float aspect) {
         this.isVideo = isVideo;
         this.isAudio = isAudio;
         this.isFile = isFile;
         this.duration = duration;
         this.caption = caption;
         this.label = label;
+        this.aspect = aspect;
     }
 }

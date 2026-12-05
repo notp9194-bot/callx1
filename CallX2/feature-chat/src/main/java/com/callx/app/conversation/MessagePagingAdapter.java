@@ -1341,37 +1341,41 @@ public class MessagePagingAdapter
     // GROUP_GRID3_CELL dp constants — duplicated here (same pattern as the
     // SEEN_*_DP_MIRROR constants above) rather than widening their
     // visibility just for this. Keep in sync if those layout constants change.
-    private static final float GROUP_PAIR_CELL_DP_MIRROR   = 118f;
-    private static final float GROUP_THREE_TOP_W_DP_MIRROR = 240f;
-    private static final float GROUP_THREE_TOP_H_DP_MIRROR = 140f;
-    private static final float GROUP_THREE_BOT_DP_MIRROR   = 116f;
-    private static final float GROUP_GRID2_CELL_DP_MIRROR  = 118f;
-    private static final float GROUP_GRID3_CELL_DP_MIRROR  = 78f;
 
     /** Real px size for one media-group grid cell, given the group's total
      *  item count and this cell's index. Same 15% headroom margin as
      *  thumbPx()/gifStickerPx()/seenThumbPx() above, floored so a very
      *  low-density device never decodes below a sane minimum. */
-    static int[] groupCellPx(android.content.Context ctx, int total, int index) {
-        float density = ctx.getResources().getDisplayMetrics().density;
-        float wDp, hDp;
-        if (total == 2) {
-            wDp = hDp = GROUP_PAIR_CELL_DP_MIRROR;
-        } else if (total == 3) {
-            if (index == 0) {
-                wDp = GROUP_THREE_TOP_W_DP_MIRROR;
-                hDp = GROUP_THREE_TOP_H_DP_MIRROR;
-            } else {
-                wDp = hDp = GROUP_THREE_BOT_DP_MIRROR;
-            }
-        } else if (total == 4) {
-            wDp = hDp = GROUP_GRID2_CELL_DP_MIRROR;
-        } else {
-            wDp = hDp = GROUP_GRID3_CELL_DP_MIRROR; // 5+ items → dense 3×3
+    static int[][] groupCellPxAll(android.content.Context ctx,
+                                  java.util.List<java.util.Map<String, Object>> items) {
+        final float density = ctx.getResources().getDisplayMetrics().density;
+        final int n = Math.min(items != null ? items.size() : 0, com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE);
+        final int[][] res = new int[n][];
+        if (n == 0) return res;
+        final float[] asp = new float[n];
+        for (int i = 0; i < n; i++) {
+            java.util.Map<String, Object> it = items.get(i);
+            Object mt = it != null ? it.get("mediaType") : null;
+            asp[i] = ("audio".equals(mt) || "file".equals(mt)) ? 1f : com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(it);
         }
-        int w = Math.max((int) (wDp * density * 1.15f), 60);
-        int h = Math.max((int) (hDp * density * 1.15f), 60);
-        return new int[]{w, h};
+        final float[] out = new float[com.callx.app.conversation.canvas.MediaGroupLayout.outLength()];
+        // SAME function the bubble uses to place the cells -> decode target == drawn cell size.
+        com.callx.app.conversation.canvas.MediaGroupLayout.compute(asp, n, density, out);
+        for (int i = 0; i < n; i++) {
+            final int o = 2 + 4 * i;
+            int w = Math.max((int) ((out[o + 2] - out[o]) * 1.15f), 60);
+            int h = Math.max((int) ((out[o + 3] - out[o + 1]) * 1.15f), 60);
+            res[i] = new int[]{w, h};
+        }
+        return res;
+    }
+
+    /** Single-cell variant (tap-to-download path). */
+    static int[] groupCellPx(android.content.Context ctx,
+                             java.util.List<java.util.Map<String, Object>> items, int index) {
+        int[][] all = groupCellPxAll(ctx, items);
+        if (index >= 0 && index < all.length) return all[index];
+        return new int[]{60, 60};
     }
 
     private static void seenThumbPx(android.content.Context ctx) {
@@ -2001,7 +2005,7 @@ public class MessagePagingAdapter
     /** Pushes the computed upload state (and live percentages) into the group bubble; null state clears it. */
     private void applyGroupUploadState(@NonNull com.callx.app.conversation.canvas.MessageBubbleCanvasView cv,
                                        @NonNull Message m, boolean sent, boolean clearWhenNone) {
-        final int visible = Math.min(m.mediaItems != null ? m.mediaItems.size() : 0, 9);
+        final int visible = Math.min(m.mediaItems != null ? m.mediaItems.size() : 0, com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE);
         final int[] states = computeGroupUploadStates(m, sent, visible);
         if (states == null) {
             if (clearWhenNone) cv.setGroupUploadState(null, null);
@@ -6721,10 +6725,9 @@ public class MessagePagingAdapter
                 boolean isMultiMedia = "multi_media".equals(type);
                 int myToken = h.canvasBindToken;
                 if (!isMultiMedia || m.mediaItems == null) return;
-                int visible = Math.min(m.mediaItems.size(), 9);
-                final int totalForSize = m.mediaItems.size();
+                int visible = Math.min(m.mediaItems.size(), com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE);
                 for (int i = 0; i < visible; i++) {
-                    downloadGroupCell(ctx, h, cv, myToken, m.mediaItems.get(i), i, totalForSize);
+                    downloadGroupCell(ctx, h, cv, myToken, m.mediaItems.get(i), i, m.mediaItems);
                 }
             }
 
@@ -6747,7 +6750,7 @@ public class MessagePagingAdapter
                 boolean isMultiMedia = "multi_media".equals(type);
                 int myToken = h.canvasBindToken;
                 if (!isMultiMedia || m.mediaItems == null || index < 0 || index >= m.mediaItems.size()) return;
-                downloadGroupCell(ctx, h, cv, myToken, m.mediaItems.get(index), index, m.mediaItems.size());
+                downloadGroupCell(ctx, h, cv, myToken, m.mediaItems.get(index), index, m.mediaItems);
             }
 
             @Override
@@ -7415,7 +7418,7 @@ public class MessagePagingAdapter
             final int total = items != null ? items.size() : 0;
             java.util.List<com.callx.app.conversation.canvas.GridItem> gridItems =
                     new java.util.ArrayList<>();
-            int visible = Math.min(total, 9);
+            int visible = Math.min(total, com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE);
             for (int i = 0; i < visible; i++) {
                 java.util.Map<String, Object> item = items.get(i);
                 Object mtObj = item.get("mediaType");
@@ -7439,7 +7442,8 @@ public class MessagePagingAdapter
                     cellLabel = (fn == null || fn.isEmpty()) ? "File" : fn;
                 }
                 gridItems.add(new com.callx.app.conversation.canvas.GridItem(
-                        isVideoCell, isAudioCell, isFileCell, dur, cap, cellLabel));
+                        isVideoCell, isAudioCell, isFileCell, dur, cap, cellLabel,
+                        (isAudioCell || isFileCell) ? 1f : com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(item)));
             }
             cv.bindMediaGroup(gridItems, m.caption, timeStr, sent, isRead, isDelivered);
             cv.setDeletedStyle(false); // clears any italic/dim state a recycled view carried from a deleted message
@@ -7452,6 +7456,7 @@ public class MessagePagingAdapter
             // shows a lightweight thumb and gets marked pending so
             // setGroupDownloadGate() can put up the master pill.
             boolean[] cellPending = new boolean[visible];
+            final int[][] gcAll = groupCellPxAll(ctx, items);   // one layout pass for the whole album
             for (int i = 0; i < visible; i++) {
                 java.util.Map<String, Object> item = items.get(i);
                 Object urlObj = item.get("url");
@@ -7502,7 +7507,7 @@ public class MessagePagingAdapter
                 // — see groupCellPx() above. `total` (not `visible`) is the
                 // actual item count so a >9-item group still decodes at the
                 // true 3×3 78dp slot for its visible cells.
-                final int[] gcPx = groupCellPx(ctx, total, cellIndex);
+                final int[] gcPx = gcAll[Math.min(cellIndex, gcAll.length - 1)];
 
                 if (cachedFile != null) {
                     // FIX: same flicker root cause as reel-share/seen-bubble —
@@ -9007,7 +9012,8 @@ public class MessagePagingAdapter
      * full-res bitmap once ready.
      */
     private void downloadGroupCell(Context ctx, VH h, com.callx.app.conversation.canvas.MessageBubbleCanvasView cv,
-                                    int myToken, java.util.Map<String, Object> item, int index, int total) {
+                                    int myToken, java.util.Map<String, Object> item, int index,
+                                    java.util.List<java.util.Map<String, Object>> allItems) {
         Object mtObj = item.get("mediaType");
         String mediaType = mtObj instanceof String ? (String) mtObj : "image";
         if (!"image".equals(mediaType)) return; // video/audio/file cells never gate
@@ -9038,7 +9044,7 @@ public class MessagePagingAdapter
                     // instead of a flat 240×240 — this is the "tap this one
                     // cell's download badge" path, same grid the bulk-bind
                     // loop above already sizes correctly.
-                    int[] gcPx = groupCellPx(ctx, total, index);
+                    int[] gcPx = groupCellPx(ctx, allItems, index);
                     glide(ctx).asBitmap().load(file).apply(THUMB_RGB565).override(gcPx[0], gcPx[1])
                             .into(h.prepareBitmapTarget(glide(ctx), TARGET_GROUP_DOWNLOAD_BASE + index,
                                     new BitmapReadyCallback() {

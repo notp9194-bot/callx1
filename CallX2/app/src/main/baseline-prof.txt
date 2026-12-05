@@ -2987,3 +2987,4 @@ HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView$SharedKey;->*(**)*
 HSPLcom/callx/app/debug/OpenPerfLog;->acc(**)V
 HSPLcom/callx/app/debug/BubblePerfStats;->*(**)**
 Lcom/callx/app/conversation/canvas/MessageBubbleCanvasView$SharedKey;
+HSPLcom/callx/app/conversation/canvas/MediaGroupLayout;->*(**)**
