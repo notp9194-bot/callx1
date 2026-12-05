@@ -100,7 +100,6 @@ public class PdfToolsActivity extends PdfBaseActivity {
         setContentView(R.layout.activity_pdf_tools);
         initChrome(R.string.pdf_tools_title);
         findViewById(R.id.pdf_cancel).setOnClickListener(v -> finish());
-        PdfEngine.prewarm(getApplicationContext());
 
         RecyclerView rv = findViewById(R.id.pdf_tools_list);
         GridLayoutManager glm = new GridLayoutManager(this, 2);
@@ -120,7 +119,7 @@ public class PdfToolsActivity extends PdfBaseActivity {
                 if (t == VT_LABEL) {
                     TextView l = new TextView(c);
                     l.setText(R.string.pdf_more_tools);
-                    l.setTextColor(ContextCompat.getColor(c, R.color.text_primary));
+                    l.setTextColor(ContextCompat.getColor(c, R.color.pdf_text));
                     l.setTextSize(17);
                     l.setTypeface(l.getTypeface(), android.graphics.Typeface.BOLD);
                     l.setPadding(dp(8), dp(14), dp(8), dp(2));
@@ -149,19 +148,19 @@ public class PdfToolsActivity extends PdfBaseActivity {
         box.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         ImageView ic = new ImageView(c);
         ic.setImageResource(R.drawable.ic_pdf);
-        ic.setBackgroundResource(R.drawable.bg_qa_card_light);
+        ic.setBackgroundResource(R.drawable.bg_pdf_tile);
         ic.setPadding(dp(22), dp(22), dp(22), dp(22));
         box.addView(ic, new LinearLayout.LayoutParams(dp(92), dp(92)));
         TextView t = new TextView(c);
         t.setText(R.string.pdf_tools_heading);
-        t.setTextColor(ContextCompat.getColor(c, R.color.text_primary));
+        t.setTextColor(ContextCompat.getColor(c, R.color.pdf_text));
         t.setTextSize(22);
         t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
         t.setPadding(0, dp(8), 0, 0);
         box.addView(t);
         TextView s = new TextView(c);
         s.setText(R.string.pdf_tools_sub);
-        s.setTextColor(ContextCompat.getColor(c, R.color.text_secondary));
+        s.setTextColor(ContextCompat.getColor(c, R.color.pdf_text_dim));
         s.setTextSize(14);
         box.addView(s);
         return box;

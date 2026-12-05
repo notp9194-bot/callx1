@@ -8,7 +8,7 @@
         android:id="@+id/pdf_thumb_img"
         android:layout_width="match_parent"
         android:layout_height="160dp"
-        android:background="@drawable/bg_trim_subcard"
+        android:background="@drawable/bg_pdf_thumb_sel"
         android:padding="3dp"
         android:scaleType="fitCenter"/>
 
@@ -18,7 +18,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
         android:layout_marginBottom="8dp"
-        android:background="@drawable/bg_video_duration_pill"
+        android:background="@drawable/bg_pdf_page_badge"
         android:paddingStart="10dp"
         android:paddingTop="2dp"
         android:paddingEnd="10dp"

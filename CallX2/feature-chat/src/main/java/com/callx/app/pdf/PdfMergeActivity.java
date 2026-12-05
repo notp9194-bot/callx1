@@ -80,7 +80,7 @@ public class PdfMergeActivity extends PdfBaseActivity {
 
     private void refresh() {
         int n = adapter.getItemCount();
-        setBtn(n >= 2 && !isBusy());
+        primaryBtn.setEnabled(n >= 2 && !isBusy());
         note.setVisibility(n >= 2 ? View.VISIBLE : View.GONE);
     }
 
@@ -91,7 +91,7 @@ public class PdfMergeActivity extends PdfBaseActivity {
         final Context app = getApplicationContext();
         final String name = "Merged_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date());
         setBusy(true);
-        setBtn(false);
+        primaryBtn.setEnabled(false);
         PdfExec.IO.execute(() -> {
             File out = null;
             String err = null;

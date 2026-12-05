@@ -115,18 +115,18 @@ public abstract class PdfBaseActivity extends AppCompatActivity {
         final BottomSheetDialog sheet = new BottomSheetDialog(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(ContextCompat.getColor(this, R.color.surface_card));
+        root.setBackgroundColor(ContextCompat.getColor(this, R.color.pdf_bg));
         int pad = dp(20);
         root.setPadding(0, pad, 0, dp(12));
 
         ImageView ok = new ImageView(this);
         ok.setImageResource(R.drawable.ic_check_circle);
-        ok.setColorFilter(ContextCompat.getColor(this, R.color.brand_primary));
+        ok.setColorFilter(ContextCompat.getColor(this, R.color.pdf_accent));
         LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(dp(52), dp(52));
         okLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
         root.addView(ok, okLp);
 
-        TextView title = text(getString(R.string.pdf_done), 18, true, R.color.text_primary);
+        TextView title = text(getString(R.string.pdf_done), 18, true, R.color.pdf_text);
         title.setGravity(android.view.Gravity.CENTER);
         title.setPadding(pad, dp(8), pad, 0);
         root.addView(title);
@@ -134,7 +134,7 @@ public abstract class PdfBaseActivity extends AppCompatActivity {
         String sub = files.size() == 1
                 ? files.get(0).getName() + " • " + PdfUtils.human(total)
                 : getResources().getQuantityString(R.plurals.pdf_files_created, files.size(), files.size()) + " • " + PdfUtils.human(total);
-        TextView st = text(sub, 13, false, R.color.text_secondary);
+        TextView st = text(sub, 13, false, R.color.pdf_text_dim);
         st.setGravity(android.view.Gravity.CENTER);
         st.setPadding(pad, dp(2), pad, dp(10));
         st.setMaxLines(2);
@@ -198,16 +198,13 @@ public abstract class PdfBaseActivity extends AppCompatActivity {
     }
 
     protected final void setSelectedLevel(int selected, View... segs) {
+        for (int i = 0; i < segs.length; i++) segs[i].setSelected(i == selected);
         for (int i = 0; i < segs.length; i++) {
-            if (segs[i] instanceof android.widget.Checkable) ((android.widget.Checkable) segs[i]).setChecked(i == selected);
+            if (segs[i] instanceof TextView) {
+                ((TextView) segs[i]).setTextColor(ContextCompat.getColor(this,
+                        i == selected ? R.color.pdf_on_accent : R.color.pdf_text));
+            }
         }
-    }
-
-    /** Primary button on/off (alpha ke saath, kyunki gradient drawable me disabled state nahi hai). */
-    protected final void setBtn(boolean enabled) {
-        if (primaryBtn == null) return;
-        primaryBtn.setEnabled(enabled);
-        primaryBtn.setAlpha(enabled ? 1f : 0.45f);
     }
 
     @Override

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PDF module (premium white + purple). Dark values values-night/colors_pdf.xml me. -->
+    <color name="pdf_accent">#6C3CE9</color>
+    <color name="pdf_accent_soft">#F1ECFE</color>
+    <color name="pdf_bg">#FFFFFF</color>
+    <color name="pdf_surface">#F7F6FC</color>
+    <color name="pdf_text">#14122B</color>
+    <color name="pdf_text_dim">#6B6884</color>
+    <color name="pdf_stroke">#E8E4F7</color>
+    <color name="pdf_red">#E53935</color>
+    <color name="pdf_on_accent">#FFFFFF</color>
+</resources>

@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Feature 6: Pinned / Featured Reel card — spans all 3 columns at top of Reels tab -->
+<!-- ULTRA (overdraw fix): elevation removed — same reasoning as
+     item_saved_reel.xml, this card sits flush against the grid below it so
+     its shadow was never visible either. clipToOutline (rounded corners)
+     kept. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="220dp"
+    android:background="@drawable/bg_reel_grid_cell"
+    android:clipToOutline="true"
+    android:foreground="?attr/selectableItemBackground">
+
+    <!-- Background thumbnail (16:9-ish hero image) -->
+    <ImageView
+        android:id="@+id/iv_pinned_thumb"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:contentDescription="Pinned reel"/>
+
+    <!-- Bottom gradient scrim -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="120dp"
+        android:layout_gravity="bottom"
+        android:background="@drawable/gradient_reel_bottom"/>
+
+    <!-- TOP-LEFT: Pinned badge + (optional) Just-watched badge, stacked -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="12dp"
+        android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_reel_count"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp">
+
+        <ImageView
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:src="@drawable/ic_bookmark_filled"
+            android:tint="#FFFFFF"
+            android:contentDescription="Pinned"/>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:text="Pinned"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:fontFamily="sans-serif-medium"/>
+    </LinearLayout>
+
+        <!-- GAP FIX: pinned reel previously had no "Just watched" indicator
+             at all — see ReelGridAdapter#bindPinned(). Same membership check
+             as the grid cells (current viewer's own watch history), just a
+             compact badge here instead of a full scrim since this card
+             already shows caption/stats. -->
+        <TextView
+            android:id="@+id/tv_pinned_just_watched"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Just watched"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:fontFamily="sans-serif-medium"
+            android:background="@drawable/bg_reel_count"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:visibility="gone"/>
+    </LinearLayout>
+
+    <!-- TOP-RIGHT: Duration badge + carousel stack indicator -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="12dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <ImageView android:id="@+id/iv_pinned_stack_indicator"
+            android:layout_width="16dp" android:layout_height="16dp"
+            android:layout_marginEnd="6dp"
+            android:src="@drawable/ic_carousel_stack"
+            android:contentDescription="Multiple items"
+            android:visibility="gone"/>
+
+        <TextView
+            android:id="@+id/tv_pinned_duration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="0:00"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:fontFamily="sans-serif-medium"
+            android:background="@drawable/bg_reel_count"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"/>
+    </LinearLayout>
+
+    <!-- BOTTOM: Caption + stats row -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:padding="12dp">
+
+        <!-- Caption (up to 2 lines) -->
+        <TextView
+            android:id="@+id/tv_pinned_caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:visibility="gone"/>
+
+        <!-- Stats row: likes · comments · views -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical">
+
+            <ImageView android:layout_width="14dp" android:layout_height="14dp"
+                android:src="@drawable/ic_heart_filled"
+            android:tint="#FF416C"
+                android:contentDescription="Likes"/>
+            <TextView android:id="@+id/tv_pinned_likes"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="4dp" android:text="0"
+                android:textColor="#FFFFFF" android:textSize="12sp"/>
+
+            <ImageView android:layout_width="14dp" android:layout_height="14dp"
+                android:layout_marginStart="14dp"
+                android:src="@drawable/ic_comment_reel"
+            android:tint="#00C6FF"
+                android:contentDescription="Comments"/>
+            <TextView android:id="@+id/tv_pinned_comments"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="4dp" android:text="0"
+                android:textColor="#FFFFFF" android:textSize="12sp"/>
+
+            <ImageView android:layout_width="14dp" android:layout_height="14dp"
+                android:layout_marginStart="14dp"
+                android:src="@drawable/ic_eye_off"
+            android:tint="#FFE082"
+                android:contentDescription="Views"/>
+            <TextView android:id="@+id/tv_pinned_views"
+                android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp" android:text="0"
+                android:textColor="#CCCCCC" android:textSize="12sp"/>
+
+            <!-- Play button (right side) -->
+            <ImageView
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:src="@drawable/ic_play"
+            android:tint="#A855F7"
+                android:background="@drawable/bg_circle_white"
+                android:padding="8dp"
+                android:contentDescription="Play"/>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Double-tap-to-like burst — same pattern as the grid cells. -->
+    <ImageView android:id="@+id/iv_double_tap_heart"
+        android:layout_width="80dp" android:layout_height="80dp"
+        android:layout_gravity="center"
+        android:src="@drawable/ic_heart_filled"
+        android:tint="#FFFFFF"
+        android:alpha="0"
+        android:elevation="4dp"
+        android:contentDescription="Liked"
+        android:visibility="gone"/>
+
+</FrameLayout>

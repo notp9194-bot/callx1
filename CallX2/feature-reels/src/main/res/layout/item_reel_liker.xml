@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- item_reel_liker.xml — used by ReelLikesBottomSheet AND ReelSharesBottomSheet -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="72dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingStart="16dp"
+    android:paddingEnd="12dp"
+    android:background="?attr/selectableItemBackground">
+
+    <!-- Avatar + story ring — same gradient/seen/hidden ring reused via
+         StoryRingApplier (see item_follow_user.xml doc). Wired in
+         ReelLikesBottomSheet$LikersAdapter, CollaboratorsBottomSheet$RowAdapter,
+         and ReelSharesBottomSheet$SharersAdapter. -->
+    <FrameLayout
+        android:layout_width="50dp"
+        android:layout_height="50dp">
+        <ImageView
+            android:id="@+id/iv_story_ring"
+            android:layout_width="50dp"
+            android:layout_height="50dp"
+            android:visibility="gone"
+            android:contentDescription="@null"/>
+        <de.hdodenhof.circleimageview.CircleImageView
+            android:id="@+id/iv_avatar"
+            android:layout_width="43dp"
+            android:layout_height="43dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_person"/>
+    </FrameLayout>
+
+    <!-- Name + username column -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingEnd="4dp">
+
+        <!-- Name row with verified badge -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/tv_name"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textSize="14sp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="?attr/colorOnSurface"
+                android:maxLines="1"
+                android:ellipsize="end"/>
+
+            <!-- Verified checkmark — hidden by default -->
+            <ImageView
+                android:id="@+id/iv_verified"
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:layout_marginStart="4dp"
+                android:src="@drawable/ic_verified"
+                android:visibility="gone"
+                android:contentDescription="Verified"/>
+
+        </LinearLayout>
+
+        <!-- @username sub-label -->
+        <TextView
+            android:id="@+id/tv_username"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textSize="12sp"
+            android:textColor="?attr/colorOnSurface"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone"/>
+
+        <!-- Repost timestamp (used by SharesBottomSheet only) -->
+        <TextView
+            android:id="@+id/tv_timestamp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textSize="11sp"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:visibility="gone"/>
+
+    </LinearLayout>
+
+    <!-- Follow button (hidden for own user) — background set dynamically in
+         ReelLikesBottomSheet$LikersAdapter#styleFollowBtn(); this is just the
+         fallback shown before the first bind (see item_follow_user.xml's
+         btn_follow_action for the pill this was reused from). -->
+    <Button
+        android:id="@+id/btn_follow"
+        android:layout_width="wrap_content"
+        android:layout_height="32dp"
+        android:text="Follow"
+        android:textSize="12sp"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_follow_action_btn"
+        android:textColor="@android:color/white"
+        android:visibility="visible"/>
+
+    <!-- Message button -->
+    <Button
+        android:id="@+id/btn_message"
+        android:layout_width="wrap_content"
+        android:layout_height="32dp"
+        android:text="Message"
+        android:textSize="12sp"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:background="@drawable/bg_btn_secondary"
+        android:textColor="?attr/colorOnSurface"/>
+
+</LinearLayout>

@@ -25,7 +25,6 @@ public class ZoomLayout extends FrameLayout {
     public static final float MIN = 1f, MAX = 4f;
 
     private float scale = 1f;
-    private float layoutScale = 1f;      // child ki height isi scale se measure hoti hai (relayout sirf settle par)
     private float tx = 0f;
     private Listener listener;
     private final ScaleGestureDetector scaleDetector;
@@ -72,7 +71,7 @@ public class ZoomLayout extends FrameLayout {
         View ch = getChildAt(0);
         if (ch != null) {
             ch.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(h / layoutScale)), MeasureSpec.EXACTLY));
+                    MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(h / scale)), MeasureSpec.EXACTLY));
         }
     }
 
@@ -104,7 +103,7 @@ public class ZoomLayout extends FrameLayout {
         float old = scale;
         scale = s;
         tx = focusX - contentX * scale;
-        if (settled && layoutScale != scale) { layoutScale = scale; requestLayout(); }   // pinch ke beech sirf transform
+        if (old != scale) requestLayout(); else apply();
         apply();
         if (listener != null) listener.onZoom(scale, settled);
     }

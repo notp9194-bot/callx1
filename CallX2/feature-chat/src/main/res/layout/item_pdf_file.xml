@@ -14,7 +14,7 @@
         android:layout_width="44dp"
         android:layout_height="44dp"
         android:padding="10dp"
-        android:background="@drawable/bg_qa_card_light"
+        android:background="@drawable/bg_pdf_icon_tile"
         android:src="@drawable/ic_pdf"/>
 
     <LinearLayout
@@ -30,7 +30,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="middle"
             android:maxLines="1"
-            android:textColor="@color/text_primary"
+            android:textColor="@color/pdf_text"
             android:textSize="15sp"
             android:textStyle="bold"/>
 
@@ -39,20 +39,17 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:maxLines="1"
-            android:textColor="@color/text_secondary"
+            android:textColor="@color/pdf_text_dim"
             android:textSize="13sp"/>
     </LinearLayout>
 
-    <CheckBox
+    <View
         android:id="@+id/pdf_row_check"
         android:layout_width="24dp"
         android:layout_height="24dp"
         android:layout_marginStart="8dp"
         android:layout_marginEnd="8dp"
-        android:background="@drawable/selector_trim_chip_check"
-        android:button="@null"
-        android:clickable="false"
-        android:focusable="false"/>
+        android:background="@drawable/bg_pdf_check"/>
 
     <ImageView
         android:id="@+id/pdf_row_remove"
@@ -62,6 +59,6 @@
         android:background="?attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/pdf_remove"
         android:src="@drawable/ic_close"
-        android:tint="@color/text_secondary"
+        android:tint="@color/pdf_text_dim"
         android:visibility="gone"/>
 </LinearLayout>

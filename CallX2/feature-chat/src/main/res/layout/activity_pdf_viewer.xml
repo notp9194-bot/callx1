@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/surface_bg"
+    android:background="@color/pdf_surface"
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
@@ -16,7 +16,7 @@
         android:layout_marginTop="4dp"
         android:layout_marginEnd="12dp"
         android:layout_marginBottom="8dp"
-        android:background="@drawable/bg_trim_subcard"
+        android:background="@drawable/bg_pdf_card"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:padding="10dp">
@@ -25,7 +25,7 @@
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:padding="9dp"
-            android:background="@drawable/bg_qa_card_light"
+            android:background="@drawable/bg_pdf_icon_tile"
             android:src="@drawable/ic_pdf"/>
 
         <LinearLayout
@@ -41,7 +41,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="middle"
                 android:maxLines="1"
-                android:textColor="@color/text_primary"
+                android:textColor="@color/pdf_text"
                 android:textSize="14sp"
                 android:textStyle="bold"/>
 
@@ -50,7 +50,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:maxLines="1"
-                android:textColor="@color/text_secondary"
+                android:textColor="@color/pdf_text_dim"
                 android:textSize="12sp"/>
         </LinearLayout>
 
@@ -62,7 +62,7 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/pdf_download"
             android:src="@drawable/ic_media_edit_download"
-            android:tint="@color/brand_primary"/>
+            android:tint="@color/pdf_accent"/>
 
         <ImageView
             android:id="@+id/pdf_btn_share"
@@ -72,7 +72,7 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/pdf_share"
             android:src="@drawable/ic_share_reel"
-            android:tint="@color/brand_primary"/>
+            android:tint="@color/pdf_accent"/>
     </LinearLayout>
 
     <FrameLayout
@@ -98,7 +98,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|center_horizontal"
             android:layout_marginBottom="14dp"
-            android:background="@drawable/bg_video_duration_pill"
+            android:background="@drawable/bg_pdf_page_badge"
             android:paddingStart="14dp"
             android:paddingTop="5dp"
             android:paddingEnd="14dp"
@@ -112,14 +112,14 @@
             android:layout_width="36dp"
             android:layout_height="36dp"
             android:layout_gravity="center"
-            android:indeterminateTint="@color/brand_primary"/>
+            android:indeterminateTint="@color/pdf_accent"/>
     </FrameLayout>
 
     <LinearLayout
         android:id="@+id/pdf_zoom_bar"
         android:layout_width="match_parent"
         android:layout_height="56dp"
-        android:background="@color/surface_card"
+        android:background="@color/pdf_bg"
         android:gravity="center"
         android:orientation="horizontal">
 
@@ -131,7 +131,7 @@
             android:contentDescription="@string/pdf_zoom_out"
             android:gravity="center"
             android:text="@string/pdf_minus"
-            android:textColor="@color/brand_primary"
+            android:textColor="@color/pdf_accent"
             android:textSize="28sp"/>
 
         <TextView
@@ -143,7 +143,7 @@
             android:contentDescription="@string/pdf_zoom_in"
             android:gravity="center"
             android:text="@string/pdf_plus"
-            android:textColor="@color/brand_primary"
+            android:textColor="@color/pdf_accent"
             android:textSize="28sp"/>
 
         <TextView
@@ -152,13 +152,13 @@
             android:layout_height="40dp"
             android:layout_marginStart="12dp"
             android:layout_marginEnd="12dp"
-            android:background="@drawable/bg_poll_input_field"
+            android:background="@drawable/bg_pdf_search"
             android:gravity="center"
             android:minWidth="84dp"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
             android:text="@string/pdf_zoom_100"
-            android:textColor="@color/text_primary"
+            android:textColor="@color/pdf_text"
             android:textSize="14sp"
             android:textStyle="bold"/>
 
@@ -170,7 +170,7 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/pdf_rotate"
             android:src="@drawable/ic_media_edit_rotate"
-            android:tint="@color/brand_primary"/>
+            android:tint="@color/pdf_accent"/>
 
         <ImageView
             android:id="@+id/pdf_goto"
@@ -180,6 +180,6 @@
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/pdf_go_to_page"
             android:src="@drawable/ic_more_apps_stack"
-            android:tint="@color/brand_primary"/>
+            android:tint="@color/pdf_accent"/>
     </LinearLayout>
 </LinearLayout>

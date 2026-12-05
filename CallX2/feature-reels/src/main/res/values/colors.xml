@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand Colors -->
+    <color name="brand_primary">#5B5BF6</color>
+    <color name="brand_primary_dark">#4747D9</color>
+    <color name="brand_accent">#22D3A6</color>
+    
+    <!-- Light Mode - Text Colors -->
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#64748B</color>
+    <color name="text_muted">#94A3B8</color>
+    
+    <!-- Light Mode - Background & Surfaces -->
+    <color name="background_light">#FFFFFF</color>
+    <color name="surface_light">#F8F8F8</color>
+    <color name="surface_secondary_light">#F0F0F0</color>
+    
+    <!-- Light Mode - Sound Detail Screen -->
+    <color name="sound_detail_bg_light">#FFFFFF</color>
+    <color name="sound_detail_card_light">#F8F8F8</color>
+    <!-- Info panel above the reels grid — light mode only: matches the
+         grid/screen background (sound_detail_bg_light) instead of the
+         slightly-tinted card color. Night mode keeps the old card shade
+         (see values-night/colors.xml). -->
+    <color name="sound_detail_panel_bg">#FFFFFF</color>
+    <color name="sound_detail_text_light">#1A1A1A</color>
+    <color name="sound_detail_subtext_light">#666666</color>
+    <color name="sound_detail_button_light">#E8E8E8</color>
+    <!-- "Use with Video" accent — darker green for contrast on the light
+         button background (sound_detail_button_light #E8E8E8). See
+         values-night for the brighter dark-mode shade. -->
+    <color name="sound_detail_video_accent">#1DB954</color>
+    <!-- Box/pill border — fill now matches the panel background exactly
+         (?attr/colorSurface), so a faint stroke is what keeps each box
+         (waveform card, creator row, chips, Camera/Video/Add-to-profile
+         pills) readable as its own shape, like a soft drop-shadow edge
+         instead of a flat-color block. Kept low-alpha black on the white
+         panel so it reads as a shadow line, not a hard outline. -->
+    <color name="sound_detail_box_border">#14000000</color>
+    <!-- Premium flat redesign: subtle background TINT replaces the border/
+         elevation on every box (waveform card, creator row, chips, action
+         pills) — a faint brand-tinted off-white instead of a stroke or a
+         shadow, so shapes read as flat, softly-colored surfaces. -->
+    <color name="sound_detail_box_tint">#F6F6FB</color>
+    <color name="sound_drag_handle">#D9D9DC</color>
+    
+    <!-- Common Colors -->
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="background_dark">#FF1A1A1A</color>
+    <color name="divider">#E2E8F0</color>
+    <color name="green_accent">#00F260</color>
+    <color name="blue_accent">#00C6FF</color>
+    <color name="icon_tint">#AAFFFFFF</color>
+    <color name="gray_light">#CCCCCC</color>
+
+    <!-- Reel grid gutter (the 1dp padding gap between grid thumbnails on
+         UserReelsActivity) — white in light mode, black in dark mode
+         (values-night/colors.xml), Instagram-style. Was hardcoded #FFFFFF
+         before, which stayed white even in dark mode. -->
+    <color name="reel_grid_gutter">#FFFFFF</color>
+
+    <!-- Grid thumbnail views-count pill (item_saved_reel.xml) — Light Mode.
+         Pill is a white chip (bg_reel_views_pill.xml), text/icon are black
+         to match; dark mode flips both the pill and this color (see
+         values-night/colors.xml + drawable-night/bg_reel_views_pill.xml). -->
+    <color name="reel_grid_views_text">#FF000000</color>
+
+    <!-- "View All Reels" pill button (UserReelsActivity) — solid black
+         pill with bright green text/icon, same in light & dark mode by
+         design (it floats over the reel thumbnails, not app chrome).
+         view_all_reels_bg darkened slightly off pure black + a thin
+         translucent green stroke for a "premium" outlined-chip look. -->
+    <color name="view_all_reels_bg">#0D0D0D</color>
+    <color name="view_all_reels_ripple">#3300F260</color>
+    <color name="view_all_reels_stroke">#4D00F260</color>
+
+    <!-- ── Modern Reels bottom nav (see bg_reel_bottom_nav.xml / shape_reel_nav.xml) ── -->
+    <!-- Translucent brand-tinted pill behind the selected tab's icon. -->
+    <color name="reel_nav_indicator">#3D5B5BF6</color>
+    <!-- Full-opacity icon color for the selected tab. -->
+    <color name="reel_nav_icon_selected">#FFFFFFFF</color>
+    <!-- Dimmed icon color for unselected tabs — the "modern" muted-vs-highlighted
+         contrast in place of every icon being the same flat white. -->
+    <color name="reel_nav_icon_unselected">#8CFFFFFF</color>
+
+    <!-- ── ReelPhotoMusicTrimActivity ("Adjust Music") — Light Mode ── -->
+    <!-- Brand gradient used for the trim handles / selected waveform range /
+         "Use this audio" CTA — same two accent colors already used elsewhere
+         in this screen (FF3B5C pink → A855F7 purple), same in both modes. -->
+    <color name="trim_gradient_start">#FF3B5C</color>
+    <color name="trim_gradient_end">#A855F7</color>
+    <color name="trim_screen_bg">#FFFFFF</color>
+    <color name="trim_card_bg">#F6F6F9</color>
+    <color name="trim_subcard_bg">#FFFFFF</color>
+    <color name="trim_divider">#E3E3EA</color>
+    <color name="trim_text_primary">#14141A</color>
+    <color name="trim_text_secondary">#6B6B76</color>
+    <color name="trim_text_muted">#9A9AA4</color>
+    <color name="trim_photo_placeholder">#ECECF1</color>
+    <color name="trim_waveform_dim">#D6D6DE</color>
+    <color name="trim_chip_bg">#FFFFFF</color>
+    <color name="trim_chip_stroke">#DCDCE4</color>
+    <color name="trim_chip_selected_bg">#1AFF3B5C</color>
+    <color name="trim_circle_btn_bg">#14000000</color>
+    <color name="trim_circle_btn_bg_on_photo">#4D000000</color>
+    <color name="trim_tooltip_bg">#E6141420</color>
+    <color name="trim_tooltip_text">#FFFFFF</color>
+
+    <!-- X (Twitter) badge glyph — dark on the light-mode surface fill,
+         white on the night solid-black badge (see bg_social_x_btn_adaptive). -->
+    <color name="x_logo_tint">#0F1419</color>
+
+    <!-- Premium-feature badge (SoundDetail "Use in Camera"/"Use with Video"
+         buttons) — same gold in light & dark mode by design, matches how
+         other premium/CTA accents in this file (e.g. view_all_reels_stroke)
+         stay fixed regardless of theme. -->
+    <color name="premium_badge_gold">#FFC947</color>
+
+    <!-- Reel comment reply-thread line + curved arrow (ReplyConnectorView and
+         the parent trunk in item_reel_comment.xml). Separate from text_muted so
+         it stays visible in dark mode. Light: text_muted hue (#94A3B8) at 60% alpha. -->
+    <color name="thread_line">#9994A3B8</color>
+
+    <!-- Comment char counter when near the 300 limit (light) -->
+    <color name="comment_counter_warn">#E53935</color>
+
+    <!-- Comment input bar icons (light). Attach icon used text_muted, which is
+         #555555/#808080 in dark builds and nearly invisible on the field. -->
+    <color name="comment_input_icon">#64748B</color>
+    <!-- Send icon: explicit tint (alias of brand_primary so the app module's
+         brand colour still wins; change here to restyle only the send icon). -->
+    <color name="comment_send_icon">@color/brand_primary</color>
+
+    <!-- Reel comment system: colours that used to be hardcoded in layouts/Java. -->
+    <color name="reel_accent_cyan">#6BCFEF</color>        <!-- search icons, @mention text -->
+    <color name="reel_pin_icon">#00E5FF</color>           <!-- pinned-comment badge icon -->
+    <color name="reel_pin_label">#FF9800</color>          <!-- "Pinned comment" label -->
+    <color name="reel_like_heart">#FF416C</color>         <!-- liked heart, "Liked by creator" -->
+    <color name="reel_error_red">#FF3B5C</color>          <!-- "Failed - tap to retry" -->
+    <color name="reel_reaction_chip_text">#5B5BF6</color>      <!-- reaction chips under a comment -->
+</resources>

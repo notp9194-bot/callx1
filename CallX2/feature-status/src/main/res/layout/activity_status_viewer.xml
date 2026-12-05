@@ -1,0 +1,569 @@
+<?xml version="1.0" encoding="utf-8"?>
+  <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+      xmlns:app="http://schemas.android.com/apk/res-auto"
+      android:layout_width="match_parent"
+      android:layout_height="match_parent"
+      android:background="#0B0F17">
+
+      <!-- Instagram-style layout: [ rounded story card ] over [ solid reply bar ].
+           Everything that used to float over the full-screen photo now lives in
+           fl_story_card; only the reply row moved out (ll_reply_bar). The column
+           shrinks the card when the keyboard opens (insets applied in code). -->
+      <!-- Whole-screen blurred, color-matched backdrop (behind status bar, card gap and
+           reply bar) — same blurred copy of the photo as iv_status_bg, Instagram style.
+           Hidden (flat dark root) for video / text statuses. -->
+      <ImageView
+          android:id="@+id/iv_root_bg"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:scaleType="centerCrop"
+          android:importantForAccessibility="no"
+          android:visibility="gone"/>
+
+      <LinearLayout
+          android:id="@+id/ll_viewer_column"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:orientation="vertical">
+
+      <FrameLayout
+          android:id="@+id/fl_story_card"
+          android:layout_width="match_parent"
+          android:layout_height="0dp"
+          android:layout_weight="1"
+          android:clipToOutline="true">
+
+      <!-- Full-screen content layers -->
+      <!-- WhatsApp-style backdrop: a blurred, darkened, cropped copy of the
+           same image fills the whole screen behind the actual photo, which
+           is shown with fitCenter (never cropped) on top of it. See
+           StatusViewerActivity#showImageStatusFromUrl() / StatusBlurTransformation. -->
+      <ImageView
+          android:id="@+id/iv_status_bg"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:scaleType="centerCrop"
+          android:visibility="gone"/>
+
+      <ImageView
+          android:id="@+id/iv_status"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:scaleType="fitCenter"
+          android:visibility="gone"/>
+
+      <androidx.media3.ui.PlayerView
+          android:id="@+id/player_view"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          app:surface_type="texture_view"
+          app:use_controller="false"
+          android:visibility="gone"/>
+
+      <!-- Video poster: the status thumbnail covers the (black) TextureView until the first
+           video frame is rendered (Player.Listener#onRenderedFirstFrame hides it), so a video
+           never opens on a black frame. Same rounded fitCenter geometry as iv_status. -->
+      <ImageView
+          android:id="@+id/iv_video_poster"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:scaleType="fitCenter"
+          android:importantForAccessibility="no"
+          android:visibility="gone"/>
+
+      <!-- Mid-playback buffering loader (shown only after a ~400 ms stall; never intercepts touch). -->
+      <ProgressBar
+          android:id="@+id/pb_video_buffering"
+          android:layout_width="36dp"
+          android:layout_height="36dp"
+          android:layout_gravity="center"
+          android:indeterminate="true"
+          android:indeterminateTint="@android:color/white"
+          android:importantForAccessibility="no"
+          android:visibility="gone"/>
+
+      <!-- Instagram-style floating reaction replay — plays once when this
+           status/reel-as-status has received emoji reactions. Purely
+           visual, never intercepts touch. See
+           StatusViewerActivity#playReactionBurstIfAny(). -->
+      <com.callx.app.reaction.FloatingReactionOverlayView
+          android:id="@+id/reaction_burst_overlay"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"
+          android:visibility="gone"/>
+
+      <!-- Text status — v507: ViewStub, inflated on first text status. -->
+      <ViewStub
+          android:id="@+id/stub_text_status"
+          android:inflatedId="@+id/fl_text_status"
+          android:layout="@layout/view_status_text_layer"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"/>
+
+      <!-- ── Reshare attribution card (reel_reshare / post_reshare) — v507: ViewStub,
+           inflated only for reshared statuses. Gravity/margin live here (stub params win). ── -->
+      <ViewStub
+          android:id="@+id/stub_reshare_card"
+          android:inflatedId="@+id/fl_reshare_attribution_container"
+          android:layout="@layout/view_status_reshare_card"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:layout_gravity="bottom|center_horizontal"
+          android:layout_marginBottom="100dp"/>
+
+      <!-- Touch capture layer -->
+      <View
+          android:id="@+id/touch_layer"
+                    android:contentDescription="@string/viewer_cd_touch_layer"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"/>
+
+      <!-- Fixed-height top/bottom scrims (non-clickable → taps pass through to
+           touch_layer). Keep header + caption/reply bar readable over any photo,
+           independent of how tall the caption is. -->
+      <com.callx.app.viewer.NoOverlapView
+          android:id="@+id/view_top_scrim"
+          android:layout_width="match_parent"
+          android:layout_height="80dp"
+          android:layout_gravity="top"
+          android:background="@drawable/bg_status_top_scrim"
+          android:importantForAccessibility="no"/>
+      <com.callx.app.viewer.NoOverlapView
+          android:id="@+id/view_bottom_scrim"
+          android:layout_width="match_parent"
+          android:layout_height="80dp"
+          android:layout_gravity="bottom"
+          android:background="@drawable/bg_status_bottom_scrim"
+          android:importantForAccessibility="no"/>
+
+      <!-- Interactive sticker overlay (music/countdown/quiz/question cards).
+           v507: ViewStub — inflated only when a status actually has stickers (or a load-error
+           card). Still declared after touch_layer so sticker taps win over tap-to-navigate;
+           ViewStub keeps its slot in the parent, so z-order is unchanged. -->
+      <ViewStub
+          android:id="@+id/stub_sticker_overlay"
+          android:inflatedId="@+id/fl_sticker_overlay"
+          android:layout="@layout/view_status_sticker_overlay"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"/>
+      <!-- Top chrome -->
+      <com.callx.app.viewer.NoOverlapLinearLayout
+          android:id="@+id/ll_top_chrome"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="vertical"
+          android:paddingTop="8dp">
+
+          <!-- Progress bars -->
+          <LinearLayout
+              android:id="@+id/segments_container"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="horizontal"
+              android:paddingStart="8dp"
+              android:paddingEnd="8dp"
+              android:paddingTop="4dp"
+              android:paddingBottom="4dp"
+              android:gravity="center_vertical"/>
+
+          <!-- Header row: avatar + name + expiry + more + close -->
+          <LinearLayout
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="horizontal"
+              android:paddingStart="15dp"
+              android:paddingEnd="8dp"
+              android:paddingTop="6dp"
+              android:paddingBottom="8dp"
+              android:gravity="center_vertical">
+
+              <de.hdodenhof.circleimageview.CircleImageView
+                  android:id="@+id/iv_owner"
+                    android:contentDescription="@string/viewer_cd_owner_avatar"
+                  android:layout_width="32dp"
+                  android:layout_height="32dp"
+                  android:src="@drawable/ic_person"/>
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_weight="1"
+                  android:orientation="vertical"
+                  android:layout_marginStart="15dp">
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:orientation="horizontal"
+                      android:gravity="center_vertical">
+
+                      <TextView
+                          android:id="@+id/tv_owner"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:textColor="@color/white"
+                          android:textStyle="bold"
+                          android:textSize="15sp"
+                          android:shadowColor="@color/black"
+                          android:shadowRadius="2"
+                          android:shadowDx="0"
+                          android:shadowDy="1"/>
+
+                      <ImageView
+                          android:id="@+id/iv_owner_verified"
+                          android:layout_width="14dp"
+                          android:layout_height="14dp"
+                          android:layout_marginStart="4dp"
+                          android:src="@drawable/ic_verified_pink"
+                          android:visibility="gone"
+                          android:contentDescription="@string/viewer_cd_verified"/>
+
+                      <TextView
+                          android:id="@+id/tv_timestamp"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="8dp"
+                          android:textColor="#CCFFFFFF"
+                          android:textSize="13sp"/>
+                  </LinearLayout>
+
+                  <!-- NEW: audio-name ticker, directly below the owner name —
+                       shown only when this status has a music sticker attached.
+                       Reuses core's MusicTickerView, the exact same component
+                       (and continuous-scroll animation) already used by the
+                       reel player's bio song row (ll_bio_song_row /
+                       tv_bio_song_name in fragment_reel_player.xml) — no
+                       duplicate ticker implementation. -->
+                  <LinearLayout
+                      android:id="@+id/ll_status_song_row"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="2dp"
+                      android:orientation="horizontal"
+                      android:gravity="center_vertical"
+                      android:visibility="gone">
+
+                      <ImageView
+                          android:layout_width="11dp"
+                          android:layout_height="11dp"
+                          android:src="@drawable/ic_music_note"
+                          android:tint="@color/white"
+                          android:contentDescription="@string/viewer_cd_song"/>
+
+                      <com.callx.app.views.MusicTickerView
+                          android:id="@+id/tv_status_song_name"
+                          android:layout_width="150dp"
+                          android:layout_height="wrap_content"
+                          android:layout_marginStart="4dp"/>
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="horizontal"
+                      android:gravity="center_vertical">
+
+                      <!-- FIX: expiry label — was findViewWithTag, now proper ID -->
+                      <TextView
+                          android:id="@+id/tv_expiry_label"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:textColor="#AAFFFFFF"
+                          android:textSize="11sp"
+                          android:visibility="gone"/>
+
+                  </LinearLayout>
+
+              </LinearLayout>
+
+              <!-- More options -->
+              <ImageButton
+                  android:id="@+id/btn_more"
+                  android:layout_width="40dp"
+                  android:layout_height="40dp"
+                  android:padding="8dp"
+                  android:scaleType="fitCenter"
+                  android:src="@drawable/ic_status_more_lines"
+                  android:tint="@color/white"
+                  android:contentDescription="@string/viewer_cd_more"
+                  android:background="?attr/selectableItemBackgroundBorderless"/>
+
+              <!-- Close -->
+              <ImageButton
+                  android:id="@+id/btn_close_status"
+                    android:contentDescription="@string/viewer_cd_close"
+                  android:layout_width="40dp"
+                  android:layout_height="40dp"
+                  android:visibility="gone"
+                  android:src="@drawable/ic_back"
+                  android:tint="@color/white"
+                  android:background="?attr/selectableItemBackgroundBorderless"/>
+
+          </LinearLayout>
+
+      </com.callx.app.viewer.NoOverlapLinearLayout>
+
+      <!-- Mute button (video only) -->
+      <ImageButton
+          android:id="@+id/btn_mute"
+          android:layout_width="44dp"
+          android:layout_height="44dp"
+          android:layout_gravity="end|top"
+          android:layout_marginTop="72dp"
+          android:layout_marginEnd="12dp"
+          android:src="@drawable/ic_volume_on"
+          android:tint="@color/white"
+          android:background="@drawable/bg_circle_dark"
+          android:padding="8dp"
+          android:visibility="gone"
+          android:contentDescription="@string/viewer_cd_mute"/>
+
+
+      <!-- Bottom chrome -->
+      <com.callx.app.viewer.NoOverlapLinearLayout
+          android:id="@+id/ll_bottom_chrome"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:layout_gravity="bottom"
+          android:orientation="vertical"
+          android:paddingTop="32dp"
+          android:paddingBottom="14dp"
+          android:paddingStart="14dp"
+          android:paddingEnd="14dp">
+
+          <!-- v576: ORDER MATTERS. ll_bottom_chrome is bottom-anchored, so anything that grows (live comments)
+               must sit ABOVE the static text. Caption/location/seen-by are last = pinned to the bottom,
+               comment rows grow upward and never push the caption. -->
+          <!-- Live comment stack (Instagram-style): newest row slides in at the bottom, older rows are pushed
+               up, each row fades out on its own timer. Filled by StatusViewerActivity#updateLiveComments().
+               Sits directly above the avatar pill below. -->
+          <com.callx.app.viewer.NoOverlapLinearLayout
+              android:id="@+id/ll_live_comments"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:layout_gravity="start"
+              android:layout_marginBottom="6dp"
+              android:orientation="vertical"
+              android:clipChildren="false"
+              android:visibility="gone"/>
+
+          <!-- Latest-replies overlay — v508: ViewStub, inflated the first time a status has replies
+               (view_status_last_reply_bubble.xml; Instagram-style stacked avatars + newest comment). -->
+          <ViewStub
+              android:id="@+id/stub_last_reply_bubble"
+              android:inflatedId="@+id/ll_last_reply_bubble"
+              android:layout="@layout/view_status_last_reply_bubble"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:layout_gravity="start"
+              android:layout_marginBottom="8dp"/>
+
+          <!-- FIX: Location tag — was findViewWithTag("tv_location_tag"), now proper ID -->
+          <TextView
+              android:id="@+id/tv_location_tag"
+              android:layout_width="wrap_content"
+              android:layout_height="wrap_content"
+              android:textColor="#EEFFFFFF"
+              android:textSize="13sp"
+              android:paddingBottom="4dp"
+              android:drawablePadding="4dp"
+              android:visibility="gone"/>
+
+          <!-- Caption -->
+          <TextView
+              android:id="@+id/tv_caption"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:textColor="@color/white"
+              android:textSize="17sp"
+              android:lineSpacingMultiplier="1.1"
+              android:paddingBottom="10dp"
+              android:shadowColor="#CC000000"
+              android:shadowRadius="6"
+              android:shadowDx="0"
+              android:shadowDy="1"
+              android:visibility="gone"/>
+
+          <!-- Seen-by bar (owner only): viewer avatars + "Seen by N" | divider | "Viewers ^" pill. Transparent background. -->
+          <LinearLayout
+              android:id="@+id/ll_seen_by"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="horizontal"
+              android:gravity="center_vertical"
+              android:paddingTop="4dp"
+              android:paddingBottom="8dp"
+              android:background="@android:color/transparent"
+              android:clickable="true"
+              android:focusable="true"
+              android:importantForAccessibility="yes"
+              android:visibility="gone">
+
+              <LinearLayout
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:gravity="center_horizontal">
+
+                  <LinearLayout
+                      android:id="@+id/ll_seen_avatars"
+                      android:layout_width="wrap_content"
+                      android:layout_height="36dp"
+                      android:orientation="horizontal"
+                      android:gravity="center_vertical"/>
+
+                  <TextView
+                      android:id="@+id/tv_seen_by"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:paddingTop="2dp"
+                      android:textColor="@color/white"
+                      android:textSize="13sp"
+                      android:shadowColor="#CC000000"
+                      android:shadowRadius="4"
+                      android:shadowDx="0"
+                      android:shadowDy="1"/>
+              </LinearLayout>
+
+              <View
+                  android:layout_width="1dp"
+                  android:layout_height="44dp"
+                  android:layout_marginStart="16dp"
+                  android:layout_marginEnd="16dp"
+                  android:background="#40FFFFFF"/>
+
+              <LinearLayout
+                  android:id="@+id/ll_viewers_pill"
+                  android:layout_width="0dp"
+                  android:layout_height="48dp"
+                  android:layout_weight="1"
+                  android:orientation="horizontal"
+                  android:gravity="center"
+                  android:paddingStart="16dp"
+                  android:paddingEnd="16dp"
+                  android:importantForAccessibility="noHideDescendants"
+                  android:background="@drawable/bg_seen_viewers_pill">
+
+                  <ImageView
+                      android:layout_width="22dp"
+                      android:layout_height="22dp"
+                      android:src="@drawable/ic_seenby_eye"
+                      android:importantForAccessibility="no"
+                      app:tint="@color/white"/>
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="10dp"
+                      android:layout_marginEnd="10dp"
+                      android:text="@string/seenby_viewers_pill"
+                      android:textColor="@color/white"
+                      android:textSize="15sp"
+                      android:singleLine="true"/>
+
+                  <ImageView
+                      android:layout_width="20dp"
+                      android:layout_height="20dp"
+                      android:src="@drawable/ic_chevron_down"
+                      android:rotation="180"
+                      android:importantForAccessibility="no"
+                      app:tint="@color/white"/>
+              </LinearLayout>
+          </LinearLayout>
+
+
+      </com.callx.app.viewer.NoOverlapLinearLayout>
+      </FrameLayout><!-- /fl_story_card -->
+
+      <!-- Reply bar: solid strip UNDER the card (no longer an overlay on the photo) -->
+      <com.callx.app.viewer.NoOverlapLinearLayout
+          android:id="@+id/ll_reply_bar"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="vertical"
+          android:paddingTop="8dp"
+          android:paddingBottom="12dp"
+          android:paddingStart="12dp"
+          android:paddingEnd="12dp">
+
+          <!-- Reaction + reply row -->
+          <LinearLayout
+              android:id="@+id/ll_reply_row"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:orientation="horizontal"
+              android:gravity="center_vertical">
+
+              <!-- Instagram-style pill: fixed "Send message" hint (no floating label),
+                   thin translucent outline, transparent fill. PRIVATE reply: types inline and
+                   goes to the chat DM only (see setupReplyButton). -->
+              <EditText
+                  android:id="@+id/et_reply"
+                  android:layout_width="0dp"
+                  android:layout_height="44dp"
+                  android:layout_weight="1"
+                  android:background="@drawable/bg_status_reply_pill"
+                  android:hint="@string/status_reply_hint"
+                  android:textColorHint="#B3FFFFFF"
+                  android:textColor="@color/white"
+                  android:textSize="15sp"
+                  android:gravity="center_vertical"
+                  android:paddingStart="18dp"
+                  android:paddingEnd="18dp"
+                  android:maxLines="1"
+                  android:inputType="textCapSentences"
+                  android:importantForAutofill="no"/>
+
+
+              <!-- v511: PUBLIC comment (visible to every viewer, no chat DM).
+                   The pill above is PRIVATE ("Send message"). -->
+              <ImageButton
+                  android:id="@+id/btn_public_comment"
+                  android:layout_width="44dp"
+                  android:layout_height="44dp"
+                  android:layout_marginStart="6dp"
+                  android:padding="10dp"
+                  android:src="@drawable/ic_status_comment"
+                  android:tint="@color/white"
+                  android:background="?attr/selectableItemBackgroundBorderless"
+                  android:contentDescription="@string/viewer_cd_public_comment"/>
+
+              <!-- WhatsApp-style quick-like: single tap sends a ❤️ reaction
+                   immediately (no picker); tap again to remove it. Long-press
+                   still opens the full emoji picker via btn_react above. -->
+              <ImageButton
+                  android:id="@+id/btn_like_heart"
+                  android:layout_width="44dp"
+                  android:layout_height="44dp"
+                  android:layout_marginStart="6dp"
+                  android:padding="9dp"
+                  android:src="@drawable/ic_heart"
+                  android:background="?attr/selectableItemBackgroundBorderless"
+                  android:contentDescription="@string/viewer_cd_like"/>
+
+              <ImageButton
+                  android:id="@+id/btn_send_reply"
+                  android:layout_width="44dp"
+                  android:layout_height="44dp"
+                  android:layout_marginStart="4dp"
+                  android:src="@drawable/ic_status_share"
+                  android:padding="9dp"
+                  android:tint="@color/white"
+                  android:background="?attr/selectableItemBackgroundBorderless"
+                  android:contentDescription="@string/status_share_desc"/>
+
+          </LinearLayout>
+
+      </com.callx.app.viewer.NoOverlapLinearLayout>
+      </LinearLayout><!-- /ll_viewer_column -->
+
+      <!-- v507: swipe-up-to-react overlay is a ViewStub now — inflated on first swipe-up
+           (StatusViewerActivity#ensureQuickReactionOverlay()). See view_status_quick_reaction.xml. -->
+      <ViewStub
+          android:id="@+id/stub_quick_reaction"
+          android:inflatedId="@+id/fl_quick_reaction_overlay"
+          android:layout="@layout/view_status_quick_reaction"
+          android:layout_width="match_parent"
+          android:layout_height="match_parent"/>
+
+  </FrameLayout>

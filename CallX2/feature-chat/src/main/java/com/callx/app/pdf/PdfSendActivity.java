@@ -127,7 +127,7 @@ public class PdfSendActivity extends PdfBaseActivity {
 
     private void updateButton() {
         int n = selectedUris().size();
-        setBtn(n > 0);
+        btn.setEnabled(n > 0);
         btn.setText(getString(chatMode ? R.string.pdf_send_n : R.string.pdf_share_n, n));
     }
 

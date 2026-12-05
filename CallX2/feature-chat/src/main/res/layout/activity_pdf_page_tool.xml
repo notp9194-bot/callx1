@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/surface_card"
+    android:background="@color/pdf_bg"
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
@@ -23,7 +23,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:textColor="@color/text_secondary"
+            android:textColor="@color/pdf_text_dim"
             android:textSize="13sp"/>
 
         <!-- Form (split / watermark / password) -->
@@ -39,14 +39,14 @@
                 android:id="@+id/pdf_input1"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
-                android:background="@drawable/bg_poll_input_field"
+                android:background="@drawable/bg_pdf_search"
                 android:imeOptions="actionNext"
                 android:maxLines="1"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
                 android:singleLine="true"
-                android:textColor="@color/text_primary"
-                android:textColorHint="@color/text_secondary"
+                android:textColor="@color/pdf_text"
+                android:textColorHint="@color/pdf_text_dim"
                 android:textSize="15sp"/>
 
             <EditText
@@ -54,14 +54,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:layout_marginTop="10dp"
-                android:background="@drawable/bg_poll_input_field"
+                android:background="@drawable/bg_pdf_search"
                 android:imeOptions="actionDone"
                 android:maxLines="1"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
                 android:singleLine="true"
-                android:textColor="@color/text_primary"
-                android:textColorHint="@color/text_secondary"
+                android:textColor="@color/pdf_text"
+                android:textColorHint="@color/pdf_text_dim"
                 android:textSize="15sp"
                 android:visibility="gone"/>
         </LinearLayout>
@@ -75,41 +75,41 @@
             android:orientation="horizontal"
             android:visibility="gone">
 
-            <CheckedTextView
+            <TextView
                 android:id="@+id/pdf_rot_90"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
-                android:background="@drawable/selector_trim_chip_bg"
+                android:background="@drawable/bg_pdf_seg"
                 android:gravity="center"
                 android:text="@string/pdf_rot_90"
-                android:textColor="@color/text_primary"
+                android:textColor="@color/pdf_text"
                 android:textStyle="bold"/>
 
-            <CheckedTextView
+            <TextView
                 android:id="@+id/pdf_rot_180"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
                 android:layout_marginStart="3dp"
                 android:layout_marginEnd="3dp"
                 android:layout_weight="1"
-                android:background="@drawable/selector_trim_chip_bg"
+                android:background="@drawable/bg_pdf_seg"
                 android:gravity="center"
                 android:text="@string/pdf_rot_180"
-                android:textColor="@color/text_primary"
+                android:textColor="@color/pdf_text"
                 android:textStyle="bold"/>
 
-            <CheckedTextView
+            <TextView
                 android:id="@+id/pdf_rot_270"
                 android:layout_width="0dp"
                 android:layout_height="40dp"
                 android:layout_marginStart="6dp"
                 android:layout_weight="1"
-                android:background="@drawable/selector_trim_chip_bg"
+                android:background="@drawable/bg_pdf_seg"
                 android:gravity="center"
                 android:text="@string/pdf_rot_270"
-                android:textColor="@color/text_primary"
+                android:textColor="@color/pdf_text"
                 android:textStyle="bold"/>
         </LinearLayout>
 
@@ -129,7 +129,7 @@
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
         android:layout_height="4dp"
-        android:progressTint="@color/brand_primary"
+        android:progressTint="@color/pdf_accent"
         android:visibility="invisible"/>
 
     <TextView
@@ -137,11 +137,10 @@
         android:layout_width="match_parent"
         android:layout_height="52dp"
         android:layout_margin="16dp"
-        android:background="@drawable/bg_trim_gradient_button"
-        android:alpha="0.45"
+        android:background="@drawable/bg_pdf_btn"
         android:enabled="false"
         android:gravity="center"
-        android:textColor="@color/text_on_primary"
+        android:textColor="@color/pdf_on_accent"
         android:textSize="16sp"
         android:textStyle="bold"/>
 </LinearLayout>

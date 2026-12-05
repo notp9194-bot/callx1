@@ -110,7 +110,7 @@ public class PdfPageToolActivity extends PdfBaseActivity {
                 break;
             default: break;
         }
-        setBtn(false);
+        primaryBtn.setEnabled(false);
     }
 
     private boolean gridMode() { return EXTRACT.equals(mode) || ROTATE.equals(mode) || REORDER.equals(mode); }
@@ -119,8 +119,8 @@ public class PdfPageToolActivity extends PdfBaseActivity {
         input = u;
         bindFileCard(u);
         PdfUtils.addRecent(this, u, PdfUtils.name(this, u), PdfUtils.size(this, u));
-        if (!gridMode()) { setBtn(true); return; }
-        setBtn(false);
+        if (!gridMode()) { primaryBtn.setEnabled(true); return; }
+        primaryBtn.setEnabled(false);
         final Context app = getApplicationContext();
         PdfExec.IO.execute(() -> {
             PdfPageSource s = null;
@@ -158,7 +158,7 @@ public class PdfPageToolActivity extends PdfBaseActivity {
                 @Override public void onSwiped(@NonNull RecyclerView.ViewHolder vh, int d) {}
             }).attachToRecyclerView(grid);
         }
-        setBtn(true);
+        primaryBtn.setEnabled(true);
     }
 
     // ── run ──────────────────────────────────────────────────────────────
@@ -211,7 +211,7 @@ public class PdfPageToolActivity extends PdfBaseActivity {
         }
         final Job fjob = job;
         setBusy(true);
-        setBtn(false);
+        primaryBtn.setEnabled(false);
         PdfExec.IO.execute(() -> {
             List<File> out = null;
             String err = null;
@@ -221,7 +221,7 @@ public class PdfPageToolActivity extends PdfBaseActivity {
             PdfExec.postMain(() -> {
                 if (isFinishing()) return;
                 setBusy(false);
-                setBtn(true);
+                primaryBtn.setEnabled(true);
                 if (res == null || res.isEmpty()) { toast(msg != null ? msg : getString(R.string.pdf_op_failed)); return; }
                 showResult(res);
             });
@@ -296,18 +296,18 @@ public class PdfPageToolActivity extends PdfBaseActivity {
         @Override public void onBindViewHolder(@NonNull VH h, int pos) {
             final int page = order.get(pos);
             h.num.setText(String.valueOf(pos + 1));
-            h.img.setBackgroundResource(selectable && sel.get(page) ? R.drawable.bg_media_edit_thumb_selected : R.drawable.bg_trim_subcard);
+            h.img.setSelected(selectable && sel.get(page));
             h.token++;
             final int tk = h.token;
             Bitmap hit = src != null ? src.peek(page, THUMB_W, 0) : null;
-            if (hit != null) h.setBmp(src, hit);
+            if (hit != null) h.img.setImageBitmap(hit);
             else {
-                h.setBmp(src, null);
+                h.img.setImageDrawable(null);
                 final PdfPageSource s = src;
                 PdfExec.RENDER.execute(() -> {
                     if (s == null) return;
                     final Bitmap bm = s.thumb(page, THUMB_W);
-                    if (bm != null) PdfExec.postMain(() -> { if (h.token == tk) h.setBmp(s, bm); });
+                    if (bm != null) PdfExec.postMain(() -> { if (h.token == tk) h.img.setImageBitmap(bm); });
                 });
             }
             h.itemView.setOnClickListener(v -> {
@@ -320,21 +320,12 @@ public class PdfPageToolActivity extends PdfBaseActivity {
             });
         }
 
-        @Override public void onViewRecycled(@NonNull VH h) { h.token++; h.setBmp(src, null); }
+        @Override public void onViewRecycled(@NonNull VH h) { h.token++; h.img.setImageDrawable(null); }
 
         final class VH extends RecyclerView.ViewHolder {
             final ImageView img;
             final TextView num;
             int token;
-            Bitmap shown;
-            void setBmp(PdfPageSource s, Bitmap b) {
-                if (s == null || shown == b) { if (shown == b) return; }
-                Bitmap old = shown;
-                shown = b;
-                if (s != null) s.acquire(b);
-                img.setImageBitmap(b);
-                if (s != null) s.release(old);
-            }
             VH(View v) {
                 super(v);
                 img = v.findViewById(R.id.pdf_thumb_img);

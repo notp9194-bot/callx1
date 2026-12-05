@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/surface_card"
+    android:background="@color/pdf_bg"
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
@@ -21,9 +21,9 @@
             android:layout_height="96dp"
             android:layout_gravity="center_horizontal"
             android:padding="26dp"
-            android:background="@drawable/bg_qa_card_light"
+            android:background="@drawable/bg_pdf_tile"
             android:src="@drawable/ic_photo_library"
-            android:tint="@color/brand_primary"/>
+            android:tint="@color/pdf_accent"/>
 
         <TextView
             android:layout_width="wrap_content"
@@ -33,7 +33,7 @@
             android:layout_marginBottom="16dp"
             android:gravity="center"
             android:text="@string/pdf_convert_hint"
-            android:textColor="@color/text_primary"
+            android:textColor="@color/pdf_text"
             android:textSize="16sp"
             android:textStyle="bold"/>
 
@@ -50,7 +50,7 @@
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
         android:layout_height="4dp"
-        android:progressTint="@color/brand_primary"
+        android:progressTint="@color/pdf_accent"
         android:visibility="invisible"/>
 
     <TextView
@@ -58,12 +58,11 @@
         android:layout_width="match_parent"
         android:layout_height="52dp"
         android:layout_margin="16dp"
-        android:background="@drawable/bg_trim_gradient_button"
-        android:alpha="0.45"
+        android:background="@drawable/bg_pdf_btn"
         android:enabled="false"
         android:gravity="center"
         android:text="@string/pdf_select_files"
-        android:textColor="@color/text_on_primary"
+        android:textColor="@color/pdf_on_accent"
         android:textSize="16sp"
         android:textStyle="bold"/>
 </LinearLayout>

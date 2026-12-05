@@ -1,0 +1,58 @@
+{
+  "_comment": "Merge these into your Firebase Realtime Database rules.",
+  "_instructions": [
+    "1. Open Firebase Console \u2192 Realtime Database \u2192 Rules tab",
+    "2. Merge the 'rules' object below into your existing rules JSON"
+  ],
+  "rules": {
+    "reelReposts": {
+      "$reelId": {
+        ".read": "auth != null",
+        "$reposterId": {
+          ".write": "auth != null && auth.uid === $reposterId",
+          ".validate": "newData.isNumber() || !newData.exists()"
+        }
+      }
+    },
+    "userReposts": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$reelId": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isNumber() || !newData.exists()"
+        }
+      }
+    },
+    "repostCaptions": {
+      "$reelId": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.hasChildren(['caption','uid','name','timestamp'])"
+        }
+      }
+    },
+    "reel_notifications": {
+      "$ownerUid": {
+        ".read": "auth != null && auth.uid === $ownerUid",
+        ".write": "auth != null",
+        "$notifId": {
+          ".validate": "newData.hasChildren(['type','senderUid','reel_id','timestamp'])"
+        }
+      }
+    },
+    "groupSenderKeys": {
+      "$groupId": {
+        "$recipientUid": {
+          "_comment_read": "Only the recipient can read their own mailbox — each entry is already ciphertext sealed to them specifically via the 1:1 X3DH/Double-Ratchet session, but no reason to let anyone else even fetch it.",
+          ".read": "auth != null && auth.uid === $recipientUid",
+          "$fromUid": {
+            "_comment_write": "Only an existing member of the group can drop a Sender Key distribution blob, and only under their OWN uid as the sender — matches GroupE2EManager's client write path (groupSenderKeys/{groupId}/{recipientUid}/{fromUid}).",
+            ".write": "auth != null && auth.uid === $fromUid && root.child('groups/' + $groupId + '/members/' + auth.uid).val() === true",
+            ".validate": "newData.isString()"
+          }
+        }
+      }
+    }
+  }
+}

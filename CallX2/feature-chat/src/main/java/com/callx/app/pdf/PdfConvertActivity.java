@@ -79,7 +79,7 @@ public class PdfConvertActivity extends PdfBaseActivity {
         rv.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             @NonNull @Override public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup p, int t) {
                 View v = LayoutInflater.from(p.getContext()).inflate(R.layout.item_pdf_menu_row, p, false);
-                v.setBackgroundResource(R.drawable.bg_trim_subcard);
+                v.setBackgroundResource(R.drawable.bg_pdf_card);
                 ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(58));
                 lp.bottomMargin = dp(8);
@@ -89,14 +89,14 @@ public class PdfConvertActivity extends PdfBaseActivity {
             @Override public void onBindViewHolder(@NonNull RecyclerView.ViewHolder h, int pos) {
                 ImageView ic = h.itemView.findViewById(R.id.pdf_menu_icon);
                 ic.setImageResource(icons[pos]);
-                ic.setColorFilter(ContextCompat.getColor(PdfConvertActivity.this, R.color.brand_primary));
+                ic.setColorFilter(ContextCompat.getColor(PdfConvertActivity.this, R.color.pdf_accent));
                 ((TextView) h.itemView.findViewById(R.id.pdf_menu_label)).setText(labels[pos]);
                 h.itemView.setOnClickListener(v -> choose(pos));
             }
             @Override public int getItemCount() { return icons.length; }
         });
         primaryBtn.setOnClickListener(v -> { if (lastOption >= 0) choose(lastOption); else toast(R.string.pdf_pick_option); });
-        setBtn(true);
+        primaryBtn.setEnabled(true);
 
         if (AUTO_SCAN.equals(getIntent().getStringExtra(EXTRA_AUTO))) rv.post(() -> choose(SCAN));
     }
@@ -135,7 +135,7 @@ public class PdfConvertActivity extends PdfBaseActivity {
 
     private void runConvert(final Job job) {
         setBusy(true);
-        setBtn(false);
+        primaryBtn.setEnabled(false);
         PdfExec.IO.execute(() -> {
             File out = null;
             String err = null;
@@ -145,7 +145,7 @@ public class PdfConvertActivity extends PdfBaseActivity {
             PdfExec.postMain(() -> {
                 if (isFinishing()) return;
                 setBusy(false);
-                setBtn(true);
+                primaryBtn.setEnabled(true);
                 if (res == null) { toast(msg != null ? msg : getString(R.string.pdf_op_failed)); return; }
                 List<File> l = new ArrayList<>();
                 l.add(res);
