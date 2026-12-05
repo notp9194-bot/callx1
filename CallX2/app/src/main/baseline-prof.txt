@@ -2981,3 +2981,9 @@ HSPLandroidx/dynamicanimation/animation/FloatValueHolder;->*(**)**
 Lcom/callx/app/chat/gesture/SwipeReplyHandler$LightEngine;
 Lcom/callx/app/chat/gesture/SwipeReplyHandler$RevealOverlay;
 Lcom/callx/app/chat/gesture/SwipeReplyHandler$FireTask;
+
+# v1054: shared-node cache key + perf-gate statics now on the bubble measure/draw hot path
+HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView$SharedKey;->*(**)**
+HSPLcom/callx/app/debug/OpenPerfLog;->acc(**)V
+HSPLcom/callx/app/debug/BubblePerfStats;->*(**)**
+Lcom/callx/app/conversation/canvas/MessageBubbleCanvasView$SharedKey;

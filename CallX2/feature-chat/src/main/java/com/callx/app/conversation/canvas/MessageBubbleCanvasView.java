@@ -1316,9 +1316,15 @@ public class MessageBubbleCanvasView extends View {
         final boolean sentFlag = isSentByCurrentUser(senderId);
         // PERF: warm the markdown + EmojiCompat span caches off the UI thread so bind()'s
         // formatBody() is a cache hit instead of a main-thread format/emoji pass (13 ms spike).
-        try { formatBody(text); } catch (Throwable ignored) {}
+        CharSequence body = text;
+        try { body = formatBody(text); } catch (Throwable ignored) {}
         int width = sLastKnownMaxTextWidth;
         if (width <= 0) return; // no real bubble measured yet this session
+        // The cached layout must be built from the SAME spanned text bind() draws (markdown spans +
+        // EmojiCompat), else a cache hit shows literal *markers* / different emoji widths and line breaks.
+        // EmojiCompat not ready yet + non-ASCII text -> don't cache a layout that would differ later.
+        if (body == null) body = text;
+        if (!emojiCompatReady() && hasNonAscii(text)) return;
         long key = textLayoutKey(text, width, sentFlag);
         synchronized (sTextLayoutCacheLock) {
             if (sTextLayoutCache.containsKey(key)) return;
@@ -1328,7 +1334,7 @@ public class MessageBubbleCanvasView extends View {
         StaticLayout layout;
         try {
             layout = StaticLayout.Builder
-                    .obtain(text, 0, text.length(), paint, width)
+                    .obtain(body, 0, body.length(), paint, width)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                     .setLineSpacing(0f, 1f)
                     .setIncludePad(false)
@@ -1364,6 +1370,18 @@ public class MessageBubbleCanvasView extends View {
             }
             if (evicted != null && evicted != entry) evicted.dropPrewarmedCollapsed();
         }
+    }
+
+    private static boolean emojiCompatReady() {
+        try {
+            return androidx.emoji2.text.EmojiCompat.get().getLoadState()
+                    == androidx.emoji2.text.EmojiCompat.LOAD_STATE_SUCCEEDED;
+        } catch (IllegalStateException e) { return false; }
+    }
+
+    private static boolean hasNonAscii(String t) {
+        for (int i = 0, n = t.length(); i < n; i++) if (t.charAt(i) >= 0x2190) return true;
+        return false;
     }
 
     private static final int PREWARM_COLLAPSED_MAX = 12;
@@ -8463,6 +8481,11 @@ public class MessageBubbleCanvasView extends View {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         lastWSpec = widthMeasureSpec; lastHSpec = heightMeasureSpec; hasLastSpec = true;   // v891
+        if (!com.callx.app.debug.OpenPerfLog.collecting && !com.callx.app.debug.BubblePerfStats.on) {
+            // Release fast path: no nanoTime / Trace / lock per measure.
+            onMeasureInner(widthMeasureSpec, heightMeasureSpec);
+            return;
+        }
         final long _t = System.nanoTime();
         android.os.Trace.beginSection("Bubble#measure"); // v862: visible in Perfetto / TraceSectionMetric
         try {
@@ -10154,6 +10177,7 @@ public class MessageBubbleCanvasView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (!com.callx.app.debug.OpenPerfLog.collecting) { onDrawInner(canvas); return; }
         final long _t = System.nanoTime();
         onDrawInner(canvas);
         com.callx.app.debug.OpenPerfLog.acc("bubble.onDraw", System.nanoTime() - _t);

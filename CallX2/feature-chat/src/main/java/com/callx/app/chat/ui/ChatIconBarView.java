@@ -107,7 +107,10 @@ public class ChatIconBarView extends View {
     /** v956: attach + camera stay visible while typing (media can be added mid-message). */
     private static final boolean KEEP_ATTACH_CAMERA_WHILE_TYPING = true;
     private float sendFraction = 0f; // 0 = mic fully shown, 1 = send fully shown
-    private ValueAnimator sendAnimator;
+    private ValueAnimator sendAnimator;          // ONE reusable animator (no allocation per mic<->send flip)
+    private float sendFrom, sendTo;
+    private final Rect sendDirty = new Rect();
+    private final Rect micBoundsOut = new Rect();
 
     private float micIconScale = 1f;
     private boolean micEnabled = true;
@@ -585,7 +588,8 @@ public class ChatIconBarView extends View {
      *  excludeDragZoneFromSystemGestures() math that used to read
      *  btnMic.getLocationInWindow() directly. */
     public Rect getMicBoundsInView() {
-        return new Rect(micSendRect);
+        micBoundsOut.set(micSendRect);   // reused instance: callers only read left/top, no per-call allocation
+        return micBoundsOut;
     }
 
     /** Crossfades mic -> send (or back), replacing animateSendMicSwap(). */
@@ -608,14 +612,30 @@ public class ChatIconBarView extends View {
         setContentDescription(show
                 ? "Attach, camera, schedule message, and send"
                 : "Attach, camera, voice message, and send");
-        if (sendAnimator != null) sendAnimator.cancel();
-        sendAnimator = ValueAnimator.ofFloat(sendFraction, show ? 1f : 0f);
-        sendAnimator.setDuration(150);
-        sendAnimator.addUpdateListener(a -> {
-            sendFraction = (float) a.getAnimatedValue();
-            invalidate();
-        });
+        if (sendAnimator == null) {
+            sendAnimator = ValueAnimator.ofFloat(0f, 1f);
+            sendAnimator.setDuration(150);
+            sendAnimator.addUpdateListener(a -> {
+                sendFraction = sendFrom + (sendTo - sendFrom) * a.getAnimatedFraction();
+                invalidateSendRegion();
+            });
+        } else {
+            sendAnimator.cancel();
+        }
+        sendFrom = sendFraction;
+        sendTo = show ? 1f : 0f;
         sendAnimator.start();
+    }
+
+    /**
+     * PERF: the mic<->send crossfade only changes the circle + the schedule icon. Invalidate just that
+     * region instead of the whole icon bar (attach/camera are untouched while it runs).
+     */
+    private void invalidateSendRegion() {
+        if (!micSendVisible || micSendRect.isEmpty()) { invalidate(); return; }
+        sendDirty.set(micSendRect);
+        if (scheduleVisible && !scheduleRect.isEmpty()) sendDirty.union(scheduleRect);
+        invalidate(sendDirty.left, sendDirty.top, sendDirty.right, sendDirty.bottom);
     }
 
     /**

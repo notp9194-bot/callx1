@@ -23,7 +23,12 @@ public final class OpenPerfLog {
 
     public static synchronized void begin() { accs.clear(); collecting = true; }
 
-    public static synchronized void acc(String key, long nanos) {
+    public static void acc(String key, long nanos) {
+        if (!collecting) return;   // lock-free fast path: no monitor on every measure/draw
+        accLocked(key, nanos);
+    }
+
+    private static synchronized void accLocked(String key, long nanos) {
         if (!collecting) return;
         long[] a = accs.get(key);
         if (a == null) { a = new long[2]; accs.put(key, a); }

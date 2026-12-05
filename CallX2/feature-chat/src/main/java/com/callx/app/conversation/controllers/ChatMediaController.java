@@ -3677,7 +3677,8 @@ public class ChatMediaController {
         binding.cvRecordLock.setTranslationY(0f);
         binding.cvRecordLock.setAlpha(0f);
         binding.cvRecordLock.setVisibility(View.VISIBLE);
-        binding.cvRecordLock.animate().alpha(1f).setDuration(120).start();
+        // withLayer(): the card has elevation + overlapping content, so alpha would otherwise saveLayer every frame.
+        binding.cvRecordLock.animate().alpha(1f).setDuration(120).withLayer().start();
         binding.ivRecordLockIcon.setImageDrawable(lockOpen());
 
         animateMicScale(binding, 1.15f, OVERSHOOT);
@@ -3777,6 +3778,7 @@ public class ChatMediaController {
                 .alpha(0f)
                 .translationY(-maxLockDragPx - (24f * activity.getResources().getDisplayMetrics().density))
                 .setDuration(180)
+                .withLayer()
                 .withEndAction(() -> binding.cvRecordLock.setVisibility(View.GONE))
                 .start();
 
