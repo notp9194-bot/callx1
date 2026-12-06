@@ -251,9 +251,13 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     private String lastFoldersSig;
     private LinearLayout foldersBuiltFor;
     private final View.OnClickListener chatFilterClick = v -> {
-        Object t = v.getTag();
-        if (t instanceof Integer) onChatFilterTapped((Integer) t);
+        if (v instanceof ChatFilterChipView) onChatFilterTapped(((ChatFilterChipView) v).mode);   // v1099: field, no tag unboxing
     };
+    // v1099: what the chip row currently shows -> refreshChatFilterChips() returns early when nothing changed
+    private LinearLayout chipsAppliedRef;
+    private int chipsAppliedMode = -1;
+    private boolean chipsAppliedArchived;
+    private String chipsAppliedLabel;
     // v210: true while `contacts` holds ONLY the instant-snapshot placeholder
     // (see ChatSnapshotCache) and no real Room/Firebase data has landed yet.
     // loadFromRoom()'s "only render if contacts.isEmpty()" guard exists to
@@ -873,6 +877,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         llChatFilters = root.findViewById(R.id.ll_chat_filters);
         if (llChatFilters == null) return;
         llChatFilters.removeAllViews();
+        chipsAppliedRef = null;   // v1099: fresh chips -> first refresh must apply
         addChatFilterChip("All", FILTER_ALL);
         addChatFilterChip("Unread", FILTER_UNREAD);
         addChatFilterChip("Groups", FILTER_GROUPS);
@@ -882,10 +887,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
 
     private void addChatFilterChip(String label, int mode) {
         // v949: ONE TextView per chip (was a 4-view item_folder_tab) + one shared click listener.
-        TextView chip = (TextView) LayoutInflater.from(requireContext())
-                .inflate(R.layout.item_chat_filter_chip, llChatFilters, false);
-        chip.setText(label);
-        chip.setTag(mode);
+        // v1099: built in code (plain TextView, no XML inflate / AppCompat helpers) — see ChatFilterChipView.
+        final ChatFilterChipView chip = new ChatFilterChipView(requireContext(), mode, label);
         chip.setOnClickListener(chatFilterClick);
         llChatFilters.addView(chip);
     }
@@ -925,19 +928,30 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             chatSearchDataVersion++;
             chipsDataVersion = chatSearchDataVersion;
         }
-        for (int i = 0; i < llChatFilters.getChildCount(); i++) {
-            View child = llChatFilters.getChildAt(i);
-            Object tag = child.getTag();
-            if (!(tag instanceof Integer)) continue;
-            int mode = (Integer) tag;
+        // v1099: nothing the row shows has changed (same views, mode, archived visibility + label) -> skip the child loop.
+        // This runs on every group-row / archive / contacts change, almost always with an identical result.
+        if (chipsAppliedRef == llChatFilters && chipsAppliedMode == chatFilterMode
+                && chipsAppliedArchived == hasArchived
+                && (chipsAppliedLabel == chipArchivedLabel
+                    || (chipsAppliedLabel != null && chipsAppliedLabel.equals(chipArchivedLabel)))) {
+            return;
+        }
+        for (int i = 0, n = llChatFilters.getChildCount(); i < n; i++) {
+            final View child = llChatFilters.getChildAt(i);
+            if (!(child instanceof ChatFilterChipView)) continue;
+            final int mode = ((ChatFilterChipView) child).mode;
             if (mode == FILTER_ARCHIVED) {
-                int vis = hasArchived ? View.VISIBLE : View.GONE;
+                final int vis = hasArchived ? View.VISIBLE : View.GONE;
                 if (child.getVisibility() != vis) child.setVisibility(vis);
                 final TextView tv = (TextView) child;
                 if (!chipArchivedLabel.contentEquals(tv.getText())) tv.setText(chipArchivedLabel);
             }
             child.setSelected(mode == chatFilterMode);
         }
+        chipsAppliedRef = llChatFilters;
+        chipsAppliedMode = chatFilterMode;
+        chipsAppliedArchived = hasArchived;
+        chipsAppliedLabel = chipArchivedLabel;
     }
 
     /** Called (main thread) by GroupChatListSource whenever any group row changes. */
@@ -2046,7 +2060,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         isLoadingMoreChats = false;
         pbLoadingMoreChats = null;
         llSelectionBar = null; tvSelectedCount = null; vsSelectionBar = null; vsLoadingMore = null;
-        chipsViewRef = null; foldersBuiltFor = null;
+        chipsViewRef = null; chipsAppliedRef = null; foldersBuiltFor = null;
         if (pendingChatSearch != null) {
             mainHandler.removeCallbacks(pendingChatSearch);
             pendingChatSearch = null;

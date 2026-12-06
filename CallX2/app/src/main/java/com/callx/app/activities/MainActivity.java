@@ -303,6 +303,11 @@ public class MainActivity extends AppCompatActivity
         }
 
         super.onCreate(savedInstanceState);
+        // v1100: remember which day/night mode this instance was built for (see onConfigurationChanged)
+        createdNightKey = getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        recreatedForNight = sNightRecreate;
+        sNightRecreate = false;
 
         // ── FASTEST-OPEN FIX: auth check BEFORE inflating anything ────────
         // Old order inflated the ENTIRE ActivityMainBinding (toolbar,
@@ -366,8 +371,12 @@ public class MainActivity extends AppCompatActivity
         binding.getRoot().post(this::checkUsernameMigrationOnce);
 
         // ── Handle tap from system reel notification (Doze / killed state) ─────
-        handleReelNotifIntent(getIntent());
-        handleDeepLinkIntent(getIntent());  // Tab deep link
+        // v1100: only on a real launch — a day/night recreate (or restore) must not replay the launch intent
+        // (it would yank the user back to the deep-link tab / re-open the reel notification).
+        if (savedInstanceState == null) {
+            handleReelNotifIntent(getIntent());
+            handleDeepLinkIntent(getIntent());  // Tab deep link
+        }
         // ──────────────────────────────────────────────────────────────────────
 
         setSupportActionBar(binding.toolbar);
@@ -405,6 +414,11 @@ public class MainActivity extends AppCompatActivity
         
         // Initialize tab history with starting tab (chats)
         tabHistoryStack.push(TAB_CHATS);
+        if (recreatedForNight && sTabHistory != null && !sTabHistory.isEmpty()) {   // v1101: keep back-navigation history
+            tabHistoryStack.clear();
+            tabHistoryStack.addAll(sTabHistory);
+        }
+        sTabHistory = null;
         // Bottom nav tap par instant switch (no scroll animation) — WhatsApp jaisa
         binding.viewPager.setUserInputEnabled(true);
         // FIX: multi-photo reel ke left/right swipe se tab switch ho jaata tha —
@@ -503,9 +517,11 @@ public class MainActivity extends AppCompatActivity
         startupQueue.add(() -> loadMyAvatar());
         startupQueue.add(() -> loadReelsAvatarIntoNavTab());
         startupQueue.add(() -> { startupBadgesStarted = true; startBadgeListeners(); });
-        startupQueue.add(() -> refreshFcmToken());
-        startupQueue.add(() -> AppUpdateManager.check(this));
-        startupQueue.add(() -> YouTubeNotificationWorker.schedule(this));
+        if (!recreatedForNight) {   // v1101: already done this launch — a theme rebuild must not redo network / worker work
+            startupQueue.add(() -> refreshFcmToken());
+            startupQueue.add(() -> AppUpdateManager.check(this));
+            startupQueue.add(() -> YouTubeNotificationWorker.schedule(this));
+        }
         startupQueue.add(() -> com.callx.app.feed.StatusCardViewPool.warm(this, 7)); // v952: Status carousel cards pre-inflated off-thread
         // Wait for the first frame, then drain.
         binding.getRoot().post(() -> android.view.Choreographer.getInstance().postFrameCallback(
@@ -564,6 +580,8 @@ public class MainActivity extends AppCompatActivity
     @Override protected void onResume() {
         com.callx.app.debug.TabOpenPerfLog.markOnce("MainActivity.onResume start");
         super.onResume();
+        // v1101: came back after a day/night flip while stopped -> rebuild now and skip all the work below (it would be thrown away)
+        if (nightModeMismatch()) { requestNightRecreate(); return; }
         int currentTab = binding.viewPager.getCurrentItem();
         boolean isReelsTab = currentTab == TAB_REELS;
 
@@ -1757,6 +1775,33 @@ public class MainActivity extends AppCompatActivity
     // not on every tab change (resolveAttribute + luminance math on the main thread each time).
     private int barsSurfaceCache = 0, barsSurfaceNightKey = -1;
     private boolean barsSurfaceLuminanceLight = true;
+    private int createdNightKey = -1;           // v1100: day/night mode this activity instance was created under
+    private boolean nightRecreatePending;       // v1100: recreate() already queued for a day/night flip
+    // v1101: survive the recreate (same process): tab back-history + "this onCreate is a theme rebuild" marker
+    private static boolean sNightRecreate;
+    private static java.util.ArrayList<Integer> sTabHistory;
+    private boolean recreatedForNight;
+
+    private boolean nightModeMismatch() {
+        return createdNightKey != -1 && (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != createdNightKey;
+    }
+
+    /** One coalesced recreate() for a real day/night flip; re-checks at run time so a flip-back cancels it. */
+    private void requestNightRecreate() {
+        if (nightRecreatePending) return;
+        nightRecreatePending = true;
+        barsSurfaceNightKey = -1;
+        getWindow().getDecorView().post(() -> {
+            if (!isFinishing() && !isDestroyed() && nightModeMismatch()) {
+                sNightRecreate = true;
+                sTabHistory = new java.util.ArrayList<>(tabHistoryStack);   // head (= current tab) first
+                recreate();
+            } else {
+                nightRecreatePending = false;   // flipped back / going away -> nothing to rebuild
+            }
+        });
+    }
     private int barsAppliedLight = -1;   // -1 unknown, 0 dark icons off, 1 dark icons on; reset by Reels/immersive paths
 
     /** Resolved ?attr/colorSurface of the current theme (day/night aware). */
@@ -1787,6 +1832,16 @@ public class MainActivity extends AppCompatActivity
         // uiMode is in configChanges (no recreate): re-resolve bar colours/icons, but ONLY on a real day/night
         // flip (rotation / screenSize / keyboard changes arrive here too and must not re-layout the window).
         final int night = newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        // v1100: the whole tab UI (chat list rows, chips, bottom nav, header, status/calls/reels tabs) resolved its
+        // colours/drawables at inflate time, so on a real day/night flip only the bars were re-themed and the rest
+        // stayed in the old theme. Correct approach = rebuild the activity under the new configuration (framework
+        // re-inflates every layout / drawable / ColorStateList; ViewPager2 restores the selected tab itself).
+        if (createdNightKey != -1 && night != createdNightKey) {
+            // v1101: rebuild only while the user can see the screen. Stopped/background -> onResume() does it when they
+            // come back (and a flip back to the original mode before that cancels it: no rebuild at all).
+            if (getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) requestNightRecreate();
+            return;
+        }
         if (night == barsSurfaceNightKey) return;
         barsSurfaceNightKey = -1;   // theme changed -> drop cached surface colour
         if (sysBarsState == 1 || sysBarsState == 2 || sysBarsState == 0) {

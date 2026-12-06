@@ -20,7 +20,12 @@
 
     <!-- Chat Customization (Wallpaper + Theme + Bubble + Typing + Font Size) -->
     <item android:id="@+id/action_chat_customization"
-        android:title="🖼️ Wallpaper"
+        android:title="🎨 Chat Customization"
+        app:showAsAction="never"/>
+
+    <!-- Shown only while this chat has a wallpaper (see ChatActivity): re-opens the preview with the current one -->
+    <item android:id="@+id/action_edit_wallpaper"
+        android:title="✏️ Edit Wallpaper"
         app:showAsAction="never"/>
 
     <item android:id="@+id/action_mute"

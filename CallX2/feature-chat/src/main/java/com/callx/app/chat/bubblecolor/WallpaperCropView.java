@@ -76,6 +76,16 @@ final class WallpaperCropView extends View {
 
     Bitmap bitmap() { return bitmap; }
 
+    /** True while the framing is still the initial cover-fit (user did not drag / zoom). */
+    boolean isAtFit() {
+        if (bitmap == null || !fitted) return false;
+        final float s = Math.max(getWidth() / (float) bitmap.getWidth(), getHeight() / (float) bitmap.getHeight());
+        matrix.getValues(v);
+        return Math.abs(v[Matrix.MSCALE_X] - s) < 1e-3f
+                && Math.abs(v[Matrix.MTRANS_X] - (getWidth() - bitmap.getWidth() * s) / 2f) < 1f
+                && Math.abs(v[Matrix.MTRANS_Y] - (getHeight() - bitmap.getHeight() * s) / 2f) < 1f;
+    }
+
     void resetFit() { fitted = false; fitIfReady(); invalidate(); }
 
     @Override

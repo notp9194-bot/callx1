@@ -2933,6 +2933,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             } else {
                 final com.callx.app.chat.ui.ChatMoreMenu m = ensureMoreMenu();
                 m.setTitle(R.id.action_mute, isMuted ? "\uD83D\uDD14 Unmute" : "\uD83D\uDD15 Mute");
+                // "Edit Wallpaper" only exists while a wallpaper is set; otherwise the old Wallpaper flow is all there is
+                m.setVisible(R.id.action_edit_wallpaper, themeController.hasWallpaper());
                 m.show();
             }
         });
@@ -2953,13 +2955,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         final boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         final int[] ids = {
                 R.id.action_view_profile, R.id.action_edit_profile, R.id.action_search, R.id.action_starred,
-                R.id.action_chat_customization, R.id.action_mute, R.id.action_block, R.id.action_clear_chat,
+                R.id.action_chat_customization, R.id.action_edit_wallpaper, R.id.action_mute, R.id.action_block, R.id.action_clear_chat,
                 R.id.action_media_links_docs, R.id.action_chat_privacy, R.id.action_security,
                 R.id.action_export_chat, R.id.action_chat_backup, R.id.action_small_window,
                 R.id.action_display_mode, R.id.action_paging_debug_log, R.id.action_bubble_perf };
         final String[] titles = {
                 "\uD83D\uDC64 View Profile", "\u270F\uFE0F Edit Profile", "\uD83D\uDD0D Search",
-                "\u2B50 Starred Messages", "\uD83D\uDDBC\uFE0F Wallpaper", "\uD83D\uDD15 Mute",
+                "\u2B50 Starred Messages", "\uD83C\uDFA8 Chat Customization", "\u270F\uFE0F Edit Wallpaper", "\uD83D\uDD15 Mute",
                 "\uD83D\uDEAB Block", "\uD83D\uDDD1 Clear Chat", "\uD83D\uDCC1 Media, Links & Docs",
                 "\uD83D\uDEE1 Chat Privacy", "\uD83D\uDD12 Security", "\uD83D\uDCE4 Export Chat",
                 "\uD83D\uDCBE Backup Chat", "\uD83D\uDDD4 Small window", "\uD83D\uDDA5\uFE0F Display Mode",
@@ -7894,6 +7896,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     @Override public boolean onPrepareOptionsMenu(android.view.Menu menu) {
         MenuItem muteItem = menu.findItem(R.id.action_mute);
         if (muteItem != null) muteItem.setTitle(isMuted ? "\uD83D\uDD14 Unmute" : "\uD83D\uDD15 Mute");
+        MenuItem editWp = menu.findItem(R.id.action_edit_wallpaper);
+        if (editWp != null) editWp.setVisible(themeController.hasWallpaper());
         return super.onPrepareOptionsMenu(menu);
     }
 
@@ -7916,6 +7920,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (id == R.id.action_block)                 { getBlockController().confirmBlockUser();        return true; }
         if (id == R.id.action_clear_chat)            { confirmClearChat();                         return true; }
         if (id == R.id.action_chat_customization)    { themeController.showChatCustomizationMenu(); return true; }
+        if (id == R.id.action_edit_wallpaper)        { themeController.openWallpaperEditor();      return true; }
         if (id == R.id.action_media_links_docs)      { openAllMediaLinksDocs();                   return true; }
         if (id == R.id.action_security)              { themeController.showChatSecuritySheet();   return true; }
         if (id == R.id.action_chat_privacy)          { themeController.showChatPrivacySheet();    return true; }

@@ -1,0 +1,74 @@
+package com.callx.app.chatlist;
+
+import android.content.Context;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
+
+import com.callx.app.chat.R;
+
+/**
+ * v1099 — one Chats-tab filter chip (All / Unread / Groups / Archived), built in code.
+ *
+ * Replaces LayoutInflater.inflate(item_chat_filter_chip) x4 per Chats screen build. The XML <TextView> was
+ * swapped by AppCompat's inflater for an AppCompatTextView (background/tint/text/auto-size helpers + several
+ * obtainStyledAttributes per chip); this is a plain framework TextView:
+ *  - no XML parse, no AppCompat helpers, no style resolution; paddings/margins/height are px values computed ONCE
+ *    per density (static) and every chip shares the same sizes;
+ *  - filter mode lives in a final int field (was Integer tag + instanceof/unboxing on every click and refresh);
+ *  - hasOverlappingRendering() = false (single draw pass, no offscreen layer when alpha/animations touch it);
+ *  - background = selector bg_chat_chip (state_selected flips it; resource cache shares the ConstantStates),
+ *    text colour = ColorStateList chat_chip_text -> theme-aware (see v1098), setSelected() is a no-op when unchanged.
+ */
+final class ChatFilterChipView extends TextView {
+
+    final int mode;
+
+    // sizes in px, resolved once per density
+    private static int sDensityKey = -1;
+    private static int sHeightPx, sPadPx, sMarginPx;
+
+    ChatFilterChipView(@NonNull Context c, int mode, @NonNull CharSequence label) {
+        super(c);
+        this.mode = mode;
+        ensureSizes(c);
+        setLayoutParams(newLayoutParams());
+        setPadding(sPadPx, 0, sPadPx, 0);
+        setGravity(Gravity.CENTER);
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        setTextColor(ContextCompat.getColorStateList(c, R.color.chat_chip_text));
+        setMaxLines(1);
+        setEllipsize(android.text.TextUtils.TruncateAt.END);
+        setClickable(true);
+        setFocusable(true);
+        setBackgroundResource(R.drawable.bg_chat_chip);
+        setText(label);
+    }
+
+    private static synchronized void ensureSizes(Context c) {
+        final float d = c.getResources().getDisplayMetrics().density;
+        final int key = Math.round(d * 100f);
+        if (sDensityKey == key) return;
+        sHeightPx = Math.round(36f * d);
+        sPadPx = Math.round(14f * d);
+        sMarginPx = Math.round(6f * d);
+        sDensityKey = key;
+    }
+
+    private static LinearLayout.LayoutParams newLayoutParams() {
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, sHeightPx);
+        lp.setMargins(sMarginPx, 0, sMarginPx, 0);   // start/end margins were symmetric (6dp / 6dp)
+        lp.setMarginStart(sMarginPx);
+        lp.setMarginEnd(sMarginPx);
+        return lp;
+    }
+
+    @Override
+    public boolean hasOverlappingRendering() { return false; }
+}

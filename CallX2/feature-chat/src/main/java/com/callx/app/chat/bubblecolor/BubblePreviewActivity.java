@@ -69,13 +69,39 @@ public class BubblePreviewActivity extends AppCompatActivity {
         return i;
     }
 
+    static final String EXTRA_WP_EDIT = "wp_edit";
+    static final String EXTRA_SCOPE_ALL = "wp_scope_all";
+
+    /**
+     * "Edit wallpaper": opens this same preview with the wallpaper the chat currently shows (baked file or
+     * solid colour), so it can be re-framed / dimmed / re-coloured and text, emoji or drawings added.
+     * Returns null when the chat has no wallpaper (nothing to edit).
+     */
+    public static Intent editWallpaperIntent(Context c, String chatId) {
+        final ChatWallpaperManager wm = ChatWallpaperManager.get(c);
+        final String value = wm.getEffectiveWallpaper(chatId);
+        if (value == null) return null;
+        final Intent i;
+        if (ChatWallpaperManager.isColorValue(value)) {
+            i = wallpaperColorIntent(c, ChatWallpaperManager.parseColor(value), chatId);
+        } else {
+            i = wallpaperImageIntent(c, Uri.parse(value), chatId);
+        }
+        i.putExtra(EXTRA_WP_EDIT, true);
+        // only a global wallpaper is showing -> editing it should stay global ("All chats")
+        i.putExtra(EXTRA_SCOPE_ALL, chatId == null || !wm.hasPerChatWallpaper(chatId));
+        return i;
+    }
+
     private static final ExecutorService WP_EXEC = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "wallpaper-bake");
         t.setPriority(Thread.NORM_PRIORITY - 1);
         return t;
     });
 
-    private boolean wpMode, wpIsColor, scopeThisChat = true, applying;
+    private boolean wpMode, wpIsColor, wpEdit, scopeThisChat = true, applying;
+    private WallpaperEditor editor;
+    private View bottomBar, drawPanel;
     private volatile boolean baking;
     private int wpColor;
     private String chatId;
@@ -117,6 +143,8 @@ public class BubblePreviewActivity extends AppCompatActivity {
         wpColor = in.getIntExtra(EXTRA_WP_COLOR, 0xFF111B21);
         chatId = in.getStringExtra(EXTRA_CHAT_ID);
         wpMode = wpIsColor || in.getData() != null;
+        wpEdit = in.getBooleanExtra(EXTRA_WP_EDIT, false);
+        scopeThisChat = !in.getBooleanExtra(EXTRA_SCOPE_ALL, false);
         if (wpMode) {
             // the baked wallpaper is screen-aspect portrait; keep the framing screen portrait too
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -211,6 +239,11 @@ public class BubblePreviewActivity extends AppCompatActivity {
         fl.addView(dimOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // text / emoji + drawing layers: above the dim, below the sample chat + bars. Same size as the crop view,
+        // so view-space == baked-space (see WallpaperEditor.Snapshot#paint). Empty areas let touches fall through.
+        editor = new WallpaperEditor(this, ui);
+        editor.attachTo(fl);          // draw view + draw panel are built lazily on the first Draw tap
+
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
@@ -231,9 +264,11 @@ public class BubblePreviewActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
         content.addView(previewHolder, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        content.addView(buildBottomBar());
+        bottomBar = buildBottomBar();
+        content.addView(bottomBar);
         fl.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
 
         // brightness / dimming pill, right edge, vertically centred
         dimSlider = new WallpaperDimSlider(this);
@@ -271,6 +306,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
         getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 if (sheetOpen) { closeSheet(); return; }
+                if (editor != null && editor.isDrawMode()) { setDrawMode(false); return; }
                 setEnabled(false);
                 getOnBackPressedDispatcher().onBackPressed();
             }
@@ -316,6 +352,22 @@ public class BubblePreviewActivity extends AppCompatActivity {
         bar.setClickable(true);       // swallow touches so the bar never moves the wallpaper
         bar.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12));
 
+        // edit tools: text / emoji / draw (all reuse the chat media editor's pickers + draw view)
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        tools.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        tools.setBackground(ui.round(0x99000000, 26f, 0));
+        tools.addView(toolChip("Aa  Text", () -> editor.addText()),
+                new LinearLayout.LayoutParams(ui.dp(92), ui.dp(40)));
+        tools.addView(toolChip("\uD83D\uDE0A  Emoji", () -> editor.addEmoji()),
+                new LinearLayout.LayoutParams(ui.dp(92), ui.dp(40)));
+        tools.addView(toolChip("\u270F  Draw", () -> setDrawMode(true)),
+                new LinearLayout.LayoutParams(ui.dp(92), ui.dp(40)));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = ui.dp(10);
+        bar.addView(tools, tlp);
+
         // scope toggle (one translucent pill, two chips)
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
@@ -355,6 +407,30 @@ public class BubblePreviewActivity extends AppCompatActivity {
         bar.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return bar;
+    }
+
+    private TextView toolChip(String label, Runnable r) {
+        TextView t = ui.pillButton(this, label, false);
+        t.setTextSize(13f);
+        t.setTextColor(0xFFFFFFFF);
+        t.setBackground(null);
+        t.setOnClickListener(v -> { if (!applying) r.run(); });
+        return t;
+    }
+
+    private void setDrawMode(boolean on) {
+        if (editor == null) return;
+        if (on && drawPanel == null) {   // first Draw tap: build the toolbar once (above bars, below the colour sheet)
+            drawPanel = editor.buildDrawPanel(() -> setDrawMode(false));
+            final FrameLayout.LayoutParams dpl = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+            dpl.setMargins(ui.dp(10), 0, ui.dp(10), ui.dp(10));
+            rootFrame.addView(drawPanel, dpl);
+        }
+        editor.setDrawMode(on);
+        if (drawPanel != null) drawPanel.setVisibility(on ? View.VISIBLE : View.GONE);
+        bottomBar.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (dimSlider != null) dimSlider.setVisibility(on ? View.GONE : View.VISIBLE);
     }
 
     private ImageView roundIconButton(int res, String desc) {
@@ -600,11 +676,22 @@ public class BubblePreviewActivity extends AppCompatActivity {
         applying = true;
         applyBtn.setText("Applying\u2026");
         applyBtn.setAlpha(0.7f);
-        if (wpIsColor) { finishWallpaperApply(null); return; }
+        final boolean hasEdits = editor != null && editor.hasEdits();
+        // Edit Wallpaper opened and nothing changed (framing, dim, text/emoji/draw): reuse the saved file as-is —
+        // no decode-sized bake, no JPEG re-encode (which would also lose quality), no new file.
+        if (wpEdit && !wpIsColor && !hasEdits && dimLevel == 1f && crop.isAtFit()
+                && getIntent().getData() != null && "file".equals(getIntent().getData().getScheme())) {
+            finishWallpaperApply(getIntent().getData());
+            return;
+        }
+        // a plain solid colour needs no file; with text / emoji / drawing it is baked like a photo
+        if (wpIsColor && !hasEdits) { finishWallpaperApply(null); return; }
 
         final Context app = getApplicationContext();
-        final Bitmap src = crop.bitmap();
-        final Matrix snap = crop.matrixSnapshot();
+        final Bitmap src = wpIsColor ? null : crop.bitmap();
+        final Matrix snap = wpIsColor ? null : crop.matrixSnapshot();
+        final WallpaperEditor.Snapshot edits = hasEdits ? editor.snapshot() : null;
+        final int solid = wpIsColor ? dimColor(wpColor, (1f - dimLevel) * MAX_DIM) : 0;
         final int vw = crop.getWidth(), vh = crop.getHeight();
         final int outW = WallpaperApplier.width(app);
         final int outH = Math.max(1, Math.round(outW * (vh / (float) vw)));
@@ -614,7 +701,14 @@ public class BubblePreviewActivity extends AppCompatActivity {
             Bitmap out = null;
             File f = null;
             try {
-                out = WallpaperCropView.bake(src, snap, vw, outW, outH, dimAlpha);
+                if (wpIsColor) {
+                    out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+                    out.eraseColor(solid);
+                } else {
+                    out = WallpaperCropView.bake(src, snap, vw, outW, outH, dimAlpha);
+                }
+                // text / emoji / strokes go on top of the dimmed wallpaper (never dimmed themselves)
+                if (out != null && edits != null) edits.paint(new android.graphics.Canvas(out), vw, vh, outW);
                 if (out != null) f = WallpaperBitmapUtil.saveJpeg(app, out, 88);
             } catch (Throwable ignored) {
                 f = null;
@@ -645,7 +739,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
         final Context app = getApplicationContext();
         final ChatWallpaperManager wm = ChatWallpaperManager.get(app);
         final boolean thisChat = scopeThisChat && chatId != null;
-        if (wpIsColor) {
+        if (wpIsColor && baked == null) {
             final int col = dimColor(wpColor, (1f - dimLevel) * MAX_DIM);   // dim baked into the colour: free at runtime
             if (thisChat) wm.setWallpaperColor(chatId, col);
             else { wm.setGlobalWallpaperColor(col); if (chatId != null) wm.clearWallpaper(chatId); }
@@ -674,6 +768,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         // free the (large) decoded bitmap promptly unless a bake is still reading it
+        if (editor != null && isFinishing()) editor.release();
         if (wpMode && crop != null && !baking && isFinishing()) {
             final Bitmap b = crop.bitmap();
             crop.setSolidColor(0);
@@ -697,7 +792,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
         bp.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
         bp.leftMargin = ui.dp(16);
         bar.addView(back, bp);
-        TextView title = ui.label(this, wpMode ? "Wallpaper preview" : "Preview", 20f, ui.text, true);
+        TextView title = ui.label(this, wpMode ? (wpEdit ? "Edit wallpaper" : "Wallpaper preview") : "Preview", 20f, ui.text, true);
         if (wpMode) {   // readable on any wallpaper
             title.setTextSize(16f);
             title.setTextColor(0xFFFFFFFF);

@@ -104,6 +104,22 @@ public class ChatThemeController {
                                 delegate.getActivity(), color, delegate.getChatId())));
     }
 
+    /** True when this chat currently shows a wallpaper (own or global) — gates the "Edit Wallpaper" menu row. */
+    public boolean hasWallpaper() {
+        return ChatWallpaperManager.get(delegate.getActivity()).getEffectiveWallpaper(delegate.getChatId()) != null;
+    }
+
+    /** 3-dot menu → "Edit Wallpaper": preview screen opens on the CURRENT wallpaper (text / draw / emoji editing there). */
+    public void openWallpaperEditor() {
+        android.content.Intent i = com.callx.app.chat.bubblecolor.BubblePreviewActivity
+                .editWallpaperIntent(delegate.getActivity(), delegate.getChatId());
+        if (i == null) {
+            Toast.makeText(delegate.getActivity(), "No wallpaper set", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        delegate.getActivity().startActivity(i);
+    }
+
     public void removeWallpaper() {
         ChatWallpaperManager wm = ChatWallpaperManager.get(delegate.getActivity());
         wm.clearWallpaper(delegate.getChatId());

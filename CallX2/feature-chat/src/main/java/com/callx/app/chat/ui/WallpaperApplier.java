@@ -2,7 +2,11 @@ package com.callx.app.chat.ui;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
+import java.util.Map;
 import android.net.Uri;
 import android.view.View;
 import android.widget.ImageView;
@@ -35,8 +39,9 @@ public final class WallpaperApplier {
     private static final class Painted {
         final String chatId, value;
         final int version;
-        Painted(String chatId, String value, int version) {
-            this.chatId = chatId; this.value = value; this.version = version;
+        final boolean glide;     // a Glide request may be attached to the view (only then is clear() needed)
+        Painted(String chatId, String value, int version, boolean glide) {
+            this.chatId = chatId; this.value = value; this.version = version; this.glide = glide;
         }
     }
 
@@ -51,25 +56,41 @@ public final class WallpaperApplier {
             if (p.version == ver && java.util.Objects.equals(p.chatId, chatId)) return;
         }
         final String value = ChatWallpaperManager.get(act).getEffectiveWallpaper(chatId);
+        final boolean prevGlide = tag instanceof Painted && ((Painted) tag).glide;
         if (tag instanceof Painted && java.util.Objects.equals(((Painted) tag).value, value)) {
-            iv.setTag(new Painted(chatId, value, ver));   // version moved but our wallpaper did not
+            iv.setTag(new Painted(chatId, value, ver, prevGlide));   // version moved but our wallpaper did not
             return;
         }
-        iv.setTag(new Painted(chatId, value, ver));
 
         if (value == null) {
-            Glide.with(act).clear(iv);
+            if (prevGlide) Glide.with(act).clear(iv);          // Glide.with() lookup only when a request exists
             iv.setImageDrawable(null);
             iv.setVisibility(View.GONE);
+            iv.setTag(new Painted(chatId, null, ver, false));
         } else if (ChatWallpaperManager.isColorValue(value)) {
-            Glide.with(act).clear(iv);
+            if (prevGlide) Glide.with(act).clear(iv);
             iv.setImageDrawable(new ColorDrawable(ChatWallpaperManager.parseColor(value)));
             iv.setVisibility(View.VISIBLE);
+            iv.setTag(new Painted(chatId, value, ver, false));
         } else {
+            final Bitmap hit = cached(value);
+            if (hit != null) {
+                // FAST PATH: baked wallpaper already decoded (hardware bitmap): no Glide request, no builder,
+                // no executor hop, no stats listener — one BitmapDrawable and the first frame has it.
+                if (prevGlide) Glide.with(act).clear(iv);
+                iv.setImageDrawable(new BitmapDrawable(act.getResources(), hit));
+                iv.setVisibility(View.VISIBLE);
+                iv.setTag(new Painted(chatId, value, ver, false));
+                return;
+            }
+            iv.setTag(new Painted(chatId, value, ver, true));
             iv.setVisibility(View.VISIBLE);
-            request(act, value)
-                    .listener(com.callx.app.cache.CacheDashboardStats.glideListener(act, "wallpaper:" + value))
-                    .into(iv);
+            final boolean owned = ChatWallpaperManager.get(act).isOwnedFile(value);
+            com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> rb = request(act, value);
+            // dashboard stats only for legacy gallery uris; the baked local file needs no per-load bookkeeping
+            if (!owned) rb = rb.listener(com.callx.app.cache.CacheDashboardStats.glideListener(act, "wallpaper:" + value));
+            rb.into(iv);
+            if (owned) decodeAsync(act.getApplicationContext(), value);   // next open uses the fast path
         }
     }
 
@@ -89,8 +110,66 @@ public final class WallpaperApplier {
     public static void preload(Context ctx, String value) {
         if (value == null || ChatWallpaperManager.isColorValue(value)) return;
         try {
-            request(ctx.getApplicationContext(), value).preload(width(ctx), height(ctx));
+            final Context app = ctx.getApplicationContext();
+            if (ChatWallpaperManager.get(app).isOwnedFile(value)) {
+                decodeAsync(app, value);            // no-op when already cached / in flight
+                return;
+            }
+            if (value.equals(sGlideWarm)) return;   // already requested: don't rebuild the request every chat open
+            sGlideWarm = value;
+            request(app, value).preload(width(ctx), height(ctx));
         } catch (Throwable ignored) { /* best effort */ }
+    }
+
+    // ── decoded baked-wallpaper cache ────────────────────────────────────────
+    // Up to 3 recently used baked wallpapers as HARDWARE bitmaps (GPU memory, texture already uploaded).
+    // SoftReference: the system may drop them under pressure; apply() then just falls back to Glide.
+    private static final java.util.LinkedHashMap<String, java.lang.ref.SoftReference<Bitmap>> CACHE =
+            new java.util.LinkedHashMap<String, java.lang.ref.SoftReference<Bitmap>>(4, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, java.lang.ref.SoftReference<Bitmap>> e) {
+                    return size() > 3;
+                }
+            };
+    private static final java.util.HashSet<String> IN_FLIGHT = new java.util.HashSet<>();
+    private static volatile String sGlideWarm;
+    private static final java.util.concurrent.ExecutorService DEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                final Thread t = new Thread(r, "wallpaper-decode");
+                t.setPriority(Thread.MIN_PRIORITY + 1);
+                return t;
+            });
+
+    private static Bitmap cached(String value) {
+        synchronized (CACHE) {
+            final java.lang.ref.SoftReference<Bitmap> r = CACHE.get(value);
+            final Bitmap b = r != null ? r.get() : null;
+            if (b != null && !b.isRecycled()) return b;
+            if (r != null) CACHE.remove(value);
+            return null;
+        }
+    }
+
+    private static void decodeAsync(Context app, String value) {
+        synchronized (CACHE) {
+            if (cached(value) != null || !IN_FLIGHT.add(value)) return;
+        }
+        DEC.execute(() -> {
+            Bitmap b = null;
+            try {
+                final String path = Uri.parse(value).getPath();
+                final BitmapFactory.Options o = new BitmapFactory.Options();
+                if (android.os.Build.VERSION.SDK_INT >= 26) o.inPreferredConfig = Bitmap.Config.HARDWARE;
+                b = BitmapFactory.decodeFile(path, o);
+                if (b == null && o.inPreferredConfig == Bitmap.Config.HARDWARE) {
+                    o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    b = BitmapFactory.decodeFile(path, o);
+                }
+            } catch (Throwable ignored) { /* best effort: Glide path keeps working */ }
+            synchronized (CACHE) {
+                if (b != null) CACHE.put(value, new java.lang.ref.SoftReference<>(b));
+                IN_FLIGHT.remove(value);
+            }
+        });
     }
 
     private static com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> request(Context ctx, String value) {

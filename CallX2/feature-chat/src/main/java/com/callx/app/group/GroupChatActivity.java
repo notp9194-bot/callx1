@@ -1250,6 +1250,8 @@ public class GroupChatActivity extends AppCompatActivity
         m.setVisible(R.id.menu_rename, canEditGroupInfo());
         m.setVisible(R.id.menu_admin_panel, isAdmin);
         m.setVisible(R.id.menu_bot_settings, isAdmin);
+        m.setVisible(R.id.action_edit_wallpaper,
+                com.callx.app.utils.ChatWallpaperManager.get(this).getEffectiveWallpaper(groupId) != null);
         return m;
     }
 
@@ -1261,13 +1263,13 @@ public class GroupChatActivity extends AppCompatActivity
         final int[] ids = {
                 R.id.menu_group_voice_call, R.id.menu_group_video_call,
                 R.id.menu_group_info, R.id.menu_group_settings, R.id.menu_invite, R.id.menu_starred,
-                R.id.action_chat_customization, R.id.action_chat_privacy, R.id.menu_admin_panel,
+                R.id.action_chat_customization, R.id.action_edit_wallpaper, R.id.action_chat_privacy, R.id.menu_admin_panel,
                 R.id.menu_rename, R.id.menu_bot_settings, R.id.action_export_chat, R.id.action_chat_backup,
                 R.id.action_display_mode };
         final String[] titles = {
                 "\uD83D\uDCDE Voice Call", "\uD83C\uDFA5 Video Call",
                 "\u2139 Group Info", "\u2699 Group Settings", "\uD83D\uDD17 Invite Link",
-                "\u2B50 Starred Messages", "\uD83C\uDFA8 Chat Customization", "\uD83D\uDEE1 Chat Privacy",
+                "\u2B50 Starred Messages", "\uD83C\uDFA8 Chat Customization", "\u270F\uFE0F Edit Wallpaper", "\uD83D\uDEE1 Chat Privacy",
                 "\uD83D\uDC51 Admin Panel", "\u270F Rename Group", "\uD83E\uDD16 Bot Commands",
                 "\uD83D\uDCE4 Export Chat", "\uD83D\uDCBE Backup Chat", "\uD83D\uDDA5\uFE0F Display Mode" };
         groupMoreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.headerActions, ids, titles,
@@ -6466,6 +6468,11 @@ public class GroupChatActivity extends AppCompatActivity
             return true;
         }
         if (id == R.id.action_chat_customization) { showChatCustomizationMenu(); return true; }
+        if (id == R.id.action_edit_wallpaper) {
+            android.content.Intent wi = com.callx.app.chat.bubblecolor.BubblePreviewActivity.editWallpaperIntent(this, groupId);
+            if (wi != null) startActivity(wi);
+            return true;
+        }
         if (id == R.id.action_chat_privacy) { showGroupChatPrivacySheet(); return true; }
         if (id == R.id.action_display_mode) { showChatDisplayModePicker(); return true; }
         return false;

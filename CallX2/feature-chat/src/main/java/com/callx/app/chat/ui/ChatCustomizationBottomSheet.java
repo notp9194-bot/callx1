@@ -100,7 +100,7 @@ public class ChatCustomizationBottomSheet extends BottomSheetDialogFragment {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         hp2.setMargins(dp(20), 0, dp(20), dp(16));
         header.setLayoutParams(hp2);
-        header.setText("🖼️  Chat Wallpaper");
+        header.setText("🎨  Chat Customization");
         header.setTextSize(17f);
         header.setTextColor(cText);
         header.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
