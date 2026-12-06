@@ -43,6 +43,10 @@ public final class ChatInputBarContainer extends ViewGroup {
     private final int fixedIconSlotPx;
 
     private boolean inputContentVisible = true;
+    /** True while a recording is held (unlocked) and the mic circle stays visible beside the capsule. */
+    private boolean recordingMicKept = false;
+    /** Idle single-row capsule diameter (= mic circle diameter), cached for the recording branch. */
+    private int circleDiameterPx = 0;
 
     // v955: SINGLE = [view-once][text][icons] in one row (as before); MULTI = text on top (full width),
     // controls in a bottom row. Decided inside onMeasure from the message's own Layout (no TextWatcher).
@@ -114,15 +118,35 @@ public final class ChatInputBarContainer extends ViewGroup {
     public void setInputContentVisible(boolean visible) {
         if (inputContentVisible == visible) return;
         inputContentVisible = visible;
+        // Recording: the mic circle stays on screen (capsule keeps its idle width/diameter; only attach/camera hide).
+        final View bar = directChild(R.id.chat_icon_bar);
+        final boolean keepMic = !visible && bar instanceof ChatIconBarView
+                && ((ChatIconBarView) bar).getDetachedExtraPx() > 0;
+        recordingMicKept = keepMic;
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (isRecordingChild(child)) continue;
+            if (child == bar && bar instanceof ChatIconBarView) {
+                ((ChatIconBarView) bar).setRecordingMode(keepMic);
+                child.setVisibility(visible || keepMic ? VISIBLE : GONE);
+                continue;
+            }
             if (child.getId() == R.id.btn_expand_editor) {   // v955: shown/hidden by onMeasure
                 if (!visible) child.setVisibility(GONE);
                 continue;
             }
             child.setVisibility(visible ? VISIBLE : GONE);
         }
+        requestLayout();
+        invalidate();
+    }
+
+    /** Locked recording: the mic circle is no longer needed (Send lives in the actions row) -> capsule goes full width. */
+    public void releaseRecordingMic() {
+        if (!recordingMicKept) return;
+        recordingMicKept = false;
+        final View bar = directChild(R.id.chat_icon_bar);
+        if (bar != null) bar.setVisibility(GONE);
         requestLayout();
         invalidate();
     }
@@ -282,20 +306,34 @@ public final class ChatInputBarContainer extends ViewGroup {
 
         View recording = recordingChild();
         if (recording != null && recording.getVisibility() != GONE) {
-            capsuleRightPx = width;      // recording bar owns the whole row; the mic circle is hidden meanwhile
-            int childWidth = Math.max(0, width);
+            // Same capsule as idle: while the mic is held its circle keeps hanging outside, so the capsule keeps
+            // the exact idle width + diameter (no resize/jump when recording starts). Once locked the circle goes.
+            final View bar = directChild(R.id.chat_icon_bar);
+            final boolean keepMic = recordingMicKept && bar instanceof ChatIconBarView
+                    && bar.getVisibility() != GONE;
+            int detachedExtra = 0;
+            if (keepMic) {
+                final int circle = circleDiameterPx > 0 ? circleDiameterPx : idleRowHeightPx;
+                if (circle > 0) ((ChatIconBarView) bar).setMicDiameterPx(circle);
+                detachedExtra = ((ChatIconBarView) bar).getDetachedExtraPx();
+                bar.measure(
+                        MeasureSpec.makeMeasureSpec(Math.max(0, width - horizontalInsetPx * 2), MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(circle > 0 ? circle : fixedIconSlotPx, MeasureSpec.EXACTLY));
+            }
+            capsuleRightPx = width - detachedExtra;
+            int childWidth = Math.max(0, capsuleRightPx);
             recording.measure(
                     MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
             // v1033b: keep the row exactly as tall as the idle single-row input, so pressing the mic (and releasing it)
             // does not resize the container -> no re-layout of the message list. The bar is centred (gravity in xml).
-            final int minRow = idleRowHeightPx;
+            final int minRow = keepMic && circleDiameterPx > 0 ? circleDiameterPx : idleRowHeightPx;
             if (minRow > 0 && recording.getMeasuredHeight() < minRow) {
                 recording.measure(
                         MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(minRow, MeasureSpec.EXACTLY));
             }
-            int desiredWidth = childWidth;
+            int desiredWidth = width;
             int desiredHeight = replyHeight + recording.getMeasuredHeight();
             setMeasuredDimension(
                     resolveSize(desiredWidth, widthMeasureSpec),
@@ -326,6 +364,7 @@ public final class ChatInputBarContainer extends ViewGroup {
             rowContent = Math.max(rowContent, mt.getLineHeight() + mt.getPaddingTop() + mt.getPaddingBottom());
         }
         final int circleDiameter = verticalInsetPx * 2 + rowContent;
+        circleDiameterPx = circleDiameter;
 
         if (iconBar != null && iconBar.getVisibility() != GONE) {
             if (iconBar instanceof ChatIconBarView) ((ChatIconBarView) iconBar).setMicDiameterPx(circleDiameter);
@@ -409,9 +448,18 @@ public final class ChatInputBarContainer extends ViewGroup {
 
         View recording = recordingChild();
         if (recording != null && recording.getVisibility() != GONE) {
-            capsuleRightPx = width;
+            final View bar = directChild(R.id.chat_icon_bar);
+            final boolean keepMic = recordingMicKept && bar instanceof ChatIconBarView
+                    && bar.getVisibility() != GONE;
+            final int detachedExtra = keepMic ? ((ChatIconBarView) bar).getDetachedExtraPx() : 0;
+            capsuleRightPx = width - detachedExtra;
             syncCapsuleBounds(width, height);
-            recording.layout(0, replyHeight, width, height);
+            recording.layout(0, replyHeight, capsuleRightPx, height);
+            if (keepMic) {
+                final int cw = bar.getMeasuredWidth();
+                final int ch = bar.getMeasuredHeight();
+                bar.layout(width - cw, height - ch, width, height);   // same slot as idle: flush right, bottom-aligned
+            }
             return;
         }
 

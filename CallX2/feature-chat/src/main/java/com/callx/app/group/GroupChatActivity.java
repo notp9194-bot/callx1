@@ -6103,6 +6103,7 @@ public class GroupChatActivity extends AppCompatActivity
         LayoutRecordingBarBinding rb = recordingBar();
         binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
         binding.ivRecordLockIcon.setImageResource(R.drawable.ic_record_lock_closed);
+        binding.cvInputCapsule.releaseRecordingMic();
 
         binding.cvRecordLock.animate()
                 .alpha(0f)

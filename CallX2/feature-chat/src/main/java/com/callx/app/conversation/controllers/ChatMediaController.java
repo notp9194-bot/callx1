@@ -3773,6 +3773,7 @@ public class ChatMediaController {
         LayoutRecordingBarBinding rb = recordingBar(binding);
         binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
         binding.ivRecordLockIcon.setImageDrawable(lockClosed());
+        binding.cvInputCapsule.releaseRecordingMic();
 
         binding.cvRecordLock.animate()
                 .alpha(0f)

@@ -116,6 +116,8 @@ public class ChatIconBarView extends View {
     private boolean micEnabled = true;
     private boolean sendEnabled = true;
     private boolean micSendVisible = true;
+    /** Recording held: only the mic circle is drawn (attach/camera/schedule hidden), layout stays identical to idle. */
+    private boolean recordingMode = false;
 
     private Runnable onAttachClick;
     private Runnable onCameraClick;
@@ -260,13 +262,13 @@ public class ChatIconBarView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
 
-        float f = Math.max(0f, Math.min(1.3f, attachCameraFraction));
+        float f = recordingMode ? 0f : Math.max(0f, Math.min(1.3f, attachCameraFraction));
         if (f > 0.01f) {
             drawIcon(canvas, attachIcon, attachRect, Math.min(1f, f), 0.6f + 0.4f * f);
             drawIcon(canvas, cameraIcon, cameraRect, Math.min(1f, f), 0.6f + 0.4f * f);
         }
 
-        if (scheduleVisible && micSendVisible) {
+        if (scheduleVisible && micSendVisible && !recordingMode) {
             drawIcon(canvas, scheduleIcon, scheduleRect,
                     Math.max(0f, Math.min(1f, Math.min(sendFraction, scheduleAlpha))), 1f);
         }
@@ -578,6 +580,12 @@ public class ChatIconBarView extends View {
     /** Bean property so ChatMediaController can keep driving the mic
      *  press/lock/cancel scale-bounce via ObjectAnimator, unchanged. */
     public float getMicIconScale() { return micIconScale; }
+    public void setRecordingMode(boolean on) {
+        if (recordingMode == on) return;
+        recordingMode = on;
+        invalidate();
+    }
+
     public void setMicIconScale(float scale) {
         this.micIconScale = scale;
         invalidate();
