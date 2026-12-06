@@ -29,7 +29,7 @@
     android:orientation="vertical"
     android:gravity="center_vertical"
     android:paddingTop="6dp"
-    android:paddingBottom="6dp">
+    android:paddingBottom="6dp"><!-- paddings are overridden by ChatInputBarContainer (0 while held) -->
 
     <!-- ── Row 1a: live recording (dot + timer + scrolling waveform + slide-to-cancel) ── -->
     <LinearLayout
@@ -54,6 +54,8 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
             android:text="00:00"
+            android:ems="5"
+            android:maxLines="1"
             android:textColor="@color/chat_input_text"
             android:textSize="18sp"
             android:textStyle="bold"
@@ -62,7 +64,7 @@
         <com.callx.app.chat.ui.RecordingWaveformView
             android:id="@+id/waveform_recording"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="32dp"
             android:layout_weight="1"
             android:layout_marginStart="10dp"
             android:layout_marginEnd="6dp"/>
@@ -133,6 +135,9 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="4dp"
             android:text="00:00"
+            android:ems="5"
+            android:maxLines="1"
+            android:gravity="end"
             android:textColor="@color/text_secondary"
             android:textSize="16sp"
             android:textStyle="bold"

@@ -3661,6 +3661,8 @@ public class ChatMediaController {
         rb.getRoot().setVisibility(View.VISIBLE);
         rb.getRoot().animate().alpha(1f).setDuration(120).withLayer().start();
 
+        rb.llSlideCancel.setLayerType(View.LAYER_TYPE_HARDWARE, null);   // PERF: drag = GPU composite only
+        lastCancelDx = Float.NaN;
         rb.llSlideCancel.setVisibility(View.VISIBLE);
         rb.llSlideCancel.setTranslationX(0f);
         rb.llSlideCancel.setAlpha(1f);
@@ -3746,10 +3748,15 @@ public class ChatMediaController {
         if (-dy >= lockThresholdPx) lockRecording();
     }
 
+    /** Last applied cancel-drag offset; skips redundant per-MOVE property writes. */
+    private float lastCancelDx = Float.NaN;
+
     private void updateCancelDrag(float dx) {
         ActivityChatBinding binding = delegate.getBinding();
         LayoutRecordingBarBinding rb = recordingBar(binding);
         float clampedDx = clamp(dx, -maxCancelDragPx, 0f);
+        if (clampedDx == lastCancelDx) return;   // PERF: identical MOVE sample -> no property writes / invalidates
+        lastCancelDx = clampedDx;
         rb.llSlideCancel.setTranslationX(clampedDx * 0.6f);
         float cancelProgress = Math.min(1f, -clampedDx / cancelThresholdPx);
         rb.llSlideCancel.setAlpha(1f - cancelProgress * 0.85f);
@@ -4069,17 +4076,21 @@ public class ChatMediaController {
 
         animateMicScale(binding, 1f, OVERSHOOT);
 
-        rb.getRoot().animate().alpha(0f).setDuration(120).withLayer().withEndAction(() -> {
-            rb.getRoot().setVisibility(View.GONE);
-            rb.getRoot().setAlpha(1f);
-            binding.cvInputCapsule.setInputContentVisible(true);
-        }).start();
+        // PERF/flicker: hide the bar and restore the input capsule in the SAME frame (one relayout, no fade, no
+        // in-between frame). The bar's inner rows are reset only AFTER it is GONE, so the locked UI can never
+        // morph into the slide-to-cancel row while it is still on screen.
+        rb.getRoot().animate().cancel();
+        rb.getRoot().setVisibility(View.GONE);
+        rb.getRoot().setAlpha(1f);
+        binding.cvInputCapsule.setInputContentVisible(true);
 
         binding.cvRecordLock.animate().cancel();
         binding.cvRecordLock.setVisibility(View.GONE);
         binding.cvRecordLock.setTranslationY(0f);
         binding.cvRecordLock.setAlpha(0f);
 
+        rb.llSlideCancel.setLayerType(View.LAYER_TYPE_NONE, null);
+        rb.llSlideCancel.animate().cancel();   // a pending lock-time fade-out must not re-hide it later
         rb.llSlideCancel.setVisibility(View.VISIBLE);
         rb.llSlideCancel.setTranslationX(0f);
         rb.llSlideCancel.setAlpha(1f);

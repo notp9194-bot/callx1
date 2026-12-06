@@ -40,6 +40,10 @@ public class ReplyBarLayout extends FrameLayout {
     private static final long EXIT_MS  = 130L;
     private static final int  MIN_TOUCH_DP = 48;
 
+    // PERF: one shared instance each — show/hide used to allocate a new interpolator on every swipe-reply / cancel.
+    private static final AccelerateInterpolator EXIT_INTERP  = new AccelerateInterpolator();
+    private static final DecelerateInterpolator ENTER_INTERP = new DecelerateInterpolator();
+
     private final float density;
     private boolean exiting;
 
@@ -95,7 +99,7 @@ public class ReplyBarLayout extends FrameLayout {
             animate().cancel();
             animate().alpha(0f).translationY(6f * density)
                     .setDuration(EXIT_MS)
-                    .setInterpolator(new AccelerateInterpolator())
+                    .setInterpolator(EXIT_INTERP)
                     .withLayer()   // PERF: GPU texture only while animating, released after
                     .withEndAction(this::finishHide)
                     .start();
@@ -128,7 +132,7 @@ public class ReplyBarLayout extends FrameLayout {
             setTranslationY(8f * density);
             animate().alpha(1f).translationY(0f)
                     .setDuration(ENTER_MS)
-                    .setInterpolator(new DecelerateInterpolator())
+                    .setInterpolator(ENTER_INTERP)
                     .withLayer()   // PERF: GPU texture only while animating, released after
                     .start();
         }

@@ -209,11 +209,22 @@ public final class ChatInputBarContainer extends ViewGroup {
     private View replyChild() { return cReply; }
 
     /** Height the reply row takes (incl. its margins); 0 when hidden / not inflated. */
+    /** Width of the capsule itself: container width minus the mic circle (+ gap) hanging outside it. */
+    private int capsuleWidth(int width) {
+        final View bar = directChild(R.id.chat_icon_bar);
+        if (bar instanceof ChatIconBarView && bar.getVisibility() != GONE) {
+            return Math.max(0, width - ((ChatIconBarView) bar).getDetachedExtraPx());
+        }
+        return width;
+    }
+
     private int measureReply(int width) {
         View reply = replyChild();
         if (reply == null || reply.getVisibility() == GONE) return 0;
         MarginLayoutParams lp = (MarginLayoutParams) reply.getLayoutParams();
-        int w = Math.max(0, width - lp.leftMargin - lp.rightMargin);
+        // The reply card lives INSIDE the capsule, whose right edge stops short of the detached mic circle —
+        // measure against the capsule width, not the full container width (else it pokes out past the capsule).
+        int w = Math.max(0, capsuleWidth(width) - lp.leftMargin - lp.rightMargin);
         reply.measure(
                 MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
@@ -322,16 +333,27 @@ public final class ChatInputBarContainer extends ViewGroup {
             }
             capsuleRightPx = width - detachedExtra;
             int childWidth = Math.max(0, capsuleRightPx);
-            recording.measure(
-                    MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
-            // v1033b: keep the row exactly as tall as the idle single-row input, so pressing the mic (and releasing it)
-            // does not resize the container -> no re-layout of the message list. The bar is centred (gravity in xml).
-            final int minRow = keepMic && circleDiameterPx > 0 ? circleDiameterPx : idleRowHeightPx;
-            if (minRow > 0 && recording.getMeasuredHeight() < minRow) {
+            // Held (mic circle visible): the row is EXACTLY the idle capsule diameter, no extra padding, so the
+            // capsule is pixel-identical to the input bar. Locked: natural height (actions row needs the room).
+            final int fixedRow = keepMic && circleDiameterPx > 0 ? circleDiameterPx : 0;
+            final int padV = fixedRow > 0 ? 0 : Math.round(6 * getResources().getDisplayMetrics().density);
+            if (recording.getPaddingTop() != padV || recording.getPaddingBottom() != padV) {
+                recording.setPadding(recording.getPaddingLeft(), padV, recording.getPaddingRight(), padV);
+            }
+            if (fixedRow > 0) {
                 recording.measure(
                         MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(minRow, MeasureSpec.EXACTLY));
+                        MeasureSpec.makeMeasureSpec(fixedRow, MeasureSpec.EXACTLY));
+            } else {
+                recording.measure(
+                        MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                final int minRow = idleRowHeightPx;   // v1033b: never shorter than the idle row (no list relayout)
+                if (minRow > 0 && recording.getMeasuredHeight() < minRow) {
+                    recording.measure(
+                            MeasureSpec.makeMeasureSpec(childWidth, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(minRow, MeasureSpec.EXACTLY));
+                }
             }
             int desiredWidth = width;
             int desiredHeight = replyHeight + recording.getMeasuredHeight();
