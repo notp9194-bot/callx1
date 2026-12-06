@@ -59,6 +59,12 @@ public final class IconTintCache {
             get(ctx, R.drawable.ic_mic, c, barSize);
             get(ctx, R.drawable.ic_send, c, barSize);
             get(ctx, R.drawable.ic_view_once, c, (int) (22 * d));
+            // v1063: header action icons (same sizes as ChatHeaderActionsView) so the first chat open pays no draw.
+            get(ctx, R.drawable.ic_phone, R.color.text_primary, Math.round(22f * d));
+            get(ctx, R.drawable.ic_video_call, R.color.text_primary, Math.round(24f * d));
+            get(ctx, R.drawable.ic_more_vert, R.color.text_primary, Math.round(24f * d));
+            ChatHeaderBackView.prewarm(ctx);
+            ChatHeaderTextView.prewarmBadge(ctx);
         } catch (Throwable ignored) {
             INPUT_WARMED.set(false);
         }

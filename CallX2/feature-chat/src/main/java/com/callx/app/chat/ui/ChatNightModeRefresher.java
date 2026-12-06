@@ -45,12 +45,11 @@ public final class ChatNightModeRefresher {
         // ── Header ────────────────────────────────────────────────────────
         final int primary = ContextCompat.getColor(a, R.color.text_primary);
         final ColorStateList primaryTint = ColorStateList.valueOf(primary);
-        tint(b.btnBack, primaryTint);
+        b.btnBack.refreshColors();   // v1063: back circle is a canvas leaf view now (bg + arrow in one call)
         // v1061: floating header surfaces (back/call/video/menu circles + name pill) share @color/surface_input;
         // they were inflated for the previous day/night mode, so recolor in place (mutate + setColor, no re-inflate).
         final int headerSurface = ContextCompat.getColor(a, R.color.surface_input);
-        fill(b.btnBack, headerSurface);
-        fill(b.llHeaderPill, headerSurface);
+        b.toolbar.refreshColors();   // v1064: name pill is painted by the flat header bar itself
         b.headerActions.refreshColors();   // v1062: voice/video/⋮ circles + icons in one call
         b.chatHeaderText.refreshColors();   // v1062: name/status colours + badge drawable, one call
 
@@ -93,6 +92,13 @@ public final class ChatNightModeRefresher {
             final Context other = appCtx.createConfigurationContext(cfg);
             if (bar != null) bar.prewarmIconsFor(other);
             IconTintCache.get(other, R.drawable.ic_view_once, R.color.chat_input_text, viewOnceSizePx);
+            // v1064: header assets for the other mode too (back arrow, verified badge, call/menu icons)
+            final float d = other.getResources().getDisplayMetrics().density;
+            IconTintCache.get(other, R.drawable.ic_phone, R.color.text_primary, Math.round(22f * d));
+            IconTintCache.get(other, R.drawable.ic_video_call, R.color.text_primary, Math.round(24f * d));
+            IconTintCache.get(other, R.drawable.ic_more_vert, R.color.text_primary, Math.round(24f * d));
+            ChatHeaderBackView.prewarm(other);
+            ChatHeaderTextView.prewarmBadge(other);
         } catch (Throwable ignored) { /* best-effort warm-up */ }
     }
 

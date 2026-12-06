@@ -159,6 +159,9 @@ public final class ImmersiveModeUtils {
      * Safe to call once in onCreate; re-applies automatically on every inset
      * change (rotation, cutout, etc).
      */
+    /** Last status-bar inset seen by applyTopInsetPadding (-1 = unknown yet). */
+    private static volatile int sStatusBarTop = -1;
+
     public static void applyTopInsetPadding(View topBar) {
         if (topBar == null) return;
         final int baseLeft   = topBar.getPaddingLeft();
@@ -170,8 +173,17 @@ public final class ImmersiveModeUtils {
         // requests a layout pass even when the value is identical, so only touch it when the status-bar inset
         // actually changed. int[1] holder = per-view state without a new field/class.
         final int[] lastTop = { Integer.MIN_VALUE };
+        // v1064 PERF: the status-bar height is the same for every screen of the process. Apply the last known value
+        // NOW (before the first layout) so the first inset dispatch finds an unchanged value -> no extra
+        // setPadding/requestLayout pass on the header right after the first frame.
+        final int known = sStatusBarTop;
+        if (known >= 0) {
+            lastTop[0] = known;
+            topBar.setPadding(baseLeft, baseTop + known, baseRight, baseBottom);
+        }
         ViewCompat.setOnApplyWindowInsetsListener(topBar, (v, insets) -> {
             final int top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+            sStatusBarTop = top;
             if (top != lastTop[0]) {
                 lastTop[0] = top;
                 v.setPadding(baseLeft, baseTop + top, baseRight, baseBottom);

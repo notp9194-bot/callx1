@@ -1,10 +1,10 @@
 package com.callx.app.chat.ui;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
@@ -51,8 +51,12 @@ public final class ChatHeaderActionsView extends View {
     private final float circlePx, gapPx, stridePx;
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Drawable[] icons = new Drawable[3];
+    // v1063 PERF: icons are process-wide pre-tinted bitmaps (IconTintCache) -> no per-open getDrawable/mutate/setTint,
+    // onDraw = drawBitmap. iconX/iconY are per-SLOT top-left positions computed in updateIconBounds().
+    private final Bitmap[] icons = new Bitmap[3];
     private final int[] iconSizePx = new int[3];
+    private final float[] iconX = new float[3];
+    private final float[] iconY = new float[3];
     private final String[] labels = { "Voice call", "Video call", "More options" };
 
     private boolean callsVisible = true;
@@ -73,28 +77,22 @@ public final class ChatHeaderActionsView extends View {
         iconSizePx[ACTION_VOICE] = Math.round(22f * d);
         iconSizePx[ACTION_VIDEO] = Math.round(24f * d);
         iconSizePx[ACTION_MORE] = Math.round(24f * d);
-        icons[ACTION_VOICE] = load(c, R.drawable.ic_phone);
-        icons[ACTION_VIDEO] = load(c, R.drawable.ic_video_call);
-        icons[ACTION_MORE] = load(c, R.drawable.ic_more_vert);
 
         pressPaint.setColor(0x26808080);   // neutral translucent overlay: reads on both light and dark surfaces
         applyColors();
 
-        ViewCompat.setAccessibilityDelegate(this, a11y);
+        // v1064 PERF: no ExploreByTouchHelper (AccessibilityManager lookup + delegate) unless an a11y service is on;
+        // it is created lazily in onAttachedToWindow (service already enabled) or getAccessibilityNodeProvider().
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-    }
-
-    @Nullable
-    private static Drawable load(Context c, int res) {
-        final Drawable d = ContextCompat.getDrawable(c, res);
-        return d == null ? null : d.mutate();
     }
 
     private void applyColors() {
         final Context c = getContext();
         bgPaint.setColor(ContextCompat.getColor(c, R.color.surface_input));
-        final int tint = ContextCompat.getColor(c, R.color.text_primary);
-        for (Drawable d : icons) if (d != null) d.setTint(tint);
+        // IconTintCache keys on day/night, so after a uiMode flip this returns the matching bitmap (drawn once).
+        icons[ACTION_VOICE] = IconTintCache.get(c, R.drawable.ic_phone, R.color.text_primary, iconSizePx[ACTION_VOICE]);
+        icons[ACTION_VIDEO] = IconTintCache.get(c, R.drawable.ic_video_call, R.color.text_primary, iconSizePx[ACTION_VIDEO]);
+        icons[ACTION_MORE] = IconTintCache.get(c, R.drawable.ic_more_vert, R.color.text_primary, iconSizePx[ACTION_MORE]);
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -112,7 +110,7 @@ public final class ChatHeaderActionsView extends View {
         pressedSlot = -1;
         requestLayout();
         invalidate();
-        a11y.invalidateRoot();
+        if (a11y != null) a11y.invalidateRoot();
     }
 
     /** Re-resolves day/night colours after a uiMode flip (ChatNightModeRefresher). */
@@ -135,11 +133,10 @@ public final class ChatHeaderActionsView extends View {
         final int cy = Math.round(getPaddingTop() + r);
         for (int i = 0; i < slotCount(); i++) {
             final int action = actionAt(i);
-            final Drawable ic = icons[action];
-            if (ic == null) continue;
             final int cx = Math.round(slotLeft(i) + r);
             final int half = iconSizePx[action] / 2;
-            ic.setBounds(cx - half, cy - half, cx + half, cy + half);
+            iconX[i] = cx - half;
+            iconY[i] = cy - half;
         }
     }
 
@@ -148,7 +145,7 @@ public final class ChatHeaderActionsView extends View {
         rtl = isRtl;
         updateIconBounds();
         invalidate();
-        a11y.invalidateRoot();
+        if (a11y != null) a11y.invalidateRoot();
     }
 
     @Override
@@ -161,6 +158,9 @@ public final class ChatHeaderActionsView extends View {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         applyDirection(getLayoutDirection() == LAYOUT_DIRECTION_RTL);
+        final android.view.accessibility.AccessibilityManager am = (android.view.accessibility.AccessibilityManager)
+                getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (am != null && am.isEnabled()) ensureA11y();
     }
 
     @Override
@@ -196,8 +196,8 @@ public final class ChatHeaderActionsView extends View {
             final float cx = slotLeft(i) + r;
             canvas.drawCircle(cx, cy, r, bgPaint);
             if (i == pressedSlot) canvas.drawCircle(cx, cy, r, pressPaint);
-            final Drawable ic = icons[actionAt(i)];
-            if (ic != null) ic.draw(canvas);   // bounds already set in updateIconBounds()
+            final Bitmap ic = icons[actionAt(i)];
+            if (ic != null) canvas.drawBitmap(ic, iconX[i], iconY[i], null);   // position set in updateIconBounds()
         }
     }
 
@@ -259,34 +259,51 @@ public final class ChatHeaderActionsView extends View {
 
     @Override
     public boolean dispatchHoverEvent(@NonNull MotionEvent event) {
-        return a11y.dispatchHoverEvent(event) || super.dispatchHoverEvent(event);
+        return (a11y != null && a11y.dispatchHoverEvent(event)) || super.dispatchHoverEvent(event);
     }
 
-    private final ExploreByTouchHelper a11y = new ExploreByTouchHelper(this) {
-        @Override protected int getVirtualViewAt(float x, float y) {
-            final int s = slotAt(x, y);
-            return s >= 0 ? s : INVALID_ID;
-        }
+    /** An a11y service asking for the node tree = the moment the virtual nodes are needed. */
+    @Override
+    public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        final androidx.core.view.accessibility.AccessibilityNodeProviderCompat p =
+                ensureA11y().getAccessibilityNodeProvider(this);
+        return p != null ? (android.view.accessibility.AccessibilityNodeProvider) p.getProvider()
+                         : super.getAccessibilityNodeProvider();
+    }
 
-        @Override protected void getVisibleVirtualViews(List<Integer> ids) {
-            for (int i = 0; i < slotCount(); i++) ids.add(i);
-        }
+    private ExploreByTouchHelper ensureA11y() {
+        if (a11y == null) {
+            a11y = new ExploreByTouchHelper(this) {
+                @Override protected int getVirtualViewAt(float x, float y) {
+                    final int s = slotAt(x, y);
+                    return s >= 0 ? s : INVALID_ID;
+                }
 
-        @Override protected void onPopulateNodeForVirtualView(int id, @NonNull AccessibilityNodeInfoCompat node) {
-            final int left = Math.round(slotLeft(id));
-            node.setContentDescription(labels[actionAt(id)]);
-            node.setClassName(android.widget.Button.class.getName());
-            node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK);
-            node.setBoundsInParent(new Rect(left, getPaddingTop(), left + Math.round(circlePx),
-                    getPaddingTop() + Math.round(circlePx)));
-        }
+                @Override protected void getVisibleVirtualViews(List<Integer> ids) {
+                    for (int i = 0; i < slotCount(); i++) ids.add(i);
+                }
 
-        @Override protected boolean onPerformActionForVirtualView(int id, int action, @Nullable Bundle args) {
-            if (action == AccessibilityNodeInfoCompat.ACTION_CLICK && id >= 0 && id < slotCount()) {
-                performAction(actionAt(id));
-                return true;
-            }
-            return false;
+                @Override protected void onPopulateNodeForVirtualView(int id, @NonNull AccessibilityNodeInfoCompat node) {
+                    final int left = Math.round(slotLeft(id));
+                    node.setContentDescription(labels[actionAt(id)]);
+                    node.setClassName(android.widget.Button.class.getName());
+                    node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK);
+                    node.setBoundsInParent(new Rect(left, getPaddingTop(), left + Math.round(circlePx),
+                            getPaddingTop() + Math.round(circlePx)));
+                }
+
+                @Override protected boolean onPerformActionForVirtualView(int id, int action, @Nullable Bundle args) {
+                    if (action == AccessibilityNodeInfoCompat.ACTION_CLICK && id >= 0 && id < slotCount()) {
+                        performAction(actionAt(id));
+                        return true;
+                    }
+                    return false;
+                }
+            };
+            ViewCompat.setAccessibilityDelegate(this, a11y);
         }
-    };
+        return a11y;
+    }
+
+    @Nullable private ExploreByTouchHelper a11y;
 }

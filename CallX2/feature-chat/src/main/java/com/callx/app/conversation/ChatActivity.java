@@ -2935,6 +2935,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             // avatar fallback — now shares the single consolidated read
             // (see fetchPartnerProfileOnce() doc) so a chat opened without
             // a cached avatar does ONE partner-node round trip total.
+            // v1064 PERF: placeholder is set ONLY here (layout no longer carries android:src="@drawable/ic_person",
+            // which made CircleImageView build + draw a vector Bitmap on every open even with a cached avatar).
+            binding.ivPartnerAvatar.setImageResource(R.drawable.ic_person);
             fetchPartnerProfileOnce();
         }
         updateHeaderStoryRing();
@@ -6899,9 +6902,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             headerRingRegistered = true;
             com.callx.app.cache.StoryRingRegistry.register(this, binding.ivPartnerAvatar, this::updateHeaderStoryRing);
         }
-        boolean hasUnseen = scm.hasUnseen(partnerUid);
-        boolean hasAny = scm.hasStatus(partnerUid);
-        int state = hasUnseen ? 2 : (hasAny ? 1 : 0);
+        int state = scm.ringState(partnerUid);   // v1063: one list scan instead of hasUnseen() + hasStatus()
 
         boolean unchanged = partnerUid.equals(lastHeaderRingUid) && state == lastHeaderRingState;
         if (unchanged) return;
@@ -7150,9 +7151,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      */
     private void setupMentionController() {
         if (partnerUid == null || partnerUid.isEmpty()) return;
-        mentionController = new com.callx.app.conversation.controllers.ChatMentionController(
-                this, partnerUid, partnerName, partnerPhoto);
-        mentionController.attach();
+        // v1066 PERF: not needed for the first frame (adapter + TextWatcher only); every use of mentionController is
+        // null-checked, so build + attach it when the main looper first goes idle after onCreate.
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (isFinishing() || isDestroyed() || binding == null || mentionController != null) return false;
+            mentionController = new com.callx.app.conversation.controllers.ChatMentionController(
+                    this, partnerUid, partnerName, partnerPhoto);
+            mentionController.attach();
+            return false;   // one-shot
+        });
     }
 
     // ─────────────────────────────────────────────────────────────────────

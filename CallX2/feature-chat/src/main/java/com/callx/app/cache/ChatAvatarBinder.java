@@ -370,8 +370,19 @@ public final class ChatAvatarBinder {
     }
 
     public static void bind(Context ctx, ImageView iv, String photo, long avatarVersion, int placeholderRes) {
-        bind(ctx, iv, photo, avatarVersion, placeholderRes, TIER);
+        // v1063 PERF: BindOptions (immutable) memoised per placeholder instead of one allocation per bind
+        // (header avatar, member rows, ... all bind with the default TIER and the same few placeholders).
+        com.callx.app.cache.AvatarBinderCore.BindOptions o = sBindOpts;
+        if (o == null || o.placeholderRes != placeholderRes) {
+            o = new com.callx.app.cache.AvatarBinderCore.BindOptions(
+                    TIER, AVATAR_FORMAT, /*circleCrop=*/true, /*dontAnimate=*/true,
+                    /*recordDashboardStats=*/true, placeholderRes);
+            sBindOpts = o;
+        }
+        com.callx.app.cache.AvatarBinderCore.bind(ctx, iv, photo, avatarVersion, CACHE, o);
     }
+
+    private static com.callx.app.cache.AvatarBinderCore.BindOptions sBindOpts;
 
     /** Built once (prefetch runs per scroll tick): exactly bind()'s options, minus the per-call placeholder. */
     private static final com.callx.app.cache.AvatarBinderCore.BindOptions IMAGEVIEW_PREFETCH_OPTS =

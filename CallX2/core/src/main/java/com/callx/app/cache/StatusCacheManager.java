@@ -111,6 +111,29 @@ public class StatusCacheManager {
     }
 
     /**
+     * v1063 PERF: hasStatus + hasUnseen in ONE pass (header ring): 2 = live unseen, 1 = live but all seen, 0 = none.
+     * The StorySeenState prefs lookup happens lazily, only if a live item isn't already marked seen by Firebase.
+     */
+    public int ringState(String uid) {
+        if (uid == null) return 0;
+        List<StatusItem> items = statusMap.get(uid);
+        if (items == null || items.isEmpty()) return 0;
+        final long now = com.callx.app.utils.ServerClock.now();
+        Set<String> seen = seenMap.getOrDefault(uid, Collections.emptySet());
+        long locallySeenAt = -1L;   // -1 = not looked up yet
+        boolean anyLive = false;
+        for (StatusItem item : items) {
+            if (!isLive(item, now)) continue;
+            anyLive = true;
+            if (seen.contains(item.id)) continue;
+            if (locallySeenAt < 0) locallySeenAt = com.callx.app.utils.StorySeenState.getSeenAt(appContext, uid);
+            if (locallySeenAt > 0 && item.timestamp != null && item.timestamp <= locallySeenAt) continue;
+            return 2;
+        }
+        return anyLive ? 1 : 0;
+    }
+
+    /**
      * Kya uid ka koi bhi active status hai?
      * (Seen/unseen ke bina — sirf existence check)
      */

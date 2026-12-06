@@ -1,6 +1,7 @@
 package com.callx.app.chat.ui;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
@@ -10,6 +11,8 @@ import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.View;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -54,7 +57,18 @@ public final class ChatHeaderTextView extends View {
     private CharSequence status = "";
     private boolean verified;
     private boolean rtl;
-    @Nullable private Drawable badge;
+    // v1063: verified badge is a process-wide pre-rendered bitmap (lazy: only touched once a verified name is shown)
+    private static final class Metrics {
+        final float nameSize, statusSize, nameAscent, statusAscent;
+        final int nameLineH, statusLineH;
+        Metrics(float ns, float ss, float na, float sa, int nh, int sh) {
+            nameSize = ns; statusSize = ss; nameAscent = na; statusAscent = sa; nameLineH = nh; statusLineH = sh;
+        }
+    }
+    private static volatile Metrics sMetrics;
+
+    private static final Bitmap[] sBadge = new Bitmap[2];   // [0] day, [1] night
+    private static int sBadgeSize = -1;
 
     // cached ellipsized text + widths (valid for lastAvailW)
     private CharSequence nameDrawn = "";
@@ -77,16 +91,23 @@ public final class ChatHeaderTextView extends View {
         statusPaint.setTypeface(Typeface.DEFAULT);
         statusPaint.setColor(ContextCompat.getColor(c, R.color.text_secondary));
 
-        final Paint.FontMetrics nm = namePaint.getFontMetrics();
-        final Paint.FontMetrics sm = statusPaint.getFontMetrics();
-        nameAscent = nm.ascent;
-        statusAscent = sm.ascent;
-        nameLineH = (int) Math.ceil(nm.descent - nm.ascent);
-        statusLineH = (int) Math.ceil(sm.descent - sm.ascent);
+        // v1064 PERF: font metrics are native calls; identical for every header of the process while the text sizes
+        // (density x font scale) are unchanged, so compute once and share (immutable holder -> safe publication).
+        Metrics m = sMetrics;
+        if (m == null || m.nameSize != namePaint.getTextSize() || m.statusSize != statusPaint.getTextSize()) {
+            final Paint.FontMetrics nm = namePaint.getFontMetrics();
+            final Paint.FontMetrics sm = statusPaint.getFontMetrics();
+            m = new Metrics(namePaint.getTextSize(), statusPaint.getTextSize(), nm.ascent, sm.ascent,
+                    (int) Math.ceil(nm.descent - nm.ascent), (int) Math.ceil(sm.descent - sm.ascent));
+            sMetrics = m;
+        }
+        nameAscent = m.nameAscent;
+        statusAscent = m.statusAscent;
+        nameLineH = m.nameLineH;
+        statusLineH = m.statusLineH;
 
         badgeSizePx = Math.round(BADGE_DP * d);
         badgeGapPx = Math.round(BADGE_GAP_DP * d);
-        loadBadge();
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
 
@@ -94,9 +115,32 @@ public final class ChatHeaderTextView extends View {
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, c.getResources().getDisplayMetrics());
     }
 
-    private void loadBadge() {
-        badge = ContextCompat.getDrawable(getContext(), com.callx.app.core.R.drawable.ic_verified_pink);
-        if (badge != null) badge.setBounds(0, 0, badgeSizePx, badgeSizePx);
+    /** v1063 PERF: vector is rasterised ONCE per (size, day/night) per process; onDraw is a plain drawBitmap. */
+    @Nullable
+    private Bitmap badgeBitmap() { return badgeBitmap(getContext(), badgeSizePx); }
+
+    /** Pre-rasterise for the context's day/night (used for the opposite theme from ChatNightModeRefresher). */
+    public static void prewarmBadge(@NonNull Context c) {
+        badgeBitmap(c, Math.round(BADGE_DP * c.getResources().getDisplayMetrics().density));
+    }
+
+    @Nullable
+    private static Bitmap badgeBitmap(Context c, int sizePx) {
+        final int night = (c.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES ? 1 : 0;
+        synchronized (ChatHeaderTextView.class) {
+            if (sBadgeSize != sizePx) { sBadge[0] = sBadge[1] = null; sBadgeSize = sizePx; }
+            final Bitmap hit = sBadge[night];
+            if (hit != null && !hit.isRecycled()) return hit;
+            final Drawable d = ContextCompat.getDrawable(c, com.callx.app.core.R.drawable.ic_verified_pink);
+            if (d == null) return null;
+            final Bitmap b = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+            d.setBounds(0, 0, sizePx, sizePx);
+            d.draw(new Canvas(b));
+            sBadge[night] = b;
+            return b;
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -108,7 +152,6 @@ public final class ChatHeaderTextView extends View {
         if (TextUtils.equals(name, v)) return;
         name = v;
         nameDirty = true;
-        updateDescription();
         invalidate();
     }
 
@@ -125,7 +168,6 @@ public final class ChatHeaderTextView extends View {
         if (TextUtils.equals(status, v)) return;
         status = v;
         statusDirty = true;
-        updateDescription();
         invalidate();
     }
 
@@ -137,7 +179,7 @@ public final class ChatHeaderTextView extends View {
         boolean changed = false;
         if (namePaint.getColor() != p) { namePaint.setColor(p); changed = true; }
         if (statusPaint.getColor() != s) { statusPaint.setColor(s); changed = true; }
-        loadBadge();   // vector tint comes from @color/verification_badge (has a night variant)
+        // badge bitmap is keyed on day/night, so it re-rasterises itself lazily on the next draw
         if (changed || verified) invalidate();
     }
 
@@ -162,8 +204,21 @@ public final class ChatHeaderTextView extends View {
         applyDirection(getLayoutDirection() == LAYOUT_DIRECTION_RTL);
     }
 
-    private void updateDescription() {
-        setContentDescription(status.length() == 0 ? name : (name + ", " + status));
+    /** v1063 PERF: a11y text is built only when an accessibility service asks (was a concat + event per presence tick). */
+    private CharSequence description() {
+        return status.length() == 0 ? name : (name + ", " + status);
+    }
+
+    @Override
+    public void onInitializeAccessibilityNodeInfo(@NonNull AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        info.setContentDescription(description());
+    }
+
+    @Override
+    public void onPopulateAccessibilityEvent(@NonNull AccessibilityEvent event) {
+        super.onPopulateAccessibilityEvent(event);
+        event.getText().add(description());
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -178,7 +233,9 @@ public final class ChatHeaderTextView extends View {
     protected void onMeasure(int wSpec, int hSpec) {
         // Height is constant on purpose (both lines reserved) -> status changes never need a layout pass.
         final int desiredH = nameLineH + statusLineH + getPaddingTop() + getPaddingBottom();
-        final int desiredW = (int) Math.ceil(namePaint.measureText(name, 0, name.length()))
+        // v1063 PERF: width is only needed when it is not dictated (0dp+weight child => EXACTLY => no text measuring)
+        final int desiredW = MeasureSpec.getMode(wSpec) == MeasureSpec.EXACTLY ? 0
+                : (int) Math.ceil(namePaint.measureText(name, 0, name.length()))
                 + (verified ? badgeGapPx + badgeSizePx : 0) + getPaddingLeft() + getPaddingRight();
         setMeasuredDimension(resolveSize(desiredW, wSpec), resolveSize(desiredH, hSpec));
     }
@@ -221,13 +278,13 @@ public final class ChatHeaderTextView extends View {
         final float nameBaseline = top - nameAscent;
         canvas.drawText(nameDrawn, 0, nameDrawn.length(), startX, nameBaseline, namePaint);
 
-        if (verified && badge != null) {
-            final int save = canvas.save();
-            final float bx = rtl ? startX - nameDrawnW - badgeGapPx - badgeSizePx
-                                 : startX + nameDrawnW + badgeGapPx;
-            canvas.translate(bx, top + (nameLineH - badgeSizePx) / 2f);
-            badge.draw(canvas);
-            canvas.restoreToCount(save);
+        if (verified) {
+            final Bitmap bb = badgeBitmap();
+            if (bb != null) {
+                final float bx = rtl ? startX - nameDrawnW - badgeGapPx - badgeSizePx
+                                     : startX + nameDrawnW + badgeGapPx;
+                canvas.drawBitmap(bb, bx, top + (nameLineH - badgeSizePx) / 2f, null);
+            }
         }
         if (hasStatus) {
             canvas.drawText(statusDrawn, 0, statusDrawn.length(), startX, top + nameLineH - statusAscent, statusPaint);

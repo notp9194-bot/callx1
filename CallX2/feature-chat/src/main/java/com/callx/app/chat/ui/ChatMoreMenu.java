@@ -187,8 +187,11 @@ public final class ChatMoreMenu {
      * files, and this chat's privacy prefs file. Idempotent and best-effort; safe to call on every chat open.
      */
     public static void warm(@NonNull Context ctx, @Nullable String chatId) {
+        // v1063 PERF: process-wide part already done and no per-chat file to warm -> no Runnable, no executor hop.
+        final boolean hasChat = chatId != null && !chatId.isEmpty();
+        if (WARMED.get() && !hasChat) return;
         final Context app = ctx.getApplicationContext();
-        final float sd = app.getResources().getDisplayMetrics().scaledDensity;
+        final float sd = WARMED.get() ? 0f : app.getResources().getDisplayMetrics().scaledDensity;
         WARM_EXEC.execute(() -> {
             try {
                 if (WARMED.compareAndSet(false, true)) {

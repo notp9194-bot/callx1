@@ -1217,6 +1217,9 @@ public class GroupChatActivity extends AppCompatActivity
             // reuse (see GroupAvatarBinder class doc).
             com.callx.app.cache.GroupAvatarBinder.bind(this, binding.ivPartnerAvatar, groupPhoto,
                     com.callx.app.cache.GroupAvatarBinder.TIER_TOOLBAR, com.callx.app.core.R.drawable.ic_group);
+        } else {
+            // v1064: layout no longer has a default android:src (saves a vector->Bitmap build on every open when a photo exists)
+            binding.ivPartnerAvatar.setImageResource(com.callx.app.chat.R.drawable.ic_person);
         }
 
         // v1061: group header = back circle + name pill + menu circle (same floating header as 1:1, minus the

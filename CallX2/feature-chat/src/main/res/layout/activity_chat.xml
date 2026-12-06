@@ -592,81 +592,47 @@
                (both solid @color/surface_input -> white-ish in light, charcoal in dark, flat = no shadow
                layer to re-render while the list scrolls underneath).
              ═══════════════════════════════════════════════════════════ -->
-        <LinearLayout
+        <com.callx.app.chat.ui.ChatHeaderBar
             android:id="@+id/toolbar"
             android:forceHasOverlappingRendering="false"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
             android:paddingStart="10dp"
             android:paddingEnd="10dp">
 
-                <!-- Back circle -->
-                <ImageButton
-                    android:id="@+id/btn_back"
-            android:forceHasOverlappingRendering="false"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:src="@drawable/ic_chat_back_arrow"
-                    android:tint="@color/text_primary"
-                    android:background="@drawable/circle_avatar_bg"
-                    android:foreground="?attr/selectableItemBackgroundBorderless"
-                    android:padding="10dp"
-                    android:contentDescription="Back"/>
+            <!-- v1064: FLAT header bar. Child ORDER matters (ChatHeaderBar matches by index):
+                 0 back, 1 avatar (story ring = its background), 2 name/status text, 3 actions.
+                 The name pill is painted by the bar itself (no pill LinearLayout / drawable). -->
+            <com.callx.app.chat.ui.ChatHeaderBackView
+                android:id="@+id/btn_back"
+                android:layout_width="44dp"
+                android:layout_height="44dp"/>
 
-                <!-- Pill: avatar (+ story ring) + name row. Fills the space between the circles. -->
-                <LinearLayout
-                    android:id="@+id/ll_header_pill"
-            android:forceHasOverlappingRendering="false"
-                    android:layout_width="0dp"
-                    android:layout_height="52dp"
-                    android:layout_weight="1"
-                    android:layout_marginStart="8dp"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:paddingStart="6dp"
-                    android:paddingEnd="12dp"
-                    android:background="@drawable/rounded_input_bg">
+            <com.callx.app.chat.ui.ChatHeaderAvatarView
+                android:id="@+id/iv_partner_avatar"
+                android:forceHasOverlappingRendering="false"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:padding="2dp"
+                android:clickable="true"
+                android:focusable="true"/>
 
-                    <!-- v1062 FLAT PILL: only 2 children (was FrameLayout + stub + 2 nested LinearLayouts + 3 views).
-                         Avatar: 42dp view with 2dp padding -> image is 38dp exactly like before, and the 42dp
-                         BACKGROUND is the story ring (ChatActivity.updateHeaderStoryRing sets the shared
-                         StoryRingGradientDrawable / seen-ring drawable there, nothing inflated, no overlay view). -->
-                    <de.hdodenhof.circleimageview.CircleImageView
-                        android:id="@+id/iv_partner_avatar"
-            android:forceHasOverlappingRendering="false"
-                        android:layout_width="42dp"
-                        android:layout_height="42dp"
-                        android:padding="2dp"
-                        android:src="@drawable/ic_person"
-                        android:clickable="true"
-                        android:focusable="true"/>
+            <com.callx.app.chat.ui.ChatHeaderTextView
+                android:id="@+id/chat_header_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:clickable="true"
+                android:focusable="true"/>
 
-                    <!-- Name + verified badge + status painted by ONE leaf view (fixed height, see class doc). -->
-                    <com.callx.app.chat.ui.ChatHeaderTextView
-                        android:id="@+id/chat_header_text"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:layout_marginStart="10dp"
-                        android:clickable="true"
-                        android:focusable="true"/>
-                </LinearLayout>
+            <com.callx.app.chat.ui.ChatHeaderActionsView
+                android:id="@+id/header_actions"
+                android:forceHasOverlappingRendering="false"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"/>
 
-                <!-- v1062: voice / video / ⋮ circles painted by ONE leaf view (was 3 ImageButtons, each with a
-                     circle background + tint + ripple foreground). Group chat calls setCallsVisible(false) ->
-                     only the ⋮ circle remains. The ⋮ popup anchors to this view (⋮ is its right-most slot). -->
-                <com.callx.app.chat.ui.ChatHeaderActionsView
-                    android:id="@+id/header_actions"
-                    android:forceHasOverlappingRendering="false"
-                    android:layout_width="wrap_content"
-                    android:layout_height="44dp"
-                    android:layout_marginStart="8dp"/>
-
-        </LinearLayout>
+        </com.callx.app.chat.ui.ChatHeaderBar>
 
         <!-- ══════════════════════════════════════════════════════════════
              MULTI-SELECT TOOLBAR (WhatsApp style).
