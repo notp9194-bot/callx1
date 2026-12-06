@@ -166,9 +166,16 @@ public final class ImmersiveModeUtils {
         final int baseRight  = topBar.getPaddingRight();
         final int baseBottom = topBar.getPaddingBottom();
 
+        // v1062 PERF: this listener fires on EVERY inset dispatch (keyboard animation = every frame). setPadding()
+        // requests a layout pass even when the value is identical, so only touch it when the status-bar inset
+        // actually changed. int[1] holder = per-view state without a new field/class.
+        final int[] lastTop = { Integer.MIN_VALUE };
         ViewCompat.setOnApplyWindowInsetsListener(topBar, (v, insets) -> {
-            Insets bars = insets.getInsets(WindowInsetsCompat.Type.statusBars());
-            v.setPadding(baseLeft, baseTop + bars.top, baseRight, baseBottom);
+            final int top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+            if (top != lastTop[0]) {
+                lastTop[0] = top;
+                v.setPadding(baseLeft, baseTop + top, baseRight, baseBottom);
+            }
             return insets;
         });
         ViewCompat.requestApplyInsets(topBar);

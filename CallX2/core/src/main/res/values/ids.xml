@@ -12,6 +12,8 @@
     <item name="rv_bot_suggestions"  type="id"/>
     <item name="menu_rename"        type="id"/>
     <item name="menu_group_info"    type="id"/>
+    <item name="menu_group_voice_call" type="id"/>
+    <item name="menu_group_video_call" type="id"/>
     <item name="menu_group_settings" type="id"/>
     <item type="id" name="iv_muted_avatar"/>
     <item type="id" name="tv_muted_name"/>

@@ -1203,7 +1203,7 @@ public class GroupChatActivity extends AppCompatActivity
             }
         });
         if (groupName != null) {
-            binding.tvPartnerName.setText(groupName);
+            binding.chatHeaderText.setName(groupName);
         }
         binding.ivPartnerAvatar.setOnClickListener(v -> {
             Intent i = new Intent(this, GroupInfoActivity.class);
@@ -1219,30 +1219,32 @@ public class GroupChatActivity extends AppCompatActivity
                     com.callx.app.cache.GroupAvatarBinder.TIER_TOOLBAR, com.callx.app.core.R.drawable.ic_group);
         }
 
-        // Voice call
-        binding.btnToolbarVoiceCall.setOnClickListener(v -> startGroupCall(false));
-
-        // Video call
-        binding.btnToolbarVideoCall.setOnClickListener(v -> startGroupCall(true));
+        // v1061: group header = back circle + name pill + menu circle (same floating header as 1:1, minus the
+        // two call circles). Group voice/video call moved into the ⋮ menu so the feature is not lost.
+        binding.headerActions.setCallsVisible(false);   // v1062: only the ⋮ circle remains (voice/video live in the menu)
 
         // v942: prebuilt + pre-measured popup (was: new PopupMenu + 12 m.add(...) on EVERY tap).
-        binding.btnMoreOptions.setOnClickListener(v -> {
-            final com.callx.app.chat.ui.ChatMoreMenu m = ensureGroupMoreMenu();
-            // role-dependent rows can change while the screen is open — refresh visibility each tap (cheap:
-            // setVisible only re-measures when something really flipped)
-            final boolean edit = canEditGroupInfo();
-            m.setVisible(R.id.menu_rename, edit);
-            m.setVisible(R.id.menu_admin_panel, isAdmin);
-            m.setVisible(R.id.menu_bot_settings, isAdmin);
-            m.show();
-        });
+        // v1062 PERF: menu is built lazily on the first ACTION_DOWN on ⋮ (≈100 ms before the tap completes) instead
+        // of at idle on every group open. Role-dependent rows are applied there too, so any re-measure happens on
+        // DOWN and the tap only calls show().
+        binding.headerActions.setOnActionDownListener(action -> prepareGroupMoreMenu());
+        binding.headerActions.setOnActionClickListener(action -> prepareGroupMoreMenu().show());
+        // Idle work is now only the OFF-main-thread warm-up — no view building.
         android.os.Looper.myQueue().addIdleHandler(() -> {
             if (!isFinishing() && !isDestroyed()) {
-                ensureGroupMoreMenu();
                 com.callx.app.chat.ui.ChatMoreMenu.warm(this, groupId);
             }
             return false;   // one-shot
         });
+    }
+
+    /** Builds the menu if needed and syncs role-dependent rows (setVisible only re-measures if something flipped). */
+    private com.callx.app.chat.ui.ChatMoreMenu prepareGroupMoreMenu() {
+        final com.callx.app.chat.ui.ChatMoreMenu m = ensureGroupMoreMenu();
+        m.setVisible(R.id.menu_rename, canEditGroupInfo());
+        m.setVisible(R.id.menu_admin_panel, isAdmin);
+        m.setVisible(R.id.menu_bot_settings, isAdmin);
+        return m;
     }
 
     private com.callx.app.chat.ui.ChatMoreMenu groupMoreMenu;
@@ -1251,16 +1253,18 @@ public class GroupChatActivity extends AppCompatActivity
         if (groupMoreMenu != null) return groupMoreMenu;
         // same order the old PopupMenu produced (by its `order` argument)
         final int[] ids = {
+                R.id.menu_group_voice_call, R.id.menu_group_video_call,
                 R.id.menu_group_info, R.id.menu_group_settings, R.id.menu_invite, R.id.menu_starred,
                 R.id.action_chat_customization, R.id.action_chat_privacy, R.id.menu_admin_panel,
                 R.id.menu_rename, R.id.menu_bot_settings, R.id.action_export_chat, R.id.action_chat_backup,
                 R.id.action_display_mode };
         final String[] titles = {
+                "\uD83D\uDCDE Voice Call", "\uD83C\uDFA5 Video Call",
                 "\u2139 Group Info", "\u2699 Group Settings", "\uD83D\uDD17 Invite Link",
                 "\u2B50 Starred Messages", "\uD83C\uDFA8 Chat Customization", "\uD83D\uDEE1 Chat Privacy",
                 "\uD83D\uDC51 Admin Panel", "\u270F Rename Group", "\uD83E\uDD16 Bot Commands",
                 "\uD83D\uDCE4 Export Chat", "\uD83D\uDCBE Backup Chat", "\uD83D\uDDA5\uFE0F Display Mode" };
-        groupMoreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.btnMoreOptions, ids, titles,
+        groupMoreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.headerActions, ids, titles,
                 id -> handleGroupMenuAction(id));
         return groupMoreMenu;
     }
@@ -4326,7 +4330,9 @@ public class GroupChatActivity extends AppCompatActivity
                     String uid = c.getKey();
                     if (uid == null || uid.equals(currentUid)) continue;
                     Long ls = c.child("lastSeen").getValue(Long.class);
-                    memberLastSeen.put(uid, ls != null ? ls : 0L);
+                    final Long newLs = ls != null ? ls : 0L;
+                    final Long oldLs = memberLastSeen.put(uid, newLs);
+                    if (!newLs.equals(oldLs)) subtitleDirty = true;   // only a real lastSeen change invalidates the count
                     String photo = c.child("photoUrl").getValue(String.class);
                     if (photo != null && putMemberPhoto(uid, photo)) {
                         if (photoChangedUids == null) photoChangedUids = new java.util.ArrayList<>(4);
@@ -4644,18 +4650,43 @@ public class GroupChatActivity extends AppCompatActivity
         }
     }
 
+    // v1062 PERF: dedupe on the two ints (online,total) — the String is built ONLY when one of them changed.
+    // (v1061 built the String on every presence tick and compared afterwards.)
+    private int lastSubOnline = -1, lastSubTotal = -1;
+    // v1062 PERF: the O(members) online-count loop only re-runs when (a) a member's lastSeen value really changed
+    // (subtitleDirty, set by the presence listener) or (b) an online member's window expired (onlineValidUntil).
+    // Photo-only snapshots and the 30 s subtitleTick no longer walk the whole member map.
+    private boolean subtitleDirty = true;
+    private long onlineValidUntil = 0L;
+    private int cachedOnline = 0;
+
     private void refreshSubtitle() {
-        if (getSupportActionBar() == null) return;
+        if (binding == null || binding.chatHeaderText == null) return;
         // Typing no longer shown in the subtitle — see ll_typing_strip
         // (floating bottom-left pill, driven by refreshTypingStrip()).
         long now = System.currentTimeMillis();
-        int online = 0;
-        for (Long ls : memberLastSeen.values())
-            if (ls != null && (now - ls) < com.callx.app.utils.Constants.ONLINE_WINDOW_MS) online++;
+        if (subtitleDirty || now >= onlineValidUntil) {
+            int cnt = 0;
+            long expiry = Long.MAX_VALUE;   // earliest moment a currently-online member drops out of the window
+            for (Long ls : memberLastSeen.values()) {
+                if (ls != null && (now - ls) < com.callx.app.utils.Constants.ONLINE_WINDOW_MS) {
+                    cnt++;
+                    final long exp = ls + com.callx.app.utils.Constants.ONLINE_WINDOW_MS;
+                    if (exp < expiry) expiry = exp;
+                }
+            }
+            cachedOnline = cnt;
+            onlineValidUntil = expiry;
+            subtitleDirty = false;
+        }
+        int online = cachedOnline;
         int total = totalMembers > 0 ? totalMembers : (memberLastSeen.size() + 1);
+        if (online == lastSubOnline && total == lastSubTotal) return;   // nothing changed -> no String, no setText
+        lastSubOnline = online;
+        lastSubTotal = total;
         String sub = total + (total == 1 ? " member" : " members");
         if (online > 0) sub = online + " online, " + sub;
-        getSupportActionBar().setSubtitle(sub);
+        binding.chatHeaderText.setStatus(sub);   // v1062: invalidate-only (fixed-height canvas header)
     }
 
     // ── Typing strip (floating bottom-left, avatar + name + animated dots) ──
@@ -6371,6 +6402,8 @@ public class GroupChatActivity extends AppCompatActivity
 
     /** v942: single action table shared by the ⋮ popup and the legacy options-menu path. */
     private boolean handleGroupMenuAction(int id) {
+        if (id == R.id.menu_group_voice_call) { startGroupCall(false); return true; }
+        if (id == R.id.menu_group_video_call) { startGroupCall(true);  return true; }
         if (id == R.id.menu_group_info) {
             Intent i = new Intent(this, GroupInfoActivity.class);
             i.putExtra(GroupInfoActivity.EXTRA_GROUP_ID,   groupId);

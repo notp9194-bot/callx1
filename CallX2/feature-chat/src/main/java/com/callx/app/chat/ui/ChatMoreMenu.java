@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
@@ -77,6 +78,15 @@ public final class ChatMoreMenu {
 
         final int padH = Math.round(18f * d), padV = Math.round(13f * d);
         final ColorStateList rippleColor = ColorStateList.valueOf(0x22808080);
+        // v1062 PERF: ONE RippleDrawable (+ its ColorDrawable mask) is built; every row gets a cheap
+        // newDrawable() clone off the shared ConstantState instead of 17 x (Ripple + ColorDrawable).
+        final RippleDrawable rippleProto = new RippleDrawable(rippleColor, null, new ColorDrawable(Color.WHITE));
+        final Drawable.ConstantState rippleState = rippleProto.getConstantState();
+        // v1062 PERF: ONE click listener for all rows (row id travels in the view tag) instead of 17 lambdas.
+        final View.OnClickListener rowClick = v -> {
+            this.popup.dismiss();          // `this.` — popup is a blank final assigned below the loop
+            this.listener.onItem((Integer) v.getTag());
+        };
         for (int i = 0; i < ids.length; i++) {
             final int id = ids[i];
             final TextView tv = new TextView(ctx);
@@ -91,11 +101,9 @@ public final class ChatMoreMenu {
             tv.setMinHeight(Math.round(46f * d));
             tv.setClickable(true);
             tv.setFocusable(true);
-            tv.setBackground(new RippleDrawable(rippleColor, null, new ColorDrawable(Color.WHITE)));
-            tv.setOnClickListener(v -> {
-                this.popup.dismiss();          // `this.` — popup is a blank final assigned below the loop
-                this.listener.onItem(id);
-            });
+            tv.setBackground(rippleState != null ? rippleState.newDrawable(ctx.getResources()) : rippleProto);
+            tv.setTag(id);
+            tv.setOnClickListener(rowClick);
             list.addView(tv, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             rows.add(new Row(id, tv));
@@ -181,7 +189,7 @@ public final class ChatMoreMenu {
     public static void warm(@NonNull Context ctx, @Nullable String chatId) {
         final Context app = ctx.getApplicationContext();
         final float sd = app.getResources().getDisplayMetrics().scaledDensity;
-        final Thread t = new Thread(() -> {
+        WARM_EXEC.execute(() -> {
             try {
                 if (WARMED.compareAndSet(false, true)) {
                     final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -196,8 +204,26 @@ public final class ChatMoreMenu {
                     new com.callx.app.utils.ChatPrivacyManager(app, chatId, false).getDisappearingMs();
                 }
             } catch (Throwable ignored) { /* best-effort warm-up */ }
-        }, "chat-menu-warm");
-        t.setPriority(Thread.MIN_PRIORITY + 1);
-        t.start();
+        });
+    }
+
+    /**
+     * v1062 PERF: ONE shared low-priority worker (idle-timeout 60 s) instead of a brand-new Thread (stack alloc +
+     * kernel clone) on every chat open. Reopening chats within a minute reuses the same thread; core=0 means
+     * nothing stays alive when the app is idle. Tasks are tiny and idempotent, so a single worker is enough.
+     */
+    private static final java.util.concurrent.ThreadPoolExecutor WARM_EXEC = newWarmExecutor();
+
+    private static java.util.concurrent.ThreadPoolExecutor newWarmExecutor() {
+        final java.util.concurrent.ThreadPoolExecutor e = new java.util.concurrent.ThreadPoolExecutor(
+                0, 1, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(),
+                r -> {
+                    final Thread t = new Thread(r, "chat-menu-warm");
+                    t.setDaemon(true);
+                    t.setPriority(Thread.MIN_PRIORITY + 1);
+                    return t;
+                });
+        return e;
     }
 }

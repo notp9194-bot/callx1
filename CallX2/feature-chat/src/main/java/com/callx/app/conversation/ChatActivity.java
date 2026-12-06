@@ -197,6 +197,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     //    while the chat stays open). ─────────────────────────────────────
     private String lastHeaderRingUid;
     private int lastHeaderRingState = -1;
+    private boolean headerRingRegistered;
 
     // WHATSAPP-LEVEL SELF-HEAL: fires when E2EEncryptionManager completes a
     // fresh handshake with partnerUid, so any of THEIR messages already
@@ -1927,6 +1928,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     }
 
     protected void onDestroy() {
+        // v1062 LEAK FIX: StoryRingRegistry is a static map whose value (this::updateHeaderStoryRing) references this
+        // Activity, and the key (avatar view) is reachable from the Activity -> a WeakHashMap can never free it.
+        // Explicit unregister lets the destroyed chat Activity be collected.
+        if (binding != null) com.callx.app.cache.StoryRingRegistry.unregister(binding.ivPartnerAvatar);
         if (moreMenu != null) moreMenu.dismiss();   // v942: never leak the popup window
         com.callx.app.debug.BubblePerfStats.stop(this);
         chatUiEventBatcher.cancel();
@@ -2913,8 +2918,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             }
         });
 
-        if (partnerName != null) binding.tvPartnerName.setText(partnerName);
-        com.callx.app.utils.VerifiedBadgeUtils.bindForUid(binding.ivPartnerNameVerified, partnerUid);
+        if (partnerName != null) binding.chatHeaderText.setName(partnerName);
+        bindHeaderVerified(partnerUid);
         binding.ivPartnerAvatar.setOnClickListener(v -> openAvatarZoom());
 
         String headerAvatar = (partnerThumb != null && !partnerThumb.isEmpty()) ? partnerThumb : partnerPhoto;
@@ -2934,20 +2939,28 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
         updateHeaderStoryRing();
 
-        binding.btnToolbarVoiceCall.setOnClickListener(v -> startCall(false));
-        binding.btnToolbarVideoCall.setOnClickListener(v -> startCall(true));
-
+        // v1062: voice / video / ⋮ are ONE canvas view now (ChatHeaderActionsView).
         // v942: prebuilt + pre-measured popup (no per-tap inflate / MenuBuilder / per-row width pass).
-        // Built at the first idle moment after the chat is up, so even the FIRST tap is instant; the click
-        // handler just builds it on demand if the user is faster than idle.
-        binding.btnMoreOptions.setOnClickListener(v -> {
-            final com.callx.app.chat.ui.ChatMoreMenu m = ensureMoreMenu();
-            m.setTitle(R.id.action_mute, isMuted ? "\uD83D\uDD14 Unmute" : "\uD83D\uDD15 Mute");
-            m.show();
+        // v1062 PERF: built lazily on the first ACTION_DOWN on ⋮ (~100 ms before the tap completes) instead of at
+        // idle on every chat open (17 TextViews + 17 ripples + ScrollView + PopupWindow on the main thread), so
+        // the first tap is still instant and chats that never open the menu pay nothing.
+        binding.headerActions.setOnActionDownListener(action -> {
+            if (action == com.callx.app.chat.ui.ChatHeaderActionsView.ACTION_MORE) ensureMoreMenu();
         });
+        binding.headerActions.setOnActionClickListener(action -> {
+            if (action == com.callx.app.chat.ui.ChatHeaderActionsView.ACTION_VOICE) {
+                startCall(false);
+            } else if (action == com.callx.app.chat.ui.ChatHeaderActionsView.ACTION_VIDEO) {
+                startCall(true);
+            } else {
+                final com.callx.app.chat.ui.ChatMoreMenu m = ensureMoreMenu();
+                m.setTitle(R.id.action_mute, isMuted ? "\uD83D\uDD14 Unmute" : "\uD83D\uDD15 Mute");
+                m.show();
+            }
+        });
+        // Idle work is now only the OFF-main-thread warm-up (emoji font, prefs files) — no view building.
         android.os.Looper.myQueue().addIdleHandler(() -> {
             if (!isFinishing() && !isDestroyed()) {
-                ensureMoreMenu();
                 com.callx.app.chat.ui.ChatMoreMenu.warm(this, chatId);
             }
             return false;   // one-shot
@@ -2973,7 +2986,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 "\uD83D\uDEE1 Chat Privacy", "\uD83D\uDD12 Security", "\uD83D\uDCE4 Export Chat",
                 "\uD83D\uDCBE Backup Chat", "\uD83D\uDDD4 Small window", "\uD83D\uDDA5\uFE0F Display Mode",
                 "\uD83D\uDC1E Paging Debug Log", "\uD83D\uDCCA Bubble Perf" };
-        moreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.btnMoreOptions, ids, titles,
+        moreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.headerActions, ids, titles,
                 id -> handleMenuAction(id));
         moreMenu.setVisible(R.id.action_paging_debug_log, debuggable);
         moreMenu.setVisible(R.id.action_bubble_perf, debuggable);
@@ -6874,16 +6887,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      */
     private void updateHeaderStoryRing() {
         if (partnerUid == null || partnerUid.isEmpty()) return;
-        android.widget.ImageView ring = binding.ivPartnerAvatarRing;
-        if (ring == null) return;
-
         com.callx.app.cache.StatusCacheManager scm =
                 com.callx.app.cache.StatusCacheManager.getInstance(this);
         // FIX: header ring ab live — story expire / seen hone pe screen khuli
         // rehte hue bhi repaint hota hai (pehle sirf open/resume pe hota tha).
-        // Same View ke liye register() callback replace karta hai, to repeat
-        // calls safe hain.
-        com.callx.app.cache.StoryRingRegistry.register(this, ring, this::updateHeaderStoryRing);
+        // v1062: ring ab avatar ka background hai, to registry host = avatar view (same lifetime, same
+        // isAttachedToWindow() check). Same View ke liye register() callback replace karta hai -> repeat safe.
+        // v1062 PERF: register ONCE (callback is always this::updateHeaderStoryRing, host view never changes) —
+        // used to be a synchronized WeakHashMap.put on every call (onResume, partner ticks, ...).
+        if (!headerRingRegistered) {
+            headerRingRegistered = true;
+            com.callx.app.cache.StoryRingRegistry.register(this, binding.ivPartnerAvatar, this::updateHeaderStoryRing);
+        }
         boolean hasUnseen = scm.hasUnseen(partnerUid);
         boolean hasAny = scm.hasStatus(partnerUid);
         int state = hasUnseen ? 2 : (hasAny ? 1 : 0);
@@ -6891,22 +6906,33 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         boolean unchanged = partnerUid.equals(lastHeaderRingUid) && state == lastHeaderRingState;
         if (unchanged) return;
         lastHeaderRingUid = partnerUid;
+        final int prevRingState = lastHeaderRingState;
         lastHeaderRingState = state;
 
+        // v1062 PERF: the ring is now simply the BACKGROUND of the (42dp, 2dp-padded) header avatar — no overlay
+        // view, no ViewStub, nothing to inflate. State 0 (no status, the common case) touches nothing.
+        final android.widget.ImageView avatar = binding.ivPartnerAvatar;
         if (state == 2) {
-            ring.setBackground(com.callx.app.utils.StoryRingGradientDrawable.withStrokeDp(
+            avatar.setBackground(com.callx.app.utils.StoryRingGradientDrawable.withStrokeDp(
                     1.5f, getResources().getDisplayMetrics().density));
-            ring.setVisibility(View.VISIBLE);
         } else if (state == 1) {
-            ring.setBackground(null);
-            ring.setImageResource(com.callx.app.core.R.drawable.circle_status_seen_thin);
-            ring.setVisibility(View.VISIBLE);
-        } else if (ring.getVisibility() != View.GONE) {
-            // Already GONE on a fresh inflate -> nothing to clear (skips 3 no-op calls).
-            ring.setBackground(null);
-            ring.setImageDrawable(null);
-            ring.setVisibility(View.GONE);
+            avatar.setBackgroundResource(com.callx.app.core.R.drawable.circle_status_seen_thin);
+        } else if (prevRingState > 0) {
+            avatar.setBackground(null);   // only clear if a ring was actually set before
         }
+    }
+
+    /**
+     * v1062: verified badge for the canvas header (same cache-first logic as VerifiedBadgeUtils.bindForUid,
+     * minus the ImageView). Cache hit = one setVerified() call, no Firebase; miss = async resolve on main thread.
+     */
+    private void bindHeaderVerified(String uid) {
+        final com.callx.app.chat.ui.ChatHeaderTextView h = binding.chatHeaderText;
+        if (uid == null || uid.isEmpty()) { h.setVerified(false); return; }
+        final com.callx.app.cache.VerifiedStatusCache cache = com.callx.app.cache.VerifiedStatusCache.getInstance();
+        final Boolean cached = cache.getCached(uid);
+        if (cached != null) { h.setVerified(cached); return; }
+        cache.resolve(uid, h::setVerified);
     }
 
     private void openAvatarZoom() {

@@ -419,7 +419,7 @@ public class ChatPresenceController {
         DatabaseReference ref = FirebaseUtils.getUserRef(partnerUid);
         statusUnsub = ChatPresenceRepo.get().observe("status:" + partnerUid, ref, s -> {
             ActivityChatBinding binding = delegate.getBinding();
-            if (binding.tvStatus == null) return;
+            if (binding.chatHeaderText == null) return;
 
             Boolean partnerGhost = s.child("privacy").child("ghost").getValue(Boolean.class);
             if (Boolean.TRUE.equals(partnerGhost)) {
@@ -470,8 +470,9 @@ public class ChatPresenceController {
         if (unchanged) return;
         lastHeaderStatusText    = statusText;
         lastHeaderStatusVisible = visible;
-        binding.tvStatus.setText(statusText);
-        binding.tvStatus.setVisibility(visible ? View.VISIBLE : View.GONE);
+        // v1062: canvas header — empty text == status line hidden; setStatus() only invalidates (fixed height,
+        // no layout pass), so presence changes never re-measure the header any more.
+        binding.chatHeaderText.setStatus(visible ? statusText : "");
     }
 
     /** The header's online dot (view_header_online_dot in activity_chat.xml)

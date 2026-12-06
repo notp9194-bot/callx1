@@ -46,11 +46,13 @@ public final class ChatNightModeRefresher {
         final int primary = ContextCompat.getColor(a, R.color.text_primary);
         final ColorStateList primaryTint = ColorStateList.valueOf(primary);
         tint(b.btnBack, primaryTint);
-        tint(b.btnToolbarVoiceCall, primaryTint);
-        tint(b.btnToolbarVideoCall, primaryTint);
-        tint(b.btnMoreOptions, primaryTint);
-        text(b.tvPartnerName, primary);
-        text(b.tvStatus, ContextCompat.getColor(a, R.color.text_secondary));
+        // v1061: floating header surfaces (back/call/video/menu circles + name pill) share @color/surface_input;
+        // they were inflated for the previous day/night mode, so recolor in place (mutate + setColor, no re-inflate).
+        final int headerSurface = ContextCompat.getColor(a, R.color.surface_input);
+        fill(b.btnBack, headerSurface);
+        fill(b.llHeaderPill, headerSurface);
+        b.headerActions.refreshColors();   // v1062: voice/video/⋮ circles + icons in one call
+        b.chatHeaderText.refreshColors();   // v1062: name/status colours + badge drawable, one call
 
         // ── Input bar ─────────────────────────────────────────────────────
         recolorCapsule(a, b.cvInputCapsule);
@@ -112,6 +114,14 @@ public final class ChatNightModeRefresher {
             g.setStroke(Math.max(1, Math.round(0.5f * a.getResources().getDisplayMetrics().density)), stroke);
         } else {
             capsule.setBackgroundResource(R.drawable.bg_chat_input_capsule);
+        }
+    }
+
+    private static void fill(@Nullable View v, int color) {
+        if (v == null) return;
+        final android.graphics.drawable.Drawable d = v.getBackground();
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            ((android.graphics.drawable.GradientDrawable) d.mutate()).setColor(color);
         }
     }
 

@@ -201,10 +201,10 @@ public class ChatThemeManager {
         int brandColor  = resolveColor(ctx, com.callx.app.core.R.color.brand_primary);
         int chatBgColor = barColor;
 
-        // Solid toolbar — matches @color/chat_unified_bg in XML (no gradient override)
-        GradientDrawable toolbarBg = new GradientDrawable();
-        toolbarBg.setColor(barColor);
-        toolbar.setBackground(toolbarBg);
+        // v1061: the chat header is a FLOATING row (back circle + pill + action circles over the message
+        // list), so its container must stay transparent. Used to paint a solid bar here; now it only
+        // clears a stale background (once — no per-flip drawable churn).
+        if (toolbar.getBackground() != null) toolbar.setBackground(null);
 
         if (chatRoot != null) chatRoot.setBackgroundColor(chatBgColor);
         // inputBarRoot (the custom ChatInputBarContainer) is intentionally

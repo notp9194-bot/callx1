@@ -34,7 +34,7 @@
             android:layout_height="match_parent"
             android:paddingStart="4dp"
             android:paddingEnd="4dp"
-            android:paddingTop="68dp"
+            android:paddingTop="78dp"
             android:paddingBottom="76dp"
             android:clipToPadding="false"
             android:visibility="gone"/>
@@ -92,7 +92,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="top|center_horizontal"
-            android:layout_marginTop="68dp"
+            android:layout_marginTop="78dp"
             android:paddingTop="10dp"
             android:paddingBottom="10dp"
             android:foreground="?attr/selectableItemBackground"
@@ -583,161 +583,88 @@
         android:orientation="vertical">
 
         <!-- ═══════════════════════════════════════════════════════════
-             iOS-STYLE HEADER — flat nav bar, no card/rounded corners/
-             elevation, sits flush with the top safe-area (see reference
-             screenshot). cv_header_capsule removed; id "toolbar" kept
-             as-is since nothing else in this layout references the old
-             card id.
+             v1061 FLOATING HEADER (1:1 + group share this block):
+             [back circle] [pill: avatar + name (+verified) + status] [call] [video] [menu circles]
+             Group chat hides the two call circles (GroupChatActivity) -> back + pill + menu.
+             - container is TRANSPARENT: messages scroll behind it. ChatThemeManager.applyScreenTheme()
+               no longer paints a solid bar behind id "toolbar".
+             - NO new drawables: circles = @drawable/circle_avatar_bg, pill = @drawable/rounded_input_bg
+               (both solid @color/surface_input -> white-ish in light, charcoal in dark, flat = no shadow
+               layer to re-render while the list scrolls underneath).
              ═══════════════════════════════════════════════════════════ -->
         <LinearLayout
             android:id="@+id/toolbar"
+            android:forceHasOverlappingRendering="false"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@color/chat_unified_bg"
             android:orientation="horizontal"
             android:gravity="center_vertical"
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
             android:paddingStart="10dp"
-            android:paddingEnd="12dp">
+            android:paddingEnd="10dp">
 
-                <!-- Back button — iOS chevron, no circular ripple/tail bar -->
+                <!-- Back circle -->
                 <ImageButton
                     android:id="@+id/btn_back"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
+            android:forceHasOverlappingRendering="false"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
                     android:src="@drawable/ic_chat_back_arrow"
                     android:tint="@color/text_primary"
-                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:background="@drawable/circle_avatar_bg"
+                    android:foreground="?attr/selectableItemBackgroundBorderless"
+                    android:padding="10dp"
                     android:contentDescription="Back"/>
 
-                <!-- Avatar + story ring + online dot (clickable to open profile).
-                     Story ring reused from ReelCommentsAdapter/HomeFragment pattern:
-                     StoryRingGradientDrawable is a shared, pre-rasterized bitmap
-                     Drawable (see core/utils/StoryRingGradientDrawable) — applying
-                     it here costs a single cached bitmap blit, not a live shader,
-                     so it adds zero measurable per-frame cost to the chat screen.
-                     Wrapper grew 32dp->36dp to fit the ring without clipping;
-                     avatar itself stays 32dp, centered. -->
-                <FrameLayout
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="6dp">
+                <!-- Pill: avatar (+ story ring) + name row. Fills the space between the circles. -->
+                <LinearLayout
+                    android:id="@+id/ll_header_pill"
+            android:forceHasOverlappingRendering="false"
+                    android:layout_width="0dp"
+                    android:layout_height="52dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="8dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="12dp"
+                    android:background="@drawable/rounded_input_bg">
 
+                    <!-- v1062 FLAT PILL: only 2 children (was FrameLayout + stub + 2 nested LinearLayouts + 3 views).
+                         Avatar: 42dp view with 2dp padding -> image is 38dp exactly like before, and the 42dp
+                         BACKGROUND is the story ring (ChatActivity.updateHeaderStoryRing sets the shared
+                         StoryRingGradientDrawable / seen-ring drawable there, nothing inflated, no overlay view). -->
                     <de.hdodenhof.circleimageview.CircleImageView
                         android:id="@+id/iv_partner_avatar"
-                        android:layout_width="36dp"
-                        android:layout_height="36dp"
-                        android:layout_gravity="center"
+            android:forceHasOverlappingRendering="false"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:padding="2dp"
                         android:src="@drawable/ic_person"
                         android:clickable="true"
                         android:focusable="true"/>
 
-                    <!-- GONE by default (StatusCacheManager.hasStatus()==false for
-                         most partners) — see ChatActivity#updateHeaderStoryRing()
-                         for the dedupe-checked bind logic, same lastState-guard
-                         pattern as HomeFragment's post row ring. -->
-                    <ImageView
-                        android:id="@+id/iv_partner_avatar_ring"
-                        android:layout_width="42dp"
-                        android:layout_height="42dp"
-                        android:layout_gravity="center"
-                        android:clickable="false"
-                        android:focusable="false"
-                        android:visibility="gone"
-                        android:contentDescription="@null"/>
-
-                    <!-- view_header_online_dot removed — redundant with
-                         tvStatus's "online" text below the name; see
-                         ChatPresenceController#setHeaderOnlineDotVisible -->
-                </FrameLayout>
-
-                <!-- Name + status/typing (fills remaining space) -->
-                <LinearLayout
-                    android:id="@+id/ll_partner_name_row"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical"
-                    android:layout_marginStart="14dp"
-                    android:layout_marginEnd="4dp"
-                    android:clickable="true"
-                    android:focusable="true">
-
-                    <LinearLayout
-                        android:layout_width="wrap_content"
+                    <!-- Name + verified badge + status painted by ONE leaf view (fixed height, see class doc). -->
+                    <com.callx.app.chat.ui.ChatHeaderTextView
+                        android:id="@+id/chat_header_text"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal"
-                        android:gravity="center_vertical">
-
-                        <TextView
-                            android:id="@+id/tv_partner_name"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Contact Name"
-                            android:textColor="@color/text_primary"
-                            android:textSize="17sp"
-                            android:textStyle="bold"
-                            android:maxLines="1"
-                            android:ellipsize="end"/>
-
-                        <ImageView
-                            android:id="@+id/iv_partner_name_verified"
-                            android:layout_width="13dp"
-                            android:layout_height="13dp"
-                            android:layout_marginStart="4dp"
-                            android:src="@drawable/ic_verified_pink"
-                            android:visibility="gone"
-                            android:contentDescription="Verified"/>
-                    </LinearLayout>
-
-                    <!-- Online / last-seen status only — typing no longer shown here,
-                         see ll_typing_strip floating banner over the message list. -->
-                    <TextView
-                        android:id="@+id/tv_status"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp"
-                        android:layout_marginTop="1dp"
-                        android:visibility="gone"/>
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:clickable="true"
+                        android:focusable="true"/>
                 </LinearLayout>
 
-                <!-- Voice call button -->
-                <ImageButton
-                    android:id="@+id/btn_toolbar_voice_call"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="2dp"
-                    android:src="@drawable/ic_phone"
-                    android:tint="@color/text_primary"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:padding="10dp"
-                    android:contentDescription="Voice call"/>
-
-                <!-- Video call button -->
-                <ImageButton
-                    android:id="@+id/btn_toolbar_video_call"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="2dp"
-                    android:src="@drawable/ic_video_call"
-                    android:tint="@color/text_primary"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:padding="9dp"
-                    android:contentDescription="Video call"/>
-
-                <!-- More options (3-dot menu) -->
-                <ImageButton
-                    android:id="@+id/btn_more_options"
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="2dp"
-                    android:src="@drawable/ic_more_vert"
-                    android:tint="@color/text_primary"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:padding="9dp"
-                    android:contentDescription="More options"/>
+                <!-- v1062: voice / video / ⋮ circles painted by ONE leaf view (was 3 ImageButtons, each with a
+                     circle background + tint + ripple foreground). Group chat calls setCallsVisible(false) ->
+                     only the ⋮ circle remains. The ⋮ popup anchors to this view (⋮ is its right-most slot). -->
+                <com.callx.app.chat.ui.ChatHeaderActionsView
+                    android:id="@+id/header_actions"
+                    android:forceHasOverlappingRendering="false"
+                    android:layout_width="wrap_content"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="8dp"/>
 
         </LinearLayout>
 
