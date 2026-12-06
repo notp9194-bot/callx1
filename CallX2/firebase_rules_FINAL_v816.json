@@ -87,7 +87,8 @@
             "timestamp",
             "seq",
             "expiresAt",
-            "starred"
+            "starred",
+            "type"
           ],
           "$msgId": {
             ".validate": "newData.hasChildren(['senderId','timestamp']) && newData.child('timestamp').val() <= now + 5000",
@@ -218,7 +219,8 @@
           "timestamp",
           "seq",
           "expiresAt",
-          "starred"
+          "starred",
+          "type"
         ],
         "$msgId": {
           ".validate": "newData.hasChildren(['senderId','timestamp']) && newData.child('timestamp').val() <= now + 5000",
@@ -415,8 +417,11 @@
         ".write": "auth != null && (!data.exists() || data.child('members').child(auth.uid).exists())",
         "members": {
           "$uid": {
-            ".write": "auth != null && (auth.uid === $uid || data.parent().parent().child('ownerId').val() === auth.uid || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('admins').child(auth.uid).exists() || data.parent().parent().child('groupSettings').child('adminAddOnly').val() === '0')",
-            ".validate": "auth.uid === $uid || data.parent().parent().child('ownerId').val() === auth.uid || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('admins').child(auth.uid).exists() || (data.parent().parent().child('groupSettings').child('adminAddOnly').val() === '0' && data.parent().parent().child('members').child(auth.uid).exists())"
+            ".write": "auth != null && (auth.uid === $uid || (!data.parent().parent().exists() && newData.parent().parent().child('createdBy').val() === auth.uid) || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('createdBy').val() === auth.uid || data.parent().parent().child('ownerId').val() === auth.uid || data.parent().parent().child('admins').child(auth.uid).exists() || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'creator' || data.parent().parent().child('groupSettings').child('adminAddOnly').val() === '0')",
+            ".validate": "auth.uid === $uid || (!data.parent().parent().exists() && newData.parent().parent().child('createdBy').val() === auth.uid) || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('createdBy').val() === auth.uid || data.parent().parent().child('ownerId').val() === auth.uid || data.parent().parent().child('admins').child(auth.uid).exists() || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'creator' || (data.parent().parent().child('groupSettings').child('adminAddOnly').val() === '0' && data.parent().parent().child('members').child(auth.uid).exists())",
+            "name": {
+              ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 100)"
+            }
           }
         },
         "messages": {
@@ -446,7 +451,7 @@
           ".read": "auth != null && (data.parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().child('admins').child(auth.uid).exists() || data.parent().child('adminUid').val() === auth.uid || data.parent().child('ownerId').val() === auth.uid)",
           "$uid": {
             ".read": "auth != null && (auth.uid === $uid || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('admins').child(auth.uid).exists() || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('ownerId').val() === auth.uid)",
-            ".write": "auth != null && (auth.uid === $uid || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('admins').child(auth.uid).exists() || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('ownerId').val() === auth.uid)",
+            ".write": "auth != null && ((auth.uid === $uid && !newData.exists()) || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('admins').child(auth.uid).exists() || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('ownerId').val() === auth.uid)",
             ".validate": "auth.uid === $uid ? newData.hasChildren(['name','requestedAt']) && newData.child('requestedAt').val() <= now + 5000 : true"
           }
         },
@@ -456,6 +461,12 @@
             ".write": "auth != null && !data.exists() && (data.parent().parent().child('members').child(auth.uid).child('role').val() === 'admin' || data.parent().parent().child('admins').child(auth.uid).exists() || data.parent().parent().child('adminUid').val() === auth.uid || data.parent().parent().child('ownerId').val() === auth.uid)",
             ".validate": "newData.hasChildren(['action','byUid','byName','timestamp']) && newData.child('timestamp').val() <= now + 5000"
           }
+        },
+        "iconUrl": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 2000)"
+        },
+        "inviteToken": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
         }
       }
     },
@@ -510,7 +521,11 @@
         ".write": "auth != null && auth.uid === $uid",
         "$notifId": {
           ".validate": "newData.hasChildren(['type','timestamp'])"
-        }
+        },
+        ".indexOn": [
+          "timestamp",
+          "type"
+        ]
       }
     },
     "users": {
@@ -520,7 +535,9 @@
         "username",
         "name",
         "reelCount",
-        "callxId"
+        "callxId",
+        "handle",
+        "followerCount"
       ],
       "$uid": {
         ".read": "auth != null",
@@ -1190,7 +1207,10 @@
           "mentions": {
             ".write": "auth != null && (!data.parent().exists() || data.parent().child('uid').val() === auth.uid)"
           }
-        }
+        },
+        ".indexOn": [
+          "timestamp"
+        ]
       }
     },
     "reelCommentReplies": {
@@ -1306,7 +1326,11 @@
         "challengeId",
         "uid",
         "timestamp",
-        "remixOf"
+        "remixOf",
+        "musicId",
+        "seriesId",
+        "likesCount",
+        "viewsCount"
       ]
     },
     "status": {
@@ -1655,7 +1679,11 @@
           "caption": {
             ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 280)"
           }
-        }
+        },
+        ".indexOn": [
+          "timestamp",
+          "reel_id"
+        ]
       }
     },
     "groupSenderKeys": {
@@ -1822,7 +1850,10 @@
         ".write": "auth != null && auth.uid === $uid",
         "$reelId": {
           ".validate": "newData.hasChildren(['reelId','watchedAtMs'])"
-        }
+        },
+        ".indexOn": [
+          "watchedAtMs"
+        ]
       }
     },
     "reelRemixes": {
@@ -1903,7 +1934,8 @@
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid",
         ".indexOn": [
-          "partnerUid"
+          "partnerUid",
+          "timestamp"
         ]
       }
     },
@@ -2007,7 +2039,10 @@
     "scheduledReels": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "auth != null && auth.uid === $uid",
+        ".indexOn": [
+          "scheduledAt"
+        ]
       }
     },
     "scheduled_reels": {
@@ -2221,7 +2256,10 @@
         ".read": "auth != null && auth.uid === $uid",
         "$itemId": {
           ".write": "auth != null"
-        }
+        },
+        ".indexOn": [
+          "createdAt"
+        ]
       }
     },
     "reelNotifications": {
@@ -2229,7 +2267,10 @@
         ".read": "auth != null && auth.uid === $uid",
         "$itemId": {
           ".write": "auth != null"
-        }
+        },
+        ".indexOn": [
+          "timestamp"
+        ]
       }
     },
     "reelNotifQueue": {
@@ -2269,7 +2310,10 @@
         ".read": "auth != null && auth.uid === $uid",
         "$itemId": {
           ".write": "auth != null"
-        }
+        },
+        ".indexOn": [
+          "timestamp"
+        ]
       }
     },
     "follows": {
@@ -2346,7 +2390,8 @@
     },
     "sounds": {
       ".indexOn": [
-        "titleLower"
+        "titleLower",
+        "reel_count"
       ],
       "$key": {
         ".read": "auth != null",
@@ -2416,7 +2461,12 @@
       "$key": {
         ".read": "auth != null",
         ".write": "auth != null"
-      }
+      },
+      ".indexOn": [
+        "titleLower",
+        "usageCount",
+        "genre"
+      ]
     },
     "usernames": {
       ".read": "auth != null",
@@ -2492,7 +2542,11 @@
       "$channelId": {
         ".read": "auth != null",
         ".write": "auth != null && (!data.exists() || root.child('channelAdmins').child($channelId).child(auth.uid).exists())"
-      }
+      },
+      ".indexOn": [
+        "followers",
+        "weeklyGrowth"
+      ]
     },
     "channelPosts": {
       "$channelId": {
@@ -2509,7 +2563,10 @@
               ".write": "auth != null && auth.uid === $uid"
             }
           }
-        }
+        },
+        ".indexOn": [
+          "timestamp"
+        ]
       }
     },
     "channelReplies": {
@@ -2670,7 +2727,8 @@
           "timestamp",
           "expiresAt",
           "starred",
-          "topicId"
+          "topicId",
+          "type"
         ],
         "$msgId": {
           ".write": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists()",
@@ -2838,7 +2896,10 @@
         ".read": "auth != null && auth.uid === $uid",
         "$itemId": {
           ".write": "auth != null"
-        }
+        },
+        ".indexOn": [
+          "timestamp"
+        ]
       }
     },
     "reelReports": {

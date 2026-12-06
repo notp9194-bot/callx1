@@ -4129,6 +4129,168 @@ app.post("/notify/contact_join", async (req, res) => {
 });
 
 // ══════════════════════════════════════════════════════════════════════════════
+// GROUP INVITE-LINK JOIN — POST /group/join   (v1113)
+//
+// WHY THIS IS ON THE SERVER: groups/{id} is member-read-only in the Firebase
+// rules, so a person who has just tapped an invite link (not a member yet)
+// could never read the group to validate the link — the old client-side
+// JoinGroupActivity died with PERMISSION_DENIED on its very first read.
+// Here the Admin SDK does the whole flow in one round trip and the invite
+// token never has to be readable by non-members.
+//
+// Body : { groupId, token? }       Auth: Authorization: Bearer <Firebase ID token>
+// Reply: { status, groupName?, groupPhoto? }
+//   status = joined | already_member | requested | pending
+//   errors = 400 invalid_link · 403 invalid_token · 404 not_found · 429 rate_limited
+//
+// Perf notes: reads ONLY the 7 tiny nodes it needs, in parallel (never the
+// whole group node — that carries every chat message), and applies join +
+// userGroups + request-cleanup + "X joined" system row as ONE atomic
+// multi-path update. Push fan-out runs AFTER the response is sent.
+// ══════════════════════════════════════════════════════════════════════════════
+const GROUP_JOIN_HITS = new Map(); // uid -> [timestamps] (in-memory, per instance)
+function groupJoinRateOk(uid) {
+  const now = Date.now();
+  const arr = (GROUP_JOIN_HITS.get(uid) || []).filter(t => now - t < 60000);
+  if (arr.length >= 20) { GROUP_JOIN_HITS.set(uid, arr); return false; }
+  arr.push(now);
+  GROUP_JOIN_HITS.set(uid, arr);
+  return true;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [uid, arr] of GROUP_JOIN_HITS) {
+    if (!arr.length || now - arr[arr.length - 1] > 60000) GROUP_JOIN_HITS.delete(uid);
+  }
+}, 5 * 60 * 1000).unref();
+
+function safeTokenEq(a, b) {
+  const x = Buffer.from(String(a || ""));
+  const y = Buffer.from(String(b || ""));
+  if (x.length !== y.length) return false;
+  return crypto.timingSafeEqual(x, y);
+}
+
+/** v1114: tell the group's admins that someone asked to join (only called once per request — requests are idempotent). */
+async function pushJoinRequestToAdmins(db, groupId, groupName, requesterUid, requesterName, requesterPhoto) {
+  const g = db.ref("groups/" + groupId);
+  const [membersS, adminsS, adminUidS, createdByS, ownerIdS] = await Promise.all([
+    g.child("members").once("value"), g.child("admins").once("value"),
+    g.child("adminUid").once("value"), g.child("createdBy").once("value"), g.child("ownerId").once("value")
+  ]);
+  const admins = new Set();
+  membersS.forEach(c => { const r = (c.val() || {}).role; if (r === "admin" || r === "creator") admins.add(c.key); });
+  adminsS.forEach(c => admins.add(c.key));
+  [adminUidS, createdByS, ownerIdS].forEach(s => { if (s.exists() && s.val()) admins.add(String(s.val())); });
+  admins.delete(requesterUid);
+  await Promise.all([...admins].map(async (a) => {
+    try {
+      const tk = (await db.ref("users/" + a + "/fcmToken").once("value")).val();
+      if (!tk) return;
+      await admin.messaging().send({ token: tk, data: {
+        type: "group_join_request", groupId: String(groupId), groupName: String(groupName),
+        requesterName: String(requesterName), requesterPhoto: String(requesterPhoto || "")
+      }, android: { priority: "normal", ttl: 24 * 60 * 60 * 1000 } });
+    } catch (e) { /* stale token — ignore */ }
+  }));
+}
+
+app.post("/group/join", verifyFirebaseAuth, async (req, res) => {
+  try {
+    const uid     = req.uid;
+    const groupId = String((req.body || {}).groupId || "").trim();
+    const token   = String((req.body || {}).token   || "").trim();
+    if (!/^[A-Za-z0-9_\-]{1,128}$/.test(groupId)) return res.status(400).json({ error: "invalid_link" });
+    if (token && !/^[A-Za-z0-9_\-]{1,128}$/.test(token)) return res.status(400).json({ error: "invalid_link" });
+    if (!groupJoinRateOk(uid)) return res.status(429).json({ error: "rate_limited" });
+
+    const db = admin.database();
+    const g  = db.ref("groups/" + groupId);
+    const [nameS, iconS, tokS, apprS, memS, reqS, userS] = await Promise.all([
+      g.child("name").once("value"),
+      g.child("iconUrl").once("value"),
+      g.child("inviteToken").once("value"),
+      g.child("groupSettings/approvalRequired").once("value"),
+      g.child("members/" + uid).once("value"),
+      g.child("joinRequests/" + uid).once("value"),
+      db.ref("users/" + uid).once("value")
+    ]);
+
+    if (!nameS.exists()) return res.status(404).json({ error: "not_found" });
+    const groupName  = String(nameS.val() || "Group");
+    const groupPhoto = iconS.exists() ? String(iconS.val() || "") : "";
+
+    // Existing members just open the chat — never touch their role/joinedAt.
+    if (memS.exists()) return res.json({ status: "already_member", groupName, groupPhoto });
+
+    // A group WITH a token only accepts links carrying that token (reset
+    // links). Groups that never reset have no token → old links keep working.
+    const curTok = tokS.exists() ? String(tokS.val() || "") : "";
+    if (curTok && !safeTokenEq(curTok, token)) return res.status(403).json({ error: "invalid_token" });
+
+    const u        = userS.val() || {};
+    const userName = String(u.name || u.displayName || "Member").slice(0, 100);
+    const userPic  = u.photoUrl || u.thumbUrl || "";
+    const TS       = admin.database.ServerValue.TIMESTAMP;
+
+    // Approval-required groups: park a request for the admins (idempotent).
+    const approval = String(apprS.val()) === "1";
+    if (approval) {
+      if (reqS.exists()) return res.json({ status: "pending", groupName, groupPhoto });
+      await g.child("joinRequests/" + uid).set({ name: userName, requestedAt: TS });
+      res.json({ status: "requested", groupName, groupPhoto });
+      // v1114: admins used to find out only by opening Group Info — push them (after the response).
+      pushJoinRequestToAdmins(db, groupId, groupName, uid, userName, userPic)
+        .catch(e => console.warn("[/group/join] admin push failed:", e.message));
+      return;
+    }
+
+    // Open group: ONE atomic multi-path write.
+    const msgKey  = g.child("messages").push().key;
+    const updates = {};
+    updates["groups/" + groupId + "/members/" + uid]      = { name: userName, role: "member", joinedAt: TS };
+    updates["userGroups/" + uid + "/" + groupId]          = true;
+    updates["groups/" + groupId + "/joinRequests/" + uid] = null;
+    updates["groups/" + groupId + "/messages/" + msgKey]  = {
+      id: msgKey, senderId: "system", senderName: "System",
+      text: userName + " joined using this group's invite link",
+      type: "system", timestamp: TS, eventUid: uid,
+      ...(userPic ? { eventPhoto: String(userPic) } : {})
+    };
+    await db.ref().update(updates);
+
+    res.json({ status: "joined", groupName, groupPhoto }); // answer first, fan out after
+
+    // ── background fan-out (never delays or fails the join) ──
+    (async () => {
+      try {
+        const mSnap = await g.child("members").once("value");
+        const uids  = Object.keys(mSnap.val() || {});
+        const toks  = (await Promise.all(uids.map(m => db.ref("users/" + m + "/fcmToken").once("value"))))
+          .map((s, i) => ({ uid: uids[i], tk: s.val() })).filter(x => x.tk);
+        await Promise.all(toks.map(async ({ uid: m, tk }) => {
+          try {
+            if (m !== uid) {
+              await admin.messaging().send({ token: tk, data: {
+                type: "group_member_joined", groupId: String(groupId),
+                groupName: String(groupName), newMemberName: String(userName),
+                newMemberPhoto: String(userPic || "")   // v1114: client already reads this key (avatar in the notification)
+              }, android: { priority: "normal", ttl: 6 * 60 * 60 * 1000 } });
+            }
+            await admin.messaging().send({ token: tk, data: {
+              type: "group_key_resync", groupId: String(groupId)
+            }, android: { priority: "high", ttl: 60 * 60 * 1000 } });
+          } catch (e) { /* stale token — ignore */ }
+        }));
+      } catch (e) { console.warn("[/group/join] fan-out failed:", e.message); }
+    })();
+  } catch (e) {
+    console.error("[/group/join] failed:", e.message);
+    if (!res.headersSent) res.status(500).json({ error: "internal" });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
 // Notify group member joined — POST /notify/group_join
 // Called by PushNotify.notifyGroupMemberJoined()
 // Fanout: notifies all existing group members that someone new joined
@@ -4467,7 +4629,14 @@ function deepLinkPage(appUrl, webFallbackUrl, title, description) {
 app.get("/u/:uid",          (req, res) => res.send(deepLinkPage(`callx://u/${req.params.uid}`,            "", "Profile",     "Is user ka profile dekhen CallX app mein")));
 app.get("/profile/:uid",    (req, res) => res.send(deepLinkPage(`callx://profile/${req.params.uid}`,      "", "Profile",     "Is user ka profile dekhen CallX app mein")));
 app.get("/chat/:uid",       (req, res) => res.send(deepLinkPage(`callx://chat/${req.params.uid}`,         "", "Chat",        "Is user se chat karein CallX par")));
-app.get("/join/:groupId",   (req, res) => res.send(deepLinkPage(`callx://join/${req.params.groupId}`,     "", "Group Join",  "CallX group join karein")));
+app.get("/join/:groupId", (req, res) => {
+  // v1113: carry the invite token (?t=) into the callx:// link — it used to be dropped here,
+  // so a reset invite link opened from the browser fallback page could never be validated.
+  const gid = /^[A-Za-z0-9_\-]{1,128}$/.test(req.params.groupId) ? req.params.groupId : "";
+  const t   = String(req.query.t || "");
+  const q   = /^[A-Za-z0-9_\-]{1,128}$/.test(t) ? "?t=" + t : "";
+  res.send(deepLinkPage(`callx://join/${gid}${q}`, "", "Group Join", "CallX group join karein"));
+});
 app.get("/g/:groupId",      (req, res) => res.send(deepLinkPage(`callx://g/${req.params.groupId}`,        "", "Group Chat",  "Is group ka chat kholein CallX mein")));
 app.get("/reel/:reelId",    (req, res) => res.send(deepLinkPage(`callx://reel/${req.params.reelId}`,      "", "Reel",        "Ye reel CallX mein dekhein")));
 app.get("/reels/user/:uid", (req, res) => res.send(deepLinkPage(`callx://reels/user/${req.params.uid}`,  "", "User Reels",  "Is user ke saare reels CallX mein dekhein")));

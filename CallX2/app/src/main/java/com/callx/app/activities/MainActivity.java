@@ -376,6 +376,13 @@ public class MainActivity extends AppCompatActivity
         if (savedInstanceState == null) {
             handleReelNotifIntent(getIntent());
             handleDeepLinkIntent(getIntent());  // Tab deep link
+            // v1113: resume a group invite link that was tapped while logged out.
+            android.net.Uri pendingJoin = JoinGroupActivity.consumePendingJoin(this);
+            if (pendingJoin != null) {
+                Intent j = new Intent(Intent.ACTION_VIEW, pendingJoin);
+                j.setClass(this, JoinGroupActivity.class);
+                startActivity(j);
+            }
         }
         // ──────────────────────────────────────────────────────────────────────
 

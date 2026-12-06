@@ -58,6 +58,12 @@ public class DeepLinkRouterActivity extends AppCompatActivity {
 
         // Must be logged in to use deep links
         if (FirebaseAuth.getInstance().getCurrentUser() == null) {
+            // v1113: an invite link tapped while logged out used to be lost after login.
+            // Remember it; MainActivity resumes it once the user is in.
+            Uri pending = getIntent().getData();
+            if (pending != null && pending.getPath() != null && pending.getPath().startsWith("/join/")) {
+                JoinGroupActivity.savePendingJoin(this, pending);
+            }
             startActivity(new Intent(this, AuthActivity.class));
             finish();
             return;
@@ -115,6 +121,9 @@ public class DeepLinkRouterActivity extends AppCompatActivity {
                 // param1 alone threw the token away before JoinGroupActivity
                 // ever saw it, so a reset link could never actually be
                 // enforced. Carry the original query string through.
+                // v1113: wake the (possibly sleeping) server + open TLS now, while the
+                // activity transition runs — the join call that follows reuses the connection.
+                com.callx.app.utils.GroupInviteClient.warmUp();
                 String query = uri.getQuery();
                 Uri joinUri = Uri.parse("callx://join/" + param1
                         + (query != null && !query.isEmpty() ? "?" + query : ""));

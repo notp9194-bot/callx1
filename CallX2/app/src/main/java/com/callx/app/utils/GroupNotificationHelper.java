@@ -476,6 +476,43 @@ public class GroupNotificationHelper {
           }).start();
       }
 
+      // ─────────────────────────────────────────────────────────────────────
+      // GROUP JOIN REQUEST NOTIFICATION (admins) — opens Group Info, where the
+      // "Join Requests" row approves/rejects.
+      // ─────────────────────────────────────────────────────────────────────
+      public static void showJoinRequestNotification(Context ctx, String groupId,
+                                                     String groupName, String requesterName,
+                                                     String requesterPhoto) {
+          QuietHoursManager qhm = new QuietHoursManager(ctx);
+          if (qhm.shouldSuppress("group")) return;
+
+          String title   = requesterName + " wants to join " + groupName;
+          String body    = "Tap to review the request";
+          int    notifId = ("joinreq_" + groupId + requesterName).hashCode() & 0x7FFFFFFF;
+
+          Intent openIntent = new Intent();
+          openIntent.setClassName(ctx, "com.callx.app.group.GroupInfoActivity");
+          openIntent.putExtra("groupId",   groupId);   // GroupInfoActivity.EXTRA_GROUP_ID
+          openIntent.putExtra("groupName", groupName); // GroupInfoActivity.EXTRA_GROUP_NAME
+          openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+          PendingIntent pi = PendingIntent.getActivity(ctx, notifId, openIntent,
+              PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+          new Thread(() -> {
+              Bitmap avatar = downloadAvatar(requesterPhoto);
+              NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, Constants.CHANNEL_GROUPS)
+                  .setSmallIcon(R.drawable.ic_message_notification)
+                  .setContentTitle(title)
+                  .setContentText(body)
+                  .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                  .setAutoCancel(true)
+                  .setContentIntent(pi);
+              if (avatar != null) b.setLargeIcon(avatar);
+              NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+              if (nm != null) nm.notify(notifId, b.build());
+          }).start();
+      }
+
       // Bitmap download helper
       private static Bitmap downloadAvatar(String url) {
           if (url == null || url.isEmpty()) return null;

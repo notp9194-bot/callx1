@@ -164,19 +164,32 @@ exports.assignMessageSeq = functions.database
  * then attach exactly ONE listener — on groups/{groupId}/memberPresence —
  * to get every member's presence in a single snapshot/single callback.
  */
-async function mirrorUserPresence(uid) {
+async function mirrorUserPresence(uid, onlyGroupId) {
   const db = getDatabase();
-  const [onlineSnap, lastSeenSnap, photoSnap, groupsSnap] = await Promise.all([
+  const [onlineSnap, lastSeenSnap, photoSnap, userGroupsSnap, legacyGroupsSnap] = await Promise.all([
     db.ref(`users/${uid}/online`).once("value"),
     db.ref(`users/${uid}/lastSeen`).once("value"),
     db.ref(`users/${uid}/photoUrl`).once("value"),
-    db.ref(`users/${uid}/groups`).once("value"),
+    // v1114: userGroups/{uid} is the membership index EVERY writer uses (new group, add members,
+    // approve, invite-link join, community join, and the chat list). users/{uid}/groups was only
+    // ever written by the old client-side invite join, so mirroring from it alone meant
+    // memberPresence stayed empty for almost everyone. Read both (union) for old data.
+    onlyGroupId ? Promise.resolve(null) : db.ref(`userGroups/${uid}`).once("value"),
+    onlyGroupId ? Promise.resolve(null) : db.ref(`users/${uid}/groups`).once("value"),
   ]);
-  if (!groupsSnap.exists()) return null;
+
+  const groupIds = new Set();
+  if (onlyGroupId) {
+    groupIds.add(onlyGroupId);
+  } else {
+    [userGroupsSnap, legacyGroupsSnap].forEach((snap) => {
+      if (snap && snap.exists()) snap.forEach((child) => { groupIds.add(child.key); });
+    });
+  }
+  if (!groupIds.size) return null;
 
   const updates = {};
-  groupsSnap.forEach((child) => {
-    const groupId = child.key;
+  groupIds.forEach((groupId) => {
     updates[`groups/${groupId}/memberPresence/${uid}/online`] = onlineSnap.val() === true;
     updates[`groups/${groupId}/memberPresence/${uid}/lastSeen`] = lastSeenSnap.val() || 0;
     updates[`groups/${groupId}/memberPresence/${uid}/photoUrl`] = photoSnap.val() || null;
@@ -193,13 +206,33 @@ exports.mirrorPresenceOnLastSeenChange = functions.database
   .onWrite((change, context) => mirrorUserPresence(context.params.uid));
 
 /**
- * Also mirror the instant someone JOINS a group (users/{uid}/groups/{gid}
- * write) — otherwise a newly-added member wouldn't appear in
- * memberPresence until their online/lastSeen next happened to change.
+ * Legacy trigger (kept so an existing deployment doesn't have to delete/recreate it):
+ * fires for users/{uid}/groups/{gid} writes from older app builds.
  */
 exports.mirrorPresenceOnGroupJoin = functions.database
   .ref("/users/{uid}/groups/{groupId}")
-  .onCreate((snapshot, context) => mirrorUserPresence(context.params.uid));
+  .onCreate((snapshot, context) => mirrorUserPresence(context.params.uid, context.params.groupId));
+
+/**
+ * v1114: the trigger that actually matches how people join groups today.
+ * Mirror the instant someone JOINS a group (userGroups/{uid}/{gid} created — invite link via
+ * POST /group/join, added by an admin, approved request, new group). Only that ONE group is
+ * written (cheap), instead of re-mirroring every group the user is in.
+ */
+exports.mirrorPresenceOnUserGroupJoin = functions.database
+  .ref("/userGroups/{uid}/{groupId}")
+  .onCreate((snapshot, context) => mirrorUserPresence(context.params.uid, context.params.groupId));
+
+/**
+ * v1114: when someone leaves / is removed (userGroups entry deleted), drop their memberPresence row
+ * so a departed member's avatar/online dot doesn't linger in the group.
+ */
+exports.clearPresenceOnUserGroupLeave = functions.database
+  .ref("/userGroups/{uid}/{groupId}")
+  .onDelete((snapshot, context) =>
+    getDatabase()
+      .ref(`groups/${context.params.groupId}/memberPresence/${context.params.uid}`)
+      .remove());
 
 /**
  * Remove pairing sessions that the web client left behind after expiry.

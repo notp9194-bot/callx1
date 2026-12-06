@@ -169,6 +169,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
             handleContactJoin(data);
         } else if ("group_member_joined".equals(type)) {
             handleGroupMemberJoined(data);
+        } else if ("group_join_request".equals(type)) {
+            handleGroupJoinRequest(data);
         } else if ("call_missed".equals(type) || "missed_call".equals(type)) {
             // FIX-2: "missed_call" — PushNotify.notifyMissedCall() se aata hai
             // "call_missed"  — purana legacy type (backward compat)
@@ -2921,6 +2923,18 @@ public class CallxMessagingService extends FirebaseMessagingService {
           com.callx.app.utils.GroupNotificationHelper.showMemberJoinedNotification(
               getApplicationContext(), groupId, groupName != null ? groupName : "Group",
               memberName, memberPhoto != null ? memberPhoto : "");
+      }
+
+      // ─── Group join request (admins only; sent by POST /group/join) ──────────
+      private void handleGroupJoinRequest(java.util.Map<String, String> data) {
+          String groupId   = safeGet(data, "groupId");
+          String groupName = safeGet(data, "groupName");
+          String who       = safeGet(data, "requesterName");
+          String photo     = safeGet(data, "requesterPhoto");
+          if (groupId == null || who == null) return;
+          com.callx.app.utils.GroupNotificationHelper.showJoinRequestNotification(
+              getApplicationContext(), groupId, groupName != null ? groupName : "Group",
+              who, photo != null ? photo : "");
       }
 
       // ─── App foreground state helper ─────────────────────────────────────────

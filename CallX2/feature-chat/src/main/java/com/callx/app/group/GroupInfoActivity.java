@@ -88,6 +88,12 @@ public class GroupInfoActivity extends AppCompatActivity {
     private String currentUid;
     private boolean isAdmin = false;
     private String currentIconUrl = null;
+    /** Live invite token (groups/{id}/inviteToken); null until the group was ever reset. */
+    private String inviteToken = null;
+    private String inviteLink() {
+        String base = com.callx.app.utils.Constants.DEEP_LINK_BASE_URL + "/join/" + groupId;
+        return inviteToken != null ? base + "?t=" + inviteToken : base;
+    }
 
     // WHATSAPP-LEVEL FIX: groupSettings/adminAddOnly was saved from
     // GroupSettingsActivity ("Only Admins Can Add Members") but never read
@@ -351,9 +357,9 @@ public class GroupInfoActivity extends AppCompatActivity {
         // Add member
         btnAddMember.setOnClickListener(v -> showAddMemberDialog());
 
-        // Invite link — copy
-        findViewById(R.id.btn_copy_link).setOnClickListener(v -> {
-            // Topics button visibility based on topicsEnabled flag
+        // Topics button visibility based on topicsEnabled flag.
+        // v1113: this read used to sit INSIDE the Copy-link click lambda, so the Topics
+        // button only got its visibility after the user tapped Copy (and every tap re-read it).
         FirebaseUtils.getGroupsRef().child(groupId).child("topicsEnabled")
                 .addListenerForSingleValueEvent(new com.google.firebase.database.ValueEventListener() {
                     @Override public void onDataChange(com.google.firebase.database.DataSnapshot snap) {
@@ -369,7 +375,9 @@ public class GroupInfoActivity extends AppCompatActivity {
                     @Override public void onCancelled(com.google.firebase.database.DatabaseError e) {}
                 });
 
-        String link = com.callx.app.utils.Constants.DEEP_LINK_BASE_URL + "/join/" + groupId;
+        // Invite link — copy
+        findViewById(R.id.btn_copy_link).setOnClickListener(v -> {
+            String link = inviteLink();
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Invite Link", link));
             Toast.makeText(this, "Link copied!", Toast.LENGTH_SHORT).show();
@@ -432,7 +440,7 @@ public class GroupInfoActivity extends AppCompatActivity {
                         com.callx.app.cache.GroupAvatarBinder.bind(GroupInfoActivity.this, ivGroupIcon,
                                 currentIconUrl, com.callx.app.cache.GroupAvatarBinder.TIER_HEADER, R.drawable.ic_group);
                     }
-                    tvInviteLink.setText(com.callx.app.utils.Constants.DEEP_LINK_BASE_URL + "/join/" + groupId);
+                    tvInviteLink.setText(inviteLink());
                 });
             }
         });
@@ -473,8 +481,12 @@ public class GroupInfoActivity extends AppCompatActivity {
                             currentIconUrl, com.callx.app.cache.GroupAvatarBinder.TIER_HEADER, R.drawable.ic_group);
                 }
 
-                // Invite link
-                tvInviteLink.setText(com.callx.app.utils.Constants.DEEP_LINK_BASE_URL + "/join/" + groupId);
+                // Invite link — v1113: pick the live token off the snapshot we already have,
+                // so Copy/Share/QR always carry ?t= after a reset (they used to drop it,
+                // which made every freshly shared link fail the server token check).
+                String tk = snap.child("inviteToken").getValue(String.class);
+                inviteToken = (tk == null || tk.isEmpty()) ? null : tk;
+                tvInviteLink.setText(inviteLink());
 
                 // Check if current user is admin
                 boolean adminByMap  = g.admins   != null && g.admins.containsKey(currentUid);
@@ -1099,7 +1111,7 @@ public class GroupInfoActivity extends AppCompatActivity {
 
     // ── Invite link ───────────────────────────────────────────────────────
     private void shareInviteLink() {
-        String link = com.callx.app.utils.Constants.DEEP_LINK_BASE_URL + "/join/" + groupId;
+        String link = inviteLink();
         String body = "Join *" + groupName + "* on CallX!\n\n" + link;
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
@@ -1114,10 +1126,16 @@ public class GroupInfoActivity extends AppCompatActivity {
                 "The old link will stop working. Anyone with the old link won't be able to join.",
                 "Reset", () -> {
                     // Generate a new token-based sub-path (server-side ideally, here we use timestamp)
-                    String newToken = Long.toHexString(System.currentTimeMillis());
+                    // v1113: unguessable token (was Long.toHexString(currentTimeMillis()) — predictable).
+                    byte[] rnd = new byte[12];
+                    new java.security.SecureRandom().nextBytes(rnd);
+                    StringBuilder sbTok = new StringBuilder(24);
+                    for (byte bt : rnd) sbTok.append(String.format(java.util.Locale.US, "%02x", bt));
+                    String newToken = sbTok.toString();
+                    inviteToken = newToken;
                     FirebaseUtils.getGroupsRef().child(groupId)
                             .child("inviteToken").setValue(newToken);
-                    tvInviteLink.setText(com.callx.app.utils.Constants.DEEP_LINK_BASE_URL + "/join/" + groupId + "?t=" + newToken);
+                    tvInviteLink.setText(inviteLink());
                     Toast.makeText(this, "Invite link reset", Toast.LENGTH_SHORT).show();
                 },
                 null, null,
