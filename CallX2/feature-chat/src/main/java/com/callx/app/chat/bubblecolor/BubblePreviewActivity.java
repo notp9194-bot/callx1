@@ -81,8 +81,17 @@ public class BubblePreviewActivity extends AppCompatActivity {
     private String chatId;
     private WallpaperCropView crop;
     private ProgressBar loading;
-    private TextView applyBtn, scopeThis, scopeAll, tabWp, tabSend, tabRecv;
-    private View paneWp, paneSend, paneRecv;
+    private TextView applyBtn, scopeThis, scopeAll, tabSend, tabRecv;
+    private View paneSend, paneRecv;
+    // v1074: bubble-colour sheet (hidden until the bottom-left button is tapped) + brightness slider
+    private View sheet, scrim, dimOverlay;
+    private WallpaperDimSlider dimSlider;
+    private boolean sheetOpen;
+    private FrameLayout rootFrame;
+    private volatile int decodeSeq;      // v1076: newest decode request wins; stale ones are dropped
+    private androidx.activity.result.ActivityResultLauncher<String> pickLauncher;
+    private float dimLevel = 1f;           // 1 = original, 0 = darkest
+    private static final float MAX_DIM = 0.85f;
     private BubbleSwatchGridView sendGrid, recvGrid;
     private BubbleHsvPickerView sendHsv, recvHsv;
     private int themeSent, themeRecv;
@@ -176,12 +185,30 @@ public class BubblePreviewActivity extends AppCompatActivity {
                 .setAppearanceLightStatusBars(false);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
 
+        // v1074: swap the photo without leaving the preview (framing resets, dim + bubble colours are kept)
+        pickLauncher = registerForActivityResult(
+                new androidx.activity.result.contract.ActivityResultContracts.GetContent(), uri -> {
+                    if (uri == null || applying) return;
+                    loading.setVisibility(View.VISIBLE);
+                    decodeImageAsync(uri);
+                });
+
         FrameLayout fl = new FrameLayout(this);
+        rootFrame = fl;
         fl.setBackgroundColor(0xFF000000);
 
         crop = new WallpaperCropView(this);
         if (wpIsColor) crop.setSolidColor(wpColor);
         fl.addView(crop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // v1074: dim layer between wallpaper and sample chat. Plain black view; the slider only changes its
+        // alpha (a RenderNode property: no re-record, no relayout). Touches fall through to the crop view.
+        dimOverlay = new View(this);
+        dimOverlay.setBackgroundColor(0xFF000000);
+        dimOverlay.setAlpha(0f);
+        dimOverlay.setClickable(false);
+        fl.addView(dimOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout content = new LinearLayout(this);
@@ -204,139 +231,249 @@ public class BubblePreviewActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
         content.addView(previewHolder, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        content.addView(buildWallpaperPanel());
+        content.addView(buildBottomBar());
         fl.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // brightness / dimming pill, right edge, vertically centred
+        dimSlider = new WallpaperDimSlider(this);
+        dimSlider.setLevel(dimLevel);
+        dimSlider.setListener((level, fromUser) -> {
+            dimLevel = level;
+            dimOverlay.setAlpha((1f - level) * MAX_DIM);
+        });
+        FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
+                WallpaperDimSlider.desiredWidthPx(this), ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        sp.rightMargin = ui.dp(12);
+        fl.addView(dimSlider, sp);
+
+        // scrim + bubble colour sheet (above everything except the loader)
+        scrim = new View(this);
+        scrim.setBackgroundColor(0x33000000);
+        scrim.setVisibility(View.GONE);
+        scrim.setOnClickListener(v -> closeSheet());
+        fl.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         loading = new ProgressBar(this);
         loading.setVisibility(wpIsColor ? View.GONE : View.VISIBLE);
         fl.addView(loading, new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER));
 
         setContentView(fl);
-        showPane(0);
         refreshHistoryButtons();
+        // v1076: the colour sheet (2 swatch grids + 2 pickers) is NOT built with the screen: it is built once,
+        // when the main thread first goes idle after the first frame (or on the first tap, whichever is first).
+        fl.post(() -> android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (!isFinishing() && !isDestroyed()) ensureSheet();
+            return false;
+        }));
+
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (sheetOpen) { closeSheet(); return; }
+                setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
+            }
+        });
 
         if (!wpIsColor) decodeImageAsync(image);
     }
 
     private void decodeImageAsync(Uri image) {
         final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        // ~1.3x the screen's long side is plenty to frame + zoom; bigger only wastes memory
-        final int maxDim = Math.min(2560, Math.round(Math.max(dm.widthPixels, dm.heightPixels) * 1.3f));
+        // v1076: ~1.1x the screen's long side (the baked file is only <=1080 px wide anyway) -> ~15% less
+        // memory and faster decode + bake than 1.3x; bigger only wastes memory
+        final int maxDim = Math.min(2560, Math.round(Math.max(dm.widthPixels, dm.heightPixels) * 1.1f));
         final Context app = getApplicationContext();
+        final int seq = ++decodeSeq;
         WP_EXEC.execute(() -> {
+            if (seq != decodeSeq) return;                  // superseded while queued: skip the decode entirely
             final Bitmap b = WallpaperBitmapUtil.decode(app, image, maxDim);
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) { if (b != null) b.recycle(); return; }
+                if (isFinishing() || isDestroyed() || seq != decodeSeq) {   // destroyed or a newer pick won
+                    if (b != null) b.recycle();
+                    return;
+                }
                 loading.setVisibility(View.GONE);
                 if (b == null) {
                     Toast.makeText(this, "Couldn't open this image", Toast.LENGTH_SHORT).show();
-                    finish();
+                    if (!crop.hasBitmap()) finish();       // a failed SWAP keeps the current photo
                     return;
                 }
+                final Bitmap old = crop.bitmap();
                 crop.setBitmap(b);
+                if (old != null && old != b && !baking && !old.isRecycled()) old.recycle();
             });
         });
     }
 
-    private View buildWallpaperPanel() {
+    /** Always-visible slim bar. Row 1: scope toggle. Row 2: bubble colour (left) | change wallpaper (centre) | Apply (right). */
+    private View buildBottomBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setGravity(Gravity.CENTER_HORIZONTAL);
+        bar.setClickable(true);       // swallow touches so the bar never moves the wallpaper
+        bar.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12));
+
+        // scope toggle (one translucent pill, two chips)
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        chips.setBackground(ui.round(0x99000000, 26f, 0));
+        scopeThis = ui.pillButton(this, "This chat", true);
+        scopeAll = ui.pillButton(this, "All chats", false);
+        scopeThis.setTextSize(13f);
+        scopeAll.setTextSize(13f);
+        chips.addView(scopeThis, new LinearLayout.LayoutParams(ui.dp(112), ui.dp(40)));
+        chips.addView(scopeAll, new LinearLayout.LayoutParams(ui.dp(112), ui.dp(40)));
+        scopeThis.setOnClickListener(v -> { scopeThisChat = true; styleScope(); });
+        scopeAll.setOnClickListener(v -> { scopeThisChat = false; styleScope(); });
+        if (chatId == null) { scopeThisChat = false; scopeThis.setVisibility(View.GONE); }
+        styleScope();
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cp.bottomMargin = ui.dp(10);
+        bar.addView(chips, cp);
+
+        FrameLayout row = new FrameLayout(this);
+
+        ImageView bubbleBtn = roundIconButton(com.callx.app.chat.R.drawable.ic_wp_palette, "Bubble colour");
+        bubbleBtn.setOnClickListener(v -> openSheet());
+        row.addView(bubbleBtn, new FrameLayout.LayoutParams(ui.dp(52), ui.dp(52), Gravity.START | Gravity.CENTER_VERTICAL));
+
+        if (!wpIsColor) {   // a solid colour has no photo to swap
+            ImageView changeBtn = roundIconButton(com.callx.app.chat.R.drawable.ic_wp_gallery, "Change wallpaper");
+            changeBtn.setOnClickListener(v -> { if (!applying) pickLauncher.launch("image/*"); });
+            row.addView(changeBtn, new FrameLayout.LayoutParams(ui.dp(52), ui.dp(52), Gravity.CENTER));
+        }
+
+        applyBtn = ui.pillButton(this, "Apply", true);
+        applyBtn.setOnClickListener(v -> applyWallpaperMode());
+        row.addView(applyBtn, new FrameLayout.LayoutParams(ui.dp(92), ui.dp(52), Gravity.END | Gravity.CENTER_VERTICAL));
+
+        bar.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return bar;
+    }
+
+    private ImageView roundIconButton(int res, String desc) {
+        ImageView b = new ImageView(this);
+        b.setImageResource(res);
+        b.setColorFilter(0xFF111111);
+        b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        b.setPadding(ui.dp(13), ui.dp(13), ui.dp(13), ui.dp(13));
+        b.setBackground(ui.round(0xFFFFFFFF, 26f, 0));
+        b.setContentDescription(desc);
+        return b;
+    }
+
+    private void styleScope() {
+        scopeThis.setTextColor(scopeThisChat ? 0xFFFFFFFF : 0xFFE0E0E0);
+        scopeThis.setBackground(scopeThisChat ? ui.round(BubbleUi.ACCENT, 22f, 0) : null);
+        scopeAll.setTextColor(!scopeThisChat ? 0xFFFFFFFF : 0xFFE0E0E0);
+        scopeAll.setBackground(!scopeThisChat ? ui.round(BubbleUi.ACCENT, 22f, 0) : null);
+    }
+
+    /** Bottom sheet: Send | Receive tabs, swatches, optional custom picker, Done. Hidden until opened. */
+    private View buildColorSheet() {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setClickable(true);      // swallow touches so panel gestures never move the wallpaper
-        panel.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(4));
-        final int panelBg = (ui.bg & 0x00FFFFFF) | 0xF2000000;
+        panel.setClickable(true);
+        panel.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(4));
+        final int panelBg = (ui.bg & 0x00FFFFFF) | 0xFA000000;
         android.graphics.drawable.GradientDrawable g = ui.round(panelBg, 26f, ui.stroke);
         g.setCornerRadii(new float[]{ui.dp(26), ui.dp(26), ui.dp(26), ui.dp(26), 0, 0, 0, 0});
         panel.setBackground(g);
+        ViewCompat.setOnApplyWindowInsetsListener(panel, (v, insets) -> {
+            androidx.core.graphics.Insets s = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+            v.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(4) + s.bottom);
+            return insets;
+        });
 
-        // tabs: Wallpaper | Send | Receive
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabWp = ui.pillButton(this, wpIsColor ? "Colour" : "Wallpaper", true);
-        tabSend = ui.pillButton(this, "Send bubble", false);
+        tabSend = ui.pillButton(this, "Send bubble", true);
         tabRecv = ui.pillButton(this, "Receive bubble", false);
-        for (TextView t : new TextView[]{tabWp, tabSend, tabRecv}) {
+        for (TextView t : new TextView[]{tabSend, tabRecv}) {
             t.setTextSize(13f);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ui.dp(40), 1f);
             lp.leftMargin = ui.dp(3);
             lp.rightMargin = ui.dp(3);
             tabs.addView(t, lp);
         }
-        tabWp.setOnClickListener(v -> showPane(0));
         tabSend.setOnClickListener(v -> showPane(1));
         tabRecv.setOnClickListener(v -> showPane(2));
         panel.addView(tabs, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        paneWp = buildWpPane();
         paneSend = buildColorPane(true);
         paneRecv = buildColorPane(false);
-        panel.addView(paneWp);
-        panel.addView(paneSend);
-        panel.addView(paneRecv);
+        // scroll so the custom picker never pushes the sheet off small screens
+        android.widget.ScrollView sv = new android.widget.ScrollView(this) {
+            @Override protected void onMeasure(int w, int h) {
+                final int max = Math.round(getResources().getDisplayMetrics().heightPixels * 0.5f);
+                super.onMeasure(w, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST));
+            }
+        };
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout panes = new LinearLayout(this);
+        panes.setOrientation(LinearLayout.VERTICAL);
+        panes.addView(paneSend);
+        panes.addView(paneRecv);
+        sv.addView(panes);
+        panel.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        applyBtn = ui.pillButton(this, "Apply", true);
-        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52));
-        ap.setMargins(0, ui.dp(10), 0, ui.dp(10));
-        applyBtn.setOnClickListener(v -> applyWallpaperMode());
-        panel.addView(applyBtn, ap);
+        TextView done = ui.pillButton(this, "Done", true);
+        done.setOnClickListener(v -> closeSheet());
+        LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(48));
+        dp.setMargins(0, ui.dp(8), 0, ui.dp(10));
+        panel.addView(done, dp);
         return panel;
     }
 
-    private View buildWpPane() {
-        LinearLayout pane = new LinearLayout(this);
-        pane.setOrientation(LinearLayout.VERTICAL);
-        pane.setMinimumHeight(ui.dp(150));
-        TextView lbl = ui.label(this, "Apply to", 14f, ui.sub, true);
-        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ll.topMargin = ui.dp(14);
-        ll.bottomMargin = ui.dp(8);
-        pane.addView(lbl, ll);
-
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        scopeThis = ui.pillButton(this, "This chat", true);
-        scopeAll = ui.pillButton(this, "All chats", false);
-        scopeThis.setTextSize(14f);
-        scopeAll.setTextSize(14f);
-        LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, ui.dp(42), 1f);
-        a.rightMargin = ui.dp(6);
-        LinearLayout.LayoutParams c = new LinearLayout.LayoutParams(0, ui.dp(42), 1f);
-        c.leftMargin = ui.dp(6);
-        chips.addView(scopeThis, a);
-        chips.addView(scopeAll, c);
-        scopeThis.setOnClickListener(v -> { scopeThisChat = true; styleScope(); });
-        scopeAll.setOnClickListener(v -> { scopeThisChat = false; styleScope(); });
-        pane.addView(chips);
-        if (chatId == null) { scopeThisChat = false; scopeThis.setVisibility(View.GONE); styleScope(); }
-
-        if (!wpIsColor) {
-            TextView hint = ui.label(this, "Drag to move  \u2022  Pinch to zoom  \u2022  Double-tap to reset",
-                    12.5f, ui.sub, false);
-            hint.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            hl.topMargin = ui.dp(14);
-            pane.addView(hint, hl);
-            TextView reset = ui.label(this, "Reset position", 13.5f, BubbleUi.ACCENT, true);
-            reset.setGravity(Gravity.CENTER);
-            reset.setPadding(0, ui.dp(8), 0, ui.dp(8));
-            reset.setClickable(true);
-            reset.setOnClickListener(v -> crop.resetFit());
-            pane.addView(reset, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-        styleScope();
-        return pane;
+    private void ensureSheet() {
+        if (sheet != null) return;
+        sheet = buildColorSheet();
+        sheet.setVisibility(View.INVISIBLE);
+        rootFrame.addView(sheet, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        showPane(1);
     }
 
-    private void styleScope() {
-        scopeThis.setTextColor(scopeThisChat ? 0xFFFFFFFF : ui.sub);
-        scopeThis.setBackground(ui.round(scopeThisChat ? BubbleUi.ACCENT : ui.card, 28f, scopeThisChat ? 0 : ui.stroke));
-        scopeAll.setTextColor(!scopeThisChat ? 0xFFFFFFFF : ui.sub);
-        scopeAll.setBackground(ui.round(!scopeThisChat ? BubbleUi.ACCENT : ui.card, 28f, !scopeThisChat ? 0 : ui.stroke));
+    private void openSheet() {
+        if (sheetOpen) return;
+        ensureSheet();
+        sheetOpen = true;
+        syncSelections();
+        scrim.setAlpha(0f);
+        scrim.setVisibility(View.VISIBLE);
+        scrim.animate().alpha(1f).setDuration(180).start();
+        sheet.setVisibility(View.VISIBLE);
+        sheet.setTranslationY(ui.dp(600));       // off-screen until measured
+        sheet.post(() -> {
+            if (!sheetOpen) return;
+            sheet.setTranslationY(sheet.getHeight());
+            sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            sheet.animate().translationY(0f).setDuration(220)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                    .withEndAction(() -> sheet.setLayerType(View.LAYER_TYPE_NONE, null)).start();
+        });
+    }
+
+    private void closeSheet() {
+        if (!sheetOpen) return;
+        sheetOpen = false;
+        scrim.animate().alpha(0f).setDuration(160).withEndAction(() -> scrim.setVisibility(View.GONE)).start();
+        sheet.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        sheet.animate().translationY(sheet.getHeight()).setDuration(180)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))
+                .withEndAction(() -> {
+                    sheet.setLayerType(View.LAYER_TYPE_NONE, null);
+                    if (!sheetOpen) sheet.setVisibility(View.INVISIBLE);
+                }).start();
     }
 
     /** Swatch presets (same grids as the Bubble Colour screen) + an inline custom picker toggle. */
@@ -356,6 +493,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
         grid.setOnPick(i -> {
             if (send) BubbleColorDraft.sent = presets[i]; else BubbleColorDraft.recv = presets[i];
             onDraftChanged();
+            if (wpMode && sheet != null) sheet.postDelayed(this::closeSheet, 140);   // v1074: pick -> sheet hides
         });
         if (send) sendGrid = grid; else recvGrid = grid;
         LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(
@@ -419,14 +557,13 @@ public class BubblePreviewActivity extends AppCompatActivity {
         return -1;
     }
 
+    /** which: 1 = send, 2 = receive. */
     private void showPane(int which) {
-        paneWp.setVisibility(which == 0 ? View.VISIBLE : View.GONE);
         paneSend.setVisibility(which == 1 ? View.VISIBLE : View.GONE);
         paneRecv.setVisibility(which == 2 ? View.VISIBLE : View.GONE);
-        styleTab(tabWp, which == 0);
         styleTab(tabSend, which == 1);
         styleTab(tabRecv, which == 2);
-        if (which != 0) syncSelections();
+        syncSelections();
     }
 
     private void styleTab(TextView t, boolean on) {
@@ -456,12 +593,13 @@ public class BubblePreviewActivity extends AppCompatActivity {
         final int vw = crop.getWidth(), vh = crop.getHeight();
         final int outW = WallpaperApplier.width(app);
         final int outH = Math.max(1, Math.round(outW * (vh / (float) vw)));
+        final int dimAlpha = Math.round((1f - dimLevel) * MAX_DIM * 255f);
         baking = true;
         WP_EXEC.execute(() -> {
             Bitmap out = null;
             File f = null;
             try {
-                out = WallpaperCropView.bake(src, snap, vw, outW, outH);
+                out = WallpaperCropView.bake(src, snap, vw, outW, outH, dimAlpha);
                 if (out != null) f = WallpaperBitmapUtil.saveJpeg(app, out, 88);
             } catch (Throwable ignored) {
                 f = null;
@@ -483,13 +621,19 @@ public class BubblePreviewActivity extends AppCompatActivity {
         });
     }
 
+    private static int dimColor(int c, float a) {
+        final float k = 1f - a;
+        return 0xFF000000 | (Math.round(Color.red(c) * k) << 16) | (Math.round(Color.green(c) * k) << 8) | Math.round(Color.blue(c) * k);
+    }
+
     private void finishWallpaperApply(Uri baked) {
         final Context app = getApplicationContext();
         final ChatWallpaperManager wm = ChatWallpaperManager.get(app);
         final boolean thisChat = scopeThisChat && chatId != null;
         if (wpIsColor) {
-            if (thisChat) wm.setWallpaperColor(chatId, wpColor);
-            else { wm.setGlobalWallpaperColor(wpColor); if (chatId != null) wm.clearWallpaper(chatId); }
+            final int col = dimColor(wpColor, (1f - dimLevel) * MAX_DIM);   // dim baked into the colour: free at runtime
+            if (thisChat) wm.setWallpaperColor(chatId, col);
+            else { wm.setGlobalWallpaperColor(col); if (chatId != null) wm.clearWallpaper(chatId); }
         } else {
             if (thisChat) wm.setWallpaper(chatId, baked);
             else {

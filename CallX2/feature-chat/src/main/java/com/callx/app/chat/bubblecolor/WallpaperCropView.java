@@ -131,7 +131,7 @@ final class WallpaperCropView extends View {
      * Renders exactly the framed region into a new {@code outW x outH} bitmap. Thread-safe: works only
      * on the passed snapshot, so it can run on a background thread while the UI stays responsive.
      */
-    static Bitmap bake(Bitmap src, Matrix snapshot, int viewW, int outW, int outH) {
+    static Bitmap bake(Bitmap src, Matrix snapshot, int viewW, int outW, int outH, int dimAlpha) {
         if (src == null || viewW <= 0) return null;
         final Matrix m = new Matrix(snapshot);
         final float k = outW / (float) viewW;
@@ -139,6 +139,8 @@ final class WallpaperCropView extends View {
         final Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
         final Canvas cv = new Canvas(out);
         cv.drawBitmap(src, m, new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
+        // v1074: brightness is baked into the file -> the chat pays nothing at runtime for dimming
+        if (dimAlpha > 0) cv.drawColor(dimAlpha << 24);
         return out;
     }
 }
