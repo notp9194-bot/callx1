@@ -71,6 +71,8 @@ public class BubblePreviewActivity extends AppCompatActivity {
 
     static final String EXTRA_WP_EDIT = "wp_edit";
     static final String EXTRA_SCOPE_ALL = "wp_scope_all";
+    static final String EXTRA_WP_DIM = "wp_dim";          // saved brightness level (1 = original)
+    static final String EXTRA_WP_CUR = "wp_current";      // value currently saved (reused when nothing changed)
 
     /**
      * "Edit wallpaper": opens this same preview with the wallpaper the chat currently shows (baked file or
@@ -83,9 +85,23 @@ public class BubblePreviewActivity extends AppCompatActivity {
         if (value == null) return null;
         final Intent i;
         if (ChatWallpaperManager.isColorValue(value)) {
-            i = wallpaperColorIntent(c, ChatWallpaperManager.parseColor(value), chatId);
+            // open on the ORIGINAL colour with the saved brightness, not the already-dimmed one
+            i = wallpaperColorIntent(c, ChatWallpaperManager.parseBaseColor(value), chatId);
+            i.putExtra(EXTRA_WP_DIM, ChatWallpaperManager.parseDim(value));
         } else {
-            i = wallpaperImageIntent(c, Uri.parse(value), chatId);
+            Uri data = Uri.parse(value);
+            float dim = 1f;
+            if (wm.isOwnedFile(value)) {
+                final File baked = new File(data.getPath());
+                final File base = ChatWallpaperManager.baseFileFor(baked);
+                if (base.exists()) {            // un-dimmed twin: slider returns to the saved level, brightening works
+                    data = Uri.fromFile(base);
+                    dim = wm.getDim(baked);
+                }
+            }
+            i = wallpaperImageIntent(c, data, chatId);
+            i.putExtra(EXTRA_WP_DIM, dim);
+            i.putExtra(EXTRA_WP_CUR, value);
         }
         i.putExtra(EXTRA_WP_EDIT, true);
         // only a global wallpaper is showing -> editing it should stay global ("All chats")
@@ -117,6 +133,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
     private volatile int decodeSeq;      // v1076: newest decode request wins; stale ones are dropped
     private androidx.activity.result.ActivityResultLauncher<String> pickLauncher;
     private float dimLevel = 1f;           // 1 = original, 0 = darkest
+    private float initialDim = 1f;         // level the opened wallpaper was saved with
     private static final float MAX_DIM = 0.85f;
     private BubbleSwatchGridView sendGrid, recvGrid;
     private BubbleHsvPickerView sendHsv, recvHsv;
@@ -145,6 +162,8 @@ public class BubblePreviewActivity extends AppCompatActivity {
         wpMode = wpIsColor || in.getData() != null;
         wpEdit = in.getBooleanExtra(EXTRA_WP_EDIT, false);
         scopeThisChat = !in.getBooleanExtra(EXTRA_SCOPE_ALL, false);
+        initialDim = Math.max(0f, Math.min(1f, in.getFloatExtra(EXTRA_WP_DIM, 1f)));
+        dimLevel = initialDim;
         if (wpMode) {
             // the baked wallpaper is screen-aspect portrait; keep the framing screen portrait too
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -232,9 +251,13 @@ public class BubblePreviewActivity extends AppCompatActivity {
 
         // v1074: dim layer between wallpaper and sample chat. Plain black view; the slider only changes its
         // alpha (a RenderNode property: no re-record, no relayout). Touches fall through to the crop view.
-        dimOverlay = new View(this);
+        // hasOverlappingRendering=false: a solid rect needs no offscreen layer for alpha, so dragging the slider
+        // is a pure RenderNode alpha change (no saveLayer, no re-record, no relayout)
+        dimOverlay = new View(this) {
+            @Override public boolean hasOverlappingRendering() { return false; }
+        };
         dimOverlay.setBackgroundColor(0xFF000000);
-        dimOverlay.setAlpha(0f);
+        dimOverlay.setAlpha((1f - dimLevel) * MAX_DIM);   // restores the saved brightness when editing
         dimOverlay.setClickable(false);
         fl.addView(dimOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -679,9 +702,10 @@ public class BubblePreviewActivity extends AppCompatActivity {
         final boolean hasEdits = editor != null && editor.hasEdits();
         // Edit Wallpaper opened and nothing changed (framing, dim, text/emoji/draw): reuse the saved file as-is —
         // no decode-sized bake, no JPEG re-encode (which would also lose quality), no new file.
-        if (wpEdit && !wpIsColor && !hasEdits && dimLevel == 1f && crop.isAtFit()
-                && getIntent().getData() != null && "file".equals(getIntent().getData().getScheme())) {
-            finishWallpaperApply(getIntent().getData());
+        final String cur = getIntent().getStringExtra(EXTRA_WP_CUR);
+        if (wpEdit && !wpIsColor && !hasEdits && dimLevel == initialDim && crop.isAtFit()
+                && cur != null && cur.startsWith("file:")) {
+            finishWallpaperApply(Uri.parse(cur));
             return;
         }
         // a plain solid colour needs no file; with text / emoji / drawing it is baked like a photo
@@ -698,22 +722,44 @@ public class BubblePreviewActivity extends AppCompatActivity {
         final int dimAlpha = Math.round((1f - dimLevel) * MAX_DIM * 255f);
         baking = true;
         WP_EXEC.execute(() -> {
-            Bitmap out = null;
+            Bitmap w = null, d = null;
             File f = null;
             try {
-                if (wpIsColor) {
-                    out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
-                    out.eraseColor(solid);
-                } else {
-                    out = WallpaperCropView.bake(src, snap, vw, outW, outH, dimAlpha);
+                // ONE wallpaper bake (framing / scaling = the expensive draw), un-dimmed and without edits.
+                w = renderVariant(src, snap, vw, vh, outW, outH, 0, wpIsColor ? wpColor : 0, null);
+                if (w != null) {
+                    f = new File(ChatWallpaperManager.wallpaperDir(app), "wp_" + System.currentTimeMillis() + ".jpg");
+                    if (dimAlpha > 0) {
+                        // dimmed copy = memcpy of w + one black fill; edits go on top of it, never dimmed
+                        d = w.copy(Bitmap.Config.ARGB_8888, true);
+                        new android.graphics.Canvas(d).drawColor(dimAlpha << 24);
+                        if (edits != null) {
+                            edits.paint(new android.graphics.Canvas(d), vw, vh, outW);
+                            edits.paint(new android.graphics.Canvas(w), vw, vh, outW);
+                        }
+                        // un-dimmed twin (restores / raises brightness in "Edit wallpaper") encodes in parallel
+                        final File base = ChatWallpaperManager.baseFileFor(f);
+                        final Bitmap wf = w;
+                        final boolean[] baseOk = {false};
+                        final Thread t = new Thread(() ->
+                                baseOk[0] = WallpaperBitmapUtil.saveJpegTo(base, wf, 88), "wallpaper-base-encode");
+                        t.start();
+                        final boolean mainOk = WallpaperBitmapUtil.saveJpegTo(f, d, 88);
+                        t.join();
+                        if (!mainOk) f = null;
+                        else if (baseOk[0]) ChatWallpaperManager.get(app).setDim(f, dimLevel);
+                        else //noinspection ResultOfMethodCallIgnored
+                            base.delete();
+                    } else {
+                        if (edits != null) edits.paint(new android.graphics.Canvas(w), vw, vh, outW);
+                        if (!WallpaperBitmapUtil.saveJpegTo(f, w, 88)) f = null;
+                    }
                 }
-                // text / emoji / strokes go on top of the dimmed wallpaper (never dimmed themselves)
-                if (out != null && edits != null) edits.paint(new android.graphics.Canvas(out), vw, vh, outW);
-                if (out != null) f = WallpaperBitmapUtil.saveJpeg(app, out, 88);
             } catch (Throwable ignored) {
                 f = null;
             } finally {
-                if (out != null) out.recycle();
+                if (w != null) w.recycle();
+                if (d != null) d.recycle();
                 baking = false;
             }
             final File ff = f;
@@ -730,6 +776,20 @@ public class BubblePreviewActivity extends AppCompatActivity {
         });
     }
 
+    /** One baked frame: framed photo (or solid colour) + brightness, with text / emoji / strokes on top (never dimmed). */
+    private Bitmap renderVariant(Bitmap src, Matrix snap, int vw, int vh, int outW, int outH,
+                                 int dimAlpha, int solidColor, WallpaperEditor.Snapshot edits) {
+        final Bitmap out;
+        if (wpIsColor) {
+            out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+            out.eraseColor(solidColor);
+        } else {
+            out = WallpaperCropView.bake(src, snap, vw, outW, outH, dimAlpha);
+        }
+        if (out != null && edits != null) edits.paint(new android.graphics.Canvas(out), vw, vh, outW);
+        return out;
+    }
+
     private static int dimColor(int c, float a) {
         final float k = 1f - a;
         return 0xFF000000 | (Math.round(Color.red(c) * k) << 16) | (Math.round(Color.green(c) * k) << 8) | Math.round(Color.blue(c) * k);
@@ -741,8 +801,8 @@ public class BubblePreviewActivity extends AppCompatActivity {
         final boolean thisChat = scopeThisChat && chatId != null;
         if (wpIsColor && baked == null) {
             final int col = dimColor(wpColor, (1f - dimLevel) * MAX_DIM);   // dim baked into the colour: free at runtime
-            if (thisChat) wm.setWallpaperColor(chatId, col);
-            else { wm.setGlobalWallpaperColor(col); if (chatId != null) wm.clearWallpaper(chatId); }
+            if (thisChat) wm.setWallpaperColor(chatId, col, wpColor, dimLevel);
+            else { wm.setGlobalWallpaperColor(col, wpColor, dimLevel); if (chatId != null) wm.clearWallpaper(chatId); }
         } else {
             if (thisChat) wm.setWallpaper(chatId, baked);
             else {

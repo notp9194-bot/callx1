@@ -47,12 +47,14 @@
 
                 <!-- Camera icon overlay -->
                 <ImageView
-                    android:layout_width="28dp"
-                    android:layout_height="28dp"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
                     android:layout_gravity="bottom|end"
-                    android:src="@drawable/ic_camera"
-                    android:background="@drawable/circle_primary"
-                    android:padding="6dp"
+                    android:src="@drawable/ic_camera_badge"
+                    android:background="@drawable/bg_avatar_edit_badge"
+                    android:padding="7dp"
+                    android:scaleType="fitCenter"
+                    android:contentDescription="Add group photo"
                     android:elevation="2dp"/>
 
             </FrameLayout>

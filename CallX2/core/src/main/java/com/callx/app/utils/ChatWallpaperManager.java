@@ -100,6 +100,27 @@ public class ChatWallpaperManager {
         releaseIfUnused(old);
     }
 
+    /** Solid colour + the UN-dimmed base colour and brightness level, so "Edit wallpaper" can restore the slider. */
+    public void setWallpaperColor(String chatId, int dimmedColor, int baseColor, float level) {
+        if (chatId == null) return;
+        final String key = PREFIX_PER_CHAT + chatId;
+        final String old = prefs.getString(key, null);
+        prefs.edit().putString(key, colorValue(dimmedColor, baseColor, level)).apply();
+        releaseIfUnused(old);
+    }
+
+    public void setGlobalWallpaperColor(int dimmedColor, int baseColor, float level) {
+        final String old = prefs.getString(KEY_GLOBAL, null);
+        prefs.edit().putString(KEY_GLOBAL, colorValue(dimmedColor, baseColor, level)).apply();
+        releaseIfUnused(old);
+    }
+
+    /** "color:DIMMED" (plain) or "color:DIMMED:BASE:LEVEL_PER_1000" when a brightness change was applied. */
+    private static String colorValue(int dimmed, int base, float level) {
+        final String v = COLOR_PREFIX + Integer.toHexString(dimmed);
+        return level >= 0.999f ? v : v + ":" + Integer.toHexString(base) + ":" + Math.round(level * 1000f);
+    }
+
     /** Sets a flat, low-CPU/GPU solid-color wallpaper as the global default. */
     public void setGlobalWallpaperColor(int color) {
         final String old = prefs.getString(KEY_GLOBAL, null);
@@ -154,7 +175,37 @@ public class ChatWallpaperManager {
 
     /** Parses a "color:AARRGGBB" value back into an Android color int. Caller must check isColorValue() first. */
     public static int parseColor(String value) {
-        return (int) Long.parseLong(value.substring(COLOR_PREFIX.length()), 16);
+        final String[] p = value.substring(COLOR_PREFIX.length()).split(":");
+        return (int) Long.parseLong(p[0], 16);
+    }
+
+    /** The colour before the brightness change (== parseColor when none was applied). */
+    public static int parseBaseColor(String value) {
+        final String[] p = value.substring(COLOR_PREFIX.length()).split(":");
+        return (int) Long.parseLong(p.length >= 3 ? p[1] : p[0], 16);
+    }
+
+    /** Brightness level (1 = original) saved with a colour wallpaper. */
+    public static float parseDim(String value) {
+        final String[] p = value.substring(COLOR_PREFIX.length()).split(":");
+        try { return p.length >= 3 ? Integer.parseInt(p[2]) / 1000f : 1f; } catch (Exception e) { return 1f; }
+    }
+
+    // ── Brightness of baked image wallpapers ─────────────────────────────
+    // The chat file has the dim burned in (free at runtime). To make "Edit wallpaper" restore the slider
+    // honestly, the UN-dimmed twin is kept next to it as "<name>.base" + the level in prefs "dim_<name>".
+    private static final String DIM_PREFIX = "dim_";
+
+    public static File baseFileFor(File baked) {
+        return new File(baked.getParentFile(), baked.getName() + ".base");
+    }
+
+    public void setDim(File baked, float level) {
+        prefs.edit().putFloat(DIM_PREFIX + baked.getName(), level).apply();
+    }
+
+    public float getDim(File baked) {
+        return prefs.getFloat(DIM_PREFIX + baked.getName(), 1f);
     }
 
     // ── Baked wallpaper files (v1072) ────────────────────────────────────
@@ -193,8 +244,12 @@ public class ChatWallpaperManager {
                 if (oldValue.equals(e.getValue())) return;   // still used elsewhere
             }
             try {
+                final File f = new File(Uri.parse(oldValue).getPath());
                 //noinspection ResultOfMethodCallIgnored
-                new File(Uri.parse(oldValue).getPath()).delete();
+                f.delete();
+                //noinspection ResultOfMethodCallIgnored
+                baseFileFor(f).delete();
+                prefs.edit().remove(DIM_PREFIX + f.getName()).apply();
             } catch (Throwable ignored) { /* best effort */ }
         });
     }
@@ -215,7 +270,11 @@ public class ChatWallpaperManager {
                 for (java.util.Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
                     if (e.getValue() instanceof String) {
                         final String v = (String) e.getValue();
-                        if (v.startsWith("file:")) used.add(new File(Uri.parse(v).getPath()).getName());
+                        if (v.startsWith("file:")) {
+                            final String n = new File(Uri.parse(v).getPath()).getName();
+                            used.add(n);
+                            used.add(n + ".base");     // un-dimmed twin of a used wallpaper is still needed
+                        }
                     }
                 }
                 final long cutoff = System.currentTimeMillis() - 10 * 60 * 1000L;

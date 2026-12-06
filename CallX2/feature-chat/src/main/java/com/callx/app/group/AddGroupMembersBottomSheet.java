@@ -105,16 +105,13 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
 
         rv.setMaxHeightPx((int) (getResources().getDisplayMetrics().heightPixels * 0.5f));
         rv.setLayoutManager(new LinearLayoutManager(requireContext()));
-        adapter = new MemberSelectAdapter(visibleContacts, selectedUids) {
-            @Override
-            public void onBindViewHolder(@NonNull VH h, int pos) {
-                super.onBindViewHolder(h, pos);
-                // Re-attach so the confirm button's label/enabled state
-                // tracks the live selection count, WhatsApp-style.
-                h.itemView.post(() -> updateConfirmButton(btnConfirm));
-            }
-        };
+        adapter = new MemberSelectAdapter(visibleContacts, selectedUids);
+        // BUG FIX: the confirm button used to be refreshed only from onBindViewHolder, but ticking a
+        // checkbox never rebinds a row — so "Add" stayed disabled forever and nobody could be added.
+        // Now the adapter reports every check/uncheck and the button follows the live count.
+        adapter.setOnSelectionChanged(() -> updateConfirmButton(btnConfirm));
         rv.setAdapter(adapter);
+        rv.setItemAnimator(null);   // checkbox toggles / filter swaps need no item animation
 
         String currentUid = FirebaseUtils.getCurrentUid();
         FirebaseUtils.getContactsRef(currentUid).addListenerForSingleValueEvent(new ValueEventListener() {
@@ -122,7 +119,8 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
                 if (!isAdded()) return;
                 allContacts.clear();
                 for (DataSnapshot c : snap.getChildren()) {
-                    User u = c.getValue(User.class);
+                    User u;
+                    try { u = c.getValue(User.class); } catch (Exception bad) { continue; }   // one malformed row must not kill the list
                     if (u == null) continue;
                     if (u.uid == null) u.uid = c.getKey();
                     if (u.uid == null || excludedSet.contains(u.uid) || u.uid.equals(currentUid)) continue;
@@ -184,34 +182,30 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
             }
         }
 
-        long now = System.currentTimeMillis();
-        int pending = addedUids.size();
-        final int[] remaining = {pending};
+        // ONE atomic multi-path update (was 2 writes per person): members/{uid} + userGroups/{uid}/{gid}
+        // land together or not at all, in a single round-trip, and the real result decides the UI.
+        final long now = System.currentTimeMillis();
+        final java.util.Map<String, Object> updates = new java.util.HashMap<>();
         for (int i = 0; i < addedUids.size(); i++) {
             final String uid = addedUids.get(i);
-            final String memberName = addedNames.get(i);
-            java.util.Map<String, Object> memberData = new java.util.HashMap<>();
-            memberData.put("name", memberName);
+            final java.util.Map<String, Object> memberData = new java.util.HashMap<>(4);
+            memberData.put("name", addedNames.get(i));
             memberData.put("role", "member");
             memberData.put("addedAt", now);
-            FirebaseUtils.getGroupMembersRef(groupId).child(uid).setValue(memberData)
-                    .addOnCompleteListener(t -> {
-                        remaining[0]--;
-                        if (remaining[0] == 0) onBatchAddComplete(addedUids, addedNames);
-                    });
-            // WhatsApp-level fix: surface a rules/permission failure here
-            // instead of silently leaving the added member's Groups tab
-            // out of sync (this is the write that makes the group show up
-            // automatically on the invited member's device).
-            FirebaseUtils.db().getReference("userGroups").child(uid).child(groupId).setValue(true)
-                    .addOnFailureListener(e -> {
-                        if (getContext() != null) {
-                            Toast.makeText(getContext(),
-                                    "Sync failed for " + memberName + ": " + e.getMessage(),
-                                    Toast.LENGTH_LONG).show();
-                        }
-                    });
+            updates.put("groups/" + groupId + "/members/" + uid, memberData);
+            updates.put("userGroups/" + uid + "/" + groupId, true);
         }
+        FirebaseUtils.db().getReference().updateChildren(updates).addOnCompleteListener(t -> {
+            if (t.isSuccessful()) {
+                onBatchAddComplete(addedUids, addedNames);   // listener still fires if the sheet was closed meanwhile
+            } else if (isAdded()) {
+                final Exception e = t.getException();
+                Toast.makeText(requireContext(),
+                        "Couldn't add participants" + (e != null && e.getMessage() != null ? ": " + e.getMessage() : ""),
+                        Toast.LENGTH_LONG).show();
+                updateConfirmButton(btnConfirm);   // back to "Add (n)" so it can be retried
+            }
+        });
     }
 
     private void onBatchAddComplete(List<String> addedUids, List<String> addedNames) {

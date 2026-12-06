@@ -62,13 +62,12 @@
                 android:layout_width="32dp"
                 android:layout_height="32dp"
                 android:layout_gravity="bottom|end"
-                android:background="@drawable/circle_primary">
+                android:background="@drawable/bg_avatar_edit_badge">
                 <ImageView
                     android:layout_width="18dp"
                     android:layout_height="18dp"
                     android:layout_gravity="center"
-                    android:src="@drawable/ic_camera"
-                    android:tint="@color/white"/>
+                    android:src="@drawable/ic_camera_badge"/>
             </FrameLayout>
         </FrameLayout>
 

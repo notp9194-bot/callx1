@@ -13,6 +13,9 @@ public class MemberSelectAdapter
         extends RecyclerView.Adapter<MemberSelectAdapter.VH> {
     private final List<User> users;
     private final Set<String> selected;
+    private Runnable onSelectionChanged;
+    /** Called after every check / uncheck so a host (e.g. the Add-participants confirm button) can react. */
+    public void setOnSelectionChanged(Runnable r) { onSelectionChanged = r; }
     public MemberSelectAdapter(List<User> users, Set<String> selected) {
         this.users = users; this.selected = selected;
     }
@@ -39,6 +42,7 @@ public class MemberSelectAdapter
         h.cb.setChecked(selected.contains(u.uid));
         h.cb.setOnCheckedChangeListener((b, c) -> {
             if (c) selected.add(u.uid); else selected.remove(u.uid);
+            if (onSelectionChanged != null) onSelectionChanged.run();
         });
         h.itemView.setOnClickListener(v -> h.cb.setChecked(!h.cb.isChecked()));
     }

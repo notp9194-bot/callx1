@@ -90,6 +90,16 @@ public final class WallpaperBitmapUtil {
         }
     }
 
+    /** Writes {@code bmp} as a JPEG to exactly {@code f}; true on success. */
+    public static boolean saveJpegTo(File f, Bitmap bmp, int quality) {
+        try (java.io.BufferedOutputStream out =
+                     new java.io.BufferedOutputStream(new FileOutputStream(f), 64 * 1024)) {
+            return bmp.compress(Bitmap.CompressFormat.JPEG, quality, out);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** Writes {@code bmp} as a JPEG into the wallpaper dir; returns the file or null. */
     public static File saveJpeg(Context ctx, Bitmap bmp, int quality) {
         try {

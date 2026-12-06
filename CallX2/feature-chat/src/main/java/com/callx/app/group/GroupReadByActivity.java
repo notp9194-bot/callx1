@@ -47,7 +47,6 @@ public class GroupReadByActivity extends AppCompatActivity {
 
     // Member metadata loaded from Firebase
     private final Map<String, String> memberNames  = new HashMap<>();
-    private final Map<String, String> memberPhotos = new HashMap<>();
 
     // Current state
     private Map<String, Long> readBy      = new HashMap<>();
@@ -99,13 +98,18 @@ public class GroupReadByActivity extends AppCompatActivity {
                 for (DataSnapshot c : snap.getChildren()) {
                     String uid   = c.getKey();
                     Object nameO = c.child("name").getValue();
-                    Object photoO= c.child("photoUrl").getValue();
-                    if (uid != null && nameO != null)
-                        memberNames.put(uid, nameO.toString());
-                    if (uid != null && photoO != null)
-                        memberPhotos.put(uid, photoO.toString());
+                    if (uid != null) {
+                        // name may be "" for members added from contacts without a name -> resolved below
+                        memberNames.put(uid, nameO != null ? nameO.toString() : "");
+                    }
                 }
-                startObserver();
+                startObserver();   // read/delivered ticks do not wait for avatars
+                // groups/{id}/members never stored a photo (only name/role/addedAt) — that is why the rows had no
+                // avatars. Resolve photo/thumb/version/name from users/{uid}, cached + parallel, then repaint.
+                GroupMemberProfiles.resolve(new ArrayList<>(memberNames.keySet()), () -> {
+                    if (isDestroyed()) return;
+                    rebuildList();
+                });
             }
             @Override public void onCancelled(DatabaseError e) { startObserver(); }
         };
@@ -121,6 +125,20 @@ public class GroupReadByActivity extends AppCompatActivity {
         observer.attach();
     }
 
+    private String nameOf(String uid) {
+        final String n = memberNames.get(uid);
+        if (n != null && !n.isEmpty()) return n;
+        final GroupMemberProfiles.P p = GroupMemberProfiles.get(uid);
+        return p != null && p.name != null && !p.name.isEmpty() ? p.name : "Member";
+    }
+
+    private SectionAdapter.Row memberRow(String uid, Long ts, int tick) {
+        final GroupMemberProfiles.P p = GroupMemberProfiles.get(uid);
+        return new SectionAdapter.Row(SectionAdapter.TYPE_MEMBER, nameOf(uid),
+                p != null ? p.rowUrl() : null, ts, tick,
+                uid, p != null ? p.avatarVersion : 0L);
+    }
+
     private void rebuildList() {
         List<SectionAdapter.Row> rows = new ArrayList<>();
 
@@ -133,10 +151,7 @@ public class GroupReadByActivity extends AppCompatActivity {
             rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_EMPTY, "No one yet", null, null, null));
         } else {
             readUids.sort((a, b) -> Long.compare(readBy.getOrDefault(b, 0L), readBy.getOrDefault(a, 0L)));
-            for (String uid : readUids)
-                rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_MEMBER,
-                        memberNames.getOrDefault(uid, "Member"),
-                        memberPhotos.get(uid), readBy.get(uid), R.drawable.ic_double_tick_blue));
+            for (String uid : readUids) rows.add(memberRow(uid, readBy.get(uid), R.drawable.ic_double_tick_blue));
         }
 
         // ── Delivered section ─────────────────────────────────────────────
@@ -149,10 +164,7 @@ public class GroupReadByActivity extends AppCompatActivity {
         if (deliveredUids.isEmpty()) {
             rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_EMPTY, "—", null, null, null));
         } else {
-            for (String uid : deliveredUids)
-                rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_MEMBER,
-                        memberNames.getOrDefault(uid, "Member"),
-                        memberPhotos.get(uid), deliveredBy.get(uid), R.drawable.ic_double_tick));
+            for (String uid : deliveredUids) rows.add(memberRow(uid, deliveredBy.get(uid), R.drawable.ic_double_tick));
         }
 
         // ── Pending section ────────────────────────────────────────────────
@@ -164,10 +176,7 @@ public class GroupReadByActivity extends AppCompatActivity {
         if (!pendingUids.isEmpty()) {
             rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_HEADER,
                     "⏳ PENDING (" + pendingUids.size() + ")", null, null, null));
-            for (String uid : pendingUids)
-                rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_MEMBER,
-                        memberNames.getOrDefault(uid, "Member"),
-                        memberPhotos.get(uid), null, 0));
+            for (String uid : pendingUids) rows.add(memberRow(uid, null, 0));
         }
 
         runOnUiThread(() -> adapter.setRows(rows));
@@ -194,18 +203,40 @@ public class GroupReadByActivity extends AppCompatActivity {
         static class Row {
             final int type; final String label; final String photoUrl;
             final Long timestamp; final Integer tickRes;
+            final String uid; final long avatarVersion;
             Row(int type, String label, String photoUrl, Long ts, Integer tick) {
+                this(type, label, photoUrl, ts, tick, null, 0L);
+            }
+            Row(int type, String label, String photoUrl, Long ts, Integer tick, String uid, long avatarVersion) {
                 this.type = type; this.label = label; this.photoUrl = photoUrl;
-                this.timestamp = ts; this.tickRes = tick;
+                this.timestamp = ts; this.tickRes = tick; this.uid = uid; this.avatarVersion = avatarVersion;
             }
         }
 
-        private final List<Row> rows = new ArrayList<>();
+        // Rows move between sections as ticks arrive live. Diffing keeps untouched rows (and their already
+        // decoded avatars) as they are instead of rebinding the whole list on every tick.
+        private static final androidx.recyclerview.widget.DiffUtil.ItemCallback<Row> DIFF =
+                new androidx.recyclerview.widget.DiffUtil.ItemCallback<Row>() {
+                    @Override public boolean areItemsTheSame(@NonNull Row a, @NonNull Row b) {
+                        if (a.type != b.type) return false;
+                        return a.type == TYPE_MEMBER ? java.util.Objects.equals(a.uid, b.uid)
+                                : java.util.Objects.equals(a.label, b.label);
+                    }
+                    @Override public boolean areContentsTheSame(@NonNull Row a, @NonNull Row b) {
+                        return java.util.Objects.equals(a.label, b.label)
+                                && java.util.Objects.equals(a.photoUrl, b.photoUrl)
+                                && java.util.Objects.equals(a.timestamp, b.timestamp)
+                                && java.util.Objects.equals(a.tickRes, b.tickRes)
+                                && a.avatarVersion == b.avatarVersion;
+                    }
+                };
+        private final androidx.recyclerview.widget.AsyncListDiffer<Row> differ =
+                new androidx.recyclerview.widget.AsyncListDiffer<>(this, DIFF);
 
-        void setRows(List<Row> newRows) { rows.clear(); rows.addAll(newRows); notifyDataSetChanged(); }
+        void setRows(List<Row> newRows) { differ.submitList(new ArrayList<>(newRows)); }
 
-        @Override public int getItemViewType(int pos) { return rows.get(pos).type; }
-        @Override public int getItemCount() { return rows.size(); }
+        @Override public int getItemViewType(int pos) { return differ.getCurrentList().get(pos).type; }
+        @Override public int getItemCount() { return differ.getCurrentList().size(); }
 
         @NonNull @Override
         public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup p, int t) {
@@ -220,7 +251,7 @@ public class GroupReadByActivity extends AppCompatActivity {
         }
 
         @Override public void onBindViewHolder(@NonNull RecyclerView.ViewHolder h, int pos) {
-            Row row = rows.get(pos);
+            Row row = differ.getCurrentList().get(pos);
             if (h instanceof HeaderVH) {
                 ((HeaderVH) h).tvHeader.setText(row.label);
             } else if (h instanceof MemberVH) {
@@ -276,7 +307,7 @@ public class GroupReadByActivity extends AppCompatActivity {
                         // L2/L3 cache with GroupMemberAdapter's own row for
                         // this exact member.
                         com.callx.app.cache.ChatAvatarBinder.bind(ivAvatar.getContext(), ivAvatar,
-                                row.photoUrl, 0L, R.drawable.ic_person);
+                                row.photoUrl, row.avatarVersion, R.drawable.ic_person);
                     } else {
                         ivAvatar.setImageResource(R.drawable.ic_person);
                     }

@@ -40,6 +40,8 @@ import com.callx.app.cache.LastMessagesDiskCache;
 import com.callx.app.chat.databinding.ActivityChatBinding;
 import com.callx.app.chat.databinding.LayoutRecordingBarBinding;
 import com.callx.app.db.AppDatabase;
+import com.callx.app.db.entity.GroupEntity;
+import com.callx.app.utils.AppBgExecutor;
 import com.callx.app.db.entity.MessageEntity;
 import com.callx.app.db.paging.MessageCursor;
 import com.callx.app.models.Message;
@@ -872,6 +874,10 @@ public class GroupChatActivity extends AppCompatActivity
         // FIX (avatar pipeline parity): stop the toolbar group-icon request
         // from GroupAvatarBinder.bind() if it's still in flight.
         com.callx.app.cache.GroupAvatarBinder.cancel(this, binding.ivPartnerAvatar);
+        if (groupIconListener != null && groupId != null) {
+            try { FirebaseUtils.getGroupsRef().child(groupId).child("iconUrl").removeEventListener(groupIconListener); } catch (Exception ignored) {}
+            groupIconListener = null;
+        }
         if (activeReadByObserver != null) { activeReadByObserver.detach(); activeReadByObserver = null; }
         subtitleHandler.removeCallbacks(subtitleTick);
         deferredTaskHandler.removeCallbacksAndMessages(null);
@@ -1195,6 +1201,65 @@ public class GroupChatActivity extends AppCompatActivity
     // TOOLBAR
     // ─────────────────────────────────────────────────────────────────────
 
+    // ── Header group photo (resolved from the group itself when the launching intent did not carry it) ──
+    private ValueEventListener groupIconListener;
+    private String boundHeaderPhoto;
+
+    private void applyHeaderPhoto(@Nullable String url) {
+        if (url == null) url = "";
+        if (url.equals(boundHeaderPhoto == null ? "" : boundHeaderPhoto)) return;   // nothing new: no rebind
+        boundHeaderPhoto = url;
+        groupPhoto = url.isEmpty() ? null : url;                                      // group-call intent reuses it
+        if (url.isEmpty()) {
+            com.callx.app.cache.GroupAvatarBinder.cancel(this, binding.ivPartnerAvatar);
+            binding.ivPartnerAvatar.setImageResource(com.callx.app.core.R.drawable.ic_group);
+        } else {
+            com.callx.app.cache.GroupAvatarBinder.bind(this, binding.ivPartnerAvatar, url,
+                    com.callx.app.cache.GroupAvatarBinder.TIER_TOOLBAR, com.callx.app.core.R.drawable.ic_group);
+        }
+    }
+
+    /** Room first: instant and works offline (GroupInfoActivity / the live listener below keep it fresh). */
+    private void loadGroupHeaderPhoto() {
+        final String gid = groupId;
+        AppBgExecutor.execute(() -> {
+            try {
+                final GroupEntity e = AppDatabase.getInstance(getApplicationContext()).groupDao().getGroup(gid);
+                if (e != null && e.iconUrl != null && !e.iconUrl.isEmpty()) {
+                    runOnUiThread(() -> { if (!isDestroyed() && boundHeaderPhoto == null) applyHeaderPhoto(e.iconUrl); });
+                }
+            } catch (Throwable ignored) { /* Firebase listener still resolves it */ }
+        });
+    }
+
+    /** One tiny listener on groups/{id}/iconUrl (a single string): first value fills the header, later ones update it. */
+    private void watchGroupHeaderPhoto() {
+        if (groupId == null || groupIconListener != null) return;
+        groupIconListener = new ValueEventListener() {
+            @Override public void onDataChange(@NonNull DataSnapshot s) {
+                if (isDestroyed()) return;
+                final String url = s.getValue(String.class);
+                applyHeaderPhoto(url);
+                final String gid = groupId;
+                if (url != null && !url.isEmpty()) {
+                    AppBgExecutor.execute(() -> {          // keep Room warm so the next open is instant even offline
+                        try {
+                            final AppDatabase db = AppDatabase.getInstance(getApplicationContext());
+                            GroupEntity e = db.groupDao().getGroup(gid);
+                            if (e == null) { e = new GroupEntity(); e.id = gid; e.name = groupName; }
+                            if (url.equals(e.iconUrl)) return;
+                            e.iconUrl = url;
+                            e.syncedAt = System.currentTimeMillis();
+                            db.groupDao().insertGroup(e);
+                        } catch (Throwable ignored) { }
+                    });
+                }
+            }
+            @Override public void onCancelled(@NonNull DatabaseError e) { }
+        };
+        FirebaseUtils.getGroupsRef().child(groupId).child("iconUrl").addValueEventListener(groupIconListener);
+    }
+
     private void setupToolbar() {
         // Custom WhatsApp-style header
         binding.btnBack.setOnClickListener(v -> {
@@ -1220,10 +1285,15 @@ public class GroupChatActivity extends AppCompatActivity
             // reuse (see GroupAvatarBinder class doc).
             com.callx.app.cache.GroupAvatarBinder.bind(this, binding.ivPartnerAvatar, groupPhoto,
                     com.callx.app.cache.GroupAvatarBinder.TIER_TOOLBAR, com.callx.app.core.R.drawable.ic_group);
+            boundHeaderPhoto = groupPhoto;   // the live listener's first value must not rebind the same image
         } else {
             // v1064: layout no longer has a default android:src (saves a vector->Bitmap build on every open when a photo exists)
-            binding.ivPartnerAvatar.setImageResource(com.callx.app.chat.R.drawable.ic_person);
+            binding.ivPartnerAvatar.setImageResource(com.callx.app.core.R.drawable.ic_group);
+            // Most entry points (new group, notification, deep link, search) pass no "groupPhoto" extra, so the
+            // header had no picture. Resolve it ourselves: Room cache (instant / offline), then live from Firebase.
+            loadGroupHeaderPhoto();
         }
+        watchGroupHeaderPhoto();   // also follows later icon changes while the chat is open
 
         // v1061: group header = back circle + name pill + menu circle (same floating header as 1:1, minus the
         // two call circles). Group voice/video call moved into the ⋮ menu so the feature is not lost.

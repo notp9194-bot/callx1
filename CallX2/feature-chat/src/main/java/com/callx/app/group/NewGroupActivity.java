@@ -19,6 +19,7 @@ import java.util.*;
 public class NewGroupActivity extends AppCompatActivity {
     private ActivityNewGroupBinding binding;
     private final List<User> contacts = new ArrayList<>();
+    private boolean creating;
     private final Set<String> selected = new HashSet<>();
     private MemberSelectAdapter adapter;
     private String currentUid;
@@ -107,6 +108,8 @@ public class NewGroupActivity extends AppCompatActivity {
                 Toast.LENGTH_SHORT).show();
             return;
         }
+        if (creating) return;      // double-tap on Create must not push two groups
+        creating = true;
         DatabaseReference ref = FirebaseUtils.getGroupsRef().push();
         String groupId = ref.getKey();
         Map<String, Object> g = new HashMap<>();
@@ -159,25 +162,11 @@ public class NewGroupActivity extends AppCompatActivity {
         for (String uid : members.keySet()) unread.put(uid, 0L);
         g.put("unread", unread);
         ref.setValue(g).addOnSuccessListener(x -> {
-            // WhatsApp-level fix: track each member's userGroups write so a
-            // rules/permission failure for any invited member surfaces
-            // instead of silently leaving their Groups tab out of sync.
-            for (String uid : members.keySet()) {
-                FirebaseUtils.getUserGroupsRef(uid).child(groupId).setValue(true)
-                    .addOnFailureListener(e -> runOnUiThread(() ->
-                        Toast.makeText(NewGroupActivity.this,
-                            "Group sync failed for a member: " + e.getMessage(),
-                            Toast.LENGTH_LONG).show()));
-            }
-
-            // WHATSAPP-LEVEL FIX: GroupInfoActivity already posts a
-            // "X added Y" system message when members are added AFTER
-            // creation (see showAddMemberDialog there) — but a brand new
-            // group's own initial members never got any such entry, so the
-            // chat opened completely blank with no history of who was in
-            // it from the start. Post the same two system-message lines
-            // WhatsApp shows right when a group is created.
-            postGroupCreatedSystemMessages(groupId, name);
+            // Step 2 (ONE atomic root update instead of N+3 separate writes): every member's userGroups entry
+            // + the two "created / added" system lines + the chat-list preview. It must come AFTER step 1 so
+            // the rules see the creator as a member (userGroups / groupMessages rules read groups/$id/members).
+            // Failure is surfaced, not swallowed.
+            postGroupCreatedWrites(groupId, members.keySet());
 
             Intent i = new Intent(this, GroupChatActivity.class);
             i.putExtra("groupId", groupId);
@@ -185,62 +174,55 @@ public class NewGroupActivity extends AppCompatActivity {
             startActivity(i);
             finish();
         }).addOnFailureListener(e -> runOnUiThread(() ->
-            Toast.makeText(NewGroupActivity.this,
-                "Group banane me error: " + e.getMessage(), Toast.LENGTH_LONG).show()));
+            { creating = false;
+              Toast.makeText(NewGroupActivity.this,
+                "Group banane me error: " + e.getMessage(), Toast.LENGTH_LONG).show(); }));
     }
 
-    /** "{You} created this group" + "{You} added {names}" — same combined-
-     *  name formatting GroupInfoActivity uses for later add-member events,
-     *  duplicated here since these two activities don't share a base class. */
-    private void postGroupCreatedSystemMessages(String groupId, String groupName) {
-        String myName = FirebaseUtils.getCurrentName();
-        List<String> addedNames = new ArrayList<>();
+    /** Step 2 of group creation — see create(): userGroups for all members + system lines + list preview, atomically. */
+    private void postGroupCreatedWrites(String groupId, java.util.Set<String> memberUids) {
+        final android.content.Context app = getApplicationContext();
+        final String myName = FirebaseUtils.getCurrentName();
+        final List<String> addedNames = new ArrayList<>();
         for (User u : contacts) {
-            if (selected.contains(u.uid)) {
-                addedNames.add(u.name != null && !u.name.isEmpty() ? u.name : "Member");
-            }
+            if (selected.contains(u.uid)) addedNames.add(u.name != null && !u.name.isEmpty() ? u.name : "Member");
         }
+        final Map<String, Object> up = new HashMap<>();
+        for (String uid : memberUids) up.put("userGroups/" + uid + "/" + groupId, true);
 
-        DatabaseReference createdRef = FirebaseUtils.getGroupMessagesRef(groupId).push();
-        Map<String, Object> created = new HashMap<>();
-        created.put("id",        createdRef.getKey());
-        created.put("senderId",  "system");
-        created.put("senderName","System");
-        created.put("text",      myName + " created this group");
-        created.put("type",      "system");
-        created.put("timestamp", System.currentTimeMillis());
-        createdRef.setValue(created);
-
-        if (addedNames.isEmpty()) return;
-        String who;
-        if (addedNames.size() == 1) {
-            who = addedNames.get(0);
-        } else if (addedNames.size() == 2) {
-            who = addedNames.get(0) + " and " + addedNames.get(1);
-        } else {
-            who = addedNames.get(0) + ", " + addedNames.get(1)
-                    + " and " + (addedNames.size() - 2) + " other"
-                    + (addedNames.size() - 2 == 1 ? "" : "s");
+        final long now = System.currentTimeMillis();
+        final String createdKey = FirebaseUtils.getGroupMessagesRef(groupId).push().getKey();
+        up.put("groupMessages/" + groupId + "/" + createdKey, systemLine(createdKey, myName + " created this group", now));
+        String preview = myName + " created this group";
+        long previewAt = now;
+        if (!addedNames.isEmpty()) {
+            final String who;
+            if (addedNames.size() == 1) who = addedNames.get(0);
+            else if (addedNames.size() == 2) who = addedNames.get(0) + " and " + addedNames.get(1);
+            else who = addedNames.get(0) + ", " + addedNames.get(1) + " and " + (addedNames.size() - 2)
+                    + " other" + (addedNames.size() - 2 == 1 ? "" : "s");
+            preview = myName + " added " + who;
+            previewAt = now + 1;   // strictly after the "created" line
+            final String addedKey = FirebaseUtils.getGroupMessagesRef(groupId).push().getKey();
+            up.put("groupMessages/" + groupId + "/" + addedKey, systemLine(addedKey, preview, previewAt));
         }
-        String addedText = myName + " added " + who;
-        long addedAt = System.currentTimeMillis() + 1; // keep strictly after the "created" line
-        DatabaseReference addedRef = FirebaseUtils.getGroupMessagesRef(groupId).push();
-        Map<String, Object> added = new HashMap<>();
-        added.put("id",        addedRef.getKey());
-        added.put("senderId",  "system");
-        added.put("senderName","System");
-        added.put("text",      addedText);
-        added.put("type",      "system");
-        added.put("timestamp", addedAt);
-        addedRef.setValue(added).addOnSuccessListener(v -> {
-            // Reflect the latest system line in the chat-list preview too,
-            // same as a normal message would.
-            Map<String, Object> lastUpd = new HashMap<>();
-            lastUpd.put("lastMessage",     addedText);
-            lastUpd.put("lastMessageType", "system");
-            lastUpd.put("lastMessageAt",   addedAt);
-            lastUpd.put("lastSenderName",  "");
-            FirebaseUtils.getGroupsRef().child(groupId).updateChildren(lastUpd);
-        });
+        up.put("groups/" + groupId + "/lastMessage", preview);
+        up.put("groups/" + groupId + "/lastMessageType", "system");
+        up.put("groups/" + groupId + "/lastMessageAt", previewAt);
+        up.put("groups/" + groupId + "/lastSenderName", "");
+
+        FirebaseUtils.db().getReference().updateChildren(up).addOnFailureListener(e ->
+                Toast.makeText(app, "Group sync failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+    }
+
+    private static Map<String, Object> systemLine(String id, String text, long ts) {
+        final Map<String, Object> m = new HashMap<>(8);
+        m.put("id", id);
+        m.put("senderId", "system");
+        m.put("senderName", "System");
+        m.put("text", text);
+        m.put("type", "system");
+        m.put("timestamp", ts);
+        return m;
     }
 }

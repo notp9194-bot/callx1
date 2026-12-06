@@ -65,6 +65,10 @@ public class GroupInfoActivity extends AppCompatActivity {
     private TextView tvInviteLink, tvMemberCount, tvDNDStatus;
     private EditText etMemberSearch;
     private boolean creatorByField = false, creatorByRole = false;
+    // Creator / admins as recorded on the group node itself — the members/{uid}/role value alone is not
+    // reliable (older groups, other creation paths), so the badge also derives from these.
+    private String creatorUid;
+    private java.util.Set<String> adminUidSet = java.util.Collections.emptySet();
     private String memberQuery = "";
     private static final int MEMBER_SEARCH_MIN = 6; // search bar shows from this many members
     private EditText etDescEdit;
@@ -477,6 +481,14 @@ public class GroupInfoActivity extends AppCompatActivity {
                 boolean adminByField = currentUid.equals(g.adminUid);
                 creatorByField = adminByField;
                 refreshCreatorFlag();
+                final String cu = (g.createdBy != null && !g.createdBy.isEmpty()) ? g.createdBy : g.adminUid;
+                final java.util.Set<String> adm = g.admins != null
+                        ? new java.util.HashSet<>(g.admins.keySet()) : java.util.Collections.<String>emptySet();
+                if (!java.util.Objects.equals(cu, creatorUid) || !adm.equals(adminUidSet)) {
+                    creatorUid = cu;
+                    adminUidSet = adm;
+                    if (membersLoaded && memberAdapter != null) sortAndUpdateMembers();   // badge appears without waiting for a member change
+                }
                 setAdminMode(adminByMap || adminByField);
 
                 // v18 IMPROVEMENT 3: Room mein update karo for next offline visit
@@ -701,6 +713,17 @@ public class GroupInfoActivity extends AppCompatActivity {
     }
 
     private void sortAndUpdateMembers() {
+        // Creator / admin badge: members/{uid}/role first, group.createdBy|adminUid / group.admins as fallback.
+        for (int i = 0; i < members.size(); i++) {
+            final GroupMemberAdapter.MemberItem m = members.get(i);
+            String role = m.role;
+            if (m.uid != null && m.uid.equals(creatorUid)) role = "creator";
+            else if (m.uid != null && adminUidSet.contains(m.uid) && !"creator".equals(role)) role = "admin";
+            if (role != null && !role.equals(m.role)) {
+                members.set(i, new GroupMemberAdapter.MemberItem(m.uid, m.name, role, m.photoUrl,
+                        m.thumbUrl, m.online, m.lastSeen, m.avatarVersion));
+            }
+        }
         // Order: You, creator, admins, online members, then everyone else (by name).
         members.sort((a, b) -> {
             int ra = memberRank(a), rb = memberRank(b);
@@ -981,32 +1004,47 @@ public class GroupInfoActivity extends AppCompatActivity {
     }
 
     // ── Admin: Upload group icon ──────────────────────────────────────────
+    private boolean iconUploading;
+
     private void uploadGroupIcon(Uri uri) {
-        ProgressDialog pd = new ProgressDialog(this);
-        pd.setMessage("Uploading icon…");
-        pd.setCancelable(false);
-        pd.show();
-        CloudinaryUploader.upload(this, uri, "image", "callx_groups",
+        if (iconUploading) return;          // double-pick guard
+        iconUploading = true;
+        final String prevUrl = currentIconUrl;
+        // Optimistic preview: picked photo shows instantly (small decode),
+        // header dims + button disabled instead of a blocking ProgressDialog.
+        Glide.with(this).load(uri).override(256, 256).dontAnimate()
+                .placeholder(R.drawable.ic_group).into(ivGroupIcon);
+        ivGroupIcon.setAlpha(0.55f);
+        btnChangeIcon.setEnabled(false);
+        // NOTE: arg order is (folder, resourceType). It was swapped before
+        // ("image","callx_groups") -> POST .../callx_groups/upload -> 404.
+        CloudinaryUploader.upload(this, uri, "callx_groups", "image",
                 new CloudinaryUploader.UploadCallback() {
                     @Override
                     public void onSuccess(CloudinaryUploader.Result r) {
-                        pd.dismiss();
+                        iconUploading = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        ivGroupIcon.setAlpha(1f);
+                        btnChangeIcon.setEnabled(true);
                         currentIconUrl = r.secureUrl;
-                        // FIX (avatar pipeline parity): was a raw
-                        // Glide.load(url).override(720,720) — full 720x720
-                        // decode for a 96dp header circle, no CDN tier/
-                        // format transform, and no L2/L3 cache write, so
-                        // every screen showing this same group icon after
-                        // this point (toolbar, member list rows, list-row
-                        // icon elsewhere) still had to do its own separate
-                        // fetch+decode instead of hitting the warm cache
-                        // this upload could have seeded. Route through
-                        // GroupAvatarBinder like every other bind of this
-                        // icon in the app.
+                        // Seed the shared avatar cache/tier path so every other
+                        // screen showing this icon hits a warm cache.
                         com.callx.app.cache.GroupAvatarBinder.bind(GroupInfoActivity.this, ivGroupIcon,
                                 r.secureUrl, com.callx.app.cache.GroupAvatarBinder.TIER_HEADER,
                                 R.drawable.ic_group);
-                        FirebaseUtils.getGroupsRef().child(groupId).child("iconUrl").setValue(r.secureUrl);
+                        FirebaseUtils.getGroupsRef().child(groupId).child("iconUrl").setValue(r.secureUrl)
+                                .addOnFailureListener(e -> {
+                                    currentIconUrl = prevUrl;
+                                    if (!isFinishing() && !isDestroyed()) {
+                                        com.callx.app.cache.GroupAvatarBinder.bind(GroupInfoActivity.this,
+                                                ivGroupIcon, prevUrl,
+                                                com.callx.app.cache.GroupAvatarBinder.TIER_HEADER,
+                                                R.drawable.ic_group);
+                                        Toast.makeText(GroupInfoActivity.this,
+                                                "Icon save failed: " + e.getMessage(),
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                });
                         postSystemMessage(FirebaseUtils.getCurrentName() + " changed the group icon");
                         postAuditLog("icon_change", "");
                         Toast.makeText(GroupInfoActivity.this, "Icon updated", Toast.LENGTH_SHORT).show();
@@ -1014,7 +1052,13 @@ public class GroupInfoActivity extends AppCompatActivity {
 
                     @Override
                     public void onError(String err) {
-                        pd.dismiss();
+                        iconUploading = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        ivGroupIcon.setAlpha(1f);
+                        btnChangeIcon.setEnabled(true);
+                        com.callx.app.cache.GroupAvatarBinder.bind(GroupInfoActivity.this, ivGroupIcon,
+                                prevUrl, com.callx.app.cache.GroupAvatarBinder.TIER_HEADER,
+                                R.drawable.ic_group);
                         Toast.makeText(GroupInfoActivity.this,
                                 "Upload failed: " + err, Toast.LENGTH_LONG).show();
                     }
