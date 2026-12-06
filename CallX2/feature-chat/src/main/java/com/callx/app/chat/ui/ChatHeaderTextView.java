@@ -152,6 +152,7 @@ public final class ChatHeaderTextView extends View {
         if (TextUtils.equals(name, v)) return;
         name = v;
         nameDirty = true;
+        prepare();
         invalidate();
     }
 
@@ -159,6 +160,7 @@ public final class ChatHeaderTextView extends View {
         if (verified == v) return;
         verified = v;
         nameDirty = true;          // badge steals width from the name
+        prepare();
         invalidate();
     }
 
@@ -168,6 +170,7 @@ public final class ChatHeaderTextView extends View {
         if (TextUtils.equals(status, v)) return;
         status = v;
         statusDirty = true;
+        prepare();
         invalidate();
     }
 
@@ -245,6 +248,13 @@ public final class ChatHeaderTextView extends View {
         super.onSizeChanged(w, h, ow, oh);
         nameDirty = true;
         statusDirty = true;
+        prepare();
+    }
+
+    /** Ellipsize/measure outside onDraw: draw frame stays pure drawText/drawBitmap. */
+    private void prepare() {
+        final int w = getWidth() - getPaddingLeft() - getPaddingRight();
+        if (w > 0) ensureText(w);
     }
 
     private void ensureText(int availW) {

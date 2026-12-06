@@ -416,25 +416,18 @@ public class ChatPresenceController {
         // most-reopened chat's online/last-seen listener is shared and kept
         // warm for GRACE_MS instead of re-subscribing (and re-fetching the
         // whole users/{uid} node) on every single chat open. See its doc.
-        DatabaseReference ref = FirebaseUtils.getUserRef(partnerUid);
-        statusUnsub = ChatPresenceRepo.get().observe("status:" + partnerUid, ref, s -> {
+        statusUnsub = com.callx.app.utils.PartnerPresence.observe(partnerUid, (online, lastSeen, partnerGhost, partnerIncognito, lastSeenVis) -> {
             ActivityChatBinding binding = delegate.getBinding();
             if (binding.chatHeaderText == null) return;
 
-            Boolean partnerGhost = s.child("privacy").child("ghost").getValue(Boolean.class);
             if (Boolean.TRUE.equals(partnerGhost)) {
                 setHeaderStatusText(binding, "", false);
                 setHeaderOnlineDotVisible(binding, false);
                 return;
             }
 
-            String lastSeenVis = s.child("privacy").child("lastSeenVisibility").getValue(String.class);
             boolean hideLastSeen = SecurityManager.VIS_NOBODY.equals(lastSeenVis);
 
-            Boolean online   = s.child("online").getValue(Boolean.class);
-            Long lastSeen    = s.child("lastSeen").getValue(Long.class);
-
-            Boolean partnerIncognito = s.child("privacy").child("incognito").getValue(Boolean.class);
             boolean showAsOnline = Boolean.TRUE.equals(online) && !Boolean.TRUE.equals(partnerIncognito);
 
             String statusText;

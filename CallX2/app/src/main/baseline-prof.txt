@@ -2988,3 +2988,12 @@ HSPLcom/callx/app/debug/OpenPerfLog;->acc(**)V
 HSPLcom/callx/app/debug/BubblePerfStats;->*(**)**
 Lcom/callx/app/conversation/canvas/MessageBubbleCanvasView$SharedKey;
 HSPLcom/callx/app/conversation/canvas/MediaGroupLayout;->*(**)**
+HSPLcom/callx/app/chat/ui/ChatHeaderBar;->onMeasure(II)V
+HSPLcom/callx/app/chat/ui/ChatHeaderBar;->onLayout(ZIIII)V
+HSPLcom/callx/app/chat/ui/ChatHeaderBar;->dispatchDraw(Landroid/graphics/Canvas;)V
+HSPLcom/callx/app/chat/ui/ChatHeaderTextView;->onDraw(Landroid/graphics/Canvas;)V
+HSPLcom/callx/app/chat/ui/ChatHeaderTextView;->ensureText(I)V
+HSPLcom/callx/app/chat/ui/ChatHeaderAvatarView;->onDraw(Landroid/graphics/Canvas;)V
+HSPLcom/callx/app/chat/ui/ChatHeaderActionsView;->onDraw(Landroid/graphics/Canvas;)V
+HSPLcom/callx/app/chat/ui/ChatHeaderActionsView;->onTouchEvent(Landroid/view/MotionEvent;)Z
+HSPLcom/callx/app/chat/ui/ChatHeaderBackView;->onDraw(Landroid/graphics/Canvas;)V

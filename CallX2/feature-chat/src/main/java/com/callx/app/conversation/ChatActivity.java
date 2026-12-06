@@ -783,57 +783,27 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 || (partnerPhoto != null && !partnerPhoto.isEmpty())) {
             return;
         }
-        DatabaseReference ref = FirebaseUtils.getUserRef(partnerUid);
-        // NOTE: ChatPresenceRepo.observe() can call this observer SYNCHRONOUSLY,
-        // before it even returns the unsubscribe Runnable, if the "status:"+uid
-        // entry is already warm (the common case — watchPartnerStatus() attaches
-        // it first, in batch 1 of ChatPresenceController.init()). So we can't
-        // just assign-then-close-over the Runnable; unsubRef may still be null
-        // the moment this fires. Guard with fired[0] and unsubscribe from
-        // whichever side (the callback, or right after observe() returns) sees
-        // the other half already in place — exactly once either way.
-        final Runnable[] unsubRef = new Runnable[1];
-        final boolean[] fired = {false};
-        Runnable unsub = ChatPresenceRepo.get().observe("status:" + partnerUid, ref, s -> {
-            fired[0] = true;
-            if (unsubRef[0] != null) {
-                unsubRef[0].run();
-            }
+        // Lean fetch: only the two avatar children (was the whole users/{uid} node incl. fcmToken/linkedDevices).
+        final DatabaseReference ref = FirebaseUtils.getUserRef(partnerUid);
+        final com.google.android.gms.tasks.Task<DataSnapshot> tThumb = ref.child("thumbUrl").get();
+        final com.google.android.gms.tasks.Task<DataSnapshot> tPhoto = ref.child("photoUrl").get();
+        com.google.android.gms.tasks.Tasks.whenAllComplete(tThumb, tPhoto).addOnCompleteListener(ignored -> {
             if (isFinishing() || isDestroyed()) return;
-
-            // Avatar fallback — only needed if no header image is
-            // already known (from launch Intent extras or an earlier
-            // bind); skips the Glide load entirely otherwise.
-            String headerAvatar = (partnerThumb != null && !partnerThumb.isEmpty())
-                    ? partnerThumb : partnerPhoto;
+            String headerAvatar = (partnerThumb != null && !partnerThumb.isEmpty()) ? partnerThumb : partnerPhoto;
             if (headerAvatar == null || headerAvatar.isEmpty()) {
-                String thumb = s.child("thumbUrl").getValue(String.class);
-                String photo = s.child("photoUrl").getValue(String.class);
+                String thumb = tThumb.isSuccessful() ? tThumb.getResult().getValue(String.class) : null;
+                String photo = tPhoto.isSuccessful() ? tPhoto.getResult().getValue(String.class) : null;
                 String url = (thumb != null && !thumb.isEmpty()) ? thumb : photo;
                 if (url != null && !url.isEmpty()) {
                     if (photo != null) partnerPhoto = photo;
                     if (thumb != null) partnerThumb = thumb;
                     if (pagingAdapter != null) pagingAdapter.setPartnerPhotoUrl(ChatActivity.this, url);
-                    // FIX (avatar optimization — reuse core pipeline): was a
-                    // flat, hardcoded-96px Glide load with its own
-                    // CacheDashboardStats listener; ChatAvatarBinder.bind()
-                    // already records the same dashboard stats internally
-                    // AND shares L2/L3 cache entries with the chat list row
-                    // for this exact partner (same TIER), so this header
-                    // avatar is typically an instant memory hit.
                     com.callx.app.cache.ChatAvatarBinder.bind(ChatActivity.this,
                             binding.ivPartnerAvatar, url, 0L, R.drawable.ic_person);
                 }
             }
             updateHeaderStoryRing();
         });
-        unsubRef[0] = unsub;
-        if (fired[0]) {
-            // Cache hit — the observer above already ran synchronously inside
-            // observe() itself, before unsubRef was set, so it couldn't
-            // unsubscribe itself. Do it now, exactly once.
-            unsub.run();
-        }
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -4353,10 +4323,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      */
     private void attachPartnerPresenceListener() {
         if (partnerUid == null || partnerUid.isEmpty() || partnerPresenceUnsub != null) return;
-        DatabaseReference ref = FirebaseUtils.getUserRef(partnerUid);
-        partnerPresenceUnsub = ChatPresenceRepo.get().observe("status:" + partnerUid, ref, snapshot -> {
+        partnerPresenceUnsub = com.callx.app.utils.PartnerPresence.observe(partnerUid, (online, lastSeen, ghost, incog, lsv) -> {
             boolean wasOffline = Boolean.FALSE.equals(partnerOnlineCached);
-            Boolean online = snapshot.child("online").getValue(Boolean.class);
             partnerOnlineCached = Boolean.TRUE.equals(online);
             if (partnerOnlineCached && wasOffline && !deferredStatusIds.isEmpty()) {
                 java.util.List<String> ids = new java.util.ArrayList<>(deferredStatusIds);

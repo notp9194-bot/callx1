@@ -83,12 +83,6 @@ public abstract class BaseActivity extends AppCompatActivity {
     private void updatePresence(boolean online) {
         String uid = myUid();
         if (uid == null || uid.isEmpty()) return;
-        try {
-            FirebaseUtils.getUserRef(uid).child("online").setValue(online);
-            if (!online) {
-                FirebaseUtils.getUserRef(uid).child("lastSeen")
-                    .setValue(System.currentTimeMillis());
-            }
-        } catch (Exception ignored) {}
+        com.callx.app.utils.PresenceMirror.publishLifecycle(uid, online);   // dedup + offline debounce + 1 multi-path write
     }
 }

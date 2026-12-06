@@ -150,9 +150,9 @@ public final class ChatHeaderBar extends ViewGroup {
         final float right = rtl ? w - pillL : pillR;
         pillRect.set(left, rowTop, right, rowTop + pillHPx);
         pillValid = right > left;
-        pillR = Math.min(pillRadiusPx, pillRect.height() / 2f);   // GradientDrawable clamps the same way
+        pillRadius = Math.min(pillRadiusPx, pillRect.height() / 2f);   // GradientDrawable clamps the same way
     }
-    private float pillR;
+    private float pillRadius;
 
     private static void place(View v, int xLtr, int y, int parentW, boolean rtl) {
         final int vw = v.getMeasuredWidth(), vh = v.getMeasuredHeight();
@@ -165,7 +165,7 @@ public final class ChatHeaderBar extends ViewGroup {
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
         if (pillValid) {
-            canvas.drawRoundRect(pillRect, pillR, pillR, pillPaint);
+            canvas.drawRoundRect(pillRect, pillRadius, pillRadius, pillPaint);
         }
         super.dispatchDraw(canvas);
     }

@@ -59,24 +59,9 @@ public class PresenceManager {
         isOnline = true;
         cachedUid = uid;
 
-        DatabaseReference userRef = FirebaseUtils.getUserRef(uid);
-
-        // Register onDisconnect FIRST — agar network cut ho ya app force-kill ho
-        // toh Firebase server khud online=false + lastSeen write karega
-        try {
-            Map<String, Object> offlineUpdate = new HashMap<>();
-            offlineUpdate.put("online",   false);
-            offlineUpdate.put("lastSeen", ServerValue.TIMESTAMP);
-            userRef.onDisconnect().updateChildren(offlineUpdate);
-        } catch (Exception e) {
-            Log.w(TAG, "onDisconnect register failed: " + e.getMessage());
-        }
-
-        // Now set online = true
-        Map<String, Object> onlineUpdate = new HashMap<>();
-        onlineUpdate.put("online", true);
-        userRef.updateChildren(onlineUpdate)
-            .addOnFailureListener(ex -> Log.w(TAG, "goOnline write failed: " + ex.getMessage()));
+        registerDisconnect(uid);
+        PresenceMirror.publish(uid, true, false, true);
+        watchConnection();
 
         // TICK ADVANCE: app-wide delivery ACK — see GlobalDeliveryAckManager.
         // Started here so it tracks the exact same foreground window as presence.
@@ -96,18 +81,14 @@ public class PresenceManager {
 
         isOnline = false;
 
-        // Cancel the onDisconnect handler (we're writing explicitly)
-        DatabaseReference userRef = FirebaseUtils.getUserRef(uid);
+        // Cancel the onDisconnect handlers (we're writing explicitly)
         try {
-            userRef.onDisconnect().cancel();
+            FirebaseUtils.getUserRef(uid).onDisconnect().cancel();
+            FirebaseUtils.getPresenceRef(uid).onDisconnect().cancel();
         } catch (Exception ignored) {}
 
-        // Write offline + lastSeen
-        Map<String, Object> offlineUpdate = new HashMap<>();
-        offlineUpdate.put("online",   false);
-        offlineUpdate.put("lastSeen", ServerValue.TIMESTAMP);
-        userRef.updateChildren(offlineUpdate)
-            .addOnFailureListener(ex -> Log.w(TAG, "goOffline write failed: " + ex.getMessage()));
+        // ONE multi-path write: users + userPresence, online=false + server lastSeen
+        PresenceMirror.publish(uid, false, true, true);
 
         try { GlobalDeliveryAckManager.getInstance().stop(); } catch (Exception ignored) {}
 
@@ -130,6 +111,42 @@ public class PresenceManager {
         goOffline();
         cachedUid = null;
         isOnline  = false;
+    }
+
+    /** Server-side offline fallback (app killed / network cut): both nodes, registered once per (re)connect. */
+    private void registerDisconnect(String uid) {
+        try {
+            Map<String, Object> offlineUpdate = new HashMap<>();
+            offlineUpdate.put("online",   false);
+            offlineUpdate.put("lastSeen", ServerValue.TIMESTAMP);
+            FirebaseUtils.getUserRef(uid).onDisconnect().updateChildren(offlineUpdate);
+            FirebaseUtils.getPresenceRef(uid).onDisconnect().updateChildren(offlineUpdate);
+        } catch (Exception e) {
+            Log.w(TAG, "onDisconnect register failed: " + e.getMessage());
+        }
+    }
+
+    private com.google.firebase.database.ValueEventListener connListener;
+    private boolean connFirst = true;
+
+    /** After a reconnect the server has already run onDisconnect: re-arm it and re-publish online (dedup would skip it). */
+    private void watchConnection() {
+        if (connListener != null) return;
+        connListener = new com.google.firebase.database.ValueEventListener() {
+            @Override public void onDataChange(@NonNull com.google.firebase.database.DataSnapshot s) {
+                final boolean connected = Boolean.TRUE.equals(s.getValue(Boolean.class));
+                if (!connected) { PresenceMirror.reset(); return; }
+                if (connFirst) { connFirst = false; return; }
+                if (isOnline && cachedUid != null) {
+                    registerDisconnect(cachedUid);
+                    PresenceMirror.publish(cachedUid, true, false, true);
+                }
+            }
+            @Override public void onCancelled(@NonNull com.google.firebase.database.DatabaseError e) {}
+        };
+        try {
+            FirebaseUtils.db().getReference(".info/connected").addValueEventListener(connListener);
+        } catch (Exception e) { connListener = null; }
     }
 
     private String getUid() {

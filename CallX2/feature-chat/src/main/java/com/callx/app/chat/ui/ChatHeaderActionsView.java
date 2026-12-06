@@ -220,6 +220,7 @@ public final class ChatHeaderActionsView extends View {
                 final int slot = slotAt(ev.getX(), ev.getY());
                 if (slot < 0) return false;
                 pressedSlot = slot;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 invalidate();
                 if (downCb != null) downCb.run(actionAt(slot));
                 return true;

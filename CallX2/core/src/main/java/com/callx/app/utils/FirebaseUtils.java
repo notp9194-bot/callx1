@@ -48,6 +48,11 @@ public class FirebaseUtils {
         return db().getReference("users").child(uid);
     }
 
+    /** Lean presence mirror (online/lastSeen/ghost/incognito/lsv only) - what the chat header listens to. */
+    public static DatabaseReference getPresenceRef(String uid) {
+        return db().getReference("userPresence").child(uid);
+    }
+
     // ── Verification (implemented in :core-lite) ─────────────────────────
     // Keep these aliases so the main app and feature modules retain their
     // existing imports while the implementation stays out of the heavy core.

@@ -4,7 +4,9 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Path;
+import android.graphics.BitmapShader;
+import android.graphics.Shader;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -27,7 +29,10 @@ public final class ChatHeaderAvatarView extends ImageView {
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF dst = new RectF();
-    private final Path clip = new Path();
+    // placeholder (vector) is rasterised ONCE into a square bitmap and drawn as a shader circle: no clipPath/stencil per frame
+    private final Paint phPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private Drawable phSrc;
+    private int phSize;
 
     public ChatHeaderAvatarView(@NonNull Context c) { this(c, null); }
 
@@ -73,11 +78,22 @@ public final class ChatHeaderAvatarView extends ImageView {
                 return;
             }
         }
+        final int size = Math.round(Math.min(r - l, b - t));
+        if (size <= 0) return;
+        if (phSrc != d || phSize != size) {
+            final Bitmap ph = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            final Rect old = d.copyBounds();
+            d.setBounds(0, 0, size, size);
+            d.draw(new Canvas(ph));
+            d.setBounds(old);
+            phPaint.setShader(new BitmapShader(ph, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            phSrc = d;
+            phSize = size;
+        }
+        final float cx = (l + r) / 2f, cy = (t + b) / 2f, rad = size / 2f;
         final int save = canvas.save();
-        clip.rewind();
-        clip.addCircle((l + r) / 2f, (t + b) / 2f, Math.min(r - l, b - t) / 2f, Path.Direction.CW);
-        canvas.clipPath(clip);
-        super.onDraw(canvas);
+        canvas.translate(cx - rad, cy - rad);
+        canvas.drawCircle(rad, rad, rad, phPaint);
         canvas.restoreToCount(save);
     }
 }

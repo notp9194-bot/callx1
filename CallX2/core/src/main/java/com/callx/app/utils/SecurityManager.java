@@ -305,6 +305,10 @@ public class SecurityManager {
         DatabaseReference ref = getPrivacyRef();
         if (ref == null) return;
         ref.child(key).setValue(value);
+        try {
+            FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
+            if (u != null) PresenceMirror.setPrivacy(u.getUid(), key, value);
+        } catch (Exception ignored) {}
     }
 
     /**
@@ -327,13 +331,21 @@ public class SecurityManager {
         map.put("callPermission",         getCallPermission());
         map.put("groupAddPermission",     getGroupAddPermission());
         ref.updateChildren(map);
+        try {
+            FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
+            if (u != null) {
+                PresenceMirror.setPrivacy(u.getUid(), "ghost", isGhostMode());
+                PresenceMirror.setPrivacy(u.getUid(), "incognito", isIncognitoMode());
+                PresenceMirror.setPrivacy(u.getUid(), "lastSeenVisibility", getLastSeenVisibility());
+            }
+        } catch (Exception ignored) {}
     }
 
     /** Override online presence (used by ghost mode) */
     private void pushPresenceOverride(boolean online) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) return;
-        FirebaseUtils.getUserRef(user.getUid()).child("online").setValue(online);
+        PresenceMirror.publish(user.getUid(), online, false, true);   // ghost override: always write
     }
 
     private DatabaseReference getPrivacyRef() {

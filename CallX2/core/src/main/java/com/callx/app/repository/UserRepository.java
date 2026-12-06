@@ -128,10 +128,7 @@ public class UserRepository {
     }
 
     public void updatePresence(String uid, boolean online) {
-        FirebaseUtils.getUserRef(uid).child("online").setValue(online);
-        if (!online)
-            FirebaseUtils.getUserRef(uid).child("lastSeen")
-                .setValue(System.currentTimeMillis());
+        com.callx.app.utils.PresenceMirror.publishLifecycle(uid, online);
     }
 
     // ── WRITE — Contacts ──────────────────────────────────────────────────
