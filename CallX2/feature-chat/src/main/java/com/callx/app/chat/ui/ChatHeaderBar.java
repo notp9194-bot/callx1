@@ -49,8 +49,24 @@ public final class ChatHeaderBar extends ViewGroup {
         actionsHPx = Math.round(44f * d);
         pillRadiusPx = Math.round(28f * d);
         pillPaint.setColor(ContextCompat.getColor(c, R.color.surface_input));
-        // dispatchDraw() paints the pill, so the group must not be skipped for drawing
-        setWillNotDraw(false);
+        // v1065 (advanced): ViewGroup keeps WILL_NOT_DRAW (default) -> no onDraw/background step; dispatchDraw() is
+        // still invoked on the skip-draw path and paints the pill. Paddings are only for layout and every child
+        // lies inside the bar, so the per-draw clipRect(padding) / per-child clip are pure overhead -> off.
+        setClipToPadding(false);
+        setClipChildren(false);
+        setMotionEventSplittingEnabled(false);   // single-pointer widget: skip the split-touch bookkeeping
+    }
+
+    // children resolved ONCE (was getChildAt() x4 in every measure + layout pass)
+    private View vBack, vAvatar, vText, vActions;
+
+    @Override
+    protected void onFinishInflate() {
+        super.onFinishInflate();
+        vBack = getChildCount() > 0 ? getChildAt(0) : null;
+        vAvatar = getChildCount() > 1 ? getChildAt(1) : null;
+        vText = getChildCount() > 2 ? getChildAt(2) : null;
+        vActions = getChildCount() > 3 ? getChildAt(3) : null;
     }
 
     /** Day/night flip: recolour the pill in place. */
@@ -65,7 +81,12 @@ public final class ChatHeaderBar extends ViewGroup {
     // ── measure ─────────────────────────────────────────────────────────────
 
     private View child(int i) {
-        return getChildCount() > i ? getChildAt(i) : null;
+        switch (i) {
+            case 0: return vBack;
+            case 1: return vAvatar;
+            case 2: return vText;
+            default: return vActions;
+        }
     }
 
     private static boolean shown(@Nullable View v) { return v != null && v.getVisibility() != GONE; }
@@ -129,7 +150,9 @@ public final class ChatHeaderBar extends ViewGroup {
         final float right = rtl ? w - pillL : pillR;
         pillRect.set(left, rowTop, right, rowTop + pillHPx);
         pillValid = right > left;
+        pillR = Math.min(pillRadiusPx, pillRect.height() / 2f);   // GradientDrawable clamps the same way
     }
+    private float pillR;
 
     private static void place(View v, int xLtr, int y, int parentW, boolean rtl) {
         final int vw = v.getMeasuredWidth(), vh = v.getMeasuredHeight();
@@ -142,8 +165,7 @@ public final class ChatHeaderBar extends ViewGroup {
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
         if (pillValid) {
-            final float r = Math.min(pillRadiusPx, pillRect.height() / 2f);   // GradientDrawable clamps the same way
-            canvas.drawRoundRect(pillRect, r, r, pillPaint);
+            canvas.drawRoundRect(pillRect, pillR, pillR, pillPaint);
         }
         super.dispatchDraw(canvas);
     }

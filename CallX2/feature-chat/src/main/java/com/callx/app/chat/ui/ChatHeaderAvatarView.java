@@ -12,7 +12,7 @@ import android.util.AttributeSet;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.widget.AppCompatImageView;
+import android.widget.ImageView;
 
 /**
  * v1064 — header avatar without CircleImageView's per-image BitmapShader / matrix / 3 Paints.
@@ -23,7 +23,7 @@ import androidx.appcompat.widget.AppCompatImageView;
  * padded circle and drawn by ImageView, so the look is the same as CircleImageView. Background (story ring) is drawn
  * by View.draw() before onDraw and is not clipped, same as before.
  */
-public final class ChatHeaderAvatarView extends AppCompatImageView {
+public final class ChatHeaderAvatarView extends ImageView {
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF dst = new RectF();
@@ -37,6 +37,25 @@ public final class ChatHeaderAvatarView extends AppCompatImageView {
 
     @Override
     public boolean hasOverlappingRendering() { return false; }
+
+    /** Fixed-size view (EXACTLY 42dp from ChatHeaderBar): skip ImageView's drawable-driven measure maths. */
+    @Override
+    protected void onMeasure(int wSpec, int hSpec) {
+        setMeasuredDimension(MeasureSpec.getSize(wSpec), MeasureSpec.getSize(hSpec));
+    }
+
+    /**
+     * v1065 (advanced): ImageView.setImageDrawable()/setImageBitmap() call requestLayout() whenever the new drawable's
+     * intrinsic size differs from the old one - which is ALWAYS the case for placeholder (vector, dp) -> real avatar
+     * (bitmap, px). requestLayout() bubbles to the ViewRootImpl = a full-window measure+layout pass of the whole chat
+     * screen just because the header avatar finished loading. This view's size never depends on its drawable, so once
+     * it has been laid out the request is dropped (the image still repaints via invalidate()).
+     */
+    @Override
+    public void requestLayout() {
+        if (isLaidOut() && getWidth() > 0 && getHeight() > 0) return;
+        super.requestLayout();
+    }
 
     @Override
     protected void onDraw(@NonNull Canvas canvas) {

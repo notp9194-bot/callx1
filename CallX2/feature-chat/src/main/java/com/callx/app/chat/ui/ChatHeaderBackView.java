@@ -37,6 +37,8 @@ public final class ChatHeaderBackView extends View {
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     @Nullable private Bitmap arrow;
+    // geometry precomputed on size / arrow change (onDraw = 1-2 drawCircle + 1 drawBitmap, no arithmetic)
+    private float cx, cy, radius, arrowX, arrowY;
 
     public ChatHeaderBackView(@NonNull Context c) { this(c, null); }
 
@@ -60,6 +62,21 @@ public final class ChatHeaderBackView extends View {
         final Context c = getContext();
         bgPaint.setColor(ContextCompat.getColor(c, R.color.surface_input));
         arrow = arrowBitmap(c);
+        updateGeometry();
+    }
+
+    private void updateGeometry() {
+        cx = getWidth() / 2f;
+        cy = getHeight() / 2f;
+        radius = Math.min(getWidth(), getHeight()) / 2f;
+        final Bitmap a = arrow;
+        if (a != null) { arrowX = cx - a.getWidth() / 2f; arrowY = cy - a.getHeight() / 2f; }
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int ow, int oh) {
+        super.onSizeChanged(w, h, ow, oh);
+        updateGeometry();
     }
 
     /** Pre-draw on a background thread (called from IconTintCache.prewarmChatInput). */
@@ -107,13 +124,10 @@ public final class ChatHeaderBackView extends View {
 
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
-        final float cx = getWidth() / 2f;
-        final float cy = getHeight() / 2f;
-        final float r = Math.min(getWidth(), getHeight()) / 2f;
-        canvas.drawCircle(cx, cy, r, bgPaint);
-        if (isPressed()) canvas.drawCircle(cx, cy, r, pressPaint);
+        canvas.drawCircle(cx, cy, radius, bgPaint);
+        if (isPressed()) canvas.drawCircle(cx, cy, radius, pressPaint);
         final Bitmap a = arrow;
-        if (a != null) canvas.drawBitmap(a, cx - a.getWidth() / 2f, cy - a.getHeight() / 2f, null);
+        if (a != null) canvas.drawBitmap(a, arrowX, arrowY, null);
     }
 
     @Override
