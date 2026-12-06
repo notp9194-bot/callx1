@@ -586,7 +586,7 @@
              - container is TRANSPARENT: messages scroll behind it. ChatThemeManager.applyScreenTheme()
                no longer paints a solid bar behind id "toolbar".
              - NO new drawables: circles = @drawable/circle_avatar_bg, pill = @drawable/rounded_input_bg
-               (both solid @color/surface_input -> white-ish in light, charcoal in dark, flat = no shadow
+               (all solid @color/chat_input_bar_bg = SAME colour as the input capsule (v1096) -> light grey in light, charcoal in dark, flat = no shadow
                layer to re-render while the list scrolls underneath).
              ═══════════════════════════════════════════════════════════ -->
         <com.callx.app.chat.ui.ChatHeaderBar

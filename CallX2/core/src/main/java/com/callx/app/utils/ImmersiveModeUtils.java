@@ -73,13 +73,17 @@ public final class ImmersiveModeUtils {
         // Legacy flags too — some OEM skins (MIUI, ColorOS, etc.) don't
         // reliably honor WindowInsetsController alone; setting both is the
         // standard belt-and-suspenders approach for sticky immersive mode.
+        final int enterBarColor = androidx.core.content.ContextCompat.getColor(
+                activity, com.callx.app.core.R.color.chat_unified_bg);
+        final boolean enterLight = isLightBar(enterBarColor);
         window.getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | legacyLightFlags(enterLight));   // light bits in the SAME call: nothing to clobber, no 2nd dispatch
 
         // Explicit color (not TRANSPARENT) so the system status/nav bars are
         // *guaranteed* to match the header/chat-background/input-bar color
@@ -89,10 +93,7 @@ public final class ImmersiveModeUtils {
         // (decorFitsSystemWindows(false) above), so this only changes what's
         // visible in the ~1px sliver during a swipe-reveal — brief and now
         // color-matched instead of see-through.
-        int barColor = androidx.core.content.ContextCompat.getColor(
-                activity, com.callx.app.core.R.color.chat_unified_bg);
-        window.setStatusBarColor(barColor);
-        window.setNavigationBarColor(barColor);
+        applyBarColors(window, enterBarColor);
     }
 
     /**
@@ -118,18 +119,56 @@ public final class ImmersiveModeUtils {
                     WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
         }
 
-        window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        final int exitBarColor = androidx.core.content.ContextCompat.getColor(
+                activity, com.callx.app.core.R.color.chat_unified_bg);
+        final boolean exitLight = isLightBar(exitBarColor);
+        // R+: the controller above owns visibility + appearance, so the legacy write (which used to wipe the
+        // light-bar bits and force a 2nd inset dispatch) is skipped. < R: one write carrying the light bits.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE | legacyLightFlags(exitLight));
+        }
 
         // Same reasoning as enterImmersive(): explicit color instead of
         // TRANSPARENT. It matters even more here since decorFitsSystemWindows
         // is true in this mode, so content does NOT draw behind the bars —
         // TRANSPARENT would show the OS's own default rather than matching
         // the header/chat background/input bar.
-        int barColor = androidx.core.content.ContextCompat.getColor(
-                activity, com.callx.app.core.R.color.chat_unified_bg);
-        window.setStatusBarColor(barColor);
-        window.setNavigationBarColor(barColor);
+        applyBarColors(window, exitBarColor);
     }
+
+    private static boolean isLightBar(int barColor) {
+        return androidx.core.graphics.ColorUtils.calculateLuminance(barColor) > 0.5;
+    }
+
+    /** Legacy (pre-R) light status/nav bits; SDK-gated so older devices never get unknown flags. */
+    private static int legacyLightFlags(boolean light) {
+        if (!light) return 0;
+        int f = 0;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) f |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        return f;
+    }
+
+    /**
+     * Bar colours + icon contrast (dark icons on a light bar, light icons on a dark bar; by luminance, not
+     * uiMode, so a custom/unified chat bg is always right). Every setter is skipped when the window already
+     * has that value: each one invalidates the decor and costs a frame, and this runs on every focus change.
+     */
+    private static void applyBarColors(Window window, int barColor) {
+        if (window.getStatusBarColor() != barColor) window.setStatusBarColor(barColor);
+        if (window.getNavigationBarColor() != barColor) window.setNavigationBarColor(barColor);
+        final boolean light = isLightBar(barColor);
+        final Boolean last = LAST_CONTRAST.get(window);
+        if (last != null && last == light) return;
+        LAST_CONTRAST.put(window, light);
+        WindowInsetsControllerCompat c = WindowCompat.getInsetsController(window, window.getDecorView());
+        if (c != null) {
+            c.setAppearanceLightStatusBars(light);
+            c.setAppearanceLightNavigationBars(light);
+        }
+    }
+
+    private static final java.util.WeakHashMap<Window, Boolean> LAST_CONTRAST = new java.util.WeakHashMap<>();
 
     // PERF/BUG: applyMode() is called from onCreate, onResume, EVERY onWindowFocusChanged(true) and on config
     // changes. exitImmersive()/enterImmersive() each re-set decorFitsSystemWindows + show/hide + legacy flags +

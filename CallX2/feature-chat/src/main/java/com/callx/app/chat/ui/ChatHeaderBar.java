@@ -48,7 +48,7 @@ public final class ChatHeaderBar extends ViewGroup {
         textGapPx = Math.round(10f * d);
         actionsHPx = Math.round(44f * d);
         pillRadiusPx = Math.round(28f * d);
-        pillPaint.setColor(ContextCompat.getColor(c, R.color.surface_input));
+        pillPaint.setColor(ChatHeaderColors.fill(c));
         // v1065 (advanced): ViewGroup keeps WILL_NOT_DRAW (default) -> no onDraw/background step; dispatchDraw() is
         // still invoked on the skip-draw path and paints the pill. Paddings are only for layout and every child
         // lies inside the bar, so the per-draw clipRect(padding) / per-child clip are pure overhead -> off.
@@ -71,7 +71,9 @@ public final class ChatHeaderBar extends ViewGroup {
 
     /** Day/night flip: recolour the pill in place. */
     public void refreshColors() {
-        pillPaint.setColor(ContextCompat.getColor(getContext(), R.color.surface_input));
+        final int c = ChatHeaderColors.fill(getContext());
+        if (pillPaint.getColor() == c) return;   // v1097: same colour -> no repaint
+        pillPaint.setColor(c);
         invalidate();
     }
 

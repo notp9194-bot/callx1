@@ -88,7 +88,7 @@ public final class ChatHeaderActionsView extends View {
 
     private void applyColors() {
         final Context c = getContext();
-        bgPaint.setColor(ContextCompat.getColor(c, R.color.surface_input));
+        bgPaint.setColor(ChatHeaderColors.fill(c));
         // IconTintCache keys on day/night, so after a uiMode flip this returns the matching bitmap (drawn once).
         icons[ACTION_VOICE] = IconTintCache.get(c, R.drawable.ic_phone, R.color.text_primary, iconSizePx[ACTION_VOICE]);
         icons[ACTION_VIDEO] = IconTintCache.get(c, R.drawable.ic_video_call, R.color.text_primary, iconSizePx[ACTION_VIDEO]);

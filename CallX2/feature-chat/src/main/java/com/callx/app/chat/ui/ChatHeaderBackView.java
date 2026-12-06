@@ -60,7 +60,7 @@ public final class ChatHeaderBackView extends View {
 
     private void applyColors() {
         final Context c = getContext();
-        bgPaint.setColor(ContextCompat.getColor(c, R.color.surface_input));
+        bgPaint.setColor(ChatHeaderColors.fill(c));
         arrow = arrowBitmap(c);
         updateGeometry();
     }
@@ -81,6 +81,7 @@ public final class ChatHeaderBackView extends View {
 
     /** Pre-draw on a background thread (called from IconTintCache.prewarmChatInput). */
     static void prewarm(Context c) {
+        ChatHeaderColors.prewarm(c);
         arrowBitmap(c);
     }
 

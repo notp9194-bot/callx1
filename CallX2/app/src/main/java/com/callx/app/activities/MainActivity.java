@@ -1666,6 +1666,7 @@ public class MainActivity extends AppCompatActivity
         final int target = visible ? 3 : 4;
         if (sysBarsState == target) return;
         sysBarsState = target;
+        barsAppliedLight = -1;   // other branches set appearance directly
         WindowInsetsControllerCompat controller =
             WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (visible) {
@@ -1711,6 +1712,7 @@ public class MainActivity extends AppCompatActivity
         final int target = immersive ? 2 : 1;
         if (sysBarsState == target) return;
         sysBarsState = target;
+        barsAppliedLight = -1;   // other branches set appearance directly
         WindowInsetsControllerCompat controller =
             WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (immersive) {
@@ -1733,10 +1735,65 @@ public class MainActivity extends AppCompatActivity
 
             controller.show(WindowInsetsCompat.Type.statusBars()
                 | WindowInsetsCompat.Type.navigationBars());
-            controller.setAppearanceLightStatusBars(true);
             controller.setSystemBarsBehavior(
                 WindowInsetsControllerCompat.BEHAVIOR_DEFAULT);
-            getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
+            // Tabs (Chats etc.): bars sit over colorSurface (AppBarLayout on top, bottom-nav container below).
+            // Icon contrast follows that surface in BOTH themes: dark icons on light, light icons on dark.
+            // (Was hard-coded light-status=true and nav never set -> bad icons in dark mode / after Reels.)
+            final int surface = resolveSurfaceColor();
+            final boolean lightSurface = barsSurfaceLuminanceLight;
+            // Each setter invalidates the decor (a frame): skip the ones that already hold this value.
+            if (barsAppliedLight != (lightSurface ? 1 : 0)) {
+                barsAppliedLight = lightSurface ? 1 : 0;
+                controller.setAppearanceLightStatusBars(lightSurface);
+                controller.setAppearanceLightNavigationBars(lightSurface);
+            }
+            if (getWindow().getStatusBarColor() != surface) getWindow().setStatusBarColor(surface);
+            if (getWindow().getNavigationBarColor() != surface) getWindow().setNavigationBarColor(surface);
+        }
+    }
+
+    // Surface colour + its luminance verdict are per-theme constants: resolve once per day/night flip,
+    // not on every tab change (resolveAttribute + luminance math on the main thread each time).
+    private int barsSurfaceCache = 0, barsSurfaceNightKey = -1;
+    private boolean barsSurfaceLuminanceLight = true;
+    private int barsAppliedLight = -1;   // -1 unknown, 0 dark icons off, 1 dark icons on; reset by Reels/immersive paths
+
+    /** Resolved ?attr/colorSurface of the current theme (day/night aware). */
+    private int resolveSurfaceColor() {
+        final int nightKey = getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        if (barsSurfaceNightKey == nightKey) return barsSurfaceCache;
+        final int c = resolveSurfaceColorUncached();
+        barsSurfaceCache = c;
+        barsSurfaceNightKey = nightKey;
+        barsSurfaceLuminanceLight = androidx.core.graphics.ColorUtils.calculateLuminance(c) > 0.5;
+        return c;
+    }
+
+    private int resolveSurfaceColorUncached() {
+        final android.util.TypedValue tv = new android.util.TypedValue();
+        if (getTheme().resolveAttribute(com.google.android.material.R.attr.colorSurface, tv, true)) {
+            if (tv.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+                    && tv.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) return tv.data;
+            if (tv.resourceId != 0) return androidx.core.content.ContextCompat.getColor(this, tv.resourceId);
+        }
+        return android.graphics.Color.WHITE;
+    }
+
+    @Override
+    public void onConfigurationChanged(@androidx.annotation.NonNull android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // uiMode is in configChanges (no recreate): re-resolve bar colours/icons, but ONLY on a real day/night
+        // flip (rotation / screenSize / keyboard changes arrive here too and must not re-layout the window).
+        final int night = newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        if (night == barsSurfaceNightKey) return;
+        barsSurfaceNightKey = -1;   // theme changed -> drop cached surface colour
+        if (sysBarsState == 1 || sysBarsState == 2 || sysBarsState == 0) {
+            sysBarsState = 0;
+            if (binding != null && binding.viewPager != null) {
+                applyReelsTabChrome(binding.viewPager.getCurrentItem() == TAB_REELS);
+            }
         }
     }
 
