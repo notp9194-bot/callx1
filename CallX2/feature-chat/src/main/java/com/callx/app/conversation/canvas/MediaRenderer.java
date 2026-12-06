@@ -308,7 +308,7 @@ final class MediaRenderer {
             // object identity never colliding — clearing is the safe explicit choice).
             cachedShader = null;
             cachedShaderBitmap = null;
-            drawMediaShape(canvas, host.mediaPlaceholderPaint);
+            if (!host.isStickerBubble) drawMediaShape(canvas, host.mediaPlaceholderPaint); // sticker: stay transparent
         }
 
         // PREMIUM REDESIGN (v32): hairline glass edge traced around the
@@ -316,7 +316,7 @@ final class MediaRenderer {
         // badge/timestamp pill all share this same subtle-border language
         // so the whole media bubble reads as one deliberate "glass card"
         // instead of a flat rounded rect with things floating on top of it.
-        drawMediaShape(canvas, host.mediaBorderPaint);
+        if (!host.isStickerBubble) drawMediaShape(canvas, host.mediaBorderPaint); // no hairline frame on a sticker
 
         // ── GIF badge — "GIF" pill in top-start corner, WhatsApp/Telegram style ──
         if (host.isGifBubble) {

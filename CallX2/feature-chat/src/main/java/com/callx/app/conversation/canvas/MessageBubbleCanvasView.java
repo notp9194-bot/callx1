@@ -3616,6 +3616,16 @@ public class MessageBubbleCanvasView extends View {
         }
     }
 
+    /** Drop shared media nodes whose bitmap was recycled (they would replay a blank/stale picture). Main thread. */
+    private static void purgeRecycledMediaNodes() {
+        java.util.Iterator<java.util.Map.Entry<MediaKey, android.graphics.RenderNode>> it =
+                MEDIA_NODES.entrySet().iterator();
+        while (it.hasNext()) {
+            final Object b = it.next().getKey().bmp;
+            if (b instanceof Bitmap && ((Bitmap) b).isRecycled()) it.remove();
+        }
+    }
+
     private boolean acquireMediaSharedNode(int w, int h) {
         computeSharedDecor();
         final MediaKey key = new MediaKey(mediaBitmap, w, h, bubbleRect, mediaRect, mediaBorderPaint.getColor(),
@@ -4900,6 +4910,7 @@ public class MessageBubbleCanvasView extends View {
         lastBindWasPlainText = false;
         this.isMedia = true;
         this.isVideoNote = bindingVideoNote;   // true only inside bindVideoNote(); every other media bind clears it
+        this.isStickerBubble = bindingSticker; // true only inside bindSticker(); photo/video/gif binds clear it
         // PERF: a recycled view must never replay a Picture cached for
         // whatever message it showed before this bind — see the field
         // javadoc near cachedMediaPicture.
@@ -5188,6 +5199,9 @@ public class MessageBubbleCanvasView extends View {
         this.mediaBitmap = bitmap;
         this.mediaBitmapIsPlaceholder = nextPlaceholder;
         this.staticPictureDirty = true;
+        if (bitmap != null && !nextPlaceholder && !bitmap.isRecycled()) {
+            try { bitmap.prepareToDraw(); } catch (Throwable ignored) { } // pre-upload texture: no first-draw hitch
+        }
         // BUG FIX: a ThumbHash placeholder is ALWAYS decoded at a fixed
         // square size (ThumbHashPlaceholder.get(hash, 32, 32)), no matter
         // what the real photo/video's actual aspect ratio is — it's a 32x32
@@ -5210,11 +5224,13 @@ public class MessageBubbleCanvasView extends View {
             // happens to share this exact URL) so future bindMedia()/
             // bindVideo() calls can restore it synchronously and skip the
             // square-placeholder flash entirely — see MEDIA_ASPECT_CACHE doc.
-            if (mediaAspectKey != null) {
-                MEDIA_ASPECT_CACHE.put(mediaAspectKey, mediaAspectRatio);
-            }
-            if (!hadKnownRatio) {
-                requestLayoutIfSizeChanged();
+            if (!isStickerBubble) { // sticker slot is a fixed square: no aspect cache write, no relayout
+                if (mediaAspectKey != null) {
+                    MEDIA_ASPECT_CACHE.put(mediaAspectKey, mediaAspectRatio);
+                }
+                if (!hadKnownRatio) {
+                    requestLayoutIfSizeChanged();
+                }
             }
         }
         if (trySwapMediaBitmapFast()) return; // v883: re-record only the media child node
@@ -5240,6 +5256,10 @@ public class MessageBubbleCanvasView extends View {
      * (recycle / status tick) never triggers an extra relayout.
      */
     private boolean bindingVideoNote = false;
+    private boolean bindingSticker = false;
+    private final RectF stickerFooterRect = new RectF();
+    /** Sticker / big-emoji slot: bubbleless, fixed square (WhatsApp/Telegram style). */
+    public static final float STICKER_SLOT_DP = 150f;
 
     public void bindVideoNote(@Nullable Bitmap thumb, @Nullable String caption, @Nullable String duration,
                               String timeText, boolean isSent, boolean isRead, boolean isDelivered,
@@ -6626,7 +6646,12 @@ public class MessageBubbleCanvasView extends View {
         isStickerBubble = true;
         isGifBubble = false;
         isFileBubble = false;
-        bindMedia(null, null, timeText != null ? timeText : "", isSent, isRead, isDelivered, stickerUrl, 0f);
+        bindingSticker = true;   // bindMedia() reads this before sizing -> no extra relayout
+        try {
+            bindMedia(null, null, timeText != null ? timeText : "", isSent, isRead, isDelivered, stickerUrl, 0f);
+        } finally {
+            bindingSticker = false;
+        }
     }
 
     /** Swaps in the decoded sticker bitmap. Same pattern as setGifBitmap(). */
@@ -8544,6 +8569,12 @@ public class MessageBubbleCanvasView extends View {
             outWH[1] = s;
             return;
         }
+        if (isStickerBubble) {   // sticker / big emoji: small fixed square, never the photo-sized 4:3 slot
+            int s = Math.max(1, Math.min(Math.round(STICKER_SLOT_DP * density), maxWidthPx));
+            outWH[0] = s;
+            outWH[1] = s;
+            return;
+        }
         computeMediaSizeStatic(mediaAspectRatio, density, maxWidthPx, outWH);
     }
 
@@ -10286,6 +10317,18 @@ public class MessageBubbleCanvasView extends View {
 
     private void onDrawInner(Canvas canvas) {
         super.onDraw(canvas);
+        // FIX: a recycled bitmap (Glide pool reclaim / cache trim) must never be replayed from a cached
+        // RenderNode/shader. Cached nodes bypass MediaRenderer's own isRecycled() check, so the bubble
+        // drew blank with only the live footer on top. Drop every cache that could still point at it.
+        if (mediaBitmap != null && mediaBitmap.isRecycled()) {
+            mediaBitmap = null;
+            mediaBitmapIsPlaceholder = false;
+            sharedNode = null;
+            staticPictureDirty = true;
+            markBubbleDirty();
+            purgeRecycledMediaNodes();
+            MediaRenderer.clearShaderCache();
+        }
         // Guard: content we need to draw must exist
         if (!isReelShare && !isContact && !isLocation && !isFileBubble && !isViewOnce && !isSeenBubble && !isCallEntry) {
             if (bubbleDrawable == null) return;
@@ -10420,7 +10463,7 @@ public class MessageBubbleCanvasView extends View {
     private void drawBubbleContent(Canvas canvas) {
         footerLiveValid = false; // v853: re-armed by drawFooter() only if this bind really has a footer row
         if (!isContact && !isLocation && !isReelShare && !isViewOnce && !isSeenBubble && !isCallEntry
-                && !(isMedia && isVideoNote)) {
+                && !(isMedia && (isVideoNote || isStickerBubble))) {
             // Contact, location, and reel-share cards are bubbleless
             // (matches WhatsApp/Instagram — the card itself is the full
             // visual, an extra bubble frame just adds wasted padding, and
@@ -11051,7 +11094,8 @@ public class MessageBubbleCanvasView extends View {
             sb.append("|M"); appendTextKey(sb, mediaHasCaption ? messageText : "");
             sb
                     .append('\u0001').append(Math.round(mediaAspectRatio * 1000))
-                    .append(isVideoNote ? "|VN1" : "|VN0");
+                    .append(isVideoNote ? "|VN1" : "|VN0")
+                    .append(isStickerBubble ? "|ST1" : "|ST0");
             // BUG FIX: same "Read more" expand-state omission the plain-text
             // branch already guards against below — without this, tapping
             // Read more on a long image/video caption flips isTextExpanded
@@ -11159,7 +11203,17 @@ public class MessageBubbleCanvasView extends View {
         final float footerBaselineY = footerLiveBaseY, footerRightX = footerLiveRightX;
         float timeX = footerRightX - footerTimeTextWidth()
                 - (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0);
-        canvas.drawText(footerTimeText, timeX, footerBaselineY, footerPaint);
+        final boolean bareSticker = isMedia && isStickerBubble;
+        if (bareSticker) {
+            // no bubble behind a sticker -> translucent glass pill keeps time + ticks readable on any wallpaper
+            footerPaint.getFontMetrics(cornerExpiryFmScratch);
+            final float padH = 6f * density, padV = 2f * density;
+            stickerFooterRect.set(timeX - padH, footerBaselineY + cornerExpiryFmScratch.ascent - padV,
+                    footerRightX + padH, footerBaselineY + cornerExpiryFmScratch.descent + padV);
+            final float rr = stickerFooterRect.height() / 2f;
+            canvas.drawRoundRect(stickerFooterRect, rr, rr, mediaPillBgPaint);
+        }
+        canvas.drawText(footerTimeText, timeX, footerBaselineY, bareSticker ? mediaPillTextPaint : footerPaint);
         if (hasExpiry) {
             canvas.drawText(expiryText, timeX - expiryReserveWidth(), footerBaselineY, expiryPaint);
         }

@@ -1298,6 +1298,55 @@ public class MessagePagingAdapter
         sGifStickerPx = Math.max(computed, 200);           // sane floor for very low density
         return sGifStickerPx;
     }
+    // PERF: sticker slot is a fixed 150dp square (MessageBubbleCanvasView.STICKER_SLOT_DP).
+    // Decode exactly that (no 180dp+15% GIF budget): ~30% fewer pixels per sticker.
+    private static volatile int sStickerPx = 0;
+    static int stickerPx(android.content.Context ctx) {
+        int v = sStickerPx;
+        if (v > 0) return v;
+        float d = ctx.getResources().getDisplayMetrics().density;
+        v = Math.max(Math.round(com.callx.app.conversation.canvas.MessageBubbleCanvasView.STICKER_SLOT_DP * d), 128);
+        sStickerPx = v;
+        return v;
+    }
+
+    /**
+     * Sticker decode on BubbleBitmapPipeline (app-owned bitmap, ARGB_8888/HARDWARE for PNG/WebP so
+     * alpha survives — never RGB_565). Fills STICKER_BITMAP_CACHE; the aspect cache and the
+     * dashboard JPEG encode are skipped on purpose (fixed square slot; JPEG would flatten alpha).
+     */
+    // One decode per sticker file no matter how many binds ask (rebind / fast scroll / same sticker
+    // in many rows): later binds just join the waiter list. Decode is never dropped (KB-sized,
+    // result lands in the pool), so the map can't leak an entry.
+    private static final java.util.concurrent.ConcurrentHashMap<String,
+            java.util.concurrent.CopyOnWriteArrayList<Object[]>> STICKER_WAITERS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void loadStickerOwned(final Context ctx, final VH h, final java.io.File file,
+                                  final int token, final String poolKey) {
+        h.cancelBitmapSlot(glide(ctx), TARGET_CANVAS_PRIMARY);
+        final java.util.concurrent.CopyOnWriteArrayList<Object[]> mine =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        mine.add(new Object[]{h, token});
+        final java.util.concurrent.CopyOnWriteArrayList<Object[]> existing =
+                STICKER_WAITERS.putIfAbsent(poolKey, mine);
+        if (existing != null) { existing.add(new Object[]{h, token}); return; }
+        final int px = stickerPx(ctx);
+        BubbleBitmapPipeline.decodeFile(file, px, px, null, new BubbleBitmapPipeline.Callback() {
+            @Override public void onDecoded(@NonNull Bitmap owned) {
+                STICKER_WAITERS.remove(poolKey);
+                putBitmapSafely(STICKER_BITMAP_CACHE, poolKey, owned);
+                for (Object[] w : mine) {
+                    final VH wh = (VH) w[0];
+                    if (wh.canvasBindToken == (Integer) w[1] && wh.canvasView != null) {
+                        wh.canvasView.setStickerBitmap(owned);
+                    }
+                }
+            }
+            @Override public void onFailed() { STICKER_WAITERS.remove(poolKey); }
+        });
+    }
+
     // PERF: seen-bubble ("watched your reel" / "seen your status" system
     // row) avatar + thumbnail Glide loads used a hardcoded
     // .override(96, 96) / .override(240, 240) regardless of density — same
@@ -4242,6 +4291,18 @@ public class MessagePagingAdapter
                 if (!gu.isEmpty() && !Boolean.TRUE.equals(m.deleted)) {
                     final java.io.File gf = getCachedFileFast(ctx, gu);
                     if (gf != null) warmDecodeGifSticker(ctx, gu, gf, "gif".equals(m.type));
+                    else if ("sticker".equals(m.type)) {
+                        // KB-sized: fetch + decode ahead of bind so the first on-screen bind is a pool hit.
+                        com.callx.app.utils.MediaCache.getWithProgress(ctx, gu,
+                                new com.callx.app.utils.MediaCache.ProgressCallback() {
+                            @Override public void onProgress(int percent) { }
+                            @Override public void onReady(java.io.File file) {
+                                CACHED_FILE_CHECK.put(gu, file);
+                                warmDecodeGifSticker(ctx, gu, file, false);
+                            }
+                            @Override public void onError(String reason) { }
+                        });
+                    }
                 }
                 return;
             }
@@ -4539,7 +4600,7 @@ public class MessagePagingAdapter
         final android.util.LruCache<String, Bitmap> pool = gif ? GIF_BITMAP_CACHE : STICKER_BITMAP_CACHE;
         final String key = f.getAbsolutePath();
         if (pool.get(key) != null) return;
-        final int px = gifStickerPx(ctx);
+        final int px = gif ? gifStickerPx(ctx) : stickerPx(ctx);
         BubbleBitmapPipeline.runPreload(key, () -> {
             if (pool.get(key) != null) return;
             final Bitmap b = BubbleBitmapPipeline.decodeBlocking(f, px, px);
@@ -4551,7 +4612,7 @@ public class MessagePagingAdapter
                     return;
                 }
                 putBitmapSafely(pool, key, b);
-                if (b.getHeight() > 0) {
+                if (gif && b.getHeight() > 0) { // sticker slot is a fixed square: no aspect cache
                     com.callx.app.conversation.canvas.MessageBubbleCanvasView
                             .cacheAspectRatio(url, (float) b.getWidth() / b.getHeight());
                 }
@@ -4771,8 +4832,13 @@ public class MessagePagingAdapter
             // MediaGroupLayoutHelper.buildCell()'s isAudio||isFile branch.
             if (m.mediaItems == null || m.mediaItems.isEmpty()) return false;
             for (java.util.Map<String, Object> item : m.mediaItems) {
+                if (item == null) return false;
                 Object mtObj = item.get("mediaType");
-                String mt = mtObj instanceof String ? (String) mtObj : "";
+                // FIX: every binder (grid/gate/viewer) treats a missing mediaType as "image".
+                // Treating it as "" here sent forwarded / echo-stripped albums to the legacy
+                // XML bubble (blank media + old overlay time pill) instead of the Canvas bubble.
+                String mt = (mtObj instanceof String && !((String) mtObj).isEmpty())
+                        ? (String) mtObj : "image";
                 if (!"image".equals(mt) && !"video".equals(mt)
                         && !"audio".equals(mt) && !"file".equals(mt)) return false;
             }
@@ -5474,6 +5540,7 @@ public class MessagePagingAdapter
                 && java.util.Objects.equals(current.viewOnceState, incoming.viewOnceState)
                 && java.util.Objects.equals(current.openedAt, incoming.openedAt)
                 && isPlainTextBody(incoming);
+        final int oldViewType = viewTypeOf(current);
         boolean statusChanged =
                 !java.util.Objects.equals(current.status, incoming.status)
                 || !java.util.Objects.equals(current.deliveredAt, incoming.deliveredAt)
@@ -5514,8 +5581,10 @@ public class MessagePagingAdapter
         current.readBy = incoming.readBy;
         current.deliveredBy = incoming.deliveredBy;
         bumpSeenByEpoch(); // v443: readBy replaced in place → cached seen-by selections are stale
+        // FIX: type/deleted may have flipped Canvas <-> legacy. A payload bind would keep the stale holder.
+        final boolean viewTypeChanged = viewTypeOf(current) != oldViewType;
 
-        if (contentChanged && !textOnlyChange) {
+        if ((contentChanged && !textOnlyChange) || viewTypeChanged) {
             notifyItemChanged(position);
         } else {
             int flags = 0;
@@ -8878,44 +8947,29 @@ public class MessagePagingAdapter
 
             java.io.File stickerCached = getCachedFileFast(ctx, stickerUrl);
             if (stickerCached != null) {
-                // FIX: same as GIF above — disk-cached but no in-memory pool
-                // check meant every rebind blanked the sticker for a frame.
-                String stickerPoolKey = stickerCached.getAbsolutePath();
+                final String stickerPoolKey = stickerCached.getAbsolutePath();
                 android.graphics.Bitmap stickerHit = STICKER_BITMAP_CACHE.get(stickerPoolKey);
                 if (stickerHit != null && !stickerHit.isRecycled()) {
-                    dashboardRecordHit(ctx, stickerPoolKey);
                     cv.setStickerBitmap(stickerHit);
                 } else {
-                    glide(ctx).asBitmap().load(stickerCached).apply(THUMB_RGB565)
-                            .override(gifStickerPx(ctx), gifStickerPx(ctx)) // PERF: match 180dp slot, avoid oversized decode
-                            .listener(com.callx.app.cache.CacheDashboardStats.glideListener(
-                                    ctx, stickerPoolKey))
-                            .into(h.prepareBitmapTarget(glide(ctx), TARGET_CANVAS_PRIMARY,
-                                    new BitmapReadyCallback() {
-                                @Override public void onReady(@NonNull android.graphics.Bitmap resource) {
-                                    putBitmapSafely(STICKER_BITMAP_CACHE, stickerPoolKey, resource);
-                                    dashboardRecordDecoded(ctx, stickerPoolKey, resource);
-                                    if (h.canvasBindToken != myToken) return;
-                                    cv.setStickerBitmap(resource);
-                                }
-                            }, null));
+                    loadStickerOwned(ctx, h, stickerCached, myToken, stickerPoolKey);
                 }
             } else if (!stickerUrl.isEmpty()) {
-                // PERF: same m.fileSize-first pattern as the image/gif branches above.
-                if (m.fileSize != null && m.fileSize > 0) {
-                    cv.setMediaDownloadGate(false, Integer.MIN_VALUE, formatFileSize(m.fileSize));
-                } else {
-                cv.setMediaDownloadGate(false, Integer.MIN_VALUE, "Sticker");
-                com.callx.app.utils.MediaCache.getRemoteSize(ctx, stickerUrl,
-                        new com.callx.app.utils.MediaCache.SizeCallback() {
-                    @Override public void onSize(long bytes) {
-                        if (h.canvasBindToken != myToken) return;
-                        if (!downloadingMediaUrls.contains(stickerUrl))
-                            cv.setMediaDownloadGate(false, Integer.MIN_VALUE, sizeOrKind(ctx, bytes, R.string.media_kind_photo));
+                // Stickers are KB-sized: auto-download, no gate, no HEAD size probe.
+                // MediaCache dedups concurrent waiters per URL, so rebinds just join.
+                com.callx.app.utils.MediaCache.getWithProgress(ctx, stickerUrl,
+                        new com.callx.app.utils.MediaCache.ProgressCallback() {
+                    @Override public void onProgress(int percent) { }
+                    @Override public void onReady(java.io.File file) {
+                        CACHED_FILE_CHECK.put(stickerUrl, file);
+                        if (h.canvasBindToken != myToken) {
+                            warmDecodeGifSticker(ctx, stickerUrl, file, false);
+                            return;
+                        }
+                        loadStickerOwned(ctx, h, file, myToken, file.getAbsolutePath());
                     }
-                    @Override public void onError(String reason) { /* keep "Sticker" label */ }
+                    @Override public void onError(String reason) { /* stays transparent; next bind retries */ }
                 });
-                }
             }
 
         } else if (isFile) {

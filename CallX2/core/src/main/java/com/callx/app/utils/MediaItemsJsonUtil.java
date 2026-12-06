@@ -57,9 +57,32 @@ public final class MediaItemsJsonUtil {
                     String k = keys.next();
                     item.put(k, obj.opt(k));
                 }
+                normalizeMediaType(item);
                 result.add(item);
             }
         } catch (JSONException ignored) {}
         return result;
+    }
+
+    /**
+     * Forwarded / echoed / older album items can arrive without "mediaType". The Canvas bubble,
+     * grid binders and viewer all need it, and a missing value used to push the whole message onto
+     * the legacy XML bubble (blank media + old overlay time pill). Fill it once, at the source.
+     */
+    static void normalizeMediaType(Map<String, Object> item) {
+        Object mt = item.get("mediaType");
+        if (mt instanceof String && !((String) mt).isEmpty()) return;
+        String type = "image";
+        Object url = item.get("url");
+        if (url instanceof String) {
+            String u = ((String) url).toLowerCase(java.util.Locale.ROOT);
+            int q = u.indexOf('?');
+            if (q >= 0) u = u.substring(0, q);
+            if (u.endsWith(".mp4") || u.endsWith(".mov") || u.endsWith(".webm")
+                    || u.endsWith(".3gp") || u.endsWith(".mkv") || u.contains("/video/upload/")) {
+                type = "video";
+            }
+        }
+        item.put("mediaType", type);
     }
 }
