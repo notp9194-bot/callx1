@@ -77,42 +77,11 @@ public class ChatThemeController {
 
     // ── Wallpaper ─────────────────────────────────────────────────────────
 
-    private String lastWallpaperValue;
-    private boolean wallpaperApplied;
-
+    /** v1072: single shared painter (tag-compare dedupe, no crossfade, no disk-cache copy for baked files). */
     public void applyWallpaper() {
         ActivityChatBinding binding = delegate.getBinding();
-        android.widget.ImageView ivWall = binding.ivChatWallpaper;
-        if (ivWall == null) return;
-
-        String value = ChatWallpaperManager.get(delegate.getActivity())
-                .getEffectiveWallpaper(delegate.getChatId());
-        // PERF: same wallpaper already applied to this view -> skip the Glide
-        // request / new ColorDrawable / visibility churn on repeat calls.
-        if (wallpaperApplied && java.util.Objects.equals(value, lastWallpaperValue)) return;
-        wallpaperApplied = true;
-        lastWallpaperValue = value;
-        if (value == null) {
-            ivWall.setVisibility(View.GONE);
-            ivWall.setImageDrawable(null);
-        } else if (ChatWallpaperManager.isColorValue(value)) {
-            // Low-cost path: no Glide, no Bitmap decode, no LRU cache entry —
-            // just a flat fill, which is what keeps scrolling smooth.
-            com.bumptech.glide.Glide.with(delegate.getActivity()).clear(ivWall);
-            ivWall.setVisibility(View.VISIBLE);
-            ivWall.setImageDrawable(new android.graphics.drawable.ColorDrawable(
-                    ChatWallpaperManager.parseColor(value)));
-        } else {
-            ivWall.setVisibility(View.VISIBLE);
-            com.bumptech.glide.Glide.with(delegate.getActivity())
-                    .load(Uri.parse(value))
-                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
-                    .centerCrop()
-                    .override(720, 720)
-                    .listener(com.callx.app.cache.CacheDashboardStats.glideListener(
-                            delegate.getActivity(), "wallpaper:" + value))
-                    .into(ivWall);
-        }
+        com.callx.app.chat.ui.WallpaperApplier.apply(
+                delegate.getActivity(), binding.ivChatWallpaper, delegate.getChatId());
     }
 
     public void showWallpaperPicker() {
@@ -121,12 +90,18 @@ public class ChatThemeController {
 
     /** Called by ChatMediaController once the user actually picks a gallery image. */
     public void onWallpaperImagePicked(Uri uri) {
-        showWallpaperScopeDialog(uri);
+        // v1072: open the shared preview screen (wallpaper behind the sample chat, drag/zoom to crop,
+        // change bubble colours, scope chips, Apply) instead of a blind scope dialog + auto centre-crop.
+        delegate.getActivity().startActivity(
+                com.callx.app.chat.bubblecolor.BubblePreviewActivity.wallpaperImageIntent(
+                        delegate.getActivity(), uri, delegate.getChatId()));
     }
 
     public void showSolidColorPicker() {
-        com.callx.app.utils.ChatWallpaperColorPicker.show(
-                delegate.getActivity(), delegate.getChatId(), this::applyWallpaper);
+        com.callx.app.utils.ChatWallpaperColorPicker.pick(delegate.getActivity(), color ->
+                delegate.getActivity().startActivity(
+                        com.callx.app.chat.bubblecolor.BubblePreviewActivity.wallpaperColorIntent(
+                                delegate.getActivity(), color, delegate.getChatId())));
     }
 
     public void removeWallpaper() {
@@ -135,29 +110,6 @@ public class ChatThemeController {
         wm.clearGlobalWallpaper();
         applyWallpaper();
         Toast.makeText(delegate.getActivity(), "Wallpaper removed", Toast.LENGTH_SHORT).show();
-    }
-
-    public void showWallpaperScopeDialog(Uri uri) {
-        ChatWallpaperManager wm = ChatWallpaperManager.get(delegate.getActivity());
-        String[] options = {"🙋 This chat only", "🌐 All chats (Global)", "❌ Remove wallpaper"};
-        com.callx.app.utils.AlertDialogStyler.showRounded(
-            new AlertDialog.Builder(delegate.getActivity())
-                .setTitle("🖼️ Set Wallpaper")
-                .setItems(options, (d, which) -> {
-                    if (which == 0) {
-                        wm.setWallpaper(delegate.getChatId(), uri);
-                        applyWallpaper();
-                    } else if (which == 1) {
-                        wm.setGlobalWallpaper(uri);
-                        applyWallpaper();
-                    } else {
-                        wm.clearWallpaper(delegate.getChatId());
-                        wm.clearGlobalWallpaper();
-                        applyWallpaper();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-        .create());
     }
 
     // ── Customization menu (wallpaper only) ───────────────────────────────

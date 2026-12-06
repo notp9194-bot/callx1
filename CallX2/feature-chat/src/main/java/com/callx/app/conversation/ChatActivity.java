@@ -1469,6 +1469,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (!fromViewer) registerDateChangeReceiver();
         com.callx.app.utils.BubbleColorStore.syncUiMode(getResources().getConfiguration().uiMode);   // v930
         applyBubbleColorChangeIfAny();
+        // v1072: returning from the wallpaper preview screen -> show the new wallpaper (tag compare: free when unchanged)
+        if (themeController != null) themeController.applyWallpaper();
         mark("r1 super.onResume");
         // Re-assert chosen display mode (system can restore bars after
         // returning from a picker / dialog / app-switch).
@@ -2578,6 +2580,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         com.google.firebase.auth.FirebaseUser fu = FirebaseAuth.getInstance().getCurrentUser();
         currentUid = fu != null ? fu.getUid() : "";
         chatId     = buildChatId(currentUid, partnerUid);
+        com.callx.app.chat.ui.WallpaperApplier.preloadFor(getApplicationContext(), chatId);   // v1073: decode overlaps inflate
         // PERF ADV (#1/#2): keep the active sync bounded and defer gallery warm-up.
         messagesRef= FirebaseUtils.getMessagesRef(chatId);
         // PERF ADV (#1): actively sync only the latest small window, not the

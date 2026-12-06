@@ -458,6 +458,7 @@ public class GroupChatActivity extends AppCompatActivity
         groupId     = getIntent().getStringExtra("groupId");
         groupName   = getIntent().getStringExtra("groupName");
         groupPhoto  = getIntent().getStringExtra("groupPhoto");
+        com.callx.app.chat.ui.WallpaperApplier.preloadFor(getApplicationContext(), groupId);   // v1073
         if (groupId == null || FirebaseAuth.getInstance().getCurrentUser() == null) {
             finish(); return;
         }
@@ -793,6 +794,7 @@ public class GroupChatActivity extends AppCompatActivity
         super.onResume();
         com.callx.app.utils.BubbleColorStore.syncUiMode(getResources().getConfiguration().uiMode);   // v930
         applyBubbleColorChangeIfAny();
+        applyWallpaper();   // v1072: returning from the wallpaper preview screen (tag compare: free when unchanged)
         // Re-assert chosen display mode (system can restore bars after
         // returning from a picker / dialog / app-switch).
         applyChatDisplayMode();
@@ -4903,7 +4905,9 @@ public class GroupChatActivity extends AppCompatActivity
                         getContentResolver().takePersistableUriPermission(
                             uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     } catch (SecurityException ignored) {}
-                    showWallpaperScopeDialog(uri);
+                    // v1072: shared preview screen (crop + bubble colours + scope + Apply)
+                    startActivity(com.callx.app.chat.bubblecolor.BubblePreviewActivity
+                            .wallpaperImageIntent(this, uri, groupId));
                 });
         imagePicker = registerForActivityResult(new ActivityResultContracts.GetContent(),
                 uri -> { if (uri != null) uploadAndSend(uri, "image", "image", null); });
@@ -6535,29 +6539,8 @@ public class GroupChatActivity extends AppCompatActivity
 
     // ── Wallpaper apply ───────────────────────────────────────────────────
     private void applyWallpaper() {
-        android.widget.ImageView ivWall = binding.ivChatWallpaper;
-        if (ivWall == null) return;
-        com.callx.app.utils.ChatWallpaperManager wm = com.callx.app.utils.ChatWallpaperManager.get(this);
-        String value = wm.getEffectiveWallpaper(groupId);
-        if (value == null) {
-            ivWall.setVisibility(android.view.View.GONE);
-            ivWall.setImageDrawable(null);
-        } else if (com.callx.app.utils.ChatWallpaperManager.isColorValue(value)) {
-            // Low-cost path: flat fill, no image decode / Glide cache entry —
-            // keeps group scroll (bigger fanout of listeners than 1:1) smooth.
-            com.bumptech.glide.Glide.with(this).clear(ivWall);
-            ivWall.setVisibility(android.view.View.VISIBLE);
-            ivWall.setImageDrawable(new android.graphics.drawable.ColorDrawable(
-                    com.callx.app.utils.ChatWallpaperManager.parseColor(value)));
-        } else {
-            ivWall.setVisibility(android.view.View.VISIBLE);
-            com.bumptech.glide.Glide.with(this)
-                 .load(android.net.Uri.parse(value))
-                 .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
-                 .centerCrop()
-                 .override(720, 720)
-                 .into(ivWall);
-        }
+        // v1072: shared painter (same as 1:1 chat)
+        com.callx.app.chat.ui.WallpaperApplier.apply(this, binding.ivChatWallpaper, groupId);
     }
 
     // ── Chat Customization submenu — change / solid color / remove ───────
@@ -6568,7 +6551,9 @@ public class GroupChatActivity extends AppCompatActivity
             if (option == com.callx.app.chat.ui.ChatCustomizationBottomSheet.OPTION_WALLPAPER) {
                 showWallpaperPicker();
             } else if (option == com.callx.app.chat.ui.ChatCustomizationBottomSheet.OPTION_SOLID_COLOR) {
-                com.callx.app.utils.ChatWallpaperColorPicker.show(this, groupId, this::applyWallpaper);
+                com.callx.app.utils.ChatWallpaperColorPicker.pick(this, color ->
+                        startActivity(com.callx.app.chat.bubblecolor.BubblePreviewActivity
+                                .wallpaperColorIntent(this, color, groupId)));
             } else if (option == com.callx.app.chat.ui.ChatCustomizationBottomSheet.OPTION_REMOVE) {
                 com.callx.app.utils.ChatWallpaperManager wm = com.callx.app.utils.ChatWallpaperManager.get(this);
                 wm.clearWallpaper(groupId);
@@ -6588,29 +6573,6 @@ public class GroupChatActivity extends AppCompatActivity
         wallpaperPicker.launch("image/*");
     }
 
-    private void showWallpaperScopeDialog(android.net.Uri uri) {
-        com.callx.app.utils.ChatWallpaperManager wm =
-                com.callx.app.utils.ChatWallpaperManager.get(this);
-        String[] options = {"🙋 This group only", "🌐 All chats (Global)", "❌ Remove wallpaper"};
-        com.callx.app.utils.AlertDialogStyler.showRounded(
-            new android.app.AlertDialog.Builder(this)
-            .setTitle("🖼️ Set Wallpaper")
-            .setItems(options, (d, which) -> {
-                if (which == 0) {
-                    wm.setWallpaper(groupId, uri);
-                    applyWallpaper();
-                } else if (which == 1) {
-                    wm.setGlobalWallpaper(uri);
-                    applyWallpaper();
-                } else {
-                    wm.clearWallpaper(groupId);
-                    wm.clearGlobalWallpaper();
-                    applyWallpaper();
-                }
-            })
-            .setNegativeButton("Cancel", null)
-        .create());
-    }
 
 
 

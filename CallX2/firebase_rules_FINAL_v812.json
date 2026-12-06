@@ -368,9 +368,9 @@
     },
     "chatPresence": {
       "$chatId": {
-        ".read": "auth != null && $chatId.contains(auth.uid)",
+        ".read": "auth != null && ($chatId.contains(auth.uid) || root.child('groups').child($chatId).child('members').child(auth.uid).exists())",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatId.contains(auth.uid)",
+          ".write": "auth != null && auth.uid === $uid && ($chatId.contains(auth.uid) || root.child('groups').child($chatId).child('members').child(auth.uid).exists())",
           ".validate": "newData.isBoolean() || !newData.exists()"
         }
       }
@@ -2132,33 +2132,36 @@
     },
     "chatTypingReply": {
       "$chatOrGroupId": {
-        ".read": "auth != null && $chatOrGroupId.contains(auth.uid)",
+        ".read": "auth != null && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatOrGroupId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())",
+          ".validate": "newData.isString() && newData.val().length <= 200"
         }
       }
     },
     "chatViewing": {
       "$chatOrGroupId": {
-        ".read": "auth != null && $chatOrGroupId.contains(auth.uid)",
+        ".read": "auth != null && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatOrGroupId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())",
+          ".validate": "newData.isString() && newData.val().length <= 200"
         }
       }
     },
     "chatRecording": {
       "$chatOrGroupId": {
-        ".read": "auth != null && $chatOrGroupId.contains(auth.uid)",
+        ".read": "auth != null && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatOrGroupId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())",
+          ".validate": "newData.isBoolean() || !newData.exists()"
         }
       }
     },
     "chatRecordingWave": {
       "$chatOrGroupId": {
-        ".read": "auth != null && $chatOrGroupId.contains(auth.uid)",
+        ".read": "auth != null && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatOrGroupId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && ($chatOrGroupId.contains(auth.uid) || root.child('groups').child($chatOrGroupId).child('members').child(auth.uid).exists())"
         }
       }
     },
@@ -2166,7 +2169,8 @@
       "$chatOrGroupId": {
         ".read": "auth != null && $chatOrGroupId.contains(auth.uid)",
         "$uid": {
-          ".write": "auth != null && auth.uid === $uid && $chatOrGroupId.contains(auth.uid)"
+          ".write": "auth != null && auth.uid === $uid && $chatOrGroupId.contains(auth.uid)",
+          ".validate": "!newData.exists() || (newData.isNumber() && newData.val() <= now)"
         }
       }
     },

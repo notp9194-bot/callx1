@@ -591,6 +591,11 @@ public class CallxApp extends Application implements Configuration.Provider {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
                 try { com.callx.app.cache.CameraProviderCache.warmUp(CallxApp.this); } catch (Throwable ignored) {}
                 try { com.callx.app.utils.ThumbHashPlaceholder.warmUpFromDisk(CallxApp.this); } catch (Throwable ignored) {}
+                // v1073: parse wallpaper prefs + sweep orphan baked files + warm the global wallpaper into Glide's memory cache
+                try {
+                    final String gw = com.callx.app.utils.ChatWallpaperManager.get(CallxApp.this).prewarm();
+                    com.callx.app.chat.ui.WallpaperApplier.preload(CallxApp.this, gw);
+                } catch (Throwable ignored) {}
                 initCacheSystem();
                 // ── moved blocks ──
                 try {

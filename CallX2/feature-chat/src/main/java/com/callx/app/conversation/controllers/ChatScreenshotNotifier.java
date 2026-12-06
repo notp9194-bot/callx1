@@ -1,6 +1,10 @@
 package com.callx.app.conversation.controllers;
 
+import android.app.Activity;
 import android.database.ContentObserver;
+import android.os.Build;
+import android.os.HandlerThread;
+import android.text.TextUtils;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,189 +24,173 @@ import com.google.firebase.database.ValueEventListener;
 /**
  * Snapchat-style screenshot notification for 1:1 chats.
  *
- * ── OUTGOING (we took a screenshot) ────────────────────────────────────
- * Detects screenshots via a MediaStore ContentObserver watching the
- * external images URI. When a new image lands in a "Screenshots" folder
- * while this chat screen is foregrounded, we write:
+ * OUTGOING: Android 14+ uses Activity.ScreenCaptureCallback (exact, no polling). Older versions use a strict
+ * MediaStore observer (single row, id URI only, DATE_ADDED within 3 s, "screenshot" in path/name). Both are registered
+ * only while the chat is resumed. We write chatScreenshot/{chatId}/{ourUid} = ServerValue.TIMESTAMP.
  *
- *   chatScreenshot/{chatId}/{ourUid} = ServerValue.TIMESTAMP
- *
- * The node is self-clearing: after writing we schedule a remove after
- * SELF_CLEAR_MS (5 s) — long enough for the partner's listener to fire,
- * short enough that re-opening the chat later never re-triggers it.
- *
- * ── INCOMING (partner took a screenshot) ────────────────────────────────
- * watchPartnerScreenshot() listens on chatScreenshot/{chatId}/{partnerUid}.
- * Any non-null value triggers showScreenshotBanner() — an animated red
- * pill that slides in from the top, holds for BANNER_HOLD_MS (3 s), then
- * fades out. After the banner disappears we remove the partner's node so
- * the same event never re-fires if the user rotates / re-opens the screen.
- *
- * ── Privacy note ────────────────────────────────────────────────────────
- * We never expose WHAT was captured — only that a screenshot occurred.
- * The ContentObserver fires on any new image in Screenshots/, so if the
- * user has another app open at the same moment it could theoretically
- * false-positive; we guard against this with a 2-second debounce and only
- * write when the chat Activity is foregrounded (screenActive flag).
+ * INCOMING: the node is an EVENT, not state. The banner shows only if the timestamp is fresh (server clock, <= 8 s)
+ * and newer than the last one shown. The receiver never deletes the partner's node (rules only let the owner write it):
+ * stale values from an earlier session are simply ignored, so the banner can no longer replay on every chat open.
  */
 public class ChatScreenshotNotifier {
 
-    // How long (ms) to keep our own "I took a screenshot" node in Firebase
-    // before self-removing. Partner's listener needs to fire within this window.
-    private static final long SELF_CLEAR_MS   = 5_000;
-
-    // How long the red banner stays on screen before auto-fading.
-    private static final long BANNER_HOLD_MS  = 3_000;
-
-    // Debounce: ignore duplicate MediaStore callbacks within this window.
+    private static final long SELF_CLEAR_MS      = 5_000;   // owner clears own node
+    private static final long BANNER_HOLD_MS     = 3_000;
     private static final long DETECT_DEBOUNCE_MS = 2_000;
+    private static final long FRESH_MS           = 8_000;   // event older than this is stale -> ignored
+    private static final long MAX_AGE_SEC        = 3;       // legacy observer: image must be this new
 
     private final ChatActivityDelegate delegate;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    // ── Outgoing detection ───────────────────────────────────────────────
-    private ContentObserver screenshotObserver;
-    private boolean screenActive = false;   // true only while Activity is resumed
-    private long    lastDetectedAt = 0L;    // debounce guard
+    private volatile boolean screenActive = false;
+    private boolean initialized = false;
+    private volatile long lastDetectedAt = 0L;
+    private long lastShownTs = 0L;
 
-    // ── Incoming listener ────────────────────────────────────────────────
+    private Object captureCallback;                 // Activity.ScreenCaptureCallback (API 34+)
+    private ContentObserver screenshotObserver;     // legacy (< API 34)
+    private HandlerThread observerThread;
+    private boolean detectorRegistered = false;
+
     private ValueEventListener partnerScreenshotListener;
-
-    // ── Banner auto-hide ─────────────────────────────────────────────────
     private Runnable bannerHideRunnable;
 
     public ChatScreenshotNotifier(ChatActivityDelegate delegate) {
         this.delegate = delegate;
     }
 
-    // ── Init / teardown ──────────────────────────────────────────────────
-
     public void init() {
-        registerScreenshotObserver();
+        initialized = true;
+        com.callx.app.utils.ServerClock.start();
         watchPartnerScreenshot();
+        syncDetector();
     }
 
     public void release() {
-        unregisterScreenshotObserver();
+        initialized = false;
+        unregisterDetector();
         removePartnerListener();
         cancelBannerHide();
+        if (observerThread != null) { observerThread.quitSafely(); observerThread = null; }
     }
 
-    /** Call from Activity.onResume() */
-    public void onScreenResumed() { screenActive = true; }
+    public void onScreenResumed() { screenActive = true;  syncDetector(); }
+    public void onScreenPaused()  { screenActive = false; syncDetector(); }
 
-    /** Call from Activity.onPause() */
-    public void onScreenPaused()  { screenActive = false; }
+    // ── Outgoing detection (registered only while resumed) ────────────────
 
-    // ── Outgoing: detect our own screenshots ─────────────────────────────
-
-    private void registerScreenshotObserver() {
-        if (delegate.getActivity() == null) return;
-
-        screenshotObserver = new ContentObserver(mainHandler) {
-            @Override
-            public void onChange(boolean selfChange, Uri uri) {
-                if (!screenActive) return;          // chat not in foreground
-                if (uri == null)   return;
-
-                long now = System.currentTimeMillis();
-                if (now - lastDetectedAt < DETECT_DEBOUNCE_MS) return; // debounce
-                lastDetectedAt = now;
-
-                // Confirm the new image is in a Screenshots folder
-                // (some ROMs fire the observer for every camera shot too).
-                String path = uri.toString().toLowerCase();
-                if (!path.contains("screenshot")) {
-                    // Secondary check via last-modified query — skip if not a screenshot path
-                    try {
-                        android.database.Cursor c = delegate.getActivity()
-                                .getContentResolver().query(
-                                        uri,
-                                        new String[]{MediaStore.Images.Media.DATA},
-                                        null, null, null);
-                        if (c != null) {
-                            if (c.moveToFirst()) {
-                                String data = c.getString(0);
-                                if (data == null || !data.toLowerCase().contains("screenshot")) {
-                                    c.close(); return;
-                                }
-                            }
-                            c.close();
-                        }
-                    } catch (Exception ignored) { return; }
-                }
-
-                publishOurScreenshot();
-            }
-        };
-
-        delegate.getActivity().getContentResolver().registerContentObserver(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                /* notifyForDescendants= */ true,
-                screenshotObserver);
+    private void syncDetector() {
+        if (initialized && screenActive) registerDetector(); else unregisterDetector();
     }
 
-    private void unregisterScreenshotObserver() {
-        if (screenshotObserver != null && delegate.getActivity() != null) {
+    private void registerDetector() {
+        final Activity a = delegate.getActivity();
+        if (detectorRegistered || a == null) return;
+        if (Build.VERSION.SDK_INT >= 34) {
             try {
-                delegate.getActivity().getContentResolver()
-                        .unregisterContentObserver(screenshotObserver);
-            } catch (Exception ignored) {}
+                final Activity.ScreenCaptureCallback cb = this::onScreenshotDetected;
+                a.registerScreenCaptureCallback(a.getMainExecutor(), cb);
+                captureCallback = cb;
+                detectorRegistered = true;
+                return;
+            } catch (Exception ignored) { /* permission missing -> legacy observer */ }
+        }
+        registerLegacyObserver(a);
+        detectorRegistered = true;
+    }
+
+    private void unregisterDetector() {
+        if (!detectorRegistered) return;
+        detectorRegistered = false;
+        final Activity a = delegate.getActivity();
+        if (a == null) { captureCallback = null; screenshotObserver = null; return; }
+        if (captureCallback != null && Build.VERSION.SDK_INT >= 34) {
+            try { a.unregisterScreenCaptureCallback((Activity.ScreenCaptureCallback) captureCallback); }
+            catch (Exception ignored) {}
+            captureCallback = null;
+        }
+        if (screenshotObserver != null) {
+            try { a.getContentResolver().unregisterContentObserver(screenshotObserver); } catch (Exception ignored) {}
             screenshotObserver = null;
         }
     }
 
-    private void publishOurScreenshot() {
-        String chatId = delegate.getChatId();
-        String uid    = delegate.getCurrentUid();
-        if (chatId == null || uid == null) return;
-
-        // Write timestamp — partner's ValueEventListener fires immediately.
-        FirebaseUtils.getChatScreenshotRef(chatId)
-                .child(uid)
-                .setValue(ServerValue.TIMESTAMP);
-
-        // Self-clear after SELF_CLEAR_MS so re-opening never re-fires.
-        mainHandler.postDelayed(() ->
-                FirebaseUtils.getChatScreenshotRef(chatId).child(uid).removeValue(),
-                SELF_CLEAR_MS);
+    private void registerLegacyObserver(final Activity a) {
+        if (observerThread == null) {
+            observerThread = new HandlerThread("shot-observer");
+            observerThread.start();
+        }
+        screenshotObserver = new ContentObserver(new Handler(observerThread.getLooper())) {
+            @Override public void onChange(boolean selfChange, Uri uri) {
+                if (!screenActive || uri == null) return;
+                final String id = uri.getLastPathSegment();
+                if (id == null || !TextUtils.isDigitsOnly(id)) return;      // collection-level change: not a new image
+                String[] proj = Build.VERSION.SDK_INT >= 29
+                        ? new String[]{MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DATE_ADDED}
+                        : new String[]{MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.DATE_ADDED};
+                try (android.database.Cursor c = a.getContentResolver().query(uri, proj, null, null, null)) {
+                    if (c == null || !c.moveToFirst()) return;               // unknown row -> never guess "yes"
+                    final long added = c.getLong(2);
+                    if (added <= 0 || (System.currentTimeMillis() / 1000L) - added > MAX_AGE_SEC) return;   // old image
+                    final String hay = ((c.getString(0) == null ? "" : c.getString(0)) + "|"
+                            + (c.getString(1) == null ? "" : c.getString(1))).toLowerCase();
+                    if (!(hay.contains("screenshot") || hay.contains("screen_shot") || hay.contains("screencap"))) return;
+                } catch (Exception e) { return; }
+                onScreenshotDetected();
+            }
+        };
+        a.getContentResolver().registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, screenshotObserver);
     }
 
-    // ── Incoming: watch partner's screenshot node ─────────────────────────
+    private void onScreenshotDetected() {
+        if (!screenActive) return;
+        final long now = System.currentTimeMillis();
+        if (now - lastDetectedAt < DETECT_DEBOUNCE_MS) return;
+        lastDetectedAt = now;
+        publishOurScreenshot();
+    }
+
+    private void publishOurScreenshot() {
+        final String chatId = delegate.getChatId();
+        final String uid    = delegate.getCurrentUid();
+        if (chatId == null || uid == null) return;
+        final com.google.firebase.database.DatabaseReference ref = FirebaseUtils.getChatScreenshotRef(chatId).child(uid);
+        try { ref.onDisconnect().removeValue(); } catch (Exception ignored) {}   // never leave a node behind if we die
+        ref.setValue(ServerValue.TIMESTAMP);
+        mainHandler.postDelayed(ref::removeValue, SELF_CLEAR_MS);
+    }
+
+    // ── Incoming: watch partner's screenshot event ────────────────────────
 
     private void watchPartnerScreenshot() {
-        String chatId     = delegate.getChatId();
-        String partnerUid = delegate.getPartnerUid();
+        final String chatId     = delegate.getChatId();
+        final String partnerUid = delegate.getPartnerUid();
+        if (partnerScreenshotListener != null) return;
         if (chatId == null || partnerUid == null || partnerUid.isEmpty()) return;
 
         partnerScreenshotListener = new ValueEventListener() {
             @Override public void onDataChange(@NonNull DataSnapshot s) {
-                if (!s.exists() || s.getValue() == null) return; // node cleared — ignore
+                final Long ts = s.getValue(Long.class);
+                if (ts == null || ts <= lastShownTs) return;                    // cleared / already shown
+                if (!com.callx.app.utils.ServerClock.isReady()) return;          // cannot judge freshness yet
+                final long age = com.callx.app.utils.ServerClock.now() - ts;
+                if (age > FRESH_MS || age < -3_000) return;                      // stale value from an old session
+                lastShownTs = ts;
                 showScreenshotBanner();
-                // Remove the node after we've processed it so rotate / re-open
-                // never shows the banner a second time.
-                mainHandler.postDelayed(() ->
-                        FirebaseUtils.getChatScreenshotRef(chatId)
-                                .child(partnerUid).removeValue(),
-                        500);
             }
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         };
-
-        FirebaseUtils.getChatScreenshotRef(chatId)
-                .child(partnerUid)
-                .addValueEventListener(partnerScreenshotListener);
+        FirebaseUtils.getChatScreenshotRef(chatId).child(partnerUid).addValueEventListener(partnerScreenshotListener);
     }
 
     private void removePartnerListener() {
-        String chatId     = delegate.getChatId();
-        String partnerUid = delegate.getPartnerUid();
+        final String chatId     = delegate.getChatId();
+        final String partnerUid = delegate.getPartnerUid();
         if (partnerScreenshotListener != null && chatId != null && partnerUid != null) {
-            FirebaseUtils.getChatScreenshotRef(chatId)
-                    .child(partnerUid)
-                    .removeEventListener(partnerScreenshotListener);
-            partnerScreenshotListener = null;
+            FirebaseUtils.getChatScreenshotRef(chatId).child(partnerUid).removeEventListener(partnerScreenshotListener);
         }
+        partnerScreenshotListener = null;
     }
 
     // ── Banner UI ─────────────────────────────────────────────────────────

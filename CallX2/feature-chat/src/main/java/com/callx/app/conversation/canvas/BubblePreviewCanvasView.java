@@ -46,6 +46,10 @@ public class BubblePreviewCanvasView extends View {
     private static final float[] WAVE = {.35f, .6f, .45f, .8f, 1f, .7f, .5f, .9f, .6f, .4f, .75f, .55f, .3f, .65f,
             .85f, .5f, .4f, .7f, .35f, .6f};
 
+    // v1072: wallpaper preview shows a shorter conversation (no tall media row) so it fits above the controls
+    private static final int[] ROWS_COMPACT = {R_RECV_TEXT, R_SENT_TEXT, R_RECV_TEXT, R_SENT_TEXT, R_SENT_AUDIO};
+    private int[] rows = ROWS;
+
     private final BubbleTailDrawable sentDrawable = new BubbleTailDrawable(true, true);
     private final BubbleTailDrawable recvDrawable = new BubbleTailDrawable(false, true);
 
@@ -116,6 +120,16 @@ public class BubblePreviewCanvasView extends View {
         invalidate();
     }
 
+    /** v1072: compact sample conversation (5 rows, no media card). Call before first layout. */
+    public void setCompact(boolean compact) {
+        final int[] want = compact ? ROWS_COMPACT : ROWS;
+        if (want == rows) return;
+        rows = want;
+        measureAll();
+        requestLayout();
+        invalidate();
+    }
+
     /** Avatar dot colours (theme-supplied by the host screen). */
     public void setAvatarColors(int sentColor, int recvColor) {
         avatarSentColor = sentColor; avatarRecvColor = recvColor; invalidate();
@@ -123,8 +137,8 @@ public class BubblePreviewCanvasView extends View {
 
     private void measureAll() {
         int textIdx = 0;
-        for (int i = 0; i < ROWS.length; i++) {
-            final int type = ROWS[i];
+        for (int i = 0; i < rows.length; i++) {
+            final int type = rows[i];
             final boolean sent = type == R_SENT_TEXT || type == R_SENT_AUDIO;
             headW[i] = timePaint.measureText(HEAD[i]);
             footW[i] = sent ? timePaint.measureText(FOOT_SENT[i]) : timePaint.measureText(TIMES[i]);
@@ -162,7 +176,7 @@ public class BubblePreviewCanvasView extends View {
     @Override
     protected void onMeasure(int wSpec, int hSpec) {
         int total = Math.round(pad);
-        for (int t : ROWS) total += rowHeight(t) + Math.round(gap);
+        for (int t : rows) total += rowHeight(t) + Math.round(gap);
         total += Math.round(pad - gap);
         setMeasuredDimension(resolveSize(getSuggestedMinimumWidth(), wSpec), total);
     }
@@ -172,8 +186,8 @@ public class BubblePreviewCanvasView extends View {
         final int w = getWidth();
         float y = pad;
         int textIdx = 0;
-        for (int i = 0; i < ROWS.length; i++) {
-            final int type = ROWS[i];
+        for (int i = 0; i < rows.length; i++) {
+            final int type = rows[i];
             final int h = rowHeight(type);
             final boolean sent = type == R_SENT_TEXT || type == R_SENT_AUDIO;
             drawAvatar(canvas, w, y, sent);

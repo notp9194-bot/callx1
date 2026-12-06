@@ -45,7 +45,12 @@ import androidx.annotation.Nullable;
  *     immediately on an unchanged value instead of rebuilding a layout and
  *     requesting a new pass for nothing.
  *
- * Growing/shrinking with content means this view DOES call requestLayout()
+ * v1068: the view is now a FIXED box (max width x label + MAX_LINES rows). It draws its own pill at the
+ * content's real size, bottom-aligned (so it still "grows upward" from the same anchor) — requestLayout()
+ * is gone, a keystroke is a pure invalidate(). GONE is mapped to INVISIBLE, the XML background drawable
+ * is no longer inflated on every chat open, and hasOverlappingRendering()=false.
+ *
+ * (Historic note, pre-v1068) Growing/shrinking with content meant this view DOES call requestLayout()
  * when the text genuinely changes — same as the TextView it replaces —
  * but only once per real change instead of the TextView's internal churn,
  * and it's an isolated FrameLayout sibling of the RecyclerView (see
@@ -82,6 +87,16 @@ public class LiveTypingCanvasView extends View {
     // the 220dp cap, most further characters only add glyphs, not rows).
     private int lastContentWidth = -1;
     private int lastContentHeight = -1;
+    private int pillRadiusPx;
+    private int lineHeightPx;
+    private final android.graphics.RectF pillRect = new android.graphics.RectF();
+
+    /** GONE -> INVISIBLE: fixed-size view, hiding must not trigger a layout pass. */
+    @Override public void setVisibility(int visibility) {
+        super.setVisibility(visibility == GONE ? INVISIBLE : visibility);
+    }
+
+    @Override public boolean hasOverlappingRendering() { return false; }
 
     public LiveTypingCanvasView(Context context) {
         super(context);
@@ -108,6 +123,9 @@ public class LiveTypingCanvasView extends View {
 
         previewPaint.setColor(Color.WHITE);
         previewPaint.setTextSize(spToPx(PREVIEW_TEXT_SIZE_SP));
+        Paint.FontMetrics pfm = previewPaint.getFontMetrics();
+        lineHeightPx = (int) Math.ceil(pfm.descent - pfm.ascent);
+        pillRadiusPx = dpToPx(BannerShared.PILL_RADIUS_DP);
 
         maxWidthPx = dpToPx(MAX_WIDTH_DP);
         labelGapPx = dpToPx(LABEL_PREVIEW_GAP_DP);
@@ -153,22 +171,9 @@ public class LiveTypingCanvasView extends View {
             previewNaturalWidth = natural;
         }
 
-        // Content footprint this text needs, independent of padding (which
-        // never changes at runtime) — compare against the last size we
-        // actually laid out for.
-        int contentWidth = (int) Math.ceil(Math.max(labelWidth, previewNaturalWidth));
-        int contentHeight = labelHeightPx + (previewLayout != null ? labelGapPx + previewLayout.getHeight() : 0);
-
-        if (contentWidth != lastContentWidth || contentHeight != lastContentHeight) {
-            lastContentWidth = contentWidth;
-            lastContentHeight = contentHeight;
-            // Unavoidable: this view's size is content-dependent (matches
-            // the wrap_content TextView bubble it replaces) — but this only
-            // fires when the rendered footprint itself actually changes,
-            // not on every keystroke that leaves it unchanged.
-            requestLayout();
-        }
-        invalidate();
+        lastContentWidth = (int) Math.ceil(Math.max(labelWidth, previewNaturalWidth));
+        lastContentHeight = labelHeightPx + (previewLayout != null ? labelGapPx + previewLayout.getHeight() : 0);
+        invalidate(); // fixed-size view: no layout pass, ever
     }
 
     /** Clears the preview entirely (partner stopped typing / sent). */
@@ -178,14 +183,10 @@ public class LiveTypingCanvasView extends View {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        float contentWidth = Math.max(labelWidth, previewNaturalWidth);
-        int desiredWidth = getPaddingLeft() + getPaddingRight() + (int) Math.ceil(contentWidth);
-
-        int desiredHeight = getPaddingTop() + getPaddingBottom() + labelHeightPx;
-        if (previewLayout != null) {
-            desiredHeight += labelGapPx + previewLayout.getHeight();
-        }
-
+        // FIXED max footprint: widest preview x label + MAX_LINES rows.
+        int desiredWidth = getPaddingLeft() + getPaddingRight() + maxWidthPx;
+        int desiredHeight = getPaddingTop() + getPaddingBottom() + labelHeightPx
+                + labelGapPx + MAX_LINES * lineHeightPx;
         setMeasuredDimension(
                 resolveSizeAndState(desiredWidth, widthMeasureSpec, 0),
                 resolveSizeAndState(desiredHeight, heightMeasureSpec, 0));
@@ -193,8 +194,18 @@ public class LiveTypingCanvasView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        int contentW = Math.max(lastContentWidth, (int) Math.ceil(labelWidth));
+        int contentH = lastContentHeight > 0 ? lastContentHeight : labelHeightPx;
+        int pillW = getPaddingLeft() + contentW + getPaddingRight();
+        int pillH = getPaddingTop() + contentH + getPaddingBottom();
+        // Bottom-anchored: the pill grows upward inside the fixed box, same as the old wrap_content view did.
+        int pillTop = getHeight() - pillH;
+
+        pillRect.set(0, pillTop, Math.min(pillW, getWidth()), getHeight());
+        canvas.drawRoundRect(pillRect, pillRadiusPx, pillRadiusPx, BannerShared.PILL);
+
         int left = getPaddingLeft();
-        int top = getPaddingTop();
+        int top = pillTop + getPaddingTop();
 
         float labelBaseline = top - labelMetrics.ascent;
         canvas.drawText(LABEL_TEXT, left, labelBaseline, labelPaint);

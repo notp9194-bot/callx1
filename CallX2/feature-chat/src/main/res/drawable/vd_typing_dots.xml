@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1068: 3 typing dots (5dp each, 3dp gap) as ONE vector so the bounce can run as an
+     AnimatedVectorDrawable (RenderThread) instead of a main-thread Choreographer loop. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="21dp"
+    android:height="11dp"
+    android:viewportWidth="21"
+    android:viewportHeight="11">
+    <group android:name="d1">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M0,5.5a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0z"/>
+    </group>
+    <group android:name="d2">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M8,5.5a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0z"/>
+    </group>
+    <group android:name="d3">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M16,5.5a2.5,2.5 0 1,0 5,0a2.5,2.5 0 1,0 -5,0z"/>
+    </group>
+</vector>

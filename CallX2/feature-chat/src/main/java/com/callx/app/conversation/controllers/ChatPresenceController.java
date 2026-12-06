@@ -30,6 +30,45 @@ import java.util.Map;
  * status line.
  */
 public class ChatPresenceController {
+    /** ONE shared main-thread Handler (was 6 separate allocations per chat open). Only removeCallbacks(Runnable) is used on it. */
+    private static final android.os.Handler MAIN_H = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** v1070: the one shared main-thread Handler for all presence controllers (callers only removeCallbacks(own Runnable)). */
+    public static android.os.Handler sharedMainHandler() { return MAIN_H; }
+
+    // ── v1070: privacy flags cached (EncryptedSharedPreferences decrypts key+value on EVERY read) ──
+    private volatile Boolean cachedReadReceipts;
+    private volatile Boolean cachedWatchingPresence;
+    private volatile boolean released;
+
+    private void refreshPrivacyFlagsAsync() {
+        final android.app.Activity act = delegate.getActivity();
+        if (act == null) return;
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            SecurityManager sm = SecurityManager.get(act);
+            cachedReadReceipts = sm.isReadReceiptsEnabled();
+            cachedWatchingPresence = sm.isWatchingPresenceEnabled();
+        });
+    }
+
+    private boolean readReceiptsEnabled() {
+        Boolean v = cachedReadReceipts;
+        if (v == null) { // only if init's background refresh hasn't landed yet: read once, then cached
+            v = SecurityManager.get(delegate.getActivity()).isReadReceiptsEnabled();
+            cachedReadReceipts = v;
+        }
+        return v;
+    }
+
+    private boolean watchingPresenceEnabled() {
+        Boolean v = cachedWatchingPresence;
+        if (v == null) {
+            v = SecurityManager.get(delegate.getActivity()).isWatchingPresenceEnabled();
+            cachedWatchingPresence = v;
+        }
+        return v;
+    }
+
 
     // Presence path is centralized in FirebaseUtils.getChatPresenceRef(id) —
     // shared with GroupWatchingController so both 1:1 and group chats use
@@ -100,7 +139,7 @@ public class ChatPresenceController {
     private static final long READ_FLUSH_DEBOUNCE_MS = 300;
     private final LinkedHashSet<String> pendingDeliveredFirebaseIds = new LinkedHashSet<>();
     private final LinkedHashSet<String> pendingReadFirebaseIds = new LinkedHashSet<>();
-    private final android.os.Handler readFlushHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final android.os.Handler readFlushHandler = MAIN_H;
     private final Runnable readFlushRunnable = this::flushPendingReadStatus;
 
     // PERF FIX: these used to be raw ValueEventListener fields, each
@@ -144,20 +183,74 @@ public class ChatPresenceController {
         watchTyping();
         markMessagesRead();
         setupBannerTap();
+        refreshPrivacyFlagsAsync();
 
-        // Batch 2 — +80ms: reply-target glow and in-chat presence banner
-        android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
-        h.postDelayed(() -> {
+        // v1070: batches 2/3 are no longer fixed +80/+160ms timers — they run right AFTER the first frame is
+        // drawn (+ a short tail for batch 3), so listener attach/replay never competes with the first
+        // measure/layout/draw of the chat. Fallback to the old timers if the root isn't attached yet.
+        final android.os.Handler h = MAIN_H;
+        final Runnable batch2 = () -> {
+            if (released) return;
             watchPartnerTypingReplyTarget();
             watchPartnerInChatScreen();
-        }, 80);
-
-        // Batch 3 — +160ms: lower-priority features (viewing message, recording badge, mute)
-        h.postDelayed(() -> {
+        };
+        final Runnable batch3 = () -> {
+            if (released) return;
             watchPartnerViewingMessage();
             watchPartnerRecording();
             watchMute();
-        }, 160);
+        };
+        runAfterFirstDraw(() -> { h.post(batch2); h.postDelayed(batch3, 100); }, () -> {
+            h.postDelayed(batch2, 80);
+            h.postDelayed(batch3, 160);
+        });
+
+        // v1068: pre-inflate the recording-strip ViewStub when the main thread is idle (~1.2s after open),
+        // so the partner's FIRST recording doesn't pay a LinearLayout + 2 custom-view inflate on the spot.
+        // (Before: watchPartnerRecording's initial "not recording" callback inflated it at +160ms, i.e. in the
+        // middle of chat open, just to hide it again — hideVoiceRecordingStrip() no longer inflates.)
+        h.postDelayed(() -> android.os.Looper.myQueue().addIdleHandler(() -> {
+            prewarmRecordingStrip();
+            return false;
+        }), 1200);
+    }
+
+    private boolean partnerRecordingActive = false;
+
+    private void runAfterFirstDraw(Runnable onDrawn, Runnable fallback) {
+        ActivityChatBinding binding = delegate.getBinding();
+        final View root = binding == null ? null : binding.getRoot();
+        if (root == null || !root.getViewTreeObserver().isAlive()) { fallback.run(); return; }
+        final boolean[] done = {false};
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (root.getViewTreeObserver().isAlive()) root.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (!done[0]) { done[0] = true; onDrawn.run(); }
+                return true;
+            }
+        });
+        // Safety net: never leave presence unattached if no draw happens (e.g. immediately backgrounded).
+        MAIN_H.postDelayed(() -> { if (!done[0]) { done[0] = true; fallback.run(); } }, 600);
+    }
+
+    private void prewarmRecordingStrip() {
+        if (partnerRecordingActive || cachedRecordingStrip != null) return;
+        ActivityChatBinding binding = delegate.getBinding();
+        if (binding == null) return;
+        View strip = ensureVoiceRecordingStrip(binding);
+        if (strip == null) return;
+        cachedRecordingStrip = strip;
+        // v1070: also prime name + avatar now, so the partner's first recording needs no text measure / avatar decode / relayout.
+        if (cachedRecordingCanvas == null) {
+            cachedRecordingCanvas = binding.getRoot().findViewById(com.callx.app.chat.R.id.recording_strip_canvas);
+        }
+        if (cachedRecordingCanvas != null) {
+            String name = delegate.getPartnerName();
+            cachedRecordingCanvas.setName((name != null ? name : "") + " recording… \uD83C\uDF99\uFE0F");
+            String photo = delegate.getPartnerPhoto();
+            if (photo != null && !photo.isEmpty()) cachedRecordingCanvas.setAvatarUrl(photo);
+        }
+        if (!partnerRecordingActive && strip.getVisibility() == View.VISIBLE) strip.setVisibility(View.GONE);
     }
 
     // ── Tap banner → jump to whatever message the partner is currently
@@ -205,6 +298,7 @@ public class ChatPresenceController {
      *  without this guard every single character typed would fire a Firebase
      *  write even though the value never actually changes from `true`. */
     private Boolean lastWrittenTypingValue = null;
+    private long lastInboxDisconnectArmedAt = -120_000L;
 
     /** True when our typing flag was last written as true (lets callers skip per-keystroke calls). */
     public boolean isOurTypingActive() {
@@ -220,21 +314,25 @@ public class ChatPresenceController {
             return;
         }
         lastWrittenTypingValue = typing;
-        FirebaseUtils.db().getReference("typing")
-                .child(delegate.getChatId()).child(delegate.getCurrentUid()).setValue(typing);
+        // v1070: ONE multi-path write (typing + typingInbox) instead of 2-3 separate network ops per flip.
         // v967: also publish to the partner's typing inbox, so their Chats tab needs ONE listener
         // (typingInbox/{partnerUid}) instead of one per visible row. The legacy node above stays
         // (chat screen + older app versions read it). onDisconnect clears a stuck "typing".
         final String partnerUid = delegate.getPartnerUid();
         final String myUid = delegate.getCurrentUid();
-        if (partnerUid != null && !partnerUid.isEmpty() && myUid != null) {
-            DatabaseReference inbox = FirebaseUtils.db().getReference("typingInbox")
-                    .child(partnerUid).child(myUid);
-            if (typing) {
-                inbox.setValue(true);
-                inbox.onDisconnect().removeValue();
-            } else {
-                inbox.removeValue();
+        final String chatId = delegate.getChatId();
+        Map<String, Object> multi = new HashMap<>(4);
+        multi.put("typing/" + chatId + "/" + myUid, typing);
+        final boolean hasInbox = partnerUid != null && !partnerUid.isEmpty() && myUid != null;
+        if (hasInbox) multi.put("typingInbox/" + partnerUid + "/" + myUid, typing ? (Object) Boolean.TRUE : null);
+        FirebaseUtils.db().getReference().updateChildren(multi);
+        if (hasInbox && typing) {
+            // onDisconnect survives until the connection drops, so re-arm at most once a minute, not on every flip.
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastInboxDisconnectArmedAt > 60_000L) {
+                lastInboxDisconnectArmedAt = now;
+                FirebaseUtils.db().getReference("typingInbox").child(partnerUid).child(myUid)
+                        .onDisconnect().removeValue();
             }
         }
         publishTypingReplyTarget();
@@ -286,6 +384,7 @@ public class ChatPresenceController {
      *  typing when I backgrounded the app and are still typing now". */
     public void onScreenResumed() {
         screenPaused = false;
+        refreshPrivacyFlagsAsync(); // user may have toggled privacy while we were away
         if (lastPartnerTypingState) {
             ActivityChatBinding binding = delegate.getBinding();
             if (binding.llTypingStrip != null
@@ -541,7 +640,7 @@ public class ChatPresenceController {
     // separate ll_typing_strip.
 
     private final android.os.Handler presenceDebounceHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
+            MAIN_H;
     private Runnable pendingOffWrite;
     /** Last effective chat-presence value written to Firebase. */
     private volatile Boolean lastWrittenInChatPresence = null;
@@ -554,7 +653,7 @@ public class ChatPresenceController {
     private static final long JUST_LEFT_GRACE_MS = 90_000;
     private long lastSeenActiveAt = 0L;
     private final android.os.Handler justLeftTickHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
+            MAIN_H;
     private Runnable justLeftTickRunnable;
 
     /** Called by the Activity on resume/pause to publish our own in-chat presence. */
@@ -591,8 +690,7 @@ public class ChatPresenceController {
         // Respect the "Chat Activity Status" privacy toggle — if the user has
         // turned this off, we never publish true (always clear instead).
         if (active && delegate.getActivity() != null) {
-            SecurityManager secMgr = SecurityManager.get(delegate.getActivity());
-            if (!secMgr.isWatchingPresenceEnabled()) active = false;
+            if (!watchingPresenceEnabled()) active = false;
         }
 
         if (lastWrittenInChatPresence != null
@@ -637,7 +735,7 @@ public class ChatPresenceController {
     // while the partner is looking at THAT message, not just "screen open".
 
     private final android.os.Handler viewingDebounceHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
+            MAIN_H;
     private Runnable pendingViewingWrite;
     private static final long VIEWING_DEBOUNCE_MS = 400;
     private String lastPublishedViewingId;
@@ -668,10 +766,11 @@ public class ChatPresenceController {
         if (chatId == null || uid == null) return;
 
         if (messageId != null && delegate.getActivity() != null) {
-            SecurityManager secMgr = SecurityManager.get(delegate.getActivity());
-            if (!secMgr.isWatchingPresenceEnabled()) messageId = null;
+            if (!watchingPresenceEnabled()) messageId = null;
         }
 
+        // Nothing published -> nothing to clear: skips removeValue + onDisconnect().cancel() (2 network ops) on every pause.
+        if (messageId == null && lastPublishedViewingId == null) return;
         DatabaseReference ref = FirebaseUtils.getChatViewingRef(chatId).child(uid);
         lastPublishedViewingId = messageId;
         if (messageId == null) {
@@ -711,6 +810,8 @@ public class ChatPresenceController {
         });
     }
 
+    private String watchingLabel;
+
     private void showWatchingBanner() {
         // Coming back (or first time showing) cancels any pending "just left" fade.
         cancelJustLeftWindow();
@@ -718,8 +819,13 @@ public class ChatPresenceController {
         ActivityChatBinding binding = delegate.getBinding();
         if (binding.llWatchingBanner == null) return;
 
-        String name = delegate.getPartnerName();
-        binding.llWatchingBanner.setName((name != null ? name : "") + " aapko dekh rha hai");
+        String label = watchingLabel;
+        if (label == null) {
+            String name = delegate.getPartnerName();
+            label = (name != null ? name : "") + " aapko dekh rha hai";
+            if (name != null && !name.isEmpty()) watchingLabel = label;   // cache only once the real name is known
+        }
+        binding.llWatchingBanner.setName(label);
 
         // FIX (avatar optimization — reuse core pipeline): was a flat,
         // hardcoded-720px Glide load with no tier/L2/L3 reuse — same
@@ -742,8 +848,13 @@ public class ChatPresenceController {
         }
 
         if (alreadyShowing) {
-            // Already on screen — just a content refresh, leave whatever
-            // alpha/scale the priority coordinator currently has it at.
+            // Quick return during the "just left" fade: it was dimmed to 0.6 -> restore (name already reset above),
+            // then let the priority coordinator re-apply typing precedence. Otherwise leave alpha/scale alone.
+            if (binding.llWatchingBanner.getAlpha() < 1f) {
+                binding.llWatchingBanner.setAlpha(1f);
+                com.callx.app.chat.ui.BannerPriorityCoordinator.applyCurrentPriority(
+                        binding.llWatchingBanner, binding.llTypingStrip);
+            }
             return;
         }
 
@@ -828,7 +939,7 @@ public class ChatPresenceController {
     // WAVE_PEAK_SCALES, animator already disabled for perf) has been
     // replaced by a REAL amplitude-driven waveform — see
     // RecordingPreviewController + R.id.waveform_recording_preview.
-    private final android.os.Handler waveHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final android.os.Handler waveHandler = MAIN_H;
     private Runnable waveRunnable;
     private boolean waveAnimRunning = false;
 
@@ -857,6 +968,7 @@ public class ChatPresenceController {
         recordingUnsub = ChatPresenceRepo.get().observe(
                 "recording:" + chatId + ":" + partnerUid, ref, s -> {
             boolean recording = Boolean.TRUE.equals(s.getValue(Boolean.class));
+            partnerRecordingActive = recording;
             if (recording) showVoiceRecordingStrip(); else hideVoiceRecordingStrip();
         });
     }
@@ -900,7 +1012,9 @@ public class ChatPresenceController {
         ActivityChatBinding binding = delegate.getBinding();
         if (binding == null) return;
         if (cachedRecordingStrip == null) {
-            cachedRecordingStrip = ensureVoiceRecordingStrip(binding);
+            // v1068: hide must NEVER inflate the stub (nothing to hide if it was never shown).
+            cachedRecordingStrip = binding.getRoot().findViewById(
+                    com.callx.app.chat.R.id.ll_voice_recording_strip);
         }
         android.view.View strip = cachedRecordingStrip;
         if (strip == null || strip.getVisibility() != android.view.View.VISIBLE) return;
@@ -998,8 +1112,7 @@ public class ChatPresenceController {
             scheduleReadFlush();
         }
 
-        SecurityManager secMgr = SecurityManager.get(delegate.getActivity());
-        if (!secMgr.isReadReceiptsEnabled()) return;
+        if (!readReceiptsEnabled()) return;
 
         // PERF FIX: don't fire a Firebase write per message — buffer the
         // id and flush ALL pending ids in one updateChildren() call after
@@ -1103,6 +1216,7 @@ public class ChatPresenceController {
     // ── Cleanup ───────────────────────────────────────────────────────────
 
     public void release() {
+        released = true;
         readFlushHandler.removeCallbacks(readFlushRunnable);
         flushPendingReadStatus();
         // PERF FIX ("bar bar bing"): these no longer detach the real

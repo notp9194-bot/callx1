@@ -36,6 +36,9 @@ public final class ChatWallpaperColorPicker {
 
     public interface OnColorApplied { void onApplied(); }
 
+    /** v1072: picks a colour only (no scope dialog) so the caller can show it on the live preview screen. */
+    public interface OnColorPicked { void onPicked(int color); }
+
     private ChatWallpaperColorPicker() {}
 
     /** Shows the color grid, then a this-chat/global scope choice, and saves+applies on pick. */
@@ -72,6 +75,39 @@ public final class ChatWallpaperColorPicker {
                 .setNegativeButton("Cancel", null)
                 .create();
 
+        AlertDialogStyler.showRounded(holder[0]);
+    }
+
+    /** Shows the swatch grid and hands the chosen colour back; the preview screen then does scope + apply. */
+    public static void pick(Context ctx, OnColorPicked cb) {
+        GridLayout grid = new GridLayout(ctx);
+        grid.setColumnCount(4);
+        int pad = dp(ctx, 16);
+        grid.setPadding(pad, pad, pad, pad);
+        AlertDialog[] holder = new AlertDialog[1];
+        for (int color : PRESET_COLORS) {
+            View swatch = new View(ctx);
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = dp(ctx, 56);
+            lp.height = dp(ctx, 56);
+            lp.setMargins(dp(ctx, 8), dp(ctx, 8), dp(ctx, 8), dp(ctx, 8));
+            swatch.setLayoutParams(lp);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(color);
+            bg.setStroke(dp(ctx, 1), 0x33FFFFFF);
+            swatch.setBackground(bg);
+            swatch.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                if (cb != null) cb.onPicked(color);
+            });
+            grid.addView(swatch);
+        }
+        holder[0] = new AlertDialog.Builder(ctx)
+                .setTitle("\uD83C\uDFA8 Solid Color Wallpaper")
+                .setView(grid)
+                .setNegativeButton("Cancel", null)
+                .create();
         AlertDialogStyler.showRounded(holder[0]);
     }
 

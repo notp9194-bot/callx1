@@ -66,7 +66,7 @@ public class GroupWatchingController {
     private ValueEventListener presenceListener;
 
     private final android.os.Handler presenceDebounceHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
+            com.callx.app.conversation.controllers.ChatPresenceController.sharedMainHandler();
     private Runnable pendingOffWrite;
 
     public GroupWatchingController(Delegate delegate) {
@@ -86,7 +86,7 @@ public class GroupWatchingController {
 
     private ValueEventListener viewingListener;
     private final android.os.Handler viewingDebounceHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
+            com.callx.app.conversation.controllers.ChatPresenceController.sharedMainHandler();
     private Runnable pendingViewingWrite;
     private static final long VIEWING_DEBOUNCE_MS = 400;
     private String lastPublishedViewingId;
@@ -407,7 +407,7 @@ public class GroupWatchingController {
     private static final long JUST_LEFT_GRACE_MS = 90_000;
     private long lastSeenActiveAt = 0L;
     private final android.os.Handler justLeftTickHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
+            com.callx.app.conversation.controllers.ChatPresenceController.sharedMainHandler();
     private Runnable justLeftTickRunnable;
 
     private void beginJustLeftWindow() {

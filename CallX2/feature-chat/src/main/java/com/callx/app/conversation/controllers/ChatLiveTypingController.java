@@ -39,9 +39,9 @@ public class ChatLiveTypingController {
     private static final String NODE = "typingContent";
 
     private final ChatActivityDelegate delegate;
-    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Handler handler = ChatPresenceController.sharedMainHandler();
 
-    private ValueEventListener partnerPreviewListener;
+    private Runnable partnerPreviewUnsub;   // v1070: shared + grace-warm via ChatPresenceRepo
     private String lastWrittenValue = null;
     private long lastWriteAtMs = 0L;
     // v958: trailing debounce WITHOUT a per-keystroke String copy / Runnable / remove+post: the caller hands us
@@ -63,10 +63,7 @@ public class ChatLiveTypingController {
     }
 
     public void destroy() {
-        if (partnerPreviewListener != null && delegate.getChatId() != null) {
-            contentRef().removeEventListener(partnerPreviewListener);
-            partnerPreviewListener = null;
-        }
+        if (partnerPreviewUnsub != null) { partnerPreviewUnsub.run(); partnerPreviewUnsub = null; }
         cancelPendingWrite();
         // Best-effort clear so we don't leave a stale draft visible to the
         // partner after we leave the screen.
@@ -141,20 +138,12 @@ public class ChatLiveTypingController {
 
     private void watchPartnerLivePreview() {
         if (delegate.getChatId() == null || delegate.getPartnerUid() == null) return;
-        partnerPreviewListener = new ValueEventListener() {
-            @Override
-            public void onDataChange(DataSnapshot snapshot) {
-                String text = snapshot.getValue(String.class);
-                showPartnerPreview(text);
-            }
-
-            @Override
-            public void onCancelled(DatabaseError error) { }
-        };
-        FirebaseUtils.db().getReference(NODE)
+        DatabaseReference ref = FirebaseUtils.db().getReference(NODE)
                 .child(delegate.getChatId())
-                .child(delegate.getPartnerUid())
-                .addValueEventListener(partnerPreviewListener);
+                .child(delegate.getPartnerUid());
+        partnerPreviewUnsub = com.callx.app.utils.ChatPresenceRepo.get().observe(
+                "livetyping:" + delegate.getChatId() + ":" + delegate.getPartnerUid(), ref,
+                snapshot -> showPartnerPreview(snapshot.getValue(String.class)));
     }
 
     private void showPartnerPreview(String text) {

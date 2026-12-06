@@ -54,6 +54,26 @@ import com.callx.app.utils.AvatarSizeTier;
  * person" / "tap +N -> open the watchers sheet" / "tap anywhere else ->
  * open the watchers sheet" all on a single View instead of 3 separate
  * clickable children.
+ *
+ * v1068 — ZERO-LAYOUT presence banner:
+ *  • FIXED size: onMeasure() always reports the max footprint (3 avatars / max-width pill) so
+ *    setName()/setSecondaryAvatarUrl()/setBadgeText() never requestLayout(); content is re-centred
+ *    inside the fixed box by recomputeCachedBounds() and only invalidate()d (the 20s "active Xm pehle"
+ *    ticker used to relayout every time).
+ *  • GONE is never used after the first show: setVisibility(GONE) is mapped to INVISIBLE, so hide/show
+ *    toggles are a pure draw-visibility flip (no measure/layout pass up to the root). The XML starts
+ *    INVISIBLE too, so even the first show needs no layout.
+ *  • hasOverlappingRendering()=false: BannerPriorityCoordinator / "just left" dim the banner with
+ *    setAlpha(0.55-0.6); without this Android allocates an offscreen saveLayer for the view.
+ *  • Touches outside the drawn content (avatars + pill) fall through to the message list.
+ *  • Ripple foreground (inflated on first show) replaced by a cheap pressed overlay on the pill.
+ *
+ * v1069 — HEADER-ANCHORED position: the banner no longer relies on a hard-coded 78dp margin. It finds
+ * ll_floating_top_stack (floating header + any pinned/offline/search/scheduled banner stacked under it) and
+ * keeps its avatars HEADER_GAP_DP below that stack's real bottom via setTranslationY() (RenderNode property:
+ * no layout pass). It follows the stack whenever its height changes (pinned banner appears, multi-select
+ * toolbar, font scale...). tv_sticky_date_header is moved below the banner while the banner is showing so
+ * the two never overlap. Works for ChatActivity and GroupChatActivity (same layout) without call sites.
  */
 public class WatchingBannerCanvasView extends View {
 
@@ -69,9 +89,7 @@ public class WatchingBannerCanvasView extends View {
     private static final float BADGE_TEXT_SP = 12f;
 
     private static final int COLOR_BORDER_GREEN = 0xFF22C55E;
-    private static final int COLOR_PILL_PURPLE = 0xFF6C2DC7;
     private static final int COLOR_BADGE_PURPLE = 0xFF7B3FD4;
-    private static final int COLOR_PLACEHOLDER = 0x33FFFFFF;
 
     /** Tier for these 48dp avatars — SMALL(48) undersells it slightly the
      *  way ChatAvatarBinder's own 50dp list-row tier notes, but this is the
@@ -81,9 +99,9 @@ public class WatchingBannerCanvasView extends View {
 
     private final TextPaint namePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint badgePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pillPaint = BannerShared.PILL;                    // shared, never mutated
     private final Paint avatarBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint avatarPlaceholderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint avatarPlaceholderPaint = BannerShared.PLACEHOLDER; // shared, never mutated
     private final Paint badgeFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint badgeStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF avatarRect = new RectF();
@@ -98,6 +116,8 @@ public class WatchingBannerCanvasView extends View {
     private final Rect avatar2Bounds = new Rect();
     private final Rect badgeBounds = new Rect();
     private final Rect pillBoundsInt = new Rect();
+    /** Union of everything drawn — touches outside it are not ours (view box is bigger than its content). */
+    private final Rect contentBoundsInt = new Rect();
 
     private int avatarSizePx, borderPx, overlapPx, avatarsPillGapPx;
     private int pillPadHPx, pillPadVPx, pillRadiusPx, maxNameWidthPx;
@@ -128,6 +148,63 @@ public class WatchingBannerCanvasView extends View {
     public WatchingBannerCanvasView(Context context, @Nullable AttributeSet attrs) { super(context, attrs); init(); }
     public WatchingBannerCanvasView(Context context, @Nullable AttributeSet attrs, int defStyleAttr) { super(context, attrs, defStyleAttr); init(); }
 
+    /** GONE -> INVISIBLE: the view is fixed-size, so hiding must never trigger a layout pass (see class doc).
+     *  Callers only ever compare getVisibility() against VISIBLE, which stays correct. */
+    @Override public void setVisibility(int visibility) {
+        super.setVisibility(visibility == GONE ? INVISIBLE : visibility);
+        repositionBelowHeader(); // date chip must make room (or reclaim it) when we show/hide
+    }
+
+    // ── v1069 header anchoring ──────────────────────────────────────────
+    private static final float HEADER_GAP_DP = 8f;
+    private static final float CHIP_GAP_DP = 6f;
+    @Nullable private View headerStack;
+    @Nullable private View dateChip;
+    private final View.OnLayoutChangeListener headerLayoutListener =
+            (v, l, t, r, b, ol, ot, or, ob) -> { if (b != ob) repositionBelowHeader(); };
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        View root = getRootView();
+        headerStack = root.findViewById(com.callx.app.chat.R.id.ll_floating_top_stack);
+        dateChip = root.findViewById(com.callx.app.chat.R.id.tv_sticky_date_header);
+        if (headerStack != null) headerStack.addOnLayoutChangeListener(headerLayoutListener);
+        repositionBelowHeader();
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (changed) repositionBelowHeader();
+    }
+
+    /** translationY only (no requestLayout). Avatars sit HEADER_GAP below the real header-stack bottom. */
+    private void repositionBelowHeader() {
+        final View stack = headerStack;
+        if (stack == null || stack.getHeight() == 0) return;
+        float density = getResources().getDisplayMetrics().density;
+        float desiredTop = stack.getBottom() + HEADER_GAP_DP * density - getPaddingTop();
+        float ty = desiredTop - getTop();
+        if (getTranslationY() != ty) setTranslationY(ty);
+
+        final View chip = dateChip;
+        if (chip != null) {
+            float chipTop = stack.getBottom() + HEADER_GAP_DP * density;
+            if (getVisibility() == VISIBLE && !pillBoundsInt.isEmpty()) {
+                chipTop = desiredTop + pillBoundsInt.bottom + CHIP_GAP_DP * density;
+            }
+            float cty = chipTop - chip.getTop();
+            if (chip.getTranslationY() != cty) chip.setTranslationY(cty);
+        }
+    }
+
+    /** Alpha-dimming (priority recede / "just left") must not allocate an offscreen layer. */
+    @Override public boolean hasOverlappingRendering() { return false; }
+
+    @Override protected void drawableStateChanged() {
+        super.drawableStateChanged();
+        invalidate(); // pressed overlay
+    }
+
     private void init() {
         float density = getResources().getDisplayMetrics().density;
         avatarSizePx = (int) (AVATAR_SIZE_DP * density);
@@ -150,15 +227,9 @@ public class WatchingBannerCanvasView extends View {
         badgePaint.setTextSize(spToPx(BADGE_TEXT_SP));
         badgePaint.getFontMetrics(badgeFontMetrics);
 
-        pillPaint.setStyle(Paint.Style.FILL);
-        pillPaint.setColor(COLOR_PILL_PURPLE);
-
         avatarBorderPaint.setStyle(Paint.Style.STROKE);
         avatarBorderPaint.setStrokeWidth(borderPx);
         avatarBorderPaint.setColor(COLOR_BORDER_GREEN);
-
-        avatarPlaceholderPaint.setColor(COLOR_PLACEHOLDER);
-        avatarPlaceholderPaint.setStyle(Paint.Style.FILL);
 
         badgeFillPaint.setStyle(Paint.Style.FILL);
         badgeFillPaint.setColor(COLOR_BADGE_PURPLE);
@@ -183,7 +254,15 @@ public class WatchingBannerCanvasView extends View {
         if (name.equals(nameText)) return;
         nameText = name;
         nameLayoutDirty = true;
-        requestLayout();
+        contentChanged();
+    }
+
+    /** Fixed-size view: content changes only re-centre what is drawn — no requestLayout(). */
+    private void contentChanged() {
+        if (getWidth() > 0) {
+            if (nameLayoutDirty) rebuildNameLayout();
+            recomputeCachedBounds();
+        }
         invalidate();
     }
 
@@ -237,10 +316,7 @@ public class WatchingBannerCanvasView extends View {
             pendingAvatar2Url = null;
             avatar2Bitmap = null;
         }
-        if (wasVisible != avatar2Visible) {
-            requestLayout();
-            invalidate();
-        }
+        if (wasVisible != avatar2Visible) contentChanged();
     }
 
     /** Group-only "+N" badge. Passing null/empty hides it. */
@@ -251,8 +327,7 @@ public class WatchingBannerCanvasView extends View {
         boolean textChanged = !newText.equals(badgeText);
         badgeText = newText;
         if (wasVisible != badgeVisible) {
-            requestLayout();
-            invalidate();
+            contentChanged();
         } else if (badgeVisible && textChanged) {
             // FIX (crash): see setAvatarUrl() above — invalidate(Rect) can't take null.
             if (badgeBounds.isEmpty()) invalidate(); else invalidate(badgeBounds);
@@ -269,6 +344,8 @@ public class WatchingBannerCanvasView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                // Fixed box is larger than the drawn content: let the list underneath have those touches.
+                if (!contentBoundsInt.contains((int) event.getX(), (int) event.getY())) return false;
                 touchDownRegion = hitTestRegion((int) event.getX(), (int) event.getY());
                 if (touchDownRegion != Region.NONE) return true; // consumed, resolved on UP
                 return super.onTouchEvent(event);
@@ -310,11 +387,10 @@ public class WatchingBannerCanvasView extends View {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        if (nameLayoutDirty) rebuildNameLayout();
-
-        int avatarsRowWidth = avatarsRowWidth();
-        int pillWidth = pillPadHPx * 2 + (int) Math.ceil(nameWidth);
-        int contentWidth = Math.max(avatarsRowWidth, pillWidth);
+        // FIXED footprint (max content) — independent of name/avatar2/badge, so it never changes at runtime.
+        int maxAvatarsRow = avatarSizePx + 2 * (avatarSizePx - overlapPx);
+        int maxPill = pillPadHPx * 2 + maxNameWidthPx;
+        int contentWidth = Math.max(maxAvatarsRow, maxPill);
         int contentHeight = avatarSizePx + avatarsPillGapPx + pillHeight();
 
         int width = getPaddingLeft() + contentWidth + getPaddingRight();
@@ -336,6 +412,7 @@ public class WatchingBannerCanvasView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        if (nameLayoutDirty) rebuildNameLayout();
         recomputeCachedBounds();
     }
 
@@ -370,15 +447,18 @@ public class WatchingBannerCanvasView extends View {
         int pillLeft = getPaddingLeft() + Math.max(0, (contentWidth - pillWidth) / 2);
         int pillTop = avatarsTop + avatarSizePx + avatarsPillGapPx;
         pillBoundsInt.set(pillLeft, pillTop, pillLeft + pillWidth, pillTop + pillHeight());
+
+        contentBoundsInt.set(pillBoundsInt);
+        contentBoundsInt.union(avatar1Bounds);
+        if (!avatar2Bounds.isEmpty()) contentBoundsInt.union(avatar2Bounds);
+        if (!badgeBounds.isEmpty()) contentBoundsInt.union(badgeBounds);
     }
 
     private void rebuildNameLayout() {
         nameEllipsized = TextUtils.ellipsize(nameText, namePaint, maxNameWidthPx, TextUtils.TruncateAt.END);
         nameWidth = namePaint.measureText(nameEllipsized, 0, nameEllipsized.length());
         nameLayoutDirty = false;
-        // Pill width may have changed — bounds must be redone, but only on
-        // this genuine-change path, not per draw.
-        if (getWidth() > 0) recomputeCachedBounds();
+        // Callers (contentChanged / onSizeChanged / onDraw) redo the bounds right after.
     }
 
     // ── Draw ────────────────────────────────────────────────────────────
@@ -386,13 +466,17 @@ public class WatchingBannerCanvasView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (nameLayoutDirty) rebuildNameLayout();
+        if (nameLayoutDirty) { rebuildNameLayout(); recomputeCachedBounds(); }
         if (pillBoundsInt.isEmpty() && getWidth() > 0) recomputeCachedBounds(); // first-draw edge case
 
         drawAvatar(canvas, avatar1Bounds, avatar1Bitmap);
         if (avatar2Visible) drawAvatar(canvas, avatar2Bounds, avatar2Bitmap);
         if (badgeVisible) drawBadge(canvas, badgeBounds);
         drawPill(canvas, pillBoundsInt);
+        if (isPressed()) {
+            pillRect.set(pillBoundsInt);
+            canvas.drawRoundRect(pillRect, pillRadiusPx, pillRadiusPx, BannerShared.PRESSED);
+        }
     }
 
     private void drawAvatar(Canvas canvas, Rect bounds, @Nullable Bitmap bitmap) {
@@ -434,6 +518,9 @@ public class WatchingBannerCanvasView extends View {
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        if (headerStack != null) headerStack.removeOnLayoutChangeListener(headerLayoutListener);
+        headerStack = null;
+        dateChip = null;
         // bindBitmap() has no external target to Glide.clear() — in-flight
         // requests are left to finish, and the staleness checks in
         // setAvatarUrl()/setSecondaryAvatarUrl()'s callbacks discard the
