@@ -289,6 +289,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
         WP_EXEC.execute(() -> {
             if (seq != decodeSeq) return;                  // superseded while queued: skip the decode entirely
             final Bitmap b = WallpaperBitmapUtil.decode(app, image, maxDim);
+            if (b != null) b.prepareToDraw();   // v1078: GPU texture upload starts now (this thread), not inside the first frame
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed() || seq != decodeSeq) {   // destroyed or a newer pick won
                     if (b != null) b.recycle();
@@ -432,6 +433,20 @@ public class BubblePreviewActivity extends AppCompatActivity {
         dp.setMargins(0, ui.dp(8), 0, ui.dp(10));
         panel.addView(done, dp);
         return panel;
+    }
+
+    private void hideNavBar() {
+        final androidx.core.view.WindowInsetsControllerCompat c =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        c.setSystemBarsBehavior(androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        c.hide(WindowInsetsCompat.Type.navigationBars());
+    }
+
+    /** The system re-shows the bar after the gallery picker / dialogs: hide it again when focus returns. */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && wpMode) hideNavBar();
     }
 
     private void ensureSheet() {

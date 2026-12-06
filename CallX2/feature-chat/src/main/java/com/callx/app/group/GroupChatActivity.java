@@ -797,9 +797,10 @@ public class GroupChatActivity extends AppCompatActivity
         applyWallpaper();   // v1072: returning from the wallpaper preview screen (tag compare: free when unchanged)
         // Re-assert chosen display mode (system can restore bars after
         // returning from a picker / dialog / app-switch).
-        applyChatDisplayMode();
         final boolean fromViewer = pauseWorkDeferred;   // media viewer closed: its pause half was skipped, skip the mirror
         pauseWorkDeferred = false;
+        // v1080: bars are unchanged after the viewer (shared bar state) and onWindowFocusChanged(true) re-asserts anyway
+        if (!fromViewer) applyChatDisplayMode();
         if (!fromViewer) {
             if (watchingController != null) watchingController.setOurInChatScreen(true);
             onTypingStripScreenResumed();

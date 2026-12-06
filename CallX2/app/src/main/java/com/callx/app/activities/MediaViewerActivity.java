@@ -240,20 +240,30 @@ public class MediaViewerActivity extends AppCompatActivity {
 
     /** Opened from a chat that is in Normal display mode: keep the system bars exactly as the chat has them. */
     private boolean keepChatBars;
+    /**
+     * v1079: opened from a chat that is in Immersive mode. The viewer now uses the SAME mechanism, flags and bar
+     * colours as the chat ({@code ImmersiveModeUtils.enterImmersive}, chat_unified_bg, no legacy FLAG_FULLSCREEN),
+     * so opening/closing the viewer changes NO system-bar state: no status-bar flash (the old black strip over the
+     * header's top half on close) and no inset re-dispatch in the chat underneath.
+     */
+    private boolean chatImmersive;
 
-    private boolean shouldKeepChatBars() {
+    private boolean isFromChat() {
         Intent in = getIntent();
         if (in == null) return false;
-        final boolean fromChat = in.getBooleanExtra(com.callx.app.utils.MediaViewerRectProvider.EXTRA_LIVE_RECT, false)
+        return in.getBooleanExtra(com.callx.app.utils.MediaViewerRectProvider.EXTRA_LIVE_RECT, false)
                 || in.getStringExtra("chatId") != null;
-        return fromChat && !com.callx.app.utils.ChatDisplayModePrefs.isImmersiveMode(this);
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // Must precede super.onCreate/setContentView: swaps the manifest's fullscreen theme for the no-fullscreen twin.
-        keepChatBars = shouldKeepChatBars();
-        if (keepChatBars) setTheme(com.callx.app.R.style.Theme_CallX_Fullscreen_Translucent_KeepBars);
+        final boolean fromChat = isFromChat();
+        final boolean chatNormal = !com.callx.app.utils.ChatDisplayModePrefs.isImmersiveMode(this);
+        keepChatBars = fromChat && chatNormal;
+        chatImmersive = fromChat && !chatNormal;
+        // both chat-launched variants use the no-FLAG_FULLSCREEN twin theme (chat bar colours, never black)
+        if (keepChatBars || chatImmersive) setTheme(com.callx.app.R.style.Theme_CallX_Fullscreen_Translucent_KeepBars);
         super.onCreate(savedInstanceState);
 
         // PERF: grab the tap-time prepared player first thing, and stamp onCreate for the perf log.
@@ -264,7 +274,7 @@ public class MediaViewerActivity extends AppCompatActivity {
 
         // Full-screen immersive
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (!keepChatBars) WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        if (!keepChatBars && !chatImmersive) WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         // MEDIA_VIEWER_TELEGRAM_CLOSE — belt-and-suspenders alongside the
         // Theme.CallX.Fullscreen.Translucent manifest theme: makes sure the
         // Window itself paints nothing behind binding.getRoot(), so the
@@ -284,6 +294,9 @@ public class MediaViewerActivity extends AppCompatActivity {
                     == android.content.res.Configuration.UI_MODE_NIGHT_YES;
             WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
                     .setAppearanceLightStatusBars(!night);
+        } else if (chatImmersive) {
+            // same call the chat itself uses -> identical bar state on both windows (see field doc)
+            com.callx.app.utils.ImmersiveModeUtils.enterImmersive(this);
         } else {
             hideSystemUI();
         }

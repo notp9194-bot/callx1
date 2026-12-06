@@ -30,9 +30,20 @@ public final class ImmersiveModeUtils {
 
     private ImmersiveModeUtils() {}
 
+    /**
+     * v1078: which regime the chat window is in RIGHT NOW. Immersive = edge-to-edge (decorFitsSystemWindows
+     * false: content draws under the bars, so the header must add the status-bar inset itself, e.g. while the
+     * bar is swiped back in). Normal = decorFitsSystemWindows(true): the system ALREADY pushes the whole content
+     * below the status bar, so the header must add NOTHING — adding the inset again was the "header too low in
+     * Normal mode" bug (inset counted twice). Set at the very top of enter/exitImmersive so it is correct
+     * before the next inset dispatch.
+     */
+    private static volatile boolean sImmersive;
+
     /** Fully hides status bar + nav bar for this activity's window. */
     public static void enterImmersive(Activity activity) {
         if (activity == null || activity.getWindow() == null) return;
+        sImmersive = true;
         Window window = activity.getWindow();
 
         WindowCompat.setDecorFitsSystemWindows(window, false);
@@ -93,6 +104,7 @@ public final class ImmersiveModeUtils {
      */
     public static void exitImmersive(Activity activity) {
         if (activity == null || activity.getWindow() == null) return;
+        sImmersive = false;
         Window window = activity.getWindow();
 
         WindowCompat.setDecorFitsSystemWindows(window, true);
@@ -138,10 +150,14 @@ public final class ImmersiveModeUtils {
     public static void applyMode(Activity activity, boolean immersive, boolean force) {
         if (activity == null || activity.getWindow() == null) return;
         final Boolean last = LAST_MODE.get(activity);
+        sImmersive = immersive;
         if (!force && last != null && last == immersive && barsAlreadyInState(activity, immersive)) return;
         LAST_MODE.put(activity, immersive);
         if (immersive) enterImmersive(activity);
         else exitImmersive(activity);
+        // runtime switch (user picked another mode in the sheet): the header's padding was computed for the
+        // OLD regime, so re-dispatch insets once (one pass; not done on first apply, the view isn't attached yet)
+        if (last != null && last != immersive) ViewCompat.requestApplyInsets(activity.getWindow().getDecorView());
     }
 
     private static boolean barsAlreadyInState(Activity activity, boolean immersive) {
@@ -176,14 +192,15 @@ public final class ImmersiveModeUtils {
         // v1064 PERF: the status-bar height is the same for every screen of the process. Apply the last known value
         // NOW (before the first layout) so the first inset dispatch finds an unchanged value -> no extra
         // setPadding/requestLayout pass on the header right after the first frame.
-        final int known = sStatusBarTop;
+        final int known = sImmersive ? sStatusBarTop : 0;    // Normal mode: correct value is known up-front (0)
         if (known >= 0) {
             lastTop[0] = known;
             topBar.setPadding(baseLeft, baseTop + known, baseRight, baseBottom);
         }
         ViewCompat.setOnApplyWindowInsetsListener(topBar, (v, insets) -> {
-            final int top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
-            sStatusBarTop = top;
+            // Normal mode: the system already fitted the content below the status bar -> add nothing.
+            final int top = sImmersive ? insets.getInsets(WindowInsetsCompat.Type.statusBars()).top : 0;
+            if (sImmersive) sStatusBarTop = top;
             if (top != lastTop[0]) {
                 lastTop[0] = top;
                 v.setPadding(baseLeft, baseTop + top, baseRight, baseBottom);

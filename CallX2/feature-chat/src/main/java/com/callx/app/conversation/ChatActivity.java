@@ -1474,7 +1474,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         mark("r1 super.onResume");
         // Re-assert chosen display mode (system can restore bars after
         // returning from a picker / dialog / app-switch).
-        applyChatDisplayMode();
+        // v1080: coming back from the media viewer the bars are unchanged BY DESIGN (the viewer shares this window's
+        // bar state), and onWindowFocusChanged(true) re-asserts right after anyway -> skip the duplicate pass here.
+        if (!fromViewer) applyChatDisplayMode();
         mark("r2a applyChatDisplayMode");
 
         // E2EE: surface a "security code changed" system bubble if one
