@@ -19,3 +19,8 @@
 - preDecodeGridCell(): single pre-decode path (IO warm + look-ahead), sent albums now warmed too (localItemFile); dedupes vs bind-time decode and recycles the loser.
 - BubbleBitmapPipeline PRELOAD_EXEC: queue 16 -> 48, 2 background threads on >=6 cores.
 - MEDIA_GRID_BITMAP_CACHE: ComponentCallbacks2 trim (RUNNING_LOW -> half, BACKGROUND+/low memory -> evictAll).
+
+## v1059 album corners
+- Bug: every album cell used a flat 4dp radius while the bubble is 12dp and the grid sits 2dp inside -> outer grid corners poked past the bubble curve.
+- Fix (MediaGroupRenderer.prepareShapes/drawCell): outer grid corners = 12dp - 2dp inset = 10dp (concentric with bubble); corners between cells stay 4dp; the tail corner (top-start on the run's first bubble, only when no reply strip) = 2dp (bubble corner is square there).
+- Uniform cells still use drawRoundRect; only mixed-radius cells use a cached Path. Master download scrim, per-cell dim, +N overlay, border and per-item caption strip follow the same shapes.

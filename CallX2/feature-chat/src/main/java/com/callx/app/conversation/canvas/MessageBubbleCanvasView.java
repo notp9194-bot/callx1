@@ -356,7 +356,10 @@ public class MessageBubbleCanvasView extends View {
     // nested rect. Pill/badge treatment below also reworked to a softer
     // "glass" look (bigger radius, subtle border, slightly deeper scrim)
     // instead of the flat hard-edged translucent rectangle.
-    static final float MEDIA_CORNER_RADIUS_DP  = 12f;
+    // v1060: 12 -> 10 = CORNER_RADIUS_DP (12) - MEDIA_TIGHT_INSET_DP (2). The media sits 2dp inside the bubble,
+    // so concentric corners need bubble radius minus inset; with 12 on both, the bubble frame bulged into a fat
+    // wedge at the top-left/top-right corners. Keep MediaViewerActivity.BUBBLE_MEDIA_CORNER_RADIUS_DP in sync.
+    static final float MEDIA_CORNER_RADIUS_DP  = 10f;
     static final float MEDIA_MARGIN_DP         = 2f;   // unused (kept for reference) — the real media/bubble-edge gap is MEDIA_TIGHT_INSET_DP, applied where mediaRect is set
     // v34: WhatsApp-level approach — the image/video itself now sits
     // almost flush against the bubble edge (2dp, just enough for the

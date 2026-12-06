@@ -1394,6 +1394,21 @@ public class MessagePagingAdapter
         return res;
     }
 
+    /** v1060: CDN thumb long-side bucket for an album cell (decode px incl. 15% headroom -> 240/360/480/720/960). */
+    static int albumThumbSide(int[] cellPx) {
+        final int need = cellPx == null ? 240 : Math.max(cellPx[0], cellPx[1]);
+        if (need <= 240) return 240;
+        if (need <= 360) return 360;
+        if (need <= 480) return 480;
+        if (need <= 720) return 720;
+        return 960;
+    }
+
+    /** v1060: the ONE derived album thumb URL (bind + look-ahead preload must agree, or the preload warms a different variant). */
+    static String albumDerivedThumbUrl(String cellUrl, int[] cellPx) {
+        return com.callx.app.utils.CloudinaryUploader.deriveLimitThumbUrl(cellUrl, albumThumbSide(cellPx), "webp");
+    }
+
     /** Single-cell variant (tap-to-download path). */
     static int[] groupCellPx(android.content.Context ctx,
                              java.util.List<java.util.Map<String, Object>> items, int index) {
@@ -1559,7 +1574,7 @@ public class MessagePagingAdapter
             if (sentAlbum) continue; // sent without a usable local file: bind() loads the remote thumb itself
             final String loadUrl;
             if (!cellThumb.isEmpty()) loadUrl = cellThumb;
-            else if (isImageCell && !cellUrl.isEmpty()) loadUrl = com.callx.app.utils.CloudinaryUploader.deriveThumbUrl(cellUrl, 200, "webp");
+            else if (isImageCell && !cellUrl.isEmpty()) loadUrl = albumDerivedThumbUrl(cellUrl, gbc.px[i]);
             else continue; // video without thumb: never pull the raw mp4 for a look-ahead
             final int[] px = gbc.px[i];
             if (MEDIA_GRID_BITMAP_CACHE.get(poolKey(loadUrl, px[0], px[1])) != null) continue;
@@ -7745,7 +7760,9 @@ public class MessagePagingAdapter
                     // AVIF but not guaranteed), whereas forcing webp here
                     // gives a predictable, always-smaller (~30% vs JPEG)
                     // thumbnail payload for every chat bubble.
-                    loadUrl = com.callx.app.utils.CloudinaryUploader.deriveThumbUrl(cellUrl, 200, "webp");
+                    // v1060: size by the REAL cell px (bucketed so the CDN keeps few variants) and keep the aspect
+                    // (c_limit) — was a fixed 200px square c_fill, upscaled 2-4x into big cells and cropped twice.
+                    loadUrl = albumDerivedThumbUrl(cellUrl, gcAll[Math.min(cellIndex, gcAll.length - 1)]);
                     cellPending[i] = true;
                 } else {
                     loadUrl = cellUrl;

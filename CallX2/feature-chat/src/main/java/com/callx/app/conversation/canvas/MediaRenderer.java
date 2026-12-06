@@ -160,49 +160,59 @@ final class MediaRenderer {
      *        MessageBubbleCanvasView#drawMediaWithOptionalCache() for the
      *        full picture (pun intended).
      */
-    // WhatsApp: on the bubble's tail side the media's top corner is square (the tail grows
-    // out of it); otherwise a round image corner inside a square bubble corner leaves a
-    // small notch. drawRoundRect can't do per-corner radii, so after the normal rounded
-    // draw we paint ONLY the corner filler (square minus quarter-circle) with the same
-    // paint/shader — a few vertices, no extra overdraw, no alpha doubling for scrims.
-    private final android.graphics.Path tailCornerPath = new android.graphics.Path();
-    private final android.graphics.RectF tailCornerOval = new android.graphics.RectF();
-    // PERF: the filler path is rebuilt only when its geometry changes (media draw can run
-    // every frame during download/upload progress; a mutated Path = a re-rasterised texture).
-    private float tcL = Float.NaN, tcT, tcR;
-    private boolean tcSent;
+    // v1060: ONE per-corner shape for bitmap, placeholder, hairline border and download-gate scrim.
+    // Before, the fill used drawRoundRect (+ a "square the tail corner" filler painted on top) while the
+    // border/scrim kept tracing a fully rounded rect — so on the tail side the hairline cut across the
+    // squared image corner. Radii now:
+    //   - every corner  = CORNER_RADIUS_DP - MEDIA_TIGHT_INSET_DP (10dp), i.e. CONCENTRIC with the bubble's
+    //     12dp corner (the media sits 2dp inside it), so the bubble frame has the same width all the way
+    //     round the corner instead of a fat wedge;
+    //   - the corner the bubble tail grows from (run head, nothing above the media) = square, like the bubble.
+    // Uniform shapes keep the cheap drawRoundRect path; only the tail-corner shape uses a cached Path.
+    private final android.graphics.Path mediaShapePath = new android.graphics.Path();
+    private final float[] mediaShapeRadii = new float[8];
+    private final float[] mediaShapeSig = new float[6];   // l, t, r, b, radius, sent(1/0)
+    private boolean mediaShapeValid;
+    private boolean mediaShapeUniform = true;
+    private float mediaShapeR;
 
-    private void squareTailCorner(Canvas canvas, android.graphics.Paint paint, float r) {
-        if (!host.isBubbleTailShown() || r <= 0f) return;
+    /** Corner radius (px) for the current bind: true circle for a video note, concentric radius otherwise. */
+    private float mediaCornerR() {
+        if (host.isVideoNote) return Math.min(host.mediaRect.width(), host.mediaRect.height()) / 2f;
+        return MessageBubbleCanvasView.mediaCornerPx(host.density);
+    }
+
+    private void prepareMediaShape(float r) {
+        mediaShapeR = r;
         final android.graphics.RectF m = host.mediaRect;
-        final android.graphics.Path p = tailCornerPath;
+        final boolean tailTop = !host.isVideoNote && host.isBubbleTailShown() && !host.hasReply && r > 0f;
+        mediaShapeUniform = !tailTop;
+        if (!tailTop) return;
         final boolean sent = host.sent;
-        final float x = sent ? m.right : m.left;
-        if (x != tcL || m.top != tcT || r != tcR || sent != tcSent) {
-            tcL = x; tcT = m.top; tcR = r; tcSent = sent;
-            p.reset();
-            if (sent) {                                    // tail at the top-RIGHT
-                p.moveTo(m.right, m.top);
-                p.lineTo(m.right - r, m.top);
-                tailCornerOval.set(m.right - 2f * r, m.top, m.right, m.top + 2f * r);
-                p.arcTo(tailCornerOval, 270f, 90f, false);
-            } else {                                       // tail at the top-LEFT
-                p.moveTo(m.left, m.top);
-                p.lineTo(m.left, m.top + r);
-                tailCornerOval.set(m.left, m.top, m.left + 2f * r, m.top + 2f * r);
-                p.arcTo(tailCornerOval, 180f, 90f, false);
-            }
-            p.close();
-        }
-        canvas.drawPath(p, paint);
+        final float[] sg = mediaShapeSig;
+        // PERF: the Path is rebuilt only when its geometry changes (media draw can run every frame during
+        // download/upload progress; a mutated Path = a re-rasterised texture).
+        if (mediaShapeValid && sg[0] == m.left && sg[1] == m.top && sg[2] == m.right && sg[3] == m.bottom
+                && sg[4] == r && (sg[5] == 1f) == sent) return;
+        sg[0] = m.left; sg[1] = m.top; sg[2] = m.right; sg[3] = m.bottom; sg[4] = r; sg[5] = sent ? 1f : 0f;
+        final float tl = sent ? r : 0f, tr = sent ? 0f : r;     // tail corner (top-end of the sender side) = square
+        final float[] rad = mediaShapeRadii;
+        rad[0] = tl; rad[1] = tl; rad[2] = tr; rad[3] = tr; rad[4] = r; rad[5] = r; rad[6] = r; rad[7] = r;
+        mediaShapePath.rewind();
+        mediaShapePath.addRoundRect(m, rad, android.graphics.Path.Direction.CW);
+        mediaShapeValid = true;
+    }
+
+    private void drawMediaShape(Canvas canvas, android.graphics.Paint paint) {
+        prepareMediaShape(mediaCornerR());
+        if (mediaShapeUniform) canvas.drawRoundRect(host.mediaRect, mediaShapeR, mediaShapeR, paint);
+        else canvas.drawPath(mediaShapePath, paint);
     }
 
     void draw(Canvas canvas, int hPad, int vPad, boolean spinnerHandledSeparately) {
-        float r = MessageBubbleCanvasView.mediaCornerPx(host.density);
         // Circular video note: radius = half the (square) slot -> drawRoundRect draws a true circle,
         // same BitmapShader path as every other media bubble (no clipPath, no extra layer).
-        final boolean note = host.isVideoNote;
-        if (note) r = Math.min(host.mediaRect.width(), host.mediaRect.height()) / 2f;
+        // See drawMediaShape() for the per-corner (concentric / tail-square) shape.
         // BUG FIX: defense-in-depth alongside MessagePagingAdapter's
         // safeCacheCopy()/putBitmapSafely() — this is the last line of
         // defense right at the point BitmapShader construction previously
@@ -289,8 +299,7 @@ final class MediaRenderer {
                 if (sk != null) SHADERS.put(sk, shader);
                 }
             }
-            canvas.drawRoundRect(host.mediaRect, r, r, host.mediaBitmapPaint);
-            if (!note) squareTailCorner(canvas, host.mediaBitmapPaint, r);
+            drawMediaShape(canvas, host.mediaBitmapPaint);
         } else {
             // Not decoded yet — plain placeholder box, same rounded shape.
             // Also drop any stale cached shader so a bitmap arriving later
@@ -299,8 +308,7 @@ final class MediaRenderer {
             // object identity never colliding — clearing is the safe explicit choice).
             cachedShader = null;
             cachedShaderBitmap = null;
-            canvas.drawRoundRect(host.mediaRect, r, r, host.mediaPlaceholderPaint);
-            if (!note) squareTailCorner(canvas, host.mediaPlaceholderPaint, r);
+            drawMediaShape(canvas, host.mediaPlaceholderPaint);
         }
 
         // PREMIUM REDESIGN (v32): hairline glass edge traced around the
@@ -308,7 +316,7 @@ final class MediaRenderer {
         // badge/timestamp pill all share this same subtle-border language
         // so the whole media bubble reads as one deliberate "glass card"
         // instead of a flat rounded rect with things floating on top of it.
-        canvas.drawRoundRect(host.mediaRect, r, r, host.mediaBorderPaint);
+        drawMediaShape(canvas, host.mediaBorderPaint);
 
         // ── GIF badge — "GIF" pill in top-start corner, WhatsApp/Telegram style ──
         if (host.isGifBubble) {
@@ -682,9 +690,7 @@ final class MediaRenderer {
      * setMediaDownloadGate()/setMediaDownloadProgress().
      */
     private void drawMediaGateScrim(Canvas canvas) {
-        float r = MessageBubbleCanvasView.mediaCornerPx(host.density);
-        canvas.drawRoundRect(host.mediaRect, r, r, host.mediaGateScrimPaint);
-        squareTailCorner(canvas, host.mediaGateScrimPaint, r);
+        drawMediaShape(canvas, host.mediaGateScrimPaint);
     }
 
     /** v853: gate pill, drawn from the host's overlay layer on every progress/spinner tick. */

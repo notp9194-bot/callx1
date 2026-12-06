@@ -40,6 +40,22 @@ public class CloudinaryUploader {
     }
 
     /**
+     * v1060: aspect-preserving thumb with an explicit delivery format (e.g. "webp"). Same c_limit semantics as
+     * {@link #deriveLimitThumbUrl(String, int)} — no square crop, so a wide/tall album cell is not cropped twice
+     * (once by the CDN, once by the cell's centerCrop) and keeps its real aspect for sharp downsampling.
+     */
+    public static String deriveLimitThumbUrl(String secureUrl, int maxSide, String format) {
+        if (secureUrl == null || secureUrl.isEmpty()) return secureUrl;
+        String marker = "/upload/";
+        int idx = secureUrl.indexOf(marker);
+        if (idx < 0) return secureUrl;
+        String f = (format == null || format.isEmpty()) ? "auto" : format;
+        String transform = "c_limit,w_" + maxSide + ",h_" + maxSide + ",q_auto,f_" + f + "/";
+        return secureUrl.substring(0, idx + marker.length()) + transform
+                + secureUrl.substring(idx + marker.length());
+    }
+
+    /**
      * Aspect-preserving variant of {@link #deriveThumbUrl}: {@code c_limit} scales the
      * longest side down to {@code maxSide} WITHOUT cropping, so a blur-up / cover thumb
      * lines up with the full image (a square c_fill crop would visibly jump on cross-fade).

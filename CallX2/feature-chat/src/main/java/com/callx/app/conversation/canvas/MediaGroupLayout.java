@@ -25,7 +25,11 @@ public final class MediaGroupLayout {
     private static final int[][] PATS_5 = {{2, 3}, {3, 2}};
     private static final int[][] PATS_6 = {{3, 3}, {2, 4}, {4, 2}};
 
-    public static int outLength() { return 2 + 4 * MAX_VISIBLE; }
+    /** Offset of the clamped-aspect scratch inside {@code out} (v1060: was a per-call new float[6]). */
+    private static final int RO = 2 + 4 * MAX_VISIBLE;
+
+    /** Size of the caller-owned buffer: 2 header + 4/cell + MAX_VISIBLE scratch floats (zero allocation in compute). */
+    public static int outLength() { return RO + MAX_VISIBLE; }
 
     /** width/height of one media item map ("width"/"height" keys); 1f when unknown (audio/file/old msgs). */
     public static float aspectOf(Map<String, Object> item) {
@@ -48,53 +52,53 @@ public final class MediaGroupLayout {
         if (n > MAX_VISIBLE) n = MAX_VISIBLE;
         final int W = Math.round(WIDTH_DP * density);
         final int g = Math.max(1, Math.round(GAP_DP * density));
-        final float[] r = new float[MAX_VISIBLE];   // tiny, non-escaping
-        for (int i = 0; i < n; i++) r[i] = clamp(aspects[i], R_MIN, R_MAX);
+        final float[] r = out;   // v1060: clamped aspects live in out[RO..RO+n) -> no allocation at all
+        for (int i = 0; i < n; i++) r[RO + i] = clamp(aspects[i], R_MIN, R_MAX);
         final float w = W;
 
         float H;
         if (n == 1) {
-            H = clamp(w / r[0], 0.55f * w, 1.25f * w);
+            H = clamp(w / r[RO], 0.55f * w, 1.25f * w);
             set(out, 0, 0, 0, W, Math.round(H));
         } else if (n == 2) {
-            if (r[0] > 1.35f && r[1] > 1.35f) {                       // both wide -> stack
-                int h0 = Math.round(clamp(w / r[0], 0.40f * w, 0.62f * w));
-                int h1 = Math.round(clamp(w / r[1], 0.40f * w, 0.62f * w));
+            if (r[RO] > 1.35f && r[RO + 1] > 1.35f) {                       // both wide -> stack
+                int h0 = Math.round(clamp(w / r[RO], 0.40f * w, 0.62f * w));
+                int h1 = Math.round(clamp(w / r[RO + 1], 0.40f * w, 0.62f * w));
                 set(out, 0, 0, 0, W, h0);
                 set(out, 1, 0, h0 + g, W, h0 + g + h1);
                 H = h0 + g + h1;
             } else {                                                   // side by side, width ~ ratio
-                float rh = clamp((w - g) / (r[0] + r[1]), 0.45f * w, 0.90f * w);
+                float rh = clamp((w - g) / (r[RO] + r[RO + 1]), 0.45f * w, 0.90f * w);
                 row(out, r, 0, 2, 0, rh, W, g);
                 H = Math.round(rh);
             }
         } else if (n == 3) {
-            if (r[0] > WIDE) {                                         // wide first: 1 on top, 2 below
-                float h0 = clamp(w / r[0], 0.45f * w, 0.75f * w);
-                float h1 = clamp((w - g) / (r[1] + r[2]), 0.30f * w, 0.55f * w);
+            if (r[RO] > WIDE) {                                         // wide first: 1 on top, 2 below
+                float h0 = clamp(w / r[RO], 0.45f * w, 0.75f * w);
+                float h1 = clamp((w - g) / (r[RO + 1] + r[RO + 2]), 0.30f * w, 0.55f * w);
                 row(out, r, 0, 1, 0, h0, W, g);
                 int top1 = Math.round(h0) + g;
                 row(out, r, 1, 3, top1, h1, W, g);
                 H = top1 + Math.round(h1);
             } else {                                                   // tall/square first: big left, 2 stacked right
                 int wL = Math.round(0.62f * (W - g));
-                float hh = clamp(wL / r[0], 0.65f * w, 1.15f * w);
+                float hh = clamp(wL / r[RO], 0.65f * w, 1.15f * w);
                 int Hi = Math.round(hh);
                 set(out, 0, 0, 0, wL, Hi);
                 column(out, 1, 2, wL + g, W, Hi, g);
                 H = Hi;
             }
         } else if (n == 4) {
-            if (r[0] > WIDE) {                                         // wide first: 1 on top, 3 below
-                float h0 = clamp(w / r[0], 0.40f * w, 0.70f * w);
-                float h1 = clamp((w - 2 * g) / (r[1] + r[2] + r[3]), 0.25f * w, 0.45f * w);
+            if (r[RO] > WIDE) {                                         // wide first: 1 on top, 3 below
+                float h0 = clamp(w / r[RO], 0.40f * w, 0.70f * w);
+                float h1 = clamp((w - 2 * g) / (r[RO + 1] + r[RO + 2] + r[RO + 3]), 0.25f * w, 0.45f * w);
                 row(out, r, 0, 1, 0, h0, W, g);
                 int top1 = Math.round(h0) + g;
                 row(out, r, 1, 4, top1, h1, W, g);
                 H = top1 + Math.round(h1);
             } else {                                                   // big left, 3 stacked right
                 int wL = Math.round(0.66f * (W - g));
-                float hh = clamp(wL / r[0], 0.80f * w, 1.25f * w);
+                float hh = clamp(wL / r[RO], 0.80f * w, 1.25f * w);
                 int Hi = Math.round(hh);
                 set(out, 0, 0, 0, wL, Hi);
                 column(out, 1, 3, wL + g, W, Hi, g);
@@ -105,8 +109,8 @@ public final class MediaGroupLayout {
             int best = 0; float bestScore = Float.MAX_VALUE, bestH = 0;
             for (int p = 0; p < pats.length; p++) {
                 int a = pats[p][0], b = pats[p][1];
-                float h0 = (w - (a - 1) * g) / sum(r, 0, a);
-                float h1 = (w - (b - 1) * g) / sum(r, a, a + b);
+                float h0 = (w - (a - 1) * g) / sum(r, RO + 0, RO + a);
+                float h1 = (w - (b - 1) * g) / sum(r, RO + a, RO + a + b);
                 float tot = h0 + g + h1;
                 float score = Math.abs(tot - 0.90f * w);
                 // Never pick a split whose row would make tiny thumbnails (e.g. 4 cells at ~50dp tall).
@@ -115,8 +119,8 @@ public final class MediaGroupLayout {
                 if (score < bestScore) { bestScore = score; best = p; bestH = tot; }
             }
             int a = pats[best][0], b = pats[best][1];
-            float h0 = (w - (a - 1) * g) / sum(r, 0, a);
-            float h1 = (w - (b - 1) * g) / sum(r, a, a + b);
+            float h0 = (w - (a - 1) * g) / sum(r, RO + 0, RO + a);
+            float h1 = (w - (b - 1) * g) / sum(r, RO + a, RO + a + b);
             float scale = clamp(bestH, 0.55f * w, 1.20f * w) / bestH;  // uniform squeeze, center-crop hides it
             h0 *= scale; h1 *= scale;
             row(out, r, 0, a, 0, h0, W, g);
@@ -132,11 +136,11 @@ public final class MediaGroupLayout {
     private static void row(float[] out, float[] r, int from, int to, int top, float rowH, int W, int g) {
         final int c = to - from;
         final float avail = W - (c - 1) * g;
-        final float s = sum(r, from, to);
+        final float s = sum(r, RO + from, RO + to);
         final int t = top, b = top + Math.round(rowH);
         float x = 0f;
         for (int i = from; i < to; i++) {
-            float cw = avail * r[i] / s;
+            float cw = avail * r[RO + i] / s;
             int l = Math.round(x);
             int rt = (i == to - 1) ? W : Math.round(x + cw);
             set(out, i, l, t, rt, b);

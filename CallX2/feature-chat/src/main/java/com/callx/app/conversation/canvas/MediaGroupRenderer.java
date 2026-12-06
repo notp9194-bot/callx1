@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -80,6 +81,76 @@ final class MediaGroupRenderer {
     private final float[] cellCaptionMaxW = new float[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
     private final CharSequence[] cellCaptionDisplay = new CharSequence[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
 
+    // ── v1059: per-cell corner shapes ───────────────────────────────────────
+    // The album sits 2dp inside the bubble, whose corners are CORNER_RADIUS_DP (12dp). Every cell used a flat 4dp,
+    // so the grid's outer corners poked out past the bubble's curve. Outer grid corners are now concentric with the
+    // bubble (12dp - 2dp inset = 10dp); corners between cells stay 4dp; the corner the bubble tail grows from
+    // (top-start on the run's first bubble) is square (v1060: 0dp, was 2dp), exactly like the bubble itself and
+    // like single media (MediaRenderer.prepareMediaShape).
+    private static final float GROUP_TAIL_CORNER_DP = 0f;
+    private final boolean[] cellUniform = new boolean[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
+    private final float[] cellUR = new float[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
+    private final float[][] cellRadii = new float[MessageBubbleCanvasView.GROUP_MAX_VISIBLE][8];
+    private final float[][] cellSig = new float[MessageBubbleCanvasView.GROUP_MAX_VISIBLE][12];
+    private final Path[] cellPaths = new Path[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
+    private final RectF gridShapeRect = new RectF();
+    private final Path gridPath = new Path();
+    private final float[] gridRadii = new float[8];
+    private final float[] gridSig = new float[12];
+
+    /** Cheap (<= 6 cells x a few compares); Paths are rebuilt only when rect/radii actually changed. */
+    private void prepareShapes() {
+        final float d = host.density;
+        final float inner = MessageBubbleCanvasView.GROUP_CORNER_R * d;
+        final float outer = Math.max(inner,
+                (MessageBubbleCanvasView.CORNER_RADIUS_DP - MessageBubbleCanvasView.MEDIA_TIGHT_INSET_DP) * d);
+        final float tailR = GROUP_TAIL_CORNER_DP * d;
+        final RectF g = host.groupContentRect;
+        final boolean tailTop = host.isBubbleTailShown() && !host.hasReply;
+        final boolean sent = host.sent;
+        final float eps = 1f;
+        final int n = Math.min(host.groupVisibleCount, cellUniform.length);
+        for (int i = 0; i < n; i++) {
+            final RectF r = host.groupRects[i];
+            final boolean L = r.left <= g.left + eps, T = r.top <= g.top + eps;
+            final boolean R = r.right >= g.right - eps, B = r.bottom >= g.bottom - eps;
+            float tl = (L && T) ? outer : inner, tr = (R && T) ? outer : inner;
+            float br = (R && B) ? outer : inner, bl = (L && B) ? outer : inner;
+            if (tailTop) { if (sent) { if (R && T) tr = tailR; } else if (L && T) tl = tailR; }
+            final float[] rad = cellRadii[i];
+            rad[0] = tl; rad[1] = tl; rad[2] = tr; rad[3] = tr; rad[4] = br; rad[5] = br; rad[6] = bl; rad[7] = bl;
+            final boolean uniform = tl == tr && tr == br && br == bl;
+            cellUniform[i] = uniform;
+            cellUR[i] = tl;
+            if (uniform) continue;                       // drawRoundRect fast path, no Path needed
+            final float[] sg = cellSig[i];
+            if (cellPaths[i] != null && sg[0] == r.left && sg[1] == r.top && sg[2] == r.right && sg[3] == r.bottom
+                    && sg[4] == tl && sg[5] == tr && sg[6] == br && sg[7] == bl) continue;
+            sg[0] = r.left; sg[1] = r.top; sg[2] = r.right; sg[3] = r.bottom;
+            sg[4] = tl; sg[5] = tr; sg[6] = br; sg[7] = bl;
+            if (cellPaths[i] == null) cellPaths[i] = new Path(); else cellPaths[i].rewind();
+            cellPaths[i].addRoundRect(r, rad, Path.Direction.CW);
+        }
+        // Whole-grid outline (master download scrim): outer corners only.
+        float gtl = outer, gtr = outer;
+        if (tailTop) { if (sent) gtr = tailR; else gtl = tailR; }
+        if (gridSig[0] != g.left || gridSig[1] != g.top || gridSig[2] != g.right || gridSig[3] != g.bottom
+                || gridSig[4] != gtl || gridSig[5] != gtr || gridSig[6] != outer) {
+            gridSig[0] = g.left; gridSig[1] = g.top; gridSig[2] = g.right; gridSig[3] = g.bottom;
+            gridSig[4] = gtl; gridSig[5] = gtr; gridSig[6] = outer;
+            gridRadii[0] = gtl; gridRadii[1] = gtl; gridRadii[2] = gtr; gridRadii[3] = gtr;
+            gridRadii[4] = outer; gridRadii[5] = outer; gridRadii[6] = outer; gridRadii[7] = outer;
+            gridPath.rewind();
+            gridShapeRect.set(g);
+            gridPath.addRoundRect(gridShapeRect, gridRadii, Path.Direction.CW);
+        }
+    }
+
+    private void drawCell(Canvas canvas, int i, RectF rect, Paint paint) {
+        if (cellUniform[i]) canvas.drawRoundRect(rect, cellUR[i], cellUR[i], paint);
+        else canvas.drawPath(cellPaths[i], paint);
+    }
+
     void draw(Canvas canvas, float vPad) {
         draw(canvas, vPad, false);
     }
@@ -97,7 +168,7 @@ final class MediaGroupRenderer {
      *        repeated-redraw problem for those to solve.
      */
     void draw(Canvas canvas, float vPad, boolean spinnerHandledSeparately) {
-        float cellR = MessageBubbleCanvasView.GROUP_CORNER_R * host.density;
+        prepareShapes();
         for (int i = 0; i < host.groupVisibleCount; i++) {
             RectF rect = host.groupRects[i];
             boolean isLastOverlay = (i == host.groupVisibleCount - 1) && host.groupRemaining > 0;
@@ -111,7 +182,7 @@ final class MediaGroupRenderer {
                 // so just draw the dark placeholder + glyph + filename/duration
                 // label, mirroring MediaGroupLayoutHelper.buildCell()'s
                 // isAudio||isFile branch (icon ImageView + centered TextView).
-                canvas.drawRoundRect(rect, cellR, cellR, host.groupFileCellBgPaint);
+                drawCell(canvas, i, rect, host.groupFileCellBgPaint);
                 drawFileOrAudioGlyph(canvas, rect, item.isAudio);
 
                 String label = (item.label != null && !item.label.isEmpty())
@@ -153,9 +224,9 @@ final class MediaGroupRenderer {
                     cellShaderDy[i] = dy;
                 }
                 host.groupBitmapPaint.setShader(shader);
-                canvas.drawRoundRect(rect, cellR, cellR, host.groupBitmapPaint);
+                drawCell(canvas, i, rect, host.groupBitmapPaint);
             } else {
-                canvas.drawRoundRect(rect, cellR, cellR, host.groupCellBgPaint);
+                drawCell(canvas, i, rect, host.groupCellBgPaint);
                 // Bitmap for this cell was cleared (e.g. recycled bind) —
                 // drop the stale shader cache so a later bitmap always
                 // triggers a fresh build rather than comparing against a
@@ -169,7 +240,7 @@ final class MediaGroupRenderer {
             // bitmap/placeholder/file-cell fill for every grid cell, using
             // the light/dark-aware groupCellBorderPaint resolved per-bind
             // in bindMediaGroup().
-            canvas.drawRoundRect(rect, cellR, cellR, host.groupCellBorderPaint);
+            drawCell(canvas, i, rect, host.groupCellBorderPaint);
 
             if (item != null && item.isVideo && !isLastOverlay) {
                 float cx = rect.centerX(), cy = rect.centerY();
@@ -236,7 +307,15 @@ final class MediaGroupRenderer {
                     itemCaptionGradientBottom[i] = rect.bottom;
                 }
                 host.groupItemCaptionScrimPaint.setShader(grad);
-                canvas.drawRect(rect.left, stripTop, rect.right, rect.bottom, host.groupItemCaptionScrimPaint);
+                if (cellUniform[i]) {
+                    canvas.drawRect(rect.left, stripTop, rect.right, rect.bottom, host.groupItemCaptionScrimPaint);
+                } else {
+                    // v1059: outer cell with a big corner radius — keep the strip inside the rounded shape.
+                    canvas.save();
+                    canvas.clipPath(cellPaths[i]);
+                    canvas.drawRect(rect.left, stripTop, rect.right, rect.bottom, host.groupItemCaptionScrimPaint);
+                    canvas.restore();
+                }
 
                 float margin = MessageBubbleCanvasView.GROUP_ITEM_CAPTION_MARGIN_DP * host.density;
                 float maxTextW = rect.width() - margin * 2;
@@ -254,7 +333,7 @@ final class MediaGroupRenderer {
             }
 
             if (isLastOverlay) {
-                canvas.drawRoundRect(rect, cellR, cellR, host.groupMoreOverlayPaint);
+                drawCell(canvas, i, rect, host.groupMoreOverlayPaint);
                 if (moreLabelCount != host.groupRemaining) {
                     moreLabelCount = host.groupRemaining;
                     moreLabel = "+" + moreLabelCount;
@@ -272,7 +351,7 @@ final class MediaGroupRenderer {
             // MediaGroupLayoutHelper.addMasterDownloadOverlay(): a single
             // dim scrim over the whole grid with a centered pill, tap
             // anywhere in the grid to dismiss + start every pending cell.
-            canvas.drawRect(host.groupContentRect, host.groupGateScrimPaint);
+            canvas.drawPath(gridPath, host.groupGateScrimPaint); // v1059: rounded like the grid's outer corners
 
             if (cachedGateLabel == null || cachedGateLabelCount != host.groupGatePendingCount
                     || !java.util.Objects.equals(cachedGateLabelSize, host.groupGatePendingSizeText)) {
@@ -448,14 +527,14 @@ final class MediaGroupRenderer {
      */
     void drawCellBadgesLive(Canvas canvas) {
         if (host.groupGateActive) return; // master pill covers the grid (baked in the cached node)
-        final float cellR = MessageBubbleCanvasView.GROUP_CORNER_R * host.density;
+        prepareShapes();
         final int last = host.groupVisibleCount - 1;
         final boolean lastIsOverlay = host.groupRemaining > 0;
         for (int i = 0; i < host.groupVisibleCount; i++) {
             if (lastIsOverlay && i == last) continue;
             if (i >= host.groupCellPending.length || !host.groupCellPending[i]) continue;
             RectF rect = host.groupRects[i];
-            canvas.drawRoundRect(rect, cellR, cellR, host.groupCellGateDimPaint);
+            drawCell(canvas, i, rect, host.groupCellGateDimPaint);
             float cx = rect.centerX(), cy = rect.centerY();
             float badgeR = (MessageBubbleCanvasView.GROUP_CELL_GATE_BADGE_DP * host.density) / 2f;
             canvas.drawCircle(cx, cy, badgeR, host.groupCellGateBadgeBgPaint);
