@@ -3553,7 +3553,7 @@ const GROUP_JOIN_HITS = new Map(); // uid -> [timestamps] (in-memory, per instan
 function groupJoinRateOk(uid) {
   const now = Date.now();
   const arr = (GROUP_JOIN_HITS.get(uid) || []).filter(t => now - t < 60000);
-  if (arr.length >= 20) { GROUP_JOIN_HITS.set(uid, arr); return false; }
+  if (arr.length >= 40) { GROUP_JOIN_HITS.set(uid, arr); return false; }
   arr.push(now);
   GROUP_JOIN_HITS.set(uid, arr);
   return true;
@@ -3595,6 +3595,56 @@ async function pushJoinRequestToAdmins(db, groupId, groupName, requesterUid, req
     } catch (e) { /* stale token — ignore */ }
   }));
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// POST /group/invite-info   (v1115) — WhatsApp-style invite PREVIEW, no side effects.
+// Opening an invite link must NOT join the group; it shows the group card first
+// (icon, name, member count, description) and the person taps "Join group".
+// Body: { groupId, token? }   Reply: { status:"preview", groupName, groupPhoto, description,
+//        memberCount, approvalRequired, alreadyMember, requestPending }
+// Errors: 400 invalid_link · 403 invalid_token · 404 not_found · 429 rate_limited
+// Token is checked here too, so a reset link shows nothing about the group.
+// ══════════════════════════════════════════════════════════════════════════════
+app.post("/group/invite-info", verifyFirebaseAuth, async (req, res) => {
+  try {
+    const uid     = req.uid;
+    const groupId = String((req.body || {}).groupId || "").trim();
+    const token   = String((req.body || {}).token   || "").trim();
+    if (!/^[A-Za-z0-9_\-]{1,128}$/.test(groupId)) return res.status(400).json({ error: "invalid_link" });
+    if (token && !/^[A-Za-z0-9_\-]{1,128}$/.test(token)) return res.status(400).json({ error: "invalid_link" });
+    if (!groupJoinRateOk(uid)) return res.status(429).json({ error: "rate_limited" });
+
+    const g = admin.database().ref("groups/" + groupId);
+    const [nameS, iconS, descS, tokS, apprS, membersS, reqS] = await Promise.all([
+      g.child("name").once("value"),
+      g.child("iconUrl").once("value"),
+      g.child("description").once("value"),
+      g.child("inviteToken").once("value"),
+      g.child("groupSettings/approvalRequired").once("value"),
+      g.child("members").once("value"),
+      g.child("joinRequests/" + uid).once("value")
+    ]);
+    if (!nameS.exists()) return res.status(404).json({ error: "not_found" });
+
+    const alreadyMember = membersS.hasChild(uid);
+    const curTok = tokS.exists() ? String(tokS.val() || "") : "";
+    if (!alreadyMember && curTok && !safeTokenEq(curTok, token)) return res.status(403).json({ error: "invalid_token" });
+
+    res.json({
+      status: "preview",
+      groupName:  String(nameS.val() || "Group"),
+      groupPhoto: iconS.exists() ? String(iconS.val() || "") : "",
+      description: descS.exists() ? String(descS.val() || "").slice(0, 300) : "",
+      memberCount: membersS.numChildren(),
+      approvalRequired: String(apprS.val()) === "1",
+      alreadyMember,
+      requestPending: reqS.exists()
+    });
+  } catch (e) {
+    console.error("[/group/invite-info] failed:", e.message);
+    if (!res.headersSent) res.status(500).json({ error: "internal" });
+  }
+});
 
 app.post("/group/join", verifyFirebaseAuth, async (req, res) => {
   try {

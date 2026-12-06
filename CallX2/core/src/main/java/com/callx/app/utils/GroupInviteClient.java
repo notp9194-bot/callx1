@@ -22,7 +22,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 /**
- * v1113 — thin client for the server's POST /group/join.
+ * v1113/v1115 — thin client for the server's POST /group/invite-info (preview) and POST /group/join.
  *
  * Why: groups/{id} is member-read-only in the Firebase rules, so a person who
  * just tapped an invite link (not a member yet) can never validate the link
@@ -42,13 +42,26 @@ public final class GroupInviteClient {
                 RATE_LIMITED = 4, NETWORK = 5, AUTH = 6, ERROR = 7;
 
         public final int code;
-        /** joined | already_member | requested | pending (only when code == OK). */
+        /** join(): joined | already_member | requested | pending.  preview(): "preview". (only when code == OK) */
         @Nullable public final String status;
         @Nullable public final String groupName;
         @Nullable public final String groupPhoto;
+        // ── preview() only ──
+        public final String description;
+        public final int memberCount;
+        public final boolean approvalRequired, alreadyMember, requestPending;
 
         Result(int code, @Nullable String status, @Nullable String groupName, @Nullable String groupPhoto) {
+            this(code, status, groupName, groupPhoto, "", 0, false, false, false);
+        }
+
+        Result(int code, @Nullable String status, @Nullable String groupName, @Nullable String groupPhoto,
+               String description, int memberCount, boolean approvalRequired,
+               boolean alreadyMember, boolean requestPending) {
             this.code = code; this.status = status; this.groupName = groupName; this.groupPhoto = groupPhoto;
+            this.description = description; this.memberCount = memberCount;
+            this.approvalRequired = approvalRequired; this.alreadyMember = alreadyMember;
+            this.requestPending = requestPending;
         }
     }
 
@@ -91,7 +104,17 @@ public final class GroupInviteClient {
         } catch (Throwable ignored) {}
     }
 
+    /** WhatsApp-style: what the invite link points at (name/icon/members). Has NO side effects — never joins. */
+    public static void preview(@NonNull String groupId, @Nullable String token, @NonNull Callback cb) {
+        call("/group/invite-info", groupId, token, cb);
+    }
+
+    /** The explicit "Join group" tap. */
     public static void join(@NonNull String groupId, @Nullable String token, @NonNull Callback cb) {
+        call("/group/join", groupId, token, cb);
+    }
+
+    private static void call(String path, @NonNull String groupId, @Nullable String token, @NonNull Callback cb) {
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
         if (user == null) { deliver(cb, new Result(Result.AUTH, null, null, null)); return; }
         user.getIdToken(false).addOnCompleteListener(t -> {
@@ -99,11 +122,11 @@ public final class GroupInviteClient {
                 deliver(cb, new Result(Result.AUTH, null, null, null));
                 return;
             }
-            post(groupId, token, t.getResult().getToken(), cb, 0);
+            post(path, groupId, token, t.getResult().getToken(), cb, 0);
         });
     }
 
-    private static void post(String groupId, @Nullable String token, String idToken, Callback cb, int attempt) {
+    private static void post(String path, String groupId, @Nullable String token, String idToken, Callback cb, int attempt) {
         String body;
         try {
             JSONObject o = new JSONObject().put("groupId", groupId);
@@ -112,7 +135,7 @@ public final class GroupInviteClient {
         } catch (Exception e) { deliver(cb, new Result(Result.ERROR, null, null, null)); return; }
 
         Request req = new Request.Builder()
-                .url(Constants.SERVER_URL + "/group/join")
+                .url(Constants.SERVER_URL + path)
                 .header("Authorization", "Bearer " + idToken)
                 .post(RequestBody.create(body, JSON))
                 .build();
@@ -120,7 +143,7 @@ public final class GroupInviteClient {
         http().newCall(req).enqueue(new okhttp3.Callback() {
             @Override public void onFailure(@NonNull Call call, @NonNull IOException e) {
                 if (attempt == 0) { // one quiet retry — covers a cold server / flaky first connection
-                    MAIN.postDelayed(() -> post(groupId, token, idToken, cb, 1), 1200);
+                    MAIN.postDelayed(() -> post(path, groupId, token, idToken, cb, 1), 1200);
                 } else {
                     deliver(cb, new Result(Result.NETWORK, null, null, null));
                 }
@@ -131,7 +154,11 @@ public final class GroupInviteClient {
                     JSONObject j = txt.isEmpty() ? new JSONObject() : new JSONObject(txt);
                     if (r.isSuccessful()) {
                         deliver(cb, new Result(Result.OK, j.optString("status", ""),
-                                j.optString("groupName", ""), j.optString("groupPhoto", "")));
+                                j.optString("groupName", ""), j.optString("groupPhoto", ""),
+                                j.optString("description", ""), j.optInt("memberCount", 0),
+                                j.optBoolean("approvalRequired", false),
+                                j.optBoolean("alreadyMember", false),
+                                j.optBoolean("requestPending", false)));
                         return;
                     }
                     int code;
