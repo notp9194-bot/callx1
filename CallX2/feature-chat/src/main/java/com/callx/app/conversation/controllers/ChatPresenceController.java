@@ -1074,6 +1074,14 @@ public class ChatPresenceController {
     // ── Mark read ─────────────────────────────────────────────────────────
 
     public void markMessagesRead() {
+        // v1146: opened from a chat-list row whose live unread counter was already 0 -> nothing to reset: no Room
+        // update and no Firebase write (rules evaluation + round trip) per open. Notification / deep-link opens
+        // carry no hint (-1) and still reset exactly like before.
+        try {
+            android.app.Activity a = delegate.getActivity();
+            if (a != null && a.getIntent() != null
+                    && a.getIntent().getLongExtra("unreadHint", -1L) == 0L) return;
+        } catch (Throwable ignored) { /* fall through to the normal reset */ }
         delegate.getIoExecutor().execute(() -> {
             if (delegate.getDb() != null && delegate.getChatId() != null) {
                 delegate.getDb().chatDao().updateUnread(delegate.getChatId(), 0);

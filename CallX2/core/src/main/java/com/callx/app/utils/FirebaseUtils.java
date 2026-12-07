@@ -374,6 +374,44 @@ public class FirebaseUtils {
         return db().getReference("contacts").child(uid);
     }
 
+    /**
+     * v1144: ONE root multi-path update for a 1:1 send's chat-list bookkeeping.
+     * Before: my row + partner row + partner unread were three separate network ops
+     * (the unread one a read-then-write round trip that could also lose counts when two
+     * senders raced). Now: field-level keys under contacts/{me}/{partner} and
+     * contacts/{partner}/{me} (so existing fields like name/photoUrl are MERGED, never
+     * replaced) plus an atomic server-side increment of the partner's unread. One round
+     * trip, one rules pass, no half-write if the app dies mid-send.
+     * Rules: contacts/$owner/$partner .write allows owner OR partner (v818 unchanged).
+     *
+     * @param fields lastMessage / lastMessageAt / ... written to BOTH rows
+     * @param bumpPartnerUnread true when the partner should see +1 unread
+     */
+    public static com.google.android.gms.tasks.Task<Void> pushContactRows(
+            String me, String partner, java.util.Map<String, Object> fields,
+            boolean bumpPartnerUnread) {
+        return pushContactRows(me, partner, fields, bumpPartnerUnread, false);
+    }
+
+    /** Same, optionally also zeroing MY unread in the same write (reply-from-notification). */
+    public static com.google.android.gms.tasks.Task<Void> pushContactRows(
+            String me, String partner, java.util.Map<String, Object> fields,
+            boolean bumpPartnerUnread, boolean resetMyUnread) {
+        java.util.HashMap<String, Object> up =
+                new java.util.HashMap<>(fields.size() * 2 + 2);
+        String mine  = "contacts/" + me + "/" + partner + "/";
+        String theirs = "contacts/" + partner + "/" + me + "/";
+        for (java.util.Map.Entry<String, Object> e : fields.entrySet()) {
+            up.put(mine + e.getKey(), e.getValue());
+            up.put(theirs + e.getKey(), e.getValue());
+        }
+        if (bumpPartnerUnread) {
+            up.put(theirs + "unread", com.google.firebase.database.ServerValue.increment(1));
+        }
+        if (resetMyUnread) up.put(mine + "unread", 0);
+        return db().getReference().updateChildren(up);
+    }
+
     public static DatabaseReference getRequestsRef(String uid) {
         return db().getReference("requests").child(uid);
     }

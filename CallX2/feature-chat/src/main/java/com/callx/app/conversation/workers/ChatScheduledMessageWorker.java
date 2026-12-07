@@ -139,24 +139,11 @@ public class ChatScheduledMessageWorker extends Worker {
         if (sm.senderId == null || sm.partnerUid == null) return;
         long ts = System.currentTimeMillis();
 
-        Map<String, Object> myUpd = new HashMap<>();
-        myUpd.put("lastMessage", previewText);
-        myUpd.put("lastMessageAt", ts);
-        FirebaseUtils.getContactsRef(sm.senderId).child(sm.partnerUid).updateChildren(myUpd);
-
-        Map<String, Object> theirUpd = new HashMap<>();
-        theirUpd.put("lastMessage", previewText);
-        theirUpd.put("lastMessageAt", ts);
-        FirebaseUtils.getContactsRef(sm.partnerUid).child(sm.senderId).updateChildren(theirUpd);
-
-        FirebaseUtils.getContactsRef(sm.partnerUid).child(sm.senderId).child("unread")
-            .addListenerForSingleValueEvent(new ValueEventListener() {
-                @Override public void onDataChange(@NonNull DataSnapshot s) {
-                    Long cur = s.getValue(Long.class);
-                    s.getRef().setValue((cur != null ? cur : 0) + 1);
-                }
-                @Override public void onCancelled(@NonNull DatabaseError e) {}
-            });
+        // v1144: single multi-path update + atomic unread increment (was 2 writes + read-then-write).
+        Map<String, Object> rowUpd = new HashMap<>(4);
+        rowUpd.put("lastMessage", previewText);
+        rowUpd.put("lastMessageAt", ts);
+        FirebaseUtils.pushContactRows(sm.senderId, sm.partnerUid, rowUpd, true);
 
         PushNotify.notifyMessage(sm.partnerUid, sm.senderId, sm.senderName,
                 chatId, null, previewText, "text", "");

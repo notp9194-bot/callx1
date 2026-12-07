@@ -2,7 +2,6 @@ package com.callx.app.conversation.controllers;
 
 import android.widget.Toast;
 
-import androidx.annotation.NonNull;
 
 import com.callx.app.cache.LastMessagesCache;
 import com.callx.app.cache.LastMessagesDiskCache;
@@ -13,9 +12,6 @@ import com.callx.app.utils.ChatPrivacyManager;
 import com.callx.app.utils.FirebaseUtils;
 import com.callx.app.utils.PushNotify;
 import com.callx.app.utils.AppBgExecutor;
-import com.google.firebase.database.DataSnapshot;
-import com.google.firebase.database.DatabaseError;
-import com.google.firebase.database.ValueEventListener;
 
 import java.util.HashMap;
 import java.util.List;
@@ -218,34 +214,18 @@ public class ChatMessageSender {
         String currentUid = delegate.getCurrentUid();
         String partnerUid = delegate.getPartnerUid();
 
-        Map<String, Object> myUpd = new HashMap<>();
-        myUpd.put("lastMessage", previewText);
-        myUpd.put("lastMessageAt", ts);
+        // v1144: one root multi-path update (my row + partner row + atomic unread +1)
+        // instead of 2 updateChildren + a read-modify-write unread round trip.
+        Map<String, Object> rowUpd = new HashMap<>(8);
+        rowUpd.put("lastMessage", previewText);
+        rowUpd.put("lastMessageAt", ts);
         // v22: chat-list read receipts (ticks) + media label support — see
         // User.lastMessageType/Status/SenderUid/Id and ChatListAdapter.
-        myUpd.put("lastMessageType", m.type != null ? m.type : "text");
-        myUpd.put("lastMessageSenderUid", currentUid);
-        myUpd.put("lastMessageStatus", "sent");
-        myUpd.put("lastMessageId", key);
-        FirebaseUtils.getContactsRef(currentUid).child(partnerUid).updateChildren(myUpd);
-
-        Map<String, Object> theirUpd = new HashMap<>();
-        theirUpd.put("lastMessage", previewText);
-        theirUpd.put("lastMessageAt", ts);
-        theirUpd.put("lastMessageType", m.type != null ? m.type : "text");
-        theirUpd.put("lastMessageSenderUid", currentUid);
-        theirUpd.put("lastMessageStatus", "sent");
-        theirUpd.put("lastMessageId", key);
-        FirebaseUtils.getContactsRef(partnerUid).child(currentUid).updateChildren(theirUpd);
-
-        FirebaseUtils.getContactsRef(partnerUid).child(currentUid).child("unread")
-                .addListenerForSingleValueEvent(new ValueEventListener() {
-                    @Override public void onDataChange(@NonNull DataSnapshot s) {
-                        Long cur = s.getValue(Long.class);
-                        s.getRef().setValue((cur != null ? cur : 0) + 1);
-                    }
-                    @Override public void onCancelled(@NonNull DatabaseError e) {}
-                });
+        rowUpd.put("lastMessageType", m.type != null ? m.type : "text");
+        rowUpd.put("lastMessageSenderUid", currentUid);
+        rowUpd.put("lastMessageStatus", "sent");
+        rowUpd.put("lastMessageId", key);
+        FirebaseUtils.pushContactRows(currentUid, partnerUid, rowUpd, true);
 
         if (!delegate.isMuted()) {
             PushNotify.notifyMessage(partnerUid, currentUid, delegate.getCurrentName(),

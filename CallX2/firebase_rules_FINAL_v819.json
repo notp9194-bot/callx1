@@ -2007,7 +2007,10 @@
           "lastMessageAt"
         ],
         "$partnerUid": {
-          ".write": "auth != null && (auth.uid === $ownerUid || auth.uid === $partnerUid)"
+          ".write": "auth != null && (auth.uid === $ownerUid || auth.uid === $partnerUid)",
+          "unread": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          }
         }
       }
     },

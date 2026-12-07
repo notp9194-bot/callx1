@@ -82,7 +82,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     // onBindViewHolder(payloads) checks the flags and only redraws the canvas
     // views that actually need updating — e.g. a delivered→read tick flip only
     // redraws ChatListLastMessageView, not the name/time/badge/avatar views.
-    static final int CHANGE_IDENTITY = 0x01; // name, photo, thumbUrl
+    static final int CHANGE_IDENTITY = 0x01; // name, photo, thumbUrl, avatarVersion
     static final int CHANGE_LAST_MSG = 0x02; // lastMessage, type, status, senderUid
     static final int CHANGE_UNREAD   = 0x04; // unread count
     static final int CHANGE_TIME     = 0x08; // lastMessageAt timestamp
@@ -101,6 +101,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             return safeEq(a.name, b.name)
                 && safeEq(a.photoUrl, b.photoUrl)
                 && safeEq(a.thumbUrl, b.thumbUrl)
+                && a.avatarVersion == b.avatarVersion // v1146: version-only avatar bump must rebind the row
                 && safeEq(a.lastMessage, b.lastMessage)
                 && safeEq(a.lastMessageType, b.lastMessageType)
                 && safeEq(a.lastMessageStatus, b.lastMessageStatus)
@@ -125,6 +126,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             int flags = 0;
             if (!safeEq(a.name, b.name) || !safeEq(a.photoUrl, b.photoUrl)
                     || !safeEq(a.thumbUrl, b.thumbUrl)
+                    || a.avatarVersion != b.avatarVersion // v1146
                     || a.localPinned != b.localPinned)           flags |= CHANGE_IDENTITY;
             if (!safeEq(a.lastMessage, b.lastMessage)
                     || !safeEq(a.lastMessageType, b.lastMessageType)
@@ -1286,8 +1288,6 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     }
 
 
-    private static final long OPEN_CHAT_SAFETY_CAP_MS = 150L;
-
     /** Unwraps a Context to find the underlying Activity, if any (a Context
      *  passed here can be wrapped, e.g. ContextThemeWrapper). Returns null
      *  if this Context isn't (and doesn't wrap) an Activity — e.g. it's an
@@ -1330,6 +1330,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             i.putExtra("partnerName",  u.name);
             i.putExtra("partnerPhoto", u.photoUrl != null ? u.photoUrl : "");
             i.putExtra("partnerThumb", u.thumbUrl != null ? u.thumbUrl : "");
+            // v1146: same hint as the group open - the row's live unread counter. ChatPresenceController skips the
+            // contacts/{me}/{partner}/unread = 0 write (rules check + round trip) + Room update when it is 0.
+            i.putExtra("unreadHint", u.unread == null ? 0L : Math.max(0L, u.unread));
             // Navigation here runs from an async callback (Room read
             // completion or the safety timer below), so by the time it
             // fires `ctx` isn't guaranteed to be an Activity context in
@@ -1348,14 +1351,13 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         };
         if (chatId == null) { navigate.run(); return; }
 
-        final boolean[] navigated = {false};
-        android.os.Handler h2 = new android.os.Handler(android.os.Looper.getMainLooper());
-        Runnable safety = () -> { if (!navigated[0]) { navigated[0] = true; navigate.run(); } };
-        h2.postDelayed(safety, OPEN_CHAT_SAFETY_CAP_MS);
-        ChatRepository.getInstance(ctx.getApplicationContext()).primeChatFromRoom(chatId, () -> {
-            h2.removeCallbacks(safety);
-            if (!navigated[0]) { navigated[0] = true; navigate.run(); }
-        });
+        // v1146: no more waiting (up to OPEN_CHAT_SAFETY_CAP_MS) for the Room/disk prime before startActivity -
+        // same as the group open. The prime (memory -> disk snapshot -> Room, deduped per chat, all on the
+        // repository executor, never main) runs in parallel while the Activity launches; ChatActivity.onCreate's
+        // own cold path covers the case where it has not landed yet.
+        ChatRepository.getInstance(ctx.getApplicationContext())
+                .warmLastMessagesCaches(java.util.Collections.singletonList(chatId));
+        navigate.run();
     }
 
     private void openStatusOrChat(Context ctx, User u) {

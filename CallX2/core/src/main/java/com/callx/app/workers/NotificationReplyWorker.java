@@ -106,20 +106,11 @@ public class NotificationReplyWorker extends Worker {
                         msgKey, "group_message", text, "");
                 } else {
                     // 1-1 chat: last message + unread counters update
-                    Map<String, Object> meSide = new HashMap<>();
-                    meSide.put("lastMessage",   text);
-                    meSide.put("lastMessageAt", entity.timestamp);
-                    meSide.put("unread",        0);
-                    FirebaseUtils.getContactsRef(myUid).child(partnerUid)
-                        .updateChildren(meSide);
-
-                    Map<String, Object> partnerSide = new HashMap<>();
-                    partnerSide.put("lastMessage",   text);
-                    partnerSide.put("lastMessageAt", entity.timestamp);
-                    partnerSide.put("unread",
-                        com.google.firebase.database.ServerValue.increment(1));
-                    FirebaseUtils.getContactsRef(partnerUid).child(myUid)
-                        .updateChildren(partnerSide);
+                    // v1144: one multi-path update (my row unread=0, partner row unread +1).
+                    Map<String, Object> rowUpd = new HashMap<>(4);
+                    rowUpd.put("lastMessage",   text);
+                    rowUpd.put("lastMessageAt", entity.timestamp);
+                    FirebaseUtils.pushContactRows(myUid, partnerUid, rowUpd, true, true);
 
                     // Partner ko notify karo
                     PushNotify.notifyMessage(partnerUid, myUid, myName, chatId,

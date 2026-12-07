@@ -280,20 +280,11 @@ public class AddNoteActivity extends AppCompatActivity {
         long ts = System.currentTimeMillis();
         String preview = isVideo ? "📹 Video note" : "🎤 Voice note";
 
-        Map<String, Object> upd = new HashMap<>();
+        Map<String, Object> upd = new HashMap<>(4);
         upd.put("lastMessage", preview);
         upd.put("lastMessageAt", ts);
-        FirebaseUtils.getContactsRef(myUid).child(partnerUid).updateChildren(upd);
-        FirebaseUtils.getContactsRef(partnerUid).child(myUid).updateChildren(upd);
-        // increment unread for partner
-        FirebaseUtils.getContactsRef(partnerUid).child(myUid).child("unread")
-            .addListenerForSingleValueEvent(new com.google.firebase.database.ValueEventListener() {
-                @Override public void onDataChange(com.google.firebase.database.DataSnapshot s) {
-                    Long cur = s.getValue(Long.class);
-                    s.getRef().setValue((cur != null ? cur : 0) + 1);
-                }
-                @Override public void onCancelled(com.google.firebase.database.DatabaseError e) {}
-            });
+        // v1144: one multi-path update + atomic unread increment for the partner.
+        FirebaseUtils.pushContactRows(myUid, partnerUid, upd, true);
     }
 
     @Override

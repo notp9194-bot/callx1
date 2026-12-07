@@ -261,6 +261,12 @@ public final class ChatSnapshotCache {
                     sig = sig * 31 + (c.thumbUrl == null ? 0 : c.thumbUrl.hashCode());
                     sig = sig * 31 + (c.name == null ? 0 : c.name.hashCode());
                     sig = sig * 31 + (c.lastSenderName == null ? 0 : c.lastSenderName.hashCode());
+                    // v1145: every other field that writeFile() persists and the row renders (a tick-only /
+                    // media-label-only / avatar-only change used to skip the disk write -> stale cold open).
+                    sig = sig * 31 + (c.lastMessageType == null ? 0 : c.lastMessageType.hashCode());
+                    sig = sig * 31 + (c.lastMessageSenderUid == null ? 0 : c.lastMessageSenderUid.hashCode());
+                    sig = sig * 31 + (c.photoUrl == null ? 0 : c.photoUrl.hashCode());
+                    sig = sig * 31 + Long.hashCode(c.avatarVersion);
                     sig = sig * 31 + (c.localPinned ? 1 : 0) + (c.localMuted ? 2 : 0) + c.memberCount * 7;
                 }
                 if (keep.isEmpty()) return;

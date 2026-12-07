@@ -288,6 +288,58 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     private static final long CONTACTS_DEBOUNCE_MS = 120;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingContactsWork;
+    // v1145: leading-edge dispatch. First event after idle is processed immediately (an incoming message used to
+    // wait the full CONTACTS_DEBOUNCE_MS); events inside the window still coalesce, capped by a max-wait so a
+    // continuous burst can never starve the UI. Not primed until the first (initial-burst) pass has been dispatched
+    // so the 60-row onChildAdded replay stays ONE pass. All main-thread state.
+    private boolean contactsPrimed;
+    private boolean contactsWorkQueued;
+    private long contactsLastDispatchMs;
+    private long contactsBurstStartMs;
+    private static final long CONTACTS_MAX_WAIT_MS = 300;
+    // v1145: passes run on ONE serial thread so they finish (Room write + main merge) in dispatch order. With
+    // leading-edge dispatch two passes can overlap on a pool; the old "drop if ticket != latest" rule would then
+    // lose the older pass's rows from the UI.
+    private static final java.util.concurrent.Executor CONTACTS_DELTA_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "ChatContactsDelta");
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                t.setDaemon(true);
+                return t;
+            });
+    private long contactsAppliedTicket;
+    /** v1145: signature of the last row merged into the UI per partner uid; unchanged row = whole pass skipped. */
+    private final java.util.concurrent.ConcurrentHashMap<String, Integer> rowSigByUid =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Hash over every field User can carry. Raw contact keys with no User field (typing, mutedBy ...) never count. */
+    private static int userRowSig(User u) {
+        int h = 17;
+        h = h * 31 + java.util.Objects.hashCode(u.name);
+        h = h * 31 + java.util.Objects.hashCode(u.photoUrl);
+        h = h * 31 + java.util.Objects.hashCode(u.thumbUrl);
+        h = h * 31 + Long.hashCode(u.avatarVersion);
+        h = h * 31 + java.util.Objects.hashCode(u.lastMessage);
+        h = h * 31 + java.util.Objects.hashCode(u.lastMessageAt);
+        h = h * 31 + java.util.Objects.hashCode(u.unread);
+        h = h * 31 + java.util.Objects.hashCode(u.lastMessageType);
+        h = h * 31 + java.util.Objects.hashCode(u.lastMessageStatus);
+        h = h * 31 + java.util.Objects.hashCode(u.lastMessageSenderUid);
+        h = h * 31 + java.util.Objects.hashCode(u.lastMessageId);
+        h = h * 31 + java.util.Objects.hashCode(u.lastSeen);
+        h = h * 31 + java.util.Objects.hashCode(u.email);
+        h = h * 31 + java.util.Objects.hashCode(u.emoji);
+        h = h * 31 + java.util.Objects.hashCode(u.callxId);
+        h = h * 31 + java.util.Objects.hashCode(u.username);
+        h = h * 31 + java.util.Objects.hashCode(u.about);
+        h = h * 31 + java.util.Objects.hashCode(u.bio);
+        h = h * 31 + java.util.Objects.hashCode(u.phone);
+        h = h * 31 + java.util.Objects.hashCode(u.whatsapp);
+        h = h * 31 + java.util.Objects.hashCode(u.instagram);
+        h = h * 31 + java.util.Objects.hashCode(u.youtube);
+        h = h * 31 + java.util.Objects.hashCode(u.otherLink);
+        return h;
+    }
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup parent, Bundle s) {
@@ -1429,24 +1481,51 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         contactsRef.addChildEventListener(contactsListener);
     }
 
-    /** Debounce a burst of child events into a single background delta pass. */
+    /**
+     * Coalesce a burst of child events into a single background delta pass.
+     * v1145: leading edge once primed (idle -> process now), trailing debounce inside the window, max-wait cap.
+     */
     private void scheduleContactsDelta(String uid) {
+        final long now = android.os.SystemClock.uptimeMillis();
+        if (!contactsWorkQueued && contactsPrimed
+                && now - contactsLastDispatchMs >= CONTACTS_DEBOUNCE_MS) {
+            runContactsDelta(uid);              // idle -> apply this change immediately
+            return;
+        }
+        long delay;
+        if (!contactsWorkQueued) {
+            contactsBurstStartMs = now;
+            delay = contactsPrimed
+                    ? Math.max(0L, contactsLastDispatchMs + CONTACTS_DEBOUNCE_MS - now)
+                    : CONTACTS_DEBOUNCE_MS;
+        } else {
+            delay = Math.max(0L, Math.min(CONTACTS_DEBOUNCE_MS,
+                    contactsBurstStartMs + CONTACTS_MAX_WAIT_MS - now));
+        }
         if (pendingContactsWork != null) mainHandler.removeCallbacks(pendingContactsWork);
+        contactsWorkQueued = true;
         pendingContactsWork = () -> {
-            // Snapshot + clear the accumulators here, on the main thread,
-            // right before handing off — anything arriving after this point
-            // starts a fresh accumulation window rather than racing the
-            // background pass that's about to read them.
-            List<DataSnapshot> upserts = new ArrayList<>(pendingChildUpserts.values());
-            List<String> removals = new ArrayList<>(pendingChildRemovals);
-            pendingChildUpserts.clear();
-            pendingChildRemovals.clear();
-            if (upserts.isEmpty() && removals.isEmpty()) return;
-
-            long ticket = contactsSyncSeq.incrementAndGet();
-            AppBgExecutor.execute(() -> processContactsDelta(upserts, removals, uid, ticket));
+            contactsWorkQueued = false;
+            runContactsDelta(uid);
         };
-        mainHandler.postDelayed(pendingContactsWork, CONTACTS_DEBOUNCE_MS);
+        mainHandler.postDelayed(pendingContactsWork, delay);
+    }
+
+    private void runContactsDelta(String uid) {
+        // Snapshot + clear the accumulators here, on the main thread,
+        // right before handing off — anything arriving after this point
+        // starts a fresh accumulation window rather than racing the
+        // background pass that's about to read them.
+        List<DataSnapshot> upserts = new ArrayList<>(pendingChildUpserts.values());
+        List<String> removals = new ArrayList<>(pendingChildRemovals);
+        pendingChildUpserts.clear();
+        pendingChildRemovals.clear();
+        if (upserts.isEmpty() && removals.isEmpty()) return;
+
+        contactsPrimed = true;
+        contactsLastDispatchMs = android.os.SystemClock.uptimeMillis();
+        long ticket = contactsSyncSeq.incrementAndGet();
+        CONTACTS_DELTA_EXEC.execute(() -> processContactsDelta(upserts, removals, uid, ticket));
     }
 
     /**
@@ -1497,11 +1576,23 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                                         String uid, long ticket) {
         List<User> changedUsers = new ArrayList<>();
         List<ChatEntity> toSave = new ArrayList<>();
+        // v1145: rows whose parsed content equals what is already merged are dropped here (no enrichment, no Room
+        // write, no merge/sort/diff). Signatures are committed below on this SAME serial thread, right after the Room
+        // write, so the next pass always compares against the previous pass (an A->B->A flip-flop can't be skipped).
+        List<String> sigUids = new ArrayList<>();
+        List<Integer> sigVals = new ArrayList<>();
 
         for (DataSnapshot c : upserts) {
             User u = c.getValue(User.class);
             if (u == null) continue;
             if (u.uid == null) u.uid = c.getKey();
+            if (u.uid != null) {
+                final int sig = userRowSig(u);
+                final Integer prev = rowSigByUid.get(u.uid);
+                if (prev != null && prev == sig) continue;       // visible content unchanged
+                sigUids.add(u.uid);
+                sigVals.add(sig);
+            }
             if ((u.name == null || u.name.isEmpty()
                     || u.photoUrl == null) && u.uid != null) {
                 enrichContactFromUsers(u, uid);
@@ -1509,6 +1600,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             changedUsers.add(u);
             toSave.add(buildChatEntity(u, uid));
         }
+
+        if (changedUsers.isEmpty() && removals.isEmpty()) return;   // v1145: pure no-op delta, never touch main
 
         if (getContext() != null && !toSave.isEmpty()) {
             // Already running on a background thread (AppBgExecutor) —
@@ -1520,12 +1613,15 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             for (String removedUid : removals) db.chatDao().deleteByPartnerUid(removedUid);
         }
 
+        for (String ru : removals) rowSigByUid.remove(ru);
+        for (int i = 0; i < sigUids.size(); i++) rowSigByUid.put(sigUids.get(i), sigVals.get(i));
+
         if (getActivity() == null) return;
         getActivity().runOnUiThread(() -> {
-            // Drop this result if a newer delta has already been dispatched —
-            // prevents an out-of-order background completion from briefly
-            // showing stale data (see contactsSyncSeq).
-            if (ticket != contactsSyncSeq.get()) return;
+            // v1145: passes are serial (CONTACTS_DELTA_EXEC) so they arrive in order; the guard only rejects a
+            // result older than one already applied. (Was "ticket != latest", which dropped real rows.)
+            if (ticket < contactsAppliedTicket) return;
+            contactsAppliedTicket = ticket;
             mergeContactsDelta(changedUsers, removals);
             if (emptyState != null)
                 emptyState.setVisibility(contacts.isEmpty() ? View.VISIBLE : View.GONE);
@@ -1861,42 +1957,71 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         });
     }
 
+    /**
+     * v1144: uids whose users/{uid} enrichment was already attempted this process. A photo-less user
+     * (photoUrl stays null forever) used to re-trigger a users/{uid} read on EVERY row update of that
+     * contact; now each (me, partner) pair is tried once per session (negative cache). Cleared per pair
+     * only when the read is cancelled, so a failed attempt can retry on the next delta.
+     */
+    private static final java.util.Set<String> ENRICH_TRIED = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
     private void enrichContactFromUsers(User u, String myUid) {
         if (u.uid == null) return;
-        FirebaseUtils.getUserRef(u.uid)
-            .addListenerForSingleValueEvent(new ValueEventListener() {
-                @Override public void onDataChange(DataSnapshot snap) {
-                    String name     = snap.child("name").getValue(String.class);
-                    String photo    = snap.child("photoUrl").getValue(String.class);
-                    String thumb    = snap.child("thumbUrl").getValue(String.class);
-                    boolean changed = false;
-                    if (name != null && !name.isEmpty() && (u.name == null || u.name.isEmpty())) {
-                        u.name = name; changed = true;
-                        FirebaseUtils.getContactsRef(myUid)
-                            .child(u.uid).child("name").setValue(name);
-                    }
-                    if (photo != null && !photo.isEmpty() && u.photoUrl == null) {
-                        u.photoUrl = photo; changed = true;
-                        FirebaseUtils.getContactsRef(myUid)
-                            .child(u.uid).child("photoUrl").setValue(photo);
-                    }
-                    if (thumb != null && !thumb.isEmpty() && u.thumbUrl == null) {
-                        u.thumbUrl = thumb; changed = true;
-                        FirebaseUtils.getContactsRef(myUid)
-                            .child(u.uid).child("thumbUrl").setValue(thumb);
-                    }
-                    if (changed && adapter != null) {
-                        // FIX #5: Find the specific position of this user and only rebind that row
-                        for (int i = 0; i < contacts.size(); i++) {
-                            if (u.uid != null && u.uid.equals(contacts.get(i).uid)) {
-                                adapter.notifyItemChanged(i);
-                                break;
-                            }
-                        }
+        final String tryKey = myUid + "/" + u.uid;
+        if (!ENRICH_TRIED.add(tryKey)) return;          // already tried this session
+
+        // v1144: read only the 3 keys we use (name / photoUrl / thumbUrl) instead of the whole
+        // users/{uid} node. The three reads run in parallel on one connection; the result is applied
+        // once, when the last of them lands (callbacks are all delivered on the main thread).
+        final com.google.firebase.database.DatabaseReference ur = FirebaseUtils.getUserRef(u.uid);
+        final String[] v = new String[3];
+        final int[] pending = {3};
+        final boolean[] failed = {false};
+        final Runnable finish = () -> {
+            if (--pending[0] > 0) return;
+            if (failed[0]) { ENRICH_TRIED.remove(tryKey); return; }
+            String name = v[0], photo = v[1], thumb = v[2];
+            boolean changed = false;
+            if (name != null && !name.isEmpty() && (u.name == null || u.name.isEmpty())) {
+                u.name = name; changed = true;
+                FirebaseUtils.getContactsRef(myUid)
+                    .child(u.uid).child("name").setValue(name);
+            }
+            if (photo != null && !photo.isEmpty() && u.photoUrl == null) {
+                u.photoUrl = photo; changed = true;
+                FirebaseUtils.getContactsRef(myUid)
+                    .child(u.uid).child("photoUrl").setValue(photo);
+            }
+            if (thumb != null && !thumb.isEmpty() && u.thumbUrl == null) {
+                u.thumbUrl = thumb; changed = true;
+                FirebaseUtils.getContactsRef(myUid)
+                    .child(u.uid).child("thumbUrl").setValue(thumb);
+            }
+            if (changed && adapter != null) {
+                // FIX #5: Find the specific position of this user and only rebind that row
+                for (int i = 0; i < contacts.size(); i++) {
+                    if (u.uid != null && u.uid.equals(contacts.get(i).uid)) {
+                        adapter.notifyItemChanged(i);
+                        break;
                     }
                 }
-                @Override public void onCancelled(DatabaseError e) {}
+            }
+        };
+        final String[] keys = {"name", "photoUrl", "thumbUrl"};
+        for (int k = 0; k < 3; k++) {
+            final int idx = k;
+            ur.child(keys[k]).addListenerForSingleValueEvent(new ValueEventListener() {
+                @Override public void onDataChange(DataSnapshot snap) {
+                    v[idx] = snap.getValue(String.class);
+                    finish.run();
+                }
+                @Override public void onCancelled(DatabaseError e) {
+                    failed[0] = true;
+                    finish.run();
+                }
             });
+        }
     }
 
     private void loadMutedChats() {
@@ -2099,6 +2224,9 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             mainHandler.removeCallbacks(pendingContactsWork);
             pendingContactsWork = null;
         }
+        contactsWorkQueued = false;
+        contactsPrimed = false;
+        rowSigByUid.clear();
         pendingChildUpserts.clear();
         pendingChildRemovals.clear();
         if (groupSource != null) { groupSource.stop(); groupSource = null; }
@@ -2555,6 +2683,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                     i.putExtra("partnerName",  user.name != null ? user.name : "");
                     i.putExtra("partnerPhoto", user.photoUrl != null ? user.photoUrl : "");
                     i.putExtra("partnerThumb", user.thumbUrl != null ? user.thumbUrl : "");
+                    i.putExtra("unreadHint", user.unread == null ? 0L : Math.max(0L, user.unread)); // v1146
                     // Same WhatsApp-style push transition as the chat-list row tap.
                     androidx.core.app.ActivityOptionsCompat opts =
                         androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(
@@ -2564,17 +2693,10 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
 
                 if (chatId == null) { navigate.run(); return; }
 
-                // Same WhatsApp-style priming as the chat-list tap: read local
-                // Room data first, then open — with a short safety cap so a
-                // brand-new chat never feels stuck.
-                final boolean[] navigated = {false};
-                android.os.Handler safetyHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-                Runnable safetyFallback = () -> { if (!navigated[0]) { navigated[0] = true; navigate.run(); } };
-                safetyHandler.postDelayed(safetyFallback, 150L);
-                com.callx.app.repository.ChatRepository.getInstance(appCtx).primeChatFromRoom(chatId, () -> {
-                    safetyHandler.removeCallbacks(safetyFallback);
-                    if (!navigated[0]) { navigated[0] = true; navigate.run(); }
-                });
+                // v1146: prime in parallel (repository executor, deduped), navigate immediately - no 150ms wait.
+                com.callx.app.repository.ChatRepository.getInstance(appCtx)
+                    .warmLastMessagesCaches(java.util.Collections.singletonList(chatId));
+                navigate.run();
             });
         }
 
