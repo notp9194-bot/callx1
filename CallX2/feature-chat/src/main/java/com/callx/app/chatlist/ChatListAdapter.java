@@ -20,6 +20,7 @@ import com.callx.app.cache.AvatarVersionSyncManager;
 
 import com.callx.app.chatlist.canvas.ChatListLastMessageView;
 import com.callx.app.chatlist.canvas.ChatRowAvatarView;
+import com.callx.app.chatlist.canvas.NeonCardDrawable;
 import com.callx.app.chatlist.canvas.ChatRowContentView;
 import com.callx.app.chatlist.canvas.ChatRowMetaView;
 import com.callx.app.conversation.ChatActivity;
@@ -263,6 +264,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
 
     @Override
     public void onViewDetachedFromWindow(@NonNull VH h) {
+        h.stopPresence();
         super.onViewDetachedFromWindow(h);
         cancelPendingBindWork(h);   // fling-past rows never pay the typing listener / preload
     }
@@ -334,13 +336,13 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
                 colorTickReadBlue, colorStatusTyping;
     private boolean colorsResolved = false;
     /** Unread accent for the time label — same green as ChatListUnreadBadgeView's pill (0xFF4CAF50). */
-    private static final int COLOR_UNREAD_ACCENT = 0xFF4CAF50;
+    private static final int COLOR_UNREAD_ACCENT = 0xFF1BF25E;
 
     private void ensureColorsResolved(Context ctx) {
         if (colorsResolved) return;
-        colorTextMuted     = ctx.getResources().getColor(R.color.text_muted);
-        colorTextPrimary   = ctx.getResources().getColor(R.color.text_primary);
-        colorTextSecondary = ctx.getResources().getColor(R.color.text_secondary);
+        colorTextMuted     = 0xFFC5CAD3;   // neon Chats tab is always dark
+        colorTextPrimary   = 0xFFFFFFFF;
+        colorTextSecondary = 0xFFB8BEC9;
         colorTickReadBlue  = ctx.getResources().getColor(R.color.tick_read_blue);
         colorStatusTyping  = ctx.getResources().getColor(R.color.status_typing);
         colorsResolved = true;
@@ -630,6 +632,12 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         // simply read h.boundUser / h.hasStoryNow at click time — so a bind
         // is now a cheap field write instead of 6-7 allocations.
         h.boundUser = u;
+        final String presenceKey = u.isGroup ? null : u.uid;
+        if (!strEq(h.presenceUid, presenceKey)) {
+            h.stopPresence();
+            h.presenceUid = presenceKey;
+            h.avatarView.setOnline(false);
+        }
         h.owner = this;   // v944
 
         h.nameTimeView.setName(u.name == null ? (u.isGroup ? "Group" : "User") : u.name);
@@ -849,16 +857,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
      * ColorDrawable per ViewHolder, attached only while a tint is active and recoloured in place — a bind with an
      * unchanged tint (every scroll bind) touches nothing, and a tint change never swaps drawables back and forth.
      */
-    private static void applyRowBg(VH h, int rowBg) {
-        if (h.rowBg == rowBg) return;
-        if (rowBg == 0) {
-            h.itemView.setBackground(null);
-        } else {
-            if (h.bgDrawable == null) h.bgDrawable = new android.graphics.drawable.ColorDrawable(rowBg);
-            else h.bgDrawable.setColor(rowBg);
-            if (h.itemView.getBackground() != h.bgDrawable) h.itemView.setBackground(h.bgDrawable);
-        }
-        h.rowBg = rowBg;
+    private static void applyRowBg(VH h, int overlay, boolean unread) {
+        h.card.setState(unread, overlay);
     }
 
     /** v945: preview string memo — previewFor() builds Strings (and "Sender: " concat for groups) per bind. */
@@ -950,12 +950,12 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         }
 
         // v947: single reusable tint drawable, touched only when the tint actually changes.
-        applyRowBg(h, selected ? 0x335B5BF6 : isSpecial ? 0x33FFC107 : 0x00000000);
+        applyRowBg(h, selected ? 0x335B5BF6 : isSpecial ? 0x33FFC107 : 0x00000000, hasUnread);
 
         // v947: selection scrim + check circle are drawn by the avatar canvas view (was a 4-view ViewStub overlay).
         h.avatarView.setSelectionOverlay(isSelecting, selected);
 
-        h.metaView.setCallsVisible(!(isSelecting || u.isGroup));
+        h.applyMetaMode(isSelecting);
     }
 
     /**
@@ -1057,6 +1057,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
      */
     @Override
     public void onViewRecycled(@NonNull VH h) {
+        h.stopPresence();
         super.onViewRecycled(h);
         // v947: stop an in-flight avatar load (the bitmap itself is kept: same-user rebind = free no-op).
         if (h.avatarView != null) h.avatarView.cancelLoad();
@@ -1469,8 +1470,10 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         String ringUid;
         boolean ringSelecting;
         int ringMode = RING_NONE;
-        int rowBg = 0;                                   // 0 = no tint attached (matches the XML: no background)
-        android.graphics.drawable.ColorDrawable bgDrawable;
+        NeonCardDrawable card;
+        boolean verified;
+        Runnable presenceUnsub;
+        String presenceUid;
         // v947: avatar url memo (photo/version/group -> row url) so rebinding an unchanged row builds no strings
         boolean avKeyValid, avGroup;
         long avVer;
@@ -1486,6 +1489,28 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         GroupTypingHub.Sink typingSink;   // v1004: group typing via GroupTypingHub
         String typingHubGroup;
 
+        /** Call circles for verified 1:1 contacts, chevron for everything else, nothing while selecting. */
+        void applyMetaMode(boolean selecting) {
+            final boolean calls = !selecting && verified && boundUser != null && !boundUser.isGroup;
+            metaView.setCallsVisible(calls);
+            metaView.setChevronVisible(!selecting && !calls);
+        }
+
+        void stopPresence() {
+            if (presenceUnsub != null) { presenceUnsub.run(); presenceUnsub = null; }
+        }
+
+        void watchPresence() {
+            final User u = boundUser;
+            if (u == null || u.isGroup || u.uid == null || presenceUnsub != null) return;
+            final String uid = u.uid;
+            presenceUnsub = com.callx.app.utils.PartnerPresence.observe(uid, (online, lastSeen, ghost, incognito, vis) -> {
+                if (!uid.equals(presenceUid)) return;
+                avatarView.setOnline(Boolean.TRUE.equals(online)
+                        && !Boolean.TRUE.equals(ghost) && !Boolean.TRUE.equals(incognito));
+            });
+        }
+
         VH(View v, ChatListAdapter adapter) {
             super(v);
             owner = adapter;
@@ -1495,7 +1520,13 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             avatarView      = v.findViewById(R.id.view_avatar);
             metaView        = v.findViewById(R.id.view_meta);
 
-            verifiedSetter = rowContent::setVerified;
+            card = new NeonCardDrawable(v.getResources().getDisplayMetrics().density);
+            v.setBackground(card);
+            verifiedSetter = value -> {
+                rowContent.setVerified(value);
+                verified = value;
+                applyMetaMode(owner != null && owner.isSelecting);
+            };
             ringNoneRefresh = () -> {
                 hasStoryNow = false;
                 avatarView.setRingState(ChatRowAvatarView.STATE_NONE);
@@ -1523,6 +1554,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
                 Context ctx = itemView.getContext();
                 final ChatListAdapter a = owner;
                 a.attachTypingListener(this, boundUser);
+                watchPresence();
                 a.preloadChatIfDue(ctx, boundUser);
                 a.preloadAdjacentAvatar(ctx, nextBoundUser);
             };

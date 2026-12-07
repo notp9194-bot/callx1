@@ -446,6 +446,12 @@ public class MainActivity extends AppCompatActivity
             return false;
         }));
 
+        android.text.SpannableString brand = new android.text.SpannableString("CallX");
+        brand.setSpan(new android.text.style.ForegroundColorSpan(0xFF1BF25E), 4, 5, 0);
+        binding.tvToolbarTitle.setText(brand);
+        binding.ivHeaderAvatar.setOnClickListener(v ->
+                startActivity(new Intent(this, AccountMenuActivity.class)));
+
         binding.btnSearchToolbar.setOnClickListener(v -> {
             startActivity(new Intent(this, SearchActivity.class));
             overridePendingTransition(0, 0); // Tab switch — instant 0ms
@@ -497,6 +503,7 @@ public class MainActivity extends AppCompatActivity
         // only by nav tap). It stays ON while on the Reels tab (nav is hidden there, swipe is the way out) unless
         // a multi-photo reel holds ReelTabSwipeLock.
         applyPagerSwipe(binding.viewPager.getCurrentItem());
+        applyChatsChrome(binding.viewPager.getCurrentItem() == TAB_CHATS);
         // FIX: multi-photo reel ke left/right swipe se tab switch ho jaata tha —
         // Reels feature (different module) is deterministic backstop ke through
         // is pager ka swipe on/off karta hai jab tak koi multi-photo reel screen
@@ -1195,7 +1202,7 @@ public class MainActivity extends AppCompatActivity
         fabPosition = position;
         int res;
         switch (position) {
-            case TAB_CHATS:  res = R.drawable.ic_status_add; break;
+            case TAB_CHATS:  res = R.drawable.ic_fab_chat_new; break;
             case TAB_STATUS: res = R.drawable.ic_camera;     break;
             case TAB_REELS:  res = R.drawable.ic_add_reels;  break;
             case TAB_CALLS:  res = R.drawable.ic_phone;      break;
@@ -1221,6 +1228,7 @@ public class MainActivity extends AppCompatActivity
         String prefix = uid + "_";
         myName = cache.getString(prefix + "name", "");
         myPhotoUrl = cache.getString(prefix + "photo", "");
+        showHeaderAvatar();
         long cachedAt = cache.getLong(prefix + "updated_at", 0L);
         if (!myName.isEmpty() || !myPhotoUrl.isEmpty()) {
             if (cachedAt > 0
@@ -1239,6 +1247,7 @@ public class MainActivity extends AppCompatActivity
                         .putString(prefix + "photo", myPhotoUrl)
                         .putLong(prefix + "updated_at", System.currentTimeMillis())
                         .apply();
+                showHeaderAvatar();
                 // v244: toolbar avatar (ivAvatarMenu) removed — Settings now lives
                 // in the 3-dot overflow menu instead. myName/myPhotoUrl fetched
                 // above are still used elsewhere (e.g. openMyReelsProfile()), so
@@ -1246,6 +1255,12 @@ public class MainActivity extends AppCompatActivity
             }
             @Override public void onCancelled(DatabaseError e) {}
         });
+    }
+
+    private void showHeaderAvatar() {
+        if (isFinishing() || isDestroyed() || myPhotoUrl == null || myPhotoUrl.isEmpty()) return;
+        com.bumptech.glide.Glide.with(this).load(myPhotoUrl).circleCrop()
+                .placeholder(R.drawable.ic_person).into(binding.ivHeaderAvatar);
     }
 
     private void openMyReelsProfile() {
@@ -1875,8 +1890,10 @@ public class MainActivity extends AppCompatActivity
             binding.fabAction.setVisibility(fabVisibility);
             changed = true;
         }
-        if (navDividerView != null && navDividerView.getVisibility() != navVisibility) {
-            navDividerView.setVisibility(navVisibility);
+        if (navVisible) applyChatsChrome(headerVisible);
+        final int dividerVisibility = (navVisible && !headerVisible) ? View.VISIBLE : View.INVISIBLE;
+        if (navDividerView != null && navDividerView.getVisibility() != dividerVisibility) {
+            navDividerView.setVisibility(dividerVisibility);
             changed = true;
         }
 
@@ -1885,6 +1902,7 @@ public class MainActivity extends AppCompatActivity
         chromeNavVisible = navVisible;
         chromeHeaderVisible = headerVisible;
         chromeStateInitialized = true;
+        if (navVisible && sysBarsState == 1) applyTabBarColors();
         // Visibility changes invalidate themselves; nothing else to do (v1161).
     }
 
@@ -2022,6 +2040,40 @@ public class MainActivity extends AppCompatActivity
     private String reelsFragmentTag;   // v949
     private int sysBarsState = 0;   // v949: 0 unknown, 1 normal, 2 immersive, 3 reels+bars, 4 reels hidden
 
+    /** Chats tab uses black bars (neon theme); other tabs follow colorSurface. Unchanged values are skipped. */
+    private void applyTabBarColors() {
+        final boolean chats = chromeHeaderVisible;
+        final int surface = resolveSurfaceColor();
+        final int color = chats ? android.graphics.Color.BLACK : surface;
+        final boolean lightIcons = !chats && barsSurfaceLuminanceLight;
+        if (barsAppliedLight != (lightIcons ? 1 : 0)) {
+            barsAppliedLight = lightIcons ? 1 : 0;
+            WindowInsetsControllerCompat controller =
+                    WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            controller.setAppearanceLightStatusBars(lightIcons);
+            controller.setAppearanceLightNavigationBars(lightIcons);
+        }
+        if (getWindow().getStatusBarColor() != color) getWindow().setStatusBarColor(color);
+        if (getWindow().getNavigationBarColor() != color) getWindow().setNavigationBarColor(color);
+    }
+
+    private int chatsChromeState = -1;
+
+    /** Floating neon nav + green FAB on Chats; the normal look elsewhere. */
+    private void applyChatsChrome(boolean chats) {
+        if (chatsChromeState == (chats ? 1 : 0)) return;
+        chatsChromeState = chats ? 1 : 0;
+        binding.bottomNav.setNeon(chats);
+        binding.fabAction.setBackgroundTintList(android.content.res.ColorStateList.valueOf(chats ? 0xFF10D955
+                : androidx.core.content.ContextCompat.getColor(this, R.color.brand_primary)));
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            binding.fabAction.setOutlineSpotShadowColor(chats ? 0xFF1BF25E : 0xFF000000);
+            binding.fabAction.setOutlineAmbientShadowColor(chats ? 0xFF1BF25E : 0xFF000000);
+        }
+        binding.fabAction.setCompatElevation((chats ? 10f : 2f) * getResources().getDisplayMetrics().density);
+        if (navDividerView != null && chats) navDividerView.setVisibility(View.INVISIBLE);
+    }
+
     private void setImmersiveMode(boolean immersive) {
         // v949: this ran (setDecorFitsSystemWindows + show/hide + colours = window insets dispatch) on EVERY page
         // change and EVERY onResume. Only re-apply when the target state actually differs.
@@ -2056,16 +2108,7 @@ public class MainActivity extends AppCompatActivity
             // Tabs (Chats etc.): bars sit over colorSurface (AppBarLayout on top, bottom-nav container below).
             // Icon contrast follows that surface in BOTH themes: dark icons on light, light icons on dark.
             // (Was hard-coded light-status=true and nav never set -> bad icons in dark mode / after Reels.)
-            final int surface = resolveSurfaceColor();
-            final boolean lightSurface = barsSurfaceLuminanceLight;
-            // Each setter invalidates the decor (a frame): skip the ones that already hold this value.
-            if (barsAppliedLight != (lightSurface ? 1 : 0)) {
-                barsAppliedLight = lightSurface ? 1 : 0;
-                controller.setAppearanceLightStatusBars(lightSurface);
-                controller.setAppearanceLightNavigationBars(lightSurface);
-            }
-            if (getWindow().getStatusBarColor() != surface) getWindow().setStatusBarColor(surface);
-            if (getWindow().getNavigationBarColor() != surface) getWindow().setNavigationBarColor(surface);
+            applyTabBarColors();
         }
     }
 

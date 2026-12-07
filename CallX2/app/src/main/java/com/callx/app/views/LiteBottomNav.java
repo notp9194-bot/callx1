@@ -55,6 +55,8 @@ public class LiteBottomNav extends LinearLayout {
     private OnReselected reselectedListener;
 
     private final int colActive, colInactive;
+    private boolean neon;
+    private Drawable plainBackground;
     private final Drawable.ConstantState pillState;
     private final ColorStateList tintActive, tintInactive;
     private final int dp;
@@ -213,9 +215,47 @@ public class LiteBottomNav extends LinearLayout {
         if (it.badge.getVisibility() != VISIBLE) it.badge.setVisibility(VISIBLE);
     }
 
+    /** Floating dark pill with a green glow on the selected tab (Chats tab look). Height is unchanged. */
+    public void setNeon(boolean on) {
+        if (on == neon) return;
+        neon = on;
+        if (on) {
+            plainBackground = getBackground();
+            GradientDrawable bar = new GradientDrawable();
+            bar.setColor(0xF20E1114);
+            bar.setCornerRadius(32 * dp);
+            bar.setStroke(dp, 0x33FFFFFF);
+            setBackground(new android.graphics.drawable.InsetDrawable(bar, 9 * dp, 0, 9 * dp, 4 * dp));
+            setPadding(9 * dp, 0, 9 * dp, 4 * dp);
+        } else {
+            setBackground(plainBackground);
+            setPadding(0, 0, 0, 0);
+        }
+        for (int i = 0; i < count; i++) {
+            Item it = items.get(order[i]);
+            render(it, it.id == selectedId);
+        }
+    }
+
+    private void renderNeonRoot(Item it, boolean selected) {
+        if (neon && selected) {
+            GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0x3300E652, 0x8000A83A});
+            g.setCornerRadius(30 * dp);
+            g.setStroke(dp, 0xAA1BF25E);
+            it.root.setBackground(g);
+        } else {
+            TypedValue tv = new TypedValue();
+            if (getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true))
+                it.root.setBackgroundResource(tv.resourceId);
+        }
+    }
+
     private void render(Item it, boolean selected) {
-        it.pill.setBackground(selected ? pillState.newDrawable() : null);
-        it.label.setTextColor(selected ? colActive : colInactive);
+        renderNeonRoot(it, selected);
+        final int color = neon ? (selected ? 0xFF1BF25E : 0xFFFFFFFF) : (selected ? colActive : colInactive);
+        it.pill.setBackground(selected && !neon ? pillState.newDrawable() : null);
+        it.label.setTextColor(color);
         it.root.setSelected(selected);
         if (it.override != null) {
             it.icon.setImageDrawable(it.override);
@@ -224,7 +264,7 @@ public class LiteBottomNav extends LinearLayout {
             final Drawable cached = selected ? it.dOn : it.dOff;
             if (cached != null) it.icon.setImageDrawable(cached);
             else it.icon.setImageResource(selected ? it.iconOn : it.iconOff);
-            ImageViewCompat.setImageTintList(it.icon, selected ? tintActive : tintInactive);
+            ImageViewCompat.setImageTintList(it.icon, neon ? ColorStateList.valueOf(color) : selected ? tintActive : tintInactive);
         }
     }
 }

@@ -14,10 +14,10 @@
     animation itself runs on the RenderThread.
 -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="?android:attr/colorControlHighlight">
+    android:color="#33FFFFFF">
     <item android:id="@android:id/mask">
         <shape android:shape="rectangle">
-            <corners android:radius="16dp"/>
+            <corners android:radius="30dp"/>
             <solid android:color="#FFFFFFFF"/>
         </shape>
     </item>

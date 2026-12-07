@@ -150,7 +150,7 @@ public final class ChatListTextPrecompute {
     private static volatile TextPaint sMsgBoldPaint; // v948: unread rows draw the preview bold
     /** v948: preview cap — a 2000-char message made ellipsize/measure/shape O(full length) on the UI thread. */
     private static final int MAX_PREVIEW_CHARS = 120;
-    private static final float VERIFIED_BADGE_DP = 13f, VERIFIED_GAP_DP = 3f; // MUST match ChatRowContentView
+    private static final float VERIFIED_BADGE_DP = 16f, VERIFIED_GAP_DP = 3f; // MUST match ChatRowContentView
     private static volatile TextPaint sTimePaint;  // v92: for exact time-string width
     private static volatile TextPaint sBadgePaint; // v92: for exact badge-pill width
     private static volatile boolean   sReady = false;
@@ -319,10 +319,15 @@ public final class ChatListTextPrecompute {
             float textW = sBadgePaint.measureText(label);
             badgeWidthPx = Math.max(BADGE_MIN_DP * density, textW + BADGE_PAD_H_DP * density * 2f);
         }
-        float callBtnWidthPx = (isSelecting || u.isGroup) ? 0f : CALL_BTN_WIDTH_DP * density;
+        boolean calls = !u.isGroup && u.uid != null && Boolean.TRUE.equals(
+                com.callx.app.cache.VerifiedStatusCache.getInstance().getCached(u.uid));
+        // call circles (36+8+36) for verified contacts, otherwise the 20dp chevron
+        float callBtnWidthPx = isSelecting ? 0f : (calls ? 80f : 20f) * density;
         int metaWidthPx = (int) Math.ceil(Math.max(badgeWidthPx, callBtnWidthPx));
 
-        int reservedPx = 2 * px(14f, density) + px(58f, density) + px(14f, density) + px(8f, density) + metaWidthPx;
+        // RV padding 8+8, row margin 2+2, row padding 8+10, avatar 58, content gap 12, meta gap 8
+        int reservedPx = 2 * px(8f, density) + 2 * px(2f, density) + px(8f, density) + px(10f, density)
+                + px(58f, density) + px(12f, density) + px(8f, density) + metaWidthPx;
         return dm.widthPixels - reservedPx;
     }
 

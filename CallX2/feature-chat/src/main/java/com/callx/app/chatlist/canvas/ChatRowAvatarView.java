@@ -93,6 +93,9 @@ public class ChatRowAvatarView extends View {
     private AvatarBitmapPipeline.Cancelable loadHandle;
     private int phKind = PH_PERSON;
 
+    private boolean online;
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private boolean overlayOn;
     private boolean overlayChecked;
 
@@ -135,7 +138,7 @@ public class ChatRowAvatarView extends View {
 
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(borderPx);
-        borderPaint.setColor(ContextCompat.getColor(ctx, R.color.brand_primary));
+        borderPaint.setColor(0xFF1BF25E);
 
         scrimPaint.setColor(COLOR_SCRIM);
         checkPaint.setStyle(Paint.Style.FILL);
@@ -206,6 +209,13 @@ public class ChatRowAvatarView extends View {
         }
     }
 
+    /** Green presence dot at the bottom-right of the avatar. */
+    public void setOnline(boolean value) {
+        if (value == online) return;
+        online = value;
+        invalidate();
+    }
+
     /** Selection mode scrim + (optionally) the green check circle. */
     public void setSelectionOverlay(boolean on, boolean checked) {
         if (on == overlayOn && checked == overlayChecked) return;
@@ -250,6 +260,12 @@ public class ChatRowAvatarView extends View {
             }
         }
 
+        // soft green halo
+        glowPaint.setStyle(Paint.Style.STROKE);
+        glowPaint.setStrokeWidth(3f * density);
+        glowPaint.setColor(0x401BF25E);
+        canvas.drawCircle(cx, cy, borderR + 1.5f * density, glowPaint);
+
         // 2 — avatar image / placeholder, 3 — border
         final Bitmap b = avatar;
         if (b != null && !b.isRecycled() && (hw || b.getConfig() != Bitmap.Config.HARDWARE)) {
@@ -261,6 +277,14 @@ public class ChatRowAvatarView extends View {
         } else {
             drawIcon(canvas, phKind == PH_GROUP_FULL ? groupBmp : personBmp, imageR);
             canvas.drawCircle(cx, cy, borderR, borderPaint);
+        }
+
+        if (online) {
+            final float dx = cx + imageR * 0.74f, dy = cy + imageR * 0.74f;
+            dotPaint.setColor(0xFF000000);
+            canvas.drawCircle(dx, dy, 7.5f * density, dotPaint);
+            dotPaint.setColor(0xFF1BF25E);
+            canvas.drawCircle(dx, dy, 6f * density, dotPaint);
         }
 
         // 4 — selection overlay

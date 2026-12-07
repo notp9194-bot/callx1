@@ -41,12 +41,18 @@ final class ChatFilterChipView extends TextView {
         setPadding(sPadPx, 0, sPadPx, 0);
         setGravity(Gravity.CENTER);
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        setTextColor(ContextCompat.getColorStateList(c, R.color.chat_chip_text));
+        setTextColor(0xFFFFFFFF);
+        final int icon = mode == ChatsFragment.FILTER_UNREAD ? R.drawable.dot_chip_unread
+                : mode == ChatsFragment.FILTER_ARCHIVED ? 0 : R.drawable.ic_chip_people;
+        if (icon != 0) {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+            setCompoundDrawablePadding(Math.round(8f * c.getResources().getDisplayMetrics().density));
+        }
         setMaxLines(1);
         setEllipsize(android.text.TextUtils.TruncateAt.END);
         setClickable(true);
         setFocusable(true);
-        setBackgroundResource(R.drawable.bg_chat_chip);
+        setBackgroundResource(R.drawable.bg_chat_chip_neon);
         setText(label);
     }
 
@@ -54,8 +60,8 @@ final class ChatFilterChipView extends TextView {
         final float d = c.getResources().getDisplayMetrics().density;
         final int key = Math.round(d * 100f);
         if (sDensityKey == key) return;
-        sHeightPx = Math.round(30f * d);
-        sPadPx = Math.round(12f * d);
+        sHeightPx = Math.round(35f * d);
+        sPadPx = Math.round(16f * d);
         sMarginPx = Math.round(4f * d);
         sDensityKey = key;
     }

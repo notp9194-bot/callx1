@@ -24,7 +24,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:background="?attr/colorSurface">
+        android:background="@android:color/transparent">
 
         <!-- ══ Voice-note mini player ═════════════════════════════════════
              WhatsApp-style green strip that appears above the toolbar the
@@ -43,27 +43,58 @@
         <androidx.appcompat.widget.Toolbar
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
-            android:layout_height="?attr/actionBarSize"
+            android:layout_height="76dp"
             android:background="@color/transparent"
-            app:contentInsetStart="16dp"
-            app:contentInsetStartWithNavigation="16dp">
+            app:contentInsetStart="14dp">
 
-            <!-- v1155: brand wordmark (WhatsApp-style). Static TextView instead of
-                 Toolbar's built-in title: ActionBar title churn (setTitle →
-                 lazy title TextView + relayout) is skipped entirely, the text
-                 never changes so it is measured/laid out exactly once.
-                 Style: TextAppearance.CallX.ToolbarTitle (22sp bold, brand
-                 green, tight tracking). Title is disabled in MainActivity via
-                 setDisplayShowTitleEnabled(false). -->
-            <TextView
-                android:id="@+id/tv_toolbar_title"
+            <FrameLayout
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:layout_gravity="start|center_vertical"
+                android:layout_marginEnd="16dp">
+
+                <ImageView
+                    android:id="@+id/iv_header_avatar"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:padding="3dp"
+                    android:background="@drawable/bg_header_avatar_neon"
+                    android:src="@drawable/ic_person"
+                    android:contentDescription="My account"/>
+
+                <View
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_gravity="bottom|end"
+                    android:background="@drawable/dot_header_online"/>
+            </FrameLayout>
+
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="start|center_vertical"
-                android:text="@string/app_name"
-                android:textAppearance="@style/TextAppearance.CallX.ToolbarTitle"
-                android:accessibilityHeading="true"
-                tools:targetApi="p"/>
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tv_toolbar_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="CallX"
+                    android:textColor="#FFFFFF"
+                    android:textSize="28sp"
+                    android:textStyle="bold"
+                    android:includeFontPadding="false"
+                    android:accessibilityHeading="true"
+                    tools:targetApi="p"/>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Connect • Chat • Share"
+                    android:textColor="#C5CAD3"
+                    android:textSize="12sp"
+                    android:maxLines="1"/>
+            </LinearLayout>
 
             <LinearLayout
                 android:layout_width="wrap_content"
@@ -78,8 +109,8 @@
                     android:layout_width="38dp"
                     android:layout_height="38dp"
                     android:src="@drawable/ic_search"
-                    app:tint="?attr/colorOnSurface"
-                    android:background="@drawable/bg_header_btn_ripple"
+                    app:tint="#FFFFFF"
+                    android:background="@drawable/bg_header_btn_neon"
                     android:layout_marginEnd="4dp"
                     android:contentDescription="Search"/>
 
@@ -95,8 +126,8 @@
                         android:layout_height="38dp"
                         android:layout_gravity="center"
                         android:src="@drawable/ic_notifications"
-                        app:tint="?attr/colorOnSurface"
-                        android:background="@drawable/bg_header_btn_ripple"
+                        app:tint="#FFFFFF"
+                        android:background="@drawable/bg_header_btn_neon"
                         android:contentDescription="Notifications"/>
 
                     <TextView
@@ -126,8 +157,8 @@
                     android:layout_width="38dp"
                     android:layout_height="38dp"
                     android:src="@drawable/ic_more_vert_toolbar"
-                    app:tint="?attr/colorOnSurface"
-                    android:background="@drawable/bg_header_btn_ripple"
+                    app:tint="#FFFFFF"
+                    android:background="@drawable/bg_header_btn_neon"
                     android:contentDescription="More options"/>
 
                 <!-- v244: avatar removed — tap-to-open-Settings moved to the
@@ -152,10 +183,6 @@
             android:inflatedId="@+id/banner_return_to_call"
             android:layout="@layout/layout_return_to_call_banner"/>
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1px"
-            android:background="#1F808080"/>
 
     </LinearLayout>
 

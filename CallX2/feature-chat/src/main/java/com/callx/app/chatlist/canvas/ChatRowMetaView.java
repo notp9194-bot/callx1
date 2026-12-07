@@ -44,15 +44,15 @@ public class ChatRowMetaView extends View {
     private static final float BADGE_PAD_H_DP = 6f;
     private static final float BADGE_PAD_V_DP = 2f;
 
-    private static final float BTN_W_DP = 34f;
-    private static final float BTN_GAP_DP = 6f;
-    private static final float BTN_H_DP = 34f;
+    private static final float BTN_W_DP = 36f;
+    private static final float BTN_GAP_DP = 8f;
+    private static final float BTN_H_DP = 36f;
     private static final float CALLS_TOP_MARGIN_DP = 6f;
-    private static final float ICON_DP = 16f;
+    private static final float ICON_DP = 20f;
 
-    private static final int COLOR_VIDEO = 0xFF5B5BF6;
-    private static final int COLOR_VOICE = 0xFF22C55E;
-    private static final int COLOR_BADGE = 0xFF4CAF50;
+    private static final int COLOR_VIDEO = 0xFF6478FF;
+    private static final int COLOR_VOICE = 0xFF1BF25E;
+    private static final int COLOR_BADGE = 0xFF00D84A;
     private static final int COLOR_BADGE_MUTED = 0xFF9AA5B1;
 
     // Constant states shared by every row's icon copies (loaded once per process, not once per inflated row).
@@ -82,6 +82,9 @@ public class ChatRowMetaView extends View {
     private float badgeW, badgeH;           // 0 when hidden
     private boolean muted = false;
     private boolean callsVisible = false;
+    private boolean chevronVisible = false;
+    private final Paint circlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     // laid-out coords (recomputed in onSizeChanged / when state changes after layout)
     private float badgeTextX, badgeTextY;
@@ -122,6 +125,11 @@ public class ChatRowMetaView extends View {
         phoneBmp = ChatRowIconCache.get(ctx, R.drawable.ic_phone, iconPx, COLOR_VOICE);
         fixedH = Math.round(58f * density);
         badgeHMax = Math.max(badgeMinPx, textHalfH * 2f + badgePadVPx * 2f);
+        chevronPaint.setStyle(Paint.Style.STROKE);
+        chevronPaint.setStrokeWidth(2f * density);
+        chevronPaint.setStrokeCap(Paint.Cap.ROUND);
+        chevronPaint.setStrokeJoin(Paint.Join.ROUND);
+        chevronPaint.setColor(0xFFC5CAD3);
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -171,6 +179,15 @@ public class ChatRowMetaView extends View {
         invalidate();
     }
 
+    /** Chevron for rows without call buttons. */
+    public void setChevronVisible(boolean v) {
+        if (v == chevronVisible) return;
+        chevronVisible = v;
+        updateWidth();
+        relayoutCoords();
+        invalidate();
+    }
+
     public void setCallListeners(@Nullable Runnable voice, @Nullable Runnable video) {
         onVoice = voice;
         onVideo = video;
@@ -182,9 +199,9 @@ public class ChatRowMetaView extends View {
     // Measure / layout / draw
     // ═════════════════════════════════════════════════════════════════════════
 
-    private float contentW() { return Math.max(badgeW, callsVisible ? callsWPx : 0f); }
-
-    private float contentH() { return badgeH + (callsVisible ? callsMarginPx + callsHPx : 0f); }
+    private float contentW() {
+        return Math.max(badgeW, callsVisible ? callsWPx : (chevronVisible ? 20f * density : 0f));
+    }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -203,40 +220,52 @@ public class ChatRowMetaView extends View {
         final int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        // v948: block (badge + call strip) is vertically centred INSIDE this fixed-height view, which reproduces
-        // the old wrap_content + gravity=center_vertical placement exactly (y0 may be slightly negative; the row
-        // sets clipChildren=false).
-        final float y0 = (h - contentH()) / 2f;
-
-        // badge: top-right
+        // badge: bottom-right corner, overlapping the phone button / under the chevron
         if (badgeW > 0f) {
-            pill.set(w - badgeW, y0, w, y0 + badgeH);
+            pill.set(w - badgeW, h - badgeH, w, h);
             badgeTextX = pill.centerX();
-            badgeTextY = y0 + badgeH / 2f - textAscentDescentMid;
+            badgeTextY = h - badgeH / 2f - textAscentDescentMid;
         }
 
-        // calls: bottom strip, right-aligned
-        callsTop = y0 + badgeH + callsMarginPx;
-        final float left = w - callsWPx;
-        final float cy = callsTop + callsHPx / 2f;
         final float btnW = BTN_W_DP * density;
         final float gap = BTN_GAP_DP * density;
-
+        final float left = w - callsWPx;
+        callsTop = (h - callsHPx) / 2f;
         videoX = Math.round(left + btnW / 2f - iconPx / 2f);
         phoneX = Math.round(left + btnW + gap + btnW / 2f - iconPx / 2f);
-        iconY  = Math.round(cy - iconPx / 2f);
+        iconY  = Math.round(h / 2f - iconPx / 2f);
         midX = left + btnW + gap / 2f;
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
+        final float cy = getHeight() / 2f;
+        final float w = getWidth();
+        if (callsVisible) {
+            final float rad = BTN_W_DP * density / 2f;
+            final float vx = w - callsWPx + rad;
+            final float px = w - rad;
+            circlePaint.setStyle(Paint.Style.FILL);
+            circlePaint.setColor(0xFF171A20);
+            canvas.drawCircle(vx, cy, rad, circlePaint);
+            circlePaint.setColor(0xFF0B2414);
+            canvas.drawCircle(px, cy, rad, circlePaint);
+            circlePaint.setStyle(Paint.Style.STROKE);
+            circlePaint.setStrokeWidth(density);
+            circlePaint.setColor(0x26FFFFFF);
+            canvas.drawCircle(vx, cy, rad - density / 2f, circlePaint);
+            canvas.drawCircle(px, cy, rad - density / 2f, circlePaint);
+            if (videoBmp != null) canvas.drawBitmap(videoBmp, videoX, iconY, null);
+            if (phoneBmp != null) canvas.drawBitmap(phoneBmp, phoneX, iconY, null);
+        } else if (chevronVisible) {
+            final float x = w - 12f * density;
+            final float a = 6f * density;
+            canvas.drawLine(x, cy - a, x + a, cy, chevronPaint);
+            canvas.drawLine(x + a, cy, x, cy + a, chevronPaint);
+        }
         if (badgeW > 0f && !label.isEmpty()) {
             canvas.drawRoundRect(pill, badgeRadiusPx, badgeRadiusPx, badgePaint);
             canvas.drawText(label, badgeTextX, badgeTextY, textPaint);
-        }
-        if (callsVisible) {
-            if (videoBmp != null) canvas.drawBitmap(videoBmp, videoX, iconY, null);
-            if (phoneBmp != null) canvas.drawBitmap(phoneBmp, phoneX, iconY, null);
         }
     }
 

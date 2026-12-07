@@ -69,7 +69,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     // group rows are merged in at display time (see buildDisplayList()).
     private final List<User> groupRows = new ArrayList<>();
     private GroupChatListSource groupSource;
-    private static final int FILTER_ALL = 0, FILTER_UNREAD = 1,
+    static final int FILTER_ALL = 0, FILTER_UNREAD = 1,
             FILTER_GROUPS = 2, FILTER_ARCHIVED = 3;
     private int chatFilterMode = FILTER_ALL;
     private LinearLayout llChatFilters;
@@ -345,6 +345,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup parent, Bundle s) {
         com.callx.app.debug.TabOpenPerfLog.mark("ChatsFragment.onCreateView start");
         View v = inflater.inflate(R.layout.fragment_chats, parent, false);
+        v.setBackground(new ChatsNeonBackground(getResources().getDisplayMetrics().density));
+        v.findViewById(R.id.btn_chat_filter).setOnClickListener(this::showFilterMenu);
         com.callx.app.debug.TabOpenPerfLog.mark("fragment_chats inflated");
         RecyclerView rv  = v.findViewById(R.id.rv_chats);
         rvChats = rv;
@@ -935,6 +937,17 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         addChatFilterChip("Groups", FILTER_GROUPS);
         addChatFilterChip("Archived", FILTER_ARCHIVED);
         refreshChatFilterChips();
+    }
+
+    /** Sliders button in the search bar: same filters as the chips. */
+    private void showFilterMenu(View anchor) {
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(anchor.getContext(), anchor);
+        menu.getMenu().add(0, FILTER_ALL, 0, "All");
+        menu.getMenu().add(0, FILTER_UNREAD, 1, "Unread");
+        menu.getMenu().add(0, FILTER_GROUPS, 2, "Groups");
+        if (chipHasArchived) menu.getMenu().add(0, FILTER_ARCHIVED, 3, "Archived");
+        menu.setOnMenuItemClickListener(item -> { onChatFilterTapped(item.getItemId()); return true; });
+        menu.show();
     }
 
     private void addChatFilterChip(String label, int mode) {

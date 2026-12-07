@@ -1,0 +1,58 @@
+package com.callx.app.chatlist.canvas;
+
+import android.graphics.*;
+import android.graphics.drawable.Drawable;
+
+/** Chat row card: dark glass pill, hairline border, green glow on the avatar side. No allocation in draw(). */
+public final class NeonCardDrawable extends Drawable {
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint over = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF r = new RectF();
+    private final float d;
+    private boolean strong;
+    private int overlay;
+
+    public NeonCardDrawable(float density) {
+        d = density;
+        stroke.setStyle(Paint.Style.STROKE);
+        stroke.setStrokeWidth(d);
+    }
+
+    public void setState(boolean unread, int overlayColor) {
+        if (unread == strong && overlayColor == overlay) return;
+        strong = unread;
+        overlay = overlayColor;
+        shade();
+        invalidateSelf();
+    }
+
+    @Override protected void onBoundsChange(Rect b) {
+        r.set(b);
+        r.inset(d / 2f, d / 2f);
+        shade();
+    }
+
+    private void shade() {
+        if (r.isEmpty()) return;
+        fill.setShader(new LinearGradient(0, r.top, 0, r.bottom, 0xF216191D, 0xF20A0C0F, Shader.TileMode.CLAMP));
+        glow.setShader(new LinearGradient(r.left, 0, r.left + r.width() * 0.28f, 0,
+                strong ? 0xB000E652 : 0x4000E652, 0x0000E652, Shader.TileMode.CLAMP));
+        stroke.setShader(new LinearGradient(r.left, 0, r.right, 0,
+                new int[]{strong ? 0xCC1BF25E : 0x661BF25E, 0x26FFFFFF, 0x1AFFFFFF},
+                new float[]{0f, 0.3f, 1f}, Shader.TileMode.CLAMP));
+    }
+
+    @Override public void draw(Canvas c) {
+        final float rad = Math.min(30f * d, r.height() / 2f);
+        c.drawRoundRect(r, rad, rad, fill);
+        c.drawRoundRect(r, rad, rad, glow);
+        if (overlay != 0) { over.setColor(overlay); c.drawRoundRect(r, rad, rad, over); }
+        c.drawRoundRect(r, rad, rad, stroke);
+    }
+
+    @Override public void setAlpha(int a) { }
+    @Override public void setColorFilter(ColorFilter f) { }
+    @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+}

@@ -3,9 +3,9 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:paddingTop="56dp"
+    android:paddingTop="76dp"
     android:paddingBottom="64dp"
-    android:background="?attr/colorSurface">
+    android:background="#000000">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -25,35 +25,34 @@
         <FrameLayout
             android:id="@+id/chat_search_container"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginTop="8dp"
-            android:layout_marginStart="12dp"
-            android:layout_marginEnd="12dp"
-            android:background="@drawable/bg_search_field">
+            android:layout_height="48dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginStart="14dp"
+            android:layout_marginEnd="14dp"
+            android:background="@drawable/bg_chats_search_neon">
 
             <ImageView
-                android:layout_width="20dp"
-                android:layout_height="20dp"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
                 android:layout_gravity="center_vertical|start"
-                android:layout_marginStart="14dp"
+                android:layout_marginStart="18dp"
                 android:src="@drawable/ic_search"
-                android:alpha="0.6"
-                app:tint="?attr/colorOnSurfaceVariant"
+                app:tint="#FFFFFF"
                 android:contentDescription="Search chats and messages"/>
 
             <EditText
                 android:id="@+id/et_chat_search"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:paddingStart="44dp"
-                android:paddingEnd="40dp"
+                android:paddingStart="52dp"
+                android:paddingEnd="88dp"
                 android:hint="Search chats and messages…"
                 android:singleLine="true"
                 android:imeOptions="actionSearch"
                 android:inputType="text"
                 android:textSize="15sp"
-                android:textColorHint="?attr/colorOnSurfaceVariant"
-                android:textColor="?attr/colorOnSurface"
+                android:textColorHint="#AEB6C4"
+                android:textColor="#FFFFFF"
                 android:background="@null"/>
 
             <ImageButton
@@ -61,13 +60,25 @@
                 android:layout_width="36dp"
                 android:layout_height="36dp"
                 android:layout_gravity="center_vertical|end"
-                android:layout_marginEnd="4dp"
+                android:layout_marginEnd="48dp"
                 android:src="@drawable/ic_close"
-                android:tint="?attr/colorOnSurfaceVariant"
+                android:tint="#AEB6C4"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:padding="8dp"
                 android:visibility="gone"
                 android:contentDescription="Clear chat search"/>
+
+            <ImageButton
+                android:id="@+id/btn_chat_filter"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_gravity="center_vertical|end"
+                android:layout_marginEnd="8dp"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_chats_filter_tune"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Filter chats"/>
         </FrameLayout>
 
         <!-- v251: Quick-access card header (Add Story / My Status / Games)
@@ -84,7 +95,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:scrollbars="none"
-            android:paddingTop="6dp"
+            android:paddingTop="12dp"
             android:paddingBottom="2dp"
             android:overScrollMode="never">
 
