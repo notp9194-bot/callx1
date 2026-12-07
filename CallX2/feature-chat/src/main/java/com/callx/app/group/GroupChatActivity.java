@@ -189,6 +189,18 @@ public class GroupChatActivity extends AppCompatActivity
     private static final long WRITE_FLUSH_DEBOUNCE_MS = 80;
     private final Map<String, Message> pendingUpserts = new LinkedHashMap<>();
     private final LinkedHashSet<String> pendingRemovals = new LinkedHashSet<>();
+    // v1133: receipt-only acks (deliveredBy/readBy/status) are buffered apart from full upserts and written with
+    // the light MessageDao#updateGroupReceipts query (no full entity build / merge / sync-cursor advance).
+    private final Map<String, Message> pendingReceipts = new LinkedHashMap<>();
+    // v1133: the encrypted last-messages disk snapshot (GSON + encrypt + fsync) is trailing-debounced instead of
+    // running on every 80ms Room flush; the in-memory LastMessagesCache is still updated immediately.
+    private static final long DISK_SNAPSHOT_DEBOUNCE_MS = 1500;
+    private final java.util.concurrent.atomic.AtomicBoolean diskSnapshotScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final Runnable diskSnapshotRunnable = () -> {
+        diskSnapshotScheduled.set(false);
+        saveDiskSnapshotOffMain();
+    };
     private boolean pendingStructuralPagingRefresh = false;
     private final android.os.Handler writeFlushHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean writeFlushScheduled = false;
@@ -268,6 +280,7 @@ public class GroupChatActivity extends AppCompatActivity
     /** member photo urls changed since the last persistInlineAvatars (or nothing restored yet). */
     private boolean memberPhotosPersistDirty = true;
     private final Map<String, String> typingNames    = new HashMap<>();
+    private final Map<String, String> typingScratch  = new HashMap<>(); // v1132
     private int   totalMembers = 0;
     private boolean amTyping   = false;
 
@@ -555,6 +568,7 @@ public class GroupChatActivity extends AppCompatActivity
             openPrefetch = null;
             if (snap != null) {
                 memberNames.putAll(snap.names);
+                invalidateMembersSnapshot();
                 memberRoles.putAll(snap.roles);
                 totalMembers = snap.names.size();
                 memberSnapDirty = false;
@@ -988,6 +1002,8 @@ public class GroupChatActivity extends AppCompatActivity
         // GROUP TICK FIX v61: cancel any pending delayed read-acks so a
         // postDelayed callback never fires against a destroyed activity.
         readAckHandler.removeCallbacksAndMessages(null);
+        pendingDeliveredAcks.clear(); pendingReadAcks.clear();
+        deliveredAckFlushQueued = false; readAckFlushQueued = false;
         setMyTyping(false);
         if (messageQuery != null && messageListener != null)
             messageQuery.removeEventListener(messageListener);
@@ -1009,6 +1025,7 @@ public class GroupChatActivity extends AppCompatActivity
             pendingPagingRefreshRunnable = null;
         }
         flushPendingRoomWrites();
+        flushDiskSnapshotNow(); // v1133
         if (typingRef  != null && typingListener  != null)
             typingRef.removeEventListener(typingListener);
         if (typingReplyRef != null && typingReplyListener != null)
@@ -1018,6 +1035,8 @@ public class GroupChatActivity extends AppCompatActivity
         profileFlushHandler.removeCallbacks(membersFlushRunnable);
         if (memberPresenceRef != null && memberPresenceListener != null)
             memberPresenceRef.removeEventListener(memberPresenceListener);
+        if (pinnedRef != null && pinnedListener != null)
+            pinnedRef.removeEventListener(pinnedListener);   // v1136
         if (watchingController != null) watchingController.release();
         if (binding.llTypingStrip != null) binding.llTypingStrip.stopDots();
         if (connMgr != null && netCallback != null) {
@@ -1145,6 +1164,7 @@ public class GroupChatActivity extends AppCompatActivity
             memberSnapDirty = false;
             GroupMemberSnapshot.persist(getApplicationContext(), groupId, memberNames, memberRoles);
         }
+        flushDiskSnapshotNow(); // v1133: debounced snapshot must hit disk before the process can die
         persistLastMessagesSnapshotFromRoom();
         // BUG FIX: same reel-share mini-preview leak as 1:1 ChatActivity —
         // the long-press peek popup's ExoPlayer is never told to stop when
@@ -1268,6 +1288,7 @@ public class GroupChatActivity extends AppCompatActivity
     private void setupNetworkMonitor() {
         outboxBanner = new com.callx.app.conversation.OutboxBannerController(binding.getRoot(), this, groupId);
         com.callx.app.conversation.OutboxProgressBinder.bind(this, () -> pagingAdapter);
+        resumeOrphanedUploads();   // v1135
         connMgr = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
         if (connMgr == null) return;
 
@@ -2176,22 +2197,21 @@ public class GroupChatActivity extends AppCompatActivity
 
         messageListener = new ChildEventListener() {
             @Override public void onChildAdded(DataSnapshot s, String prev) {
-                Message m = s.getValue(Message.class);
-                if (m == null) return;
-                m.id = s.getKey();
-                if (cursor != null && !isAfterSyncCursor(m, cursor)) return;
-                // PERF FIX (v_jank3): same root cause as 1:1 ChatActivity's
-                // decryptIncomingIfNeeded() fix — decryptIncomingGroupTextIfNeeded()
-                // does real crypto (Sender Key decrypt) and ChildEventListener
-                // fires on the main thread, so this blocked the UI thread for
-                // every single incoming group message, including the initial
-                // burst on chat-open. Hops onto E2eeDecryptExecutor, sharded by
-                // senderId so this sender's messages still decrypt strictly in
-                // order (required — Sender Key is a ratchet, same reasoning as
-                // the 1:1 fix) while other senders' messages decrypt in
-                // parallel. Also prewarms the Linkify cache here so
-                // bindMessage() never has to run link-regex on the UI thread.
-                com.callx.app.utils.E2eeDecryptExecutor.execute(m.senderId, () -> {
+                // v1132: the CustomClassMapper conversion (reflection) no longer runs on the main thread — it used to
+                // run once per message of the open burst right here. DataSnapshot is immutable, so it is handed to the
+                // sender-sharded decrypt executor as-is; per-sender FIFO (Sender Key ratchet) is preserved because the
+                // shard key is the same senderId string, and parse+decrypt happen in submission order on that shard.
+                final String key = s.getKey();
+                if (key == null) return;
+                final Object sid = s.child("senderId").getValue();
+                com.callx.app.utils.E2eeDecryptExecutor.execute(sid instanceof String ? (String) sid : null, () -> {
+                    final Message m = s.getValue(Message.class);
+                    if (m == null) return;
+                    m.id = key;
+                    if (cursor != null && !isAfterSyncCursor(m, cursor)) return;
+                    // PERF FIX (v_jank3): decryptIncomingGroupTextIfNeeded() does real crypto (Sender Key decrypt);
+                    // runs here, off the UI thread. Also prewarms the Linkify cache so bindMessage() never has to run
+                    // link-regex on the UI thread.
                     decryptIncomingGroupTextIfNeeded(m);
                     com.callx.app.conversation.MessagePagingAdapter.prewarmLinkifyCache(m);
                     // New rows must keep their structural-refresh semantics;
@@ -2206,39 +2226,31 @@ public class GroupChatActivity extends AppCompatActivity
                 });
             }
             @Override public void onChildChanged(DataSnapshot s, String prev) {
-                Message m = s.getValue(Message.class);
-                if (m == null) return;
-                m.id = s.getKey();
-                // PERF (edit path): echo of OUR OWN edit is recognised on the main thread
-                // (Firebase callback thread) before the decrypt-executor hop — see ChatActivity.
-                if (pagingAdapter != null && pagingAdapter.isRedundantEditEcho(m)) {
-                    chatUiEventBatcher.postForMessage(m.id, () -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        if (pagingAdapter != null) pagingAdapter.applyRealtimeUpdate(m);
-                    });
+                final String key = s.getKey();
+                if (key == null) return;
+                // PERF (edit path): echo of OUR OWN edit is recognised on the main thread before any decrypt hop.
+                // v1132: only a message with a local edit mark can be such an echo, so only then is the snapshot
+                // parsed here (rare); every other change is parsed off-main like onChildAdded.
+                if (pagingAdapter != null && pagingAdapter.hasLocalEditMark(key)) {
+                    final Message m = s.getValue(Message.class);
+                    if (m == null) return;
+                    m.id = key;
+                    if (pagingAdapter.isRedundantEditEcho(m)) {
+                        chatUiEventBatcher.postForMessage(m.id, () -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (pagingAdapter != null) pagingAdapter.applyRealtimeUpdate(m);
+                        });
+                        return;
+                    }
+                    com.callx.app.utils.E2eeDecryptExecutor.execute(m.senderId, () -> processChangedMessage(m));
                     return;
                 }
-                // Same off-main-thread decrypt + Linkify-prewarm fix as onChildAdded above.
-                com.callx.app.utils.E2eeDecryptExecutor.execute(m.senderId, () -> {
-                    decryptIncomingGroupTextIfNeeded(m);
-                    com.callx.app.conversation.MessagePagingAdapter.prewarmLinkifyCache(m);
-                    // PERF (edit path): warm canvas text layout/spans off the UI thread.
-                    if ("text".equals(m.type)) {
-                        com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                                .precomputeTextLayoutIfPossible(m.text, Boolean.TRUE.equals(m.deleted), m.senderId);
-                    }
-                    chatUiEventBatcher.postForMessage(m.id, () -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        // Echo of OUR OWN edit (already in Room) -> skip the second
-                        // Room write + Paging invalidation. Evaluate BEFORE apply.
-                        final boolean redundantEditEcho = pagingAdapter != null
-                                && pagingAdapter.isRedundantEditEcho(m);
-                        boolean visibleNow = pagingAdapter != null
-                                && pagingAdapter.applyRealtimeUpdate(m);
-                        if (!redundantEditEcho) {
-                            queueRoomWrite(m, !visibleNow && isBeyondLoadedTail(m));
-                        }
-                    });
+                final Object sid = s.child("senderId").getValue();
+                com.callx.app.utils.E2eeDecryptExecutor.execute(sid instanceof String ? (String) sid : null, () -> {
+                    final Message m = s.getValue(Message.class);
+                    if (m == null) return;
+                    m.id = key;
+                    processChangedMessage(m);
                 });
             }
             @Override public void onChildRemoved(DataSnapshot s) {
@@ -2278,18 +2290,19 @@ public class GroupChatActivity extends AppCompatActivity
                 // No-op by design — see method doc.
             }
             @Override public void onChildChanged(DataSnapshot s, String prev) {
-                Message m = s.getValue(Message.class);
-                if (m == null) return;
-                m.id = s.getKey();
-                // Same off-main-thread decrypt + Linkify-prewarm fix as messageListener above.
-                com.callx.app.utils.E2eeDecryptExecutor.execute(m.senderId, () -> {
-                    decryptIncomingGroupTextIfNeeded(m);
-                    com.callx.app.conversation.MessagePagingAdapter.prewarmLinkifyCache(m);
-                    chatUiEventBatcher.postForMessage(m.id, () -> {
-                        if (isFinishing() || isDestroyed()) return;
-                        pagingAdapterApplyRealtime(m);
-                        queueRoomWrite(m, false);
-                    });
+                // v1136: was s.getValue(Message.class) (reflection) ON THE MAIN THREAD for every change of the last
+                // 200 messages — and every member's delivered/read tick is a change — followed by a full Room upsert
+                // with no receipt-only shortcut. Now identical to messageListener.onChildChanged: parse on the
+                // sender's decrypt shard, then processChangedMessage() (redundant-echo + receipt-only shortcuts,
+                // coalesced Room write).
+                final String key = s.getKey();
+                if (key == null) return;
+                final Object sid = s.child("senderId").getValue();
+                com.callx.app.utils.E2eeDecryptExecutor.execute(sid instanceof String ? (String) sid : null, () -> {
+                    final Message m = s.getValue(Message.class);
+                    if (m == null) return;
+                    m.id = key;
+                    processChangedMessage(m);
                 });
             }
             @Override public void onChildRemoved(DataSnapshot s) {
@@ -2369,12 +2382,81 @@ public class GroupChatActivity extends AppCompatActivity
         queueRoomWrite(m, true);
     }
 
+    /** v1132: body of the old onChildChanged decrypt hop. Runs on the sender's decrypt shard (off main). */
+    private void processChangedMessage(Message m) {
+        decryptIncomingGroupTextIfNeeded(m);
+        com.callx.app.conversation.MessagePagingAdapter.prewarmLinkifyCache(m);
+        // PERF (edit path): warm canvas text layout/spans off the UI thread.
+        if ("text".equals(m.type)) {
+            com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                    .precomputeTextLayoutIfPossible(m.text, Boolean.TRUE.equals(m.deleted), m.senderId);
+        }
+        chatUiEventBatcher.postForMessage(m.id, () -> {
+            if (isFinishing() || isDestroyed()) return;
+            // Echo of OUR OWN edit (already in Room) -> skip the second Room write + Paging invalidation.
+            // Evaluate BEFORE apply.
+            final boolean redundantEditEcho = pagingAdapter != null
+                    && pagingAdapter.isRedundantEditEcho(m);
+            // v1133: receipt-only diff vs the adapter's current copy — also BEFORE apply.
+            final boolean receiptOnly = !redundantEditEcho && pagingAdapter != null
+                    && pagingAdapter.isReceiptOnlyChange(m);
+            boolean visibleNow = pagingAdapter != null
+                    && pagingAdapter.applyRealtimeUpdate(m);
+            if (receiptOnly) {
+                queueReceiptWrite(m);
+            } else if (!redundantEditEcho) {
+                queueRoomWrite(m, !visibleNow && isBeyondLoadedTail(m));
+            }
+        });
+    }
+
     private void queueRoomWrite(Message m, boolean structuralRefresh) {
         if (m == null || m.id == null) return;
         pendingUpserts.put(m.id, m);
+        pendingReceipts.remove(m.id); // the full upsert carries the newest receipts too
         pendingRemovals.remove(m.id); // a fresh upsert always wins over a stale pending removal
         pendingStructuralPagingRefresh |= structuralRefresh;
         scheduleWriteFlush();
+    }
+
+    /**
+     * v1133: receipt-only change. If a full upsert for this id is already pending, the newer snapshot simply
+     * replaces it (content is identical to what the adapter showed, receipts are newer); otherwise it goes to the
+     * light receipts buffer.
+     */
+    private void queueReceiptWrite(Message m) {
+        if (m == null || m.id == null) return;
+        if (pendingUpserts.containsKey(m.id)) {
+            pendingUpserts.put(m.id, m);
+        } else {
+            pendingReceipts.put(m.id, m);
+        }
+        scheduleWriteFlush();
+    }
+
+    /** v1133: coalesced disk snapshot (see DISK_SNAPSHOT_DEBOUNCE_MS). Thread-safe; callable from any thread. */
+    private void scheduleDiskSnapshot() {
+        if (diskSnapshotScheduled.compareAndSet(false, true)) {
+            writeFlushHandler.postDelayed(diskSnapshotRunnable, DISK_SNAPSHOT_DEBOUNCE_MS);
+        }
+    }
+
+    /** v1133: pause/stop/destroy -> write the pending snapshot now so a process kill can't lose it. */
+    private void flushDiskSnapshotNow() {
+        if (diskSnapshotScheduled.compareAndSet(true, false)) {
+            writeFlushHandler.removeCallbacks(diskSnapshotRunnable);
+            saveDiskSnapshotOffMain();
+        }
+    }
+
+    /** The window copy + GSON + encrypt + fsync all run off the main thread. */
+    private void saveDiskSnapshotOffMain() {
+        final String gid = groupId;
+        final String uid = currentUid;
+        if (gid == null || uid == null || uid.isEmpty()) return;
+        final android.content.Context app = getApplicationContext();
+        ioExecutor.execute(() -> LastMessagesDiskCache.saveAsync(
+                app, uid, gid, LastMessagesCache.getInstance().get(gid)));
     }
 
     private void pagingAdapterApplyRealtime(Message m) {
@@ -2445,26 +2527,28 @@ public class GroupChatActivity extends AppCompatActivity
     /** Applies every buffered Firebase event since the last flush in ONE Room transaction. */
     private void flushPendingRoomWrites() {
         writeFlushScheduled = false;
-        if (pendingUpserts.isEmpty() && pendingRemovals.isEmpty()) return;
+        if (pendingUpserts.isEmpty() && pendingRemovals.isEmpty() && pendingReceipts.isEmpty()) return;
 
         List<Message> upsertsSnapshot = new ArrayList<>(pendingUpserts.values());
         List<String> removalsSnapshot = new ArrayList<>(pendingRemovals);
+        List<Message> receiptsSnapshot = new ArrayList<>(pendingReceipts.size());
+        for (Message r : pendingReceipts.values()) {
+            if (r != null && r.id != null && !pendingRemovals.contains(r.id)) receiptsSnapshot.add(r);
+        }
         pendingUpserts.clear();
         pendingRemovals.clear();
+        pendingReceipts.clear();
 
         if (db == null) return;
 
-        // Keep the warm window aligned with every Firebase batch before the
-        // Room transaction runs. This also makes the disk snapshot survive a
-        // process kill that happens immediately after a message arrives.
-        for (Message m : upsertsSnapshot) {
-            LastMessagesCache.getInstance().upsert(groupId, m);
-        }
-        for (String removedId : removalsSnapshot) {
-            LastMessagesCache.getInstance().removeMessage(groupId, removedId);
-        }
-        LastMessagesDiskCache.saveAsync(
-                this, currentUid, groupId, LastMessagesCache.getInstance().get(groupId));
+        // Keep the warm window aligned with every Firebase batch (in-memory, cheap). The encrypted disk
+        // snapshot is coalesced (v1133) and force-flushed on pause/stop/destroy, so a process kill right
+        // after a message arrives is still covered without paying GSON+encrypt+fsync on every ack.
+        LastMessagesCache warm = LastMessagesCache.getInstance();
+        for (Message m : upsertsSnapshot) warm.upsert(groupId, m);
+        for (Message m : receiptsSnapshot) warm.upsert(groupId, m);
+        for (String removedId : removalsSnapshot) warm.removeMessage(groupId, removedId);
+        scheduleDiskSnapshot();
 
         boolean willRefresh = pendingStructuralPagingRefresh && severPagingIfAtBottom();
         pendingStructuralPagingRefresh = false;
@@ -2472,6 +2556,28 @@ public class GroupChatActivity extends AppCompatActivity
         ioExecutor.execute(() -> {
             List<MessageEntity> entities = new ArrayList<>(upsertsSnapshot.size());
             for (Message m : upsertsSnapshot) entities.add(modelToEntity(m));
+            // v1133: receipt-only rows -> light 5-column UPDATE. 0 rows changed (row missing / tombstoned)
+            // falls back to the full merge so nothing is ever dropped. No cursor advance: the message was
+            // already advanced when it first arrived.
+            if (!receiptsSnapshot.isEmpty()) {
+                List<MessageEntity> fallback = null;
+                for (Message m : receiptsSnapshot) {
+                    int changed;
+                    try {
+                        changed = db.messageDao().updateGroupReceipts(
+                                m.id, m.status, m.deliveredAt, m.readAt,
+                                com.callx.app.utils.GroupReceiptJsonUtil.receiptsToJson(m.deliveredBy),
+                                com.callx.app.utils.GroupReceiptJsonUtil.receiptsToJson(m.readBy));
+                    } catch (Exception e) {
+                        changed = 0;
+                    }
+                    if (changed == 0) {
+                        if (fallback == null) fallback = new ArrayList<>();
+                        fallback.add(modelToEntity(m));
+                    }
+                }
+                if (fallback != null) entities.addAll(fallback);
+            }
             db.messageDao().applyBufferedChanges(entities, removalsSnapshot, null);
             for (Message m : upsertsSnapshot) {
                 if (m != null && m.id != null && m.timestamp != null) {
@@ -3158,25 +3264,38 @@ public class GroupChatActivity extends AppCompatActivity
         // Sender Key yet — e.g. ensureGroupCrypto hasn't finished) the
         // message falls back to plaintext rather than being silently
         // dropped.
-        try {
-            m.e2eWireText = com.callx.app.utils.GroupE2EManager.getInstance(this)
-                    .encryptGroupMessage(text, groupId);
-        } catch (Exception e) {
-            android.util.Log.w("GroupChatActivity", "Group E2E: encrypt failed, sending plaintext: " + e.getMessage());
-        }
-        String preview = (m.e2eWireText != null) ? "🔒 Message" : text;
+        // v1134: the encrypt (chain step + saveOwnState prefs write + AES-GCM) no longer runs on the UI thread.
+        // Only the id is minted here; encrypt -> own-plaintext cache -> entity/insert/outbox -> RTDB write chain
+        // continues on sendSerialExecutor (FIFO, so encrypt order == tap order).
+        if (sendPermissionAdminsOnly && !isAdmin) return;   // same hard gate pushMessage() applies
+        final String key = groupMessagesRef.push().getKey();
+        if (key == null) return;
+        m.id = key;
+        m.messageId = key;
+        final boolean online = isOnline();
+        final Message fm = m;
+        final String plain = text;
+        sendSerialExecutor.execute(() -> {
+            try {
+                fm.e2eWireText = com.callx.app.utils.GroupE2EManager.getInstance(getApplicationContext())
+                        .encryptGroupMessage(plain, groupId);
+            } catch (Exception e) {
+                android.util.Log.w("GroupChatActivity", "Group E2E: encrypt failed, sending plaintext: " + e.getMessage());
+            }
+            // Our own message will echo back down the group message listener as
+            // ciphertext (chat resync, reconnect, reopening later) — cache the
+            // plaintext now, keyed by the id, and restore it instead of trying to
+            // decrypt our own send-only chain in reverse (see
+            // decryptIncomingGroupTextIfNeeded()). Done BEFORE the RTDB write so an
+            // instant echo always finds it.
+            if (fm.e2eWireText != null) {
+                com.callx.app.utils.GroupE2EManager.getInstance(getApplicationContext())
+                        .cacheOwnPlaintext(key, plain);
+            }
+            String preview = (fm.e2eWireText != null) ? "🔒 Message" : plain;
+            persistAndDispatchOnWorker(fm, key, preview, online);
+        });
 
-        pushMessage(m, preview);
-
-        // Our own message will echo back down the group message listener as
-        // ciphertext (chat resync, reconnect, reopening later) — cache the
-        // plaintext now, keyed by the id pushMessage() sets synchronously,
-        // and restore it instead of trying to decrypt our own send-only
-        // chain in reverse (see decryptIncomingGroupTextIfNeeded()).
-        if (m.e2eWireText != null && m.id != null) {
-            com.callx.app.utils.GroupE2EManager.getInstance(this)
-                    .cacheOwnPlaintext(m.id, text);
-        }
         lastSentMs = System.currentTimeMillis();
         clearReply();
         if (composeLinkPreview != null) composeLinkPreview.reset();
@@ -3251,30 +3370,81 @@ public class GroupChatActivity extends AppCompatActivity
         if (key == null) return;
         m.id = key;
         m.messageId = key;
+        final boolean online = isOnline();
+        sendSerialExecutor.execute(() -> persistAndDispatchOnWorker(m, key, preview, online));
+    }
 
-        // Disappearing messages — ChatPrivacyManager se disappear timer check karo
-        com.callx.app.utils.ChatPrivacyManager privMgr =
-                new com.callx.app.utils.ChatPrivacyManager(this, groupId, true);
-        long disappearMs = privMgr.getDisappearingMs();
-        if (disappearMs > 0) {
-            m.expiresAt = m.timestamp + disappearMs;
+    /**
+     * v1134: single-thread FIFO for the send pipeline (Sender Key encrypt, entity build, pending Room insert,
+     * outbox enqueue). Keeps all of that off the UI thread AND keeps per-group encrypt order == send order.
+     */
+    private static final Executor sendSerialExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "group-send-serial");
+        t.setPriority(Thread.NORM_PRIORITY + 1);
+        return t;
+    });
+
+    /**
+     * v1134: worker-thread half of pushMessage(). Was main-thread: ChatPrivacyManager prefs read, the 5-JSON
+     * modelToEntity, warm cache, Room insert hand-off. The RTDB write (which swaps m.text/m.replyToThumbBase64 for
+     * an instant) is posted back to main AFTER the entity is built, so it can never race the entity build.
+     */
+    private void persistAndDispatchOnWorker(Message m, String key, String preview, boolean online) {
+        try {
+            // Disappearing messages — ChatPrivacyManager se disappear timer check karo
+            long disappearMs = new com.callx.app.utils.ChatPrivacyManager(
+                    getApplicationContext(), groupId, true).getDisappearingMs();
+            if (disappearMs > 0) {
+                m.expiresAt = m.timestamp + disappearMs;
+            }
+
+            // Step 1: Room mein turant save karo status=pending
+            MessageEntity pending = modelToEntity(m);
+            pending.status = "pending";
+            updateWarmCache(m);
+            db.messageDao().insertMessage(pending);
+
+            com.callx.app.sync.OfflineOutbox.enqueueSend(getApplicationContext(), pending);
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "group send persist failed", e);
+            return;
         }
-
-        // Step 1: Room mein turant save karo status=pending
-        MessageEntity pending = modelToEntity(m);
-        pending.status = "pending";
-        updateWarmCache(m);
-        ioExecutor.execute(() -> db.messageDao().insertMessage(pending));
-
-        com.callx.app.sync.OfflineOutbox.enqueueSend(this, pending);
-        if (isOnline()) {
-            firebasePushGroup(m, key, preview);
+        if (online) {
+            runOnUiThread(() -> firebasePushGroup(m, key, preview));
         } else {
             // queued state is shown by the bubble clock icon + OutboxBannerController (no toast)
         }
     }
 
     private void firebasePushGroup(Message m, String key, String preview) {
+        // v1133: the reply-quote thumbnail's Sender Key encrypt (real crypto over a base64 blob) now runs on
+        // ioExecutor; only the RTDB write + local bookkeeping are posted back to main. GroupE2EManager
+        // serialises encrypts per group (lockFor(groupId)), and receivers keep skipped keys, so the
+        // text/thumb encrypts of back-to-back sends stay decryptable even if their order shifts.
+        final String replyThumbPlain = m.replyToThumbBase64;
+        final boolean needsThumbEncrypt = replyThumbPlain != null && !replyThumbPlain.isEmpty()
+                && !com.callx.app.utils.GroupE2EManager.isEncrypted(replyThumbPlain);
+        if (!needsThumbEncrypt) {
+            dispatchGroupPush(m, key, preview, replyThumbPlain, false);
+            return;
+        }
+        sendSerialExecutor.execute(() -> {
+            String wireThumb = null;
+            try {
+                com.callx.app.utils.GroupE2EManager gm = com.callx.app.utils.GroupE2EManager.getInstance(this);
+                wireThumb = gm.encryptGroupMessage(replyThumbPlain, groupId);
+                if (wireThumb != null) gm.cacheOwnPlaintext(key + ":rt", replyThumbPlain);
+            } catch (Exception e) {
+                wireThumb = null;   // dropped, never leaked in clear
+            }
+            final String finalWire = wireThumb;
+            runOnUiThread(() -> dispatchGroupPush(m, key, preview, finalWire, true));
+        });
+    }
+
+    /** Main thread: swap in wire text / wire thumb, snapshot via setValue (sync), restore, then metadata + push. */
+    private void dispatchGroupPush(Message m, String key, String preview,
+                                   String wireThumbOrPlain, boolean thumbWasEncrypted) {
         // GROUP E2EE: if sendText() attached an encrypted wire copy, send
         // THAT to Firebase instead of the plaintext — only for the instant
         // of this write. m.text is restored right after so nothing
@@ -3288,18 +3458,7 @@ public class GroupChatActivity extends AppCompatActivity
         // Reply-quote thumbnail: its own Sender Key envelope on the wire (never clear-text). Own plaintext is
         // cached for the echo. If it can't be encrypted it is dropped, not leaked.
         final String replyThumbPlain = m.replyToThumbBase64;
-        if (replyThumbPlain != null && !replyThumbPlain.isEmpty()
-                && !com.callx.app.utils.GroupE2EManager.isEncrypted(replyThumbPlain)) {
-            String wireThumb = null;
-            try {
-                com.callx.app.utils.GroupE2EManager gm = com.callx.app.utils.GroupE2EManager.getInstance(this);
-                wireThumb = gm.encryptGroupMessage(replyThumbPlain, groupId);
-                if (wireThumb != null) gm.cacheOwnPlaintext(key + ":rt", replyThumbPlain);
-            } catch (Exception e) {
-                wireThumb = null;
-            }
-            m.replyToThumbBase64 = wireThumb;
-        }
+        if (thumbWasEncrypted) m.replyToThumbBase64 = wireThumbOrPlain;
 
         groupMessagesRef.child(key).setValue(m)
             .addOnSuccessListener(unused ->
@@ -3350,8 +3509,7 @@ public class GroupChatActivity extends AppCompatActivity
         if (m == null || m.id == null) return;
         LastMessagesCache cache = LastMessagesCache.getInstance();
         cache.upsert(groupId, m);
-        LastMessagesDiskCache.saveAsync(
-                this, currentUid, groupId, cache.get(groupId));
+        scheduleDiskSnapshot(); // v1133: coalesced; flushed on pause/stop/destroy
     }
 
     // Text messages are local-first and queued offline; keep Send available.
@@ -3394,20 +3552,100 @@ public class GroupChatActivity extends AppCompatActivity
     // / the "delivered"/"read".equals(m.status) checks in MessagePagingAdapter
     // need to draw the grey/blue double-tick, same as 1:1.
     private void markRead(Message m) {
-        if (m == null || m.id == null || currentUid.equals(m.senderId)) return;
-        final String msgId = m.id;
-        final String senderId = m.senderId;
-        Set<String> others = new HashSet<>(memberNames.keySet());
-        others.remove(senderId);
+        if (m == null || m.id == null || m.senderId == null || currentUid == null
+                || currentUid.equals(m.senderId)) return;
+        // v1132: the snapshot already says whether MY receipt exists and whether the shared status has reached the
+        // stage. Re-opening a group re-fires onChildAdded for the last INITIAL_LOAD messages — those used to run a
+        // transaction + members read + receipt read each (x2 for read) even when everything was long acked.
+        //   stamp          = my receipt is missing (transaction needed)
+        //   checkAggregate = shared status has not reached the stage yet (receipt read needed; also self-heals a
+        //                    stuck aggregate whose receipts all exist)
+        final boolean haveDelivered = m.deliveredBy != null && m.deliveredBy.containsKey(currentUid);
+        final boolean haveRead      = m.readBy != null && m.readBy.containsKey(currentUid);
+        final String st = m.status;
+        final boolean aggRead      = "read".equals(st);
+        final boolean aggDelivered = aggRead || "delivered".equals(st);
 
-        com.callx.app.utils.GroupMessageStatusSync.ackDelivered(
-                groupMessagesRef, msgId, currentUid, senderId, others, groupId);
+        if (!haveDelivered || !aggDelivered) {
+            pendingDeliveredAcks.add(new com.callx.app.utils.GroupMessageStatusSync.Ack(
+                    m.id, m.senderId, !haveDelivered, !aggDelivered,
+                    m.deliveredBy != null ? new HashSet<>(m.deliveredBy.keySet()) : null));
+            if (!deliveredAckFlushQueued) {
+                deliveredAckFlushQueued = true;
+                readAckHandler.postDelayed(deliveredAckFlush, DELIVERED_ACK_COALESCE_MS);
+            }
+        }
+        if (!haveRead || !aggRead) {
+            pendingReadAcks.add(new PendingReadAck(new com.callx.app.utils.GroupMessageStatusSync.Ack(
+                    m.id, m.senderId, !haveRead, !aggRead,
+                    m.readBy != null ? new HashSet<>(m.readBy.keySet()) : null),
+                    android.os.SystemClock.uptimeMillis() + READ_ACK_DELAY_MS));
+            scheduleReadAckFlush();
+        }
+    }
 
-        readAckHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            com.callx.app.utils.GroupMessageStatusSync.ackRead(
-                    groupMessagesRef, msgId, currentUid, senderId, others, groupId);
-        }, READ_ACK_DELAY_MS);
+    // v1132: acks are batched. Delivered acks of one burst go out together (<= 48ms later); read acks keep their own
+    // 900ms gap per message (grey tick before blue) via a due-time queue + ONE timer instead of one postDelayed each.
+    // Every flush shares ONE member-uid snapshot (no per-message HashSet(N) copy) and ONE live-members read.
+    private static final long DELIVERED_ACK_COALESCE_MS = 48L;
+    private static final class PendingReadAck {
+        final com.callx.app.utils.GroupMessageStatusSync.Ack ack;
+        final long dueAt;
+        PendingReadAck(com.callx.app.utils.GroupMessageStatusSync.Ack ack, long dueAt) { this.ack = ack; this.dueAt = dueAt; }
+    }
+    private final ArrayList<com.callx.app.utils.GroupMessageStatusSync.Ack> pendingDeliveredAcks = new ArrayList<>();
+    private final java.util.ArrayDeque<PendingReadAck> pendingReadAcks = new java.util.ArrayDeque<>();
+    private boolean deliveredAckFlushQueued, readAckFlushQueued;
+    private final Runnable deliveredAckFlush = this::flushDeliveredAcks;
+    private final Runnable readAckFlush = this::flushReadAcks;
+
+    /** Shared uid snapshot (replaced, never mutated). Invalidated wherever memberNames' key set changes. */
+    @Nullable private Set<String> allMembersSnap;
+    private Set<String> allMembersSnapshot() {
+        Set<String> snap = allMembersSnap;
+        if (snap == null || snap.size() != memberNames.size()) {
+            snap = java.util.Collections.unmodifiableSet(new HashSet<>(memberNames.keySet()));
+            allMembersSnap = snap;
+        }
+        return snap;
+    }
+    private void invalidateMembersSnapshot() { allMembersSnap = null; }
+
+    private void flushDeliveredAcks() {
+        deliveredAckFlushQueued = false;
+        if (pendingDeliveredAcks.isEmpty()) return;
+        if (isFinishing() || isDestroyed() || currentUid == null || groupId == null) { pendingDeliveredAcks.clear(); return; }
+        final ArrayList<com.callx.app.utils.GroupMessageStatusSync.Ack> batch = new ArrayList<>(pendingDeliveredAcks);
+        pendingDeliveredAcks.clear();
+        com.callx.app.utils.GroupMessageStatusSync.ackDeliveredBatch(
+                groupMessagesRef, batch, currentUid, allMembersSnapshot(), groupId);
+    }
+
+    private void scheduleReadAckFlush() {
+        if (readAckFlushQueued) return;
+        final PendingReadAck head = pendingReadAcks.peekFirst();
+        if (head == null) return;
+        readAckFlushQueued = true;
+        readAckHandler.postDelayed(readAckFlush,
+                Math.max(0L, head.dueAt - android.os.SystemClock.uptimeMillis()));
+    }
+
+    private void flushReadAcks() {
+        readAckFlushQueued = false;
+        if (isFinishing() || isDestroyed() || currentUid == null || groupId == null) { pendingReadAcks.clear(); return; }
+        final long now = android.os.SystemClock.uptimeMillis();
+        ArrayList<com.callx.app.utils.GroupMessageStatusSync.Ack> due = null;
+        PendingReadAck p;
+        while ((p = pendingReadAcks.peekFirst()) != null && p.dueAt <= now) {
+            pendingReadAcks.pollFirst();
+            if (due == null) due = new ArrayList<>();
+            due.add(p.ack);
+        }
+        if (due != null) {
+            com.callx.app.utils.GroupMessageStatusSync.ackReadBatch(
+                    groupMessagesRef, due, currentUid, allMembersSnapshot(), groupId);
+        }
+        scheduleReadAckFlush();
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -4431,36 +4669,60 @@ public class GroupChatActivity extends AppCompatActivity
         return pinnedBannerBinding;
     }
 
+    private com.google.firebase.database.DatabaseReference pinnedRef;
+    private ValueEventListener pinnedListener;
+
     private void watchPinnedMessage() {
-        FirebaseUtils.getGroupsRef().child(groupId).child("pinnedMessageId")
-                .addValueEventListener(new ValueEventListener() {
-                    @Override public void onDataChange(@NonNull DataSnapshot s) {
-                        pinnedMsgId = s.getValue(String.class);
-                        if (pinnedMsgId == null || pinnedMsgId.isEmpty()) {
-                            hidePinnedBanner();
-                        } else {
-                            fetchAndShowPinnedBanner(pinnedMsgId);
-                        }
-                    }
-                    @Override public void onCancelled(@NonNull DatabaseError e) {}
-                });
+        pinnedRef = FirebaseUtils.getGroupsRef().child(groupId).child("pinnedMessageId");
+        // v1136: handle kept so onDestroy can remove it (was an anonymous listener that was never detached).
+        pinnedListener = new ValueEventListener() {
+            @Override public void onDataChange(@NonNull DataSnapshot s) {
+                if (isFinishing() || isDestroyed()) return;
+                pinnedMsgId = s.getValue(String.class);
+                if (pinnedMsgId == null || pinnedMsgId.isEmpty()) {
+                    hidePinnedBanner();
+                } else {
+                    fetchAndShowPinnedBanner(pinnedMsgId);
+                }
+            }
+            @Override public void onCancelled(@NonNull DatabaseError e) {}
+        };
+        pinnedRef.addValueEventListener(pinnedListener);
     }
 
     private void fetchAndShowPinnedBanner(String msgId) {
-        groupMessagesRef.child(msgId).addListenerForSingleValueEvent(new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot s) {
-                Message m = s.getValue(Message.class);
-                if (m == null) { hidePinnedBanner(); return; }
-                String txt = m.text != null ? m.text
-                        : "[" + (m.type != null ? m.type : "media") + "]";
-                // PERF: only inflates the banner the first time this group
-                // actually has a pinned message.
-                com.callx.app.chat.databinding.LayoutPinnedBannerBinding pb = pinnedBanner();
-                pb.tvPinnedPreview.setText("📌  " + txt);
-                pb.getRoot().setVisibility(View.VISIBLE);
+        // v1136: Room first (plaintext, already decrypted, no network round-trip, no CustomClassMapper on main);
+        // Firebase is only the fallback for a pinned message that is not in the local DB yet.
+        ioExecutor.execute(() -> {
+            MessageEntity e = db != null ? db.messageDao().getMessageById(msgId) : null;
+            if (e != null) {
+                final String txt = e.text != null && !e.text.isEmpty() ? e.text
+                        : "[" + (e.type != null ? e.type : "media") + "]";
+                runOnUiThread(() -> showPinnedPreview(msgId, txt));
+                return;
             }
-            @Override public void onCancelled(@NonNull DatabaseError e) {}
+            runOnUiThread(() -> groupMessagesRef.child(msgId).addListenerForSingleValueEvent(new ValueEventListener() {
+                @Override public void onDataChange(@NonNull DataSnapshot s) {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!s.exists()) { hidePinnedBanner(); return; }
+                    final Object t = s.child("text").getValue();
+                    final Object ty = s.child("type").getValue();
+                    final String txt = t instanceof String && !((String) t).isEmpty() ? (String) t
+                            : "[" + (ty instanceof String ? (String) ty : "media") + "]";
+                    showPinnedPreview(msgId, txt);
+                }
+                @Override public void onCancelled(@NonNull DatabaseError e2) {}
+            }));
         });
+    }
+
+    private void showPinnedPreview(String msgId, String txt) {
+        if (isFinishing() || isDestroyed() || binding == null) return;
+        if (!msgId.equals(pinnedMsgId)) return;   // pin changed/removed while we were loading
+        // PERF: only inflates the banner the first time this group actually has a pinned message.
+        com.callx.app.chat.databinding.LayoutPinnedBannerBinding pb = pinnedBanner();
+        pb.tvPinnedPreview.setText("📌  " + txt);
+        pb.getRoot().setVisibility(View.VISIBLE);
     }
 
     private void hidePinnedBanner() {
@@ -4486,7 +4748,9 @@ public class GroupChatActivity extends AppCompatActivity
 
         typingListener = new ValueEventListener() {
             @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                typingNames.clear();
+                // v1132: build into a reused scratch map and refresh only when who-is-typing really changed
+                // (a repeated "still typing" tick / own echo used to re-run subtitle + strip every time).
+                typingScratch.clear();
                 for (DataSnapshot c : snap.getChildren()) {
                     String uid = c.getKey();
                     if (uid == null || uid.equals(currentUid)) continue;
@@ -4494,8 +4758,11 @@ public class GroupChatActivity extends AppCompatActivity
                     String name = val != null ? String.valueOf(val) : "";
                     if (name.isEmpty() || "true".equalsIgnoreCase(name))
                         name = memberNames.getOrDefault(uid, "Someone");
-                    typingNames.put(uid, name);
+                    typingScratch.put(uid, name);
                 }
+                if (typingScratch.equals(typingNames)) return;
+                typingNames.clear();
+                typingNames.putAll(typingScratch);
                 refreshSubtitle();
                 refreshTypingStrip();
             }
@@ -4538,6 +4805,7 @@ public class GroupChatActivity extends AppCompatActivity
         boolean changed = false;
         if (!nameMissing) {
             if (!name.equals(prevName)) {
+                if (prevName == null) invalidateMembersSnapshot();
                 memberNames.put(uid, name);
                 pendingMemberNamesChanged = true;
                 pendingMemberLabelUids.add(uid);   // bubble name row shows the live name
@@ -4547,11 +4815,13 @@ public class GroupChatActivity extends AppCompatActivity
             // Placeholder only for a uid we know nothing about — never overwrite a resolved/restored
             // name with "Member" (that flipped the name twice and rebuilt the mention list twice).
             memberNames.put(uid, "Member");
+            invalidateMembersSnapshot();
             pendingMemberNamesChanged = true;
             changed = true;
         }
         final String newRole = role != null ? role : "member";
         final String prevRole = memberRoles.put(uid, newRole);
+        if (role != null && uid.equals(currentUid)) applySelfRole(role);   // v1136: replaces the separate role listener
         // Admin/creator pill: only a real change refreshes rows (restored roles make the first burst a no-op).
         if (!newRole.equals(prevRole)) { pendingMemberLabelUids.add(uid); changed = true; }
         // Profile (photo + missing name) checked once per uid per screen, not on every callback.
@@ -4625,6 +4895,7 @@ public class GroupChatActivity extends AppCompatActivity
                 // GROUP TICK FIX v62: members who left are pruned (memberNames feeds markRead()'s `others` set,
                 // mentions and Message Info).
                 final boolean had = memberNames.remove(uid) != null;
+                if (had) invalidateMembersSnapshot();
                 memberRoles.remove(uid);
                 profileCheckedUids.remove(uid);
                 if (had) { pendingMemberPruned = true; pendingMemberLabelUids.add(uid); scheduleMembersFlush(); }
@@ -4651,6 +4922,7 @@ public class GroupChatActivity extends AppCompatActivity
                     }
                     final int before = memberNames.size();
                     memberNames.keySet().retainAll(latest);
+                    invalidateMembersSnapshot();
                     memberRoles.keySet().retainAll(latest);
                     profileCheckedUids.retainAll(latest);
                     if (memberNames.size() != before) { pendingMemberPruned = true; scheduleMembersFlush(); }
@@ -4807,6 +5079,7 @@ public class GroupChatActivity extends AppCompatActivity
         }
         if (nameMissing && name != null && !name.isEmpty() && !name.equals(memberNames.get(uid))) {
             memberNames.put(uid, name);
+            invalidateMembersSnapshot();
             memberSnapDirty = true;
             changed = true;
             // v1129: the bubble name row reads the live name -> refresh that member's visible rows (batched).
@@ -5193,17 +5466,32 @@ public class GroupChatActivity extends AppCompatActivity
     // ADMIN CONTROLS (Feature 9)
     // ─────────────────────────────────────────────────────────────────────
 
+    /**
+     * v1136: no persistent listener any more (the old anonymous addValueEventListener was never removed, so every
+     * open of a group left one more live listener behind). Live role changes of the current user arrive through
+     * membersListener -> applyMemberChild() -> applySelfRole(); this one-shot read (served from the members
+     * listener's synced data) only covers "no members child delivered yet / not in the list".
+     */
     private void checkAdminStatus() {
         FirebaseUtils.getGroupMembersRef(groupId).child(currentUid).child("role")
-                .addValueEventListener(new ValueEventListener() {
+                .addListenerForSingleValueEvent(new ValueEventListener() {
                     @Override public void onDataChange(@NonNull DataSnapshot s) {
-                        isAdmin = "admin".equals(s.getValue(String.class));
-                        adminStatusResolved = true;
-                        invalidateOptionsMenu();
-                        updateInputLockState();
+                        if (isFinishing() || isDestroyed() || adminStatusResolved) return;
+                        applySelfRole(s.getValue(String.class));
                     }
                     @Override public void onCancelled(@NonNull DatabaseError e) {}
                 });
+    }
+
+    /** Current user's role (from membersListener or the one-shot read). Refreshes menu/input lock only on change. */
+    private void applySelfRole(@Nullable String role) {
+        final boolean admin = "admin".equals(role);
+        final boolean first = !adminStatusResolved;
+        adminStatusResolved = true;
+        if (!first && admin == isAdmin) return;
+        isAdmin = admin;
+        invalidateOptionsMenu();
+        updateInputLockState();
     }
 
     private void showAdminPanel() {
@@ -5612,6 +5900,7 @@ public class GroupChatActivity extends AppCompatActivity
                             if (uid == null) continue;
                             String name = child.child("name").getValue(String.class);
                             memberNames.put(uid, name == null ? "Member" : name);
+                            invalidateMembersSnapshot();
                         }
                         show.run();
                     }
@@ -5907,89 +6196,206 @@ public class GroupChatActivity extends AppCompatActivity
         pushMessage(m, "🎞️ GIF");
     }
 
-    /** Multi-image/video pick → uploads each sequentially, then pushes ONE
-     *  grouped multi_media message (same pattern as 1:1 chat's
-     *  ChatMediaController#uploadSequentially). */
+    /** Multi-image/video pick → uploads (v1135: in PARALLEL), then pushes ONE grouped multi_media message
+     *  (same shape as 1:1 chat's ChatMediaController#uploadSequentially). Name kept for the existing callers. */
     private void uploadSequentially(java.util.List<Uri> uris, java.util.List<String> perItemCaptions,
                                      String caption, int index,
                                      java.util.List<java.util.Map<String, Object>> collected) {
         uploadSequentially(uris, perItemCaptions, caption, index, collected, false);
     }
 
-    /** @param isHD true = compress images at the WhatsApp-style HD cap instead of Standard (see ImageCompressor). */
+    /** Receives one finished album item (null = that file failed and is skipped) + live per-cell progress. */
+    private interface MultiItemDone {
+        void done(java.util.Map<String, Object> item);
+        default void progress(int percent) {}
+    }
+
+    /**
+     * v1135: album upload in PARALLEL (photos 3 lanes / 2 with videos; videos on their own single lane, pick order kept).
+     * v1137: LOCAL-FIRST — ONE multi_media bubble (status=uploading, every cell holds its local file + "uploading")
+     * is inserted into Room the moment the user taps send; each cell shows its own progress ring
+     * (MessagePagingAdapter#onGroupItemUploadProgress) and flips to its real URL as soon as ITS upload finishes.
+     * When every cell settled, the SAME message id goes through the normal send pipeline (Room pending -> RTDB ->
+     * group metadata -> push). Files that failed are dropped from the album (same as before); if all failed the
+     * bubble is marked failed. Classification (ContentResolver.getType) runs off the main thread.
+     * @param isHD true = compress images at the WhatsApp-style HD cap instead of Standard (see ImageCompressor).
+     */
     private void uploadSequentially(java.util.List<Uri> uris, java.util.List<String> perItemCaptions,
                                      String caption, int index,
                                      java.util.List<java.util.Map<String, Object>> collected, boolean isHD) {
         final int total = uris.size();
-
-        if (index >= total) {
-            runOnUiThread(() -> {
-                binding.uploadProgress.setVisibility(View.GONE);
-                if (!collected.isEmpty()) {
-                    Message m    = buildOutgoing();
-                    m.type       = "multi_media";
-                    m.mediaItems = collected;
-                    if (caption != null && !caption.isEmpty()) {
-                        m.caption = caption;
-                        m.text    = caption;
-                    }
-                    Object firstUrl = collected.get(0).get("url");
-                    if (firstUrl instanceof String) m.mediaUrl = (String) firstUrl;
-
-                    String preview = collected.size() == 1
-                            ? "📷 Photo" : "📷 " + collected.size() + " photos";
-                    pushMessage(m, preview);
-                } else {
-                    Toast.makeText(this, "Sab files fail ho gayi", Toast.LENGTH_SHORT).show();
-                }
-            });
+        if (total == 0 || index >= total) return;
+        if (sendPermissionAdminsOnly && !isAdmin) {
+            Toast.makeText(this, "Only admins can send messages in this group", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (!isOnline()) {
+            Toast.makeText(this, "No connection — media send kar'ne ke liye internet chahiye", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String key = groupMessagesRef.push().getKey();
+        if (key == null) return;
+        final int startIndex = index;
+        final int count = total - startIndex;
 
-        final Uri uri = uris.get(index);
-        // Per-item caption, looked up by the original index so it stays
-        // correctly attached to this item even if an earlier upload failed.
-        final String itemCaption = (perItemCaptions != null && index < perItemCaptions.size())
-                ? perItemCaptions.get(index) : null;
-        String rawMime = getContentResolver().getType(uri);
-        final boolean isVideo = rawMime != null && rawMime.startsWith("video");
+        final Message pending = buildOutgoing();   // reply/time captured on main
+        pending.id = key;
+        pending.messageId = key;
+        pending.type = "multi_media";
+        if (caption != null && !caption.isEmpty()) {
+            pending.caption = caption;
+            pending.text = caption;
+        }
+        clearReply();
+        com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
 
-        runOnUiThread(() -> {
-            binding.uploadProgress.setVisibility(View.VISIBLE);
-            Toast.makeText(this, "📤 Bhej raha hai " + (index + 1) + " / " + total,
-                    Toast.LENGTH_SHORT).show();
+        ioExecutor.execute(() -> {
+            final java.util.List<java.util.Map<String, Object>> items = new java.util.ArrayList<>(count);
+            final java.util.concurrent.ConcurrentLinkedQueue<Integer> imgQ = new java.util.concurrent.ConcurrentLinkedQueue<>();
+            final java.util.concurrent.ConcurrentLinkedQueue<Integer> vidQ = new java.util.concurrent.ConcurrentLinkedQueue<>();
+            for (int i = startIndex; i < total; i++) {
+                final Uri u = uris.get(i);
+                final String rawMime = getContentResolver().getType(u);
+                final boolean vid = rawMime != null && rawMime.startsWith("video");
+                final int slot = i - startIndex;
+                (vid ? vidQ : imgQ).add(slot);
+                java.util.Map<String, Object> cell = new java.util.LinkedHashMap<>();
+                cell.put("mediaType", vid ? "video" : "image");
+                cell.put("url", "");                       // filled when this cell's upload succeeds
+                cell.put("localPath", u.toString());       // own bubble decodes this meanwhile
+                cell.put("thumbUrl", u.toString());        // Glide loads image / video frame straight from the uri
+                cell.put("uploading", true);
+                String ic = (perItemCaptions != null && i < perItemCaptions.size()) ? perItemCaptions.get(i) : null;
+                if (ic != null && !ic.isEmpty()) cell.put("caption", ic);
+                items.add(cell);
+            }
+            pending.mediaItems = items;
+            MessageEntity entity = modelToEntity(pending);
+            entity.status = "uploading";
+            db.messageDao().insertMessage(entity);
+
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) { handOffAlbumFailure(pending); return; }
+                if (pagingAdapter != null) {
+                    for (int c = 0; c < count; c++) pagingAdapter.onGroupItemUploadState(key, c, count, 1);
+                }
+                final java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(count);
+                final java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean(false);
+                final class Lane {
+                    final java.util.concurrent.ConcurrentLinkedQueue<Integer> q;
+                    final boolean video;
+                    Lane(java.util.concurrent.ConcurrentLinkedQueue<Integer> q, boolean video) { this.q = q; this.video = video; }
+                    void next() {
+                        final Integer slot = q.poll();
+                        if (slot == null) return;
+                        final Uri u = uris.get(startIndex + slot);
+                        final String itemCaption = (perItemCaptions != null && startIndex + slot < perItemCaptions.size())
+                                ? perItemCaptions.get(startIndex + slot) : null;
+                        uploadMultiItem(u, itemCaption, startIndex + slot, isHD, video, new MultiItemDone() {
+                            @Override public void progress(int percent) {
+                                runOnUiThread(() -> { if (pagingAdapter != null)
+                                        pagingAdapter.onGroupItemUploadProgress(key, slot, percent); });
+                            }
+                            @Override public void done(java.util.Map<String, Object> result) {
+                                runOnUiThread(() -> {
+                                    java.util.Map<String, Object> cell = items.get(slot);
+                                    cell.remove("uploading");
+                                    if (result != null) {
+                                        cell.remove("thumbUrl");    // local uri placeholder must never reach the wire
+                                        cell.putAll(result);        // real url / thumbUrl / size / duration
+                                    } else {
+                                        cell.put("failed", true);
+                                    }
+                                    persistAlbumItems(key, items);
+                                    if (pagingAdapter != null) pagingAdapter.onGroupItemUploadState(
+                                            key, slot, count, result != null ? 0 : 2);
+                                    if (remaining.decrementAndGet() == 0 && finished.compareAndSet(false, true)) {
+                                        finishAlbumUpload(pending, items);
+                                    }
+                                });
+                                next();
+                            }
+                        });
+                    }
+                }
+                final int imgLanes = Math.min(vidQ.isEmpty() ? 3 : 2, imgQ.size());
+                final Lane imgLane = new Lane(imgQ, false);
+                for (int l = 0; l < imgLanes; l++) imgLane.next();
+                if (!vidQ.isEmpty()) new Lane(vidQ, true).next();
+            });
         });
+    }
 
-        // IMAGE — runs through ImageCompressor first (Standard cap by
-        // default, HD cap when the attach sheet's HD toggle was ON) instead
-        // of uploading the raw file straight to Cloudinary, same fix as the
-        // 1:1 chat path (ChatMediaController).
+    /** Persists the album's per-cell state (url / uploading / failed) so the Room-driven bubble refreshes the grid. */
+    private void persistAlbumItems(String key, java.util.List<java.util.Map<String, Object>> items) {
+        final String json = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsToJson(items);
+        ioExecutor.execute(() -> db.messageDao().updateMediaItemsJson(key, json));
+    }
+
+    /** Every cell settled: drop failed ones, then the SAME message id goes through the normal send pipeline. */
+    private void finishAlbumUpload(Message pending, java.util.List<java.util.Map<String, Object>> items) {
+        final String key = pending.id;
+        java.util.List<java.util.Map<String, Object>> ok = new java.util.ArrayList<>(items.size());
+        for (java.util.Map<String, Object> cell : items) {
+            Object url = cell.get("url");
+            if (url instanceof String && !((String) url).isEmpty()) {
+                cell.remove("uploading");
+                cell.remove("failed");
+                ok.add(cell);
+            }
+        }
+        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(key);
+        if (pagingAdapter != null) {
+            pagingAdapter.onMediaUploadFinished(key);
+            pagingAdapter.onGroupUploadFinished(key);
+        }
+        if (ok.isEmpty()) {
+            ioExecutor.execute(() -> db.messageDao().updateStatus(key, "failed"));
+            Toast.makeText(this, "Sab files fail ho gayi", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pending.mediaItems = ok;
+        Object firstUrl = ok.get(0).get("url");
+        if (firstUrl instanceof String) pending.mediaUrl = (String) firstUrl;
+        String preview = ok.size() == 1 ? "📷 Photo" : "📷 " + ok.size() + " photos";
+        sendSerialExecutor.execute(() -> persistAndDispatchOnWorker(pending, key, preview, isOnline()));
+    }
+
+    /** Screen already gone before the upload could start: no upload runs, so mark the bubble failed (tap to retry). */
+    private void handOffAlbumFailure(Message pending) {
+        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(pending.id);
+        final String key = pending.id;
+        ioExecutor.execute(() -> db.messageDao().updateStatus(key, "failed"));
+    }
+
+    /** One album file: IMAGE -> ImageCompressor (Standard / HD cap) -> Cloudinary; VIDEO -> VideoCompressor ->
+     *  VideoUploader (raw Cloudinary upload if compression fails). Always calls done exactly once. */
+    private void uploadMultiItem(Uri uri, String itemCaption, int index, boolean isHD, boolean isVideo,
+                                 MultiItemDone done) {
         if (!isVideo) {
             com.callx.app.utils.ImageCompressor.compress(this, uri, isHD,
                 new com.callx.app.utils.ImageCompressor.Callback() {
                     @Override public void onSuccess(com.callx.app.utils.ImageCompressor.Result r) {
-                        uploadGroupImage(Uri.fromFile(r.fullFile), itemCaption,
-                                uris, perItemCaptions, caption, index, collected, isHD);
+                        uploadGroupImage(Uri.fromFile(r.fullFile), itemCaption, index, done);
                     }
                     @Override public void onError(Exception e) {
                         android.util.Log.w("GroupChat", "Multi-image compress failed, raw upload", e);
-                        uploadGroupImage(uri, itemCaption, uris, perItemCaptions, caption, index, collected, isHD);
+                        uploadGroupImage(uri, itemCaption, index, done);
                     }
                 });
             return;
         }
 
-        // VIDEO — compress with HD quality when flag is set, then upload via VideoUploader
         com.callx.app.utils.VideoQualityPreferences.Quality vq = isHD
                 ? com.callx.app.utils.VideoQualityPreferences.Quality.HD
                 : com.callx.app.utils.VideoQualityPreferences.Quality.STANDARD;
         com.callx.app.utils.VideoCompressor.compress(this, uri, vq,
             new com.callx.app.utils.VideoCompressor.Callback() {
-                @Override public void onProgress(int pct) {}
+                @Override public void onProgress(int pct) { done.progress(pct / 2); }
                 @Override public void onSuccess(com.callx.app.utils.VideoCompressor.Result r) {
-                    com.callx.app.utils.VideoUploader.upload(GroupChatActivity.this, r,
+                    com.callx.app.utils.VideoUploader.uploadForChat(GroupChatActivity.this, r,
                         new com.callx.app.utils.VideoUploader.UploadCallback() {
-                            @Override public void onProgress(int pct) {}
+                            @Override public void onProgress(int pct) { done.progress(50 + pct / 2); }
                             @Override public void onSuccess(String thumbUrl, String videoUrl,
                                                             int durationMs, int width, int height) {
                                 java.util.Map<String, Object> item = new java.util.HashMap<>();
@@ -6001,13 +6407,12 @@ public class GroupChatActivity extends AppCompatActivity
                                     item.put("durationMs", (long) durationMs);
                                 }
                                 if (itemCaption != null && !itemCaption.isEmpty()) item.put("caption", itemCaption);
-                                collected.add(item);
-                                uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
+                                done.done(item);
                             }
                             @Override public void onError(Exception e) {
                                 runOnUiThread(() -> Toast.makeText(GroupChatActivity.this,
                                         "Video " + (index + 1) + " upload failed", Toast.LENGTH_SHORT).show());
-                                uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
+                                done.done(null);
                             }
                         });
                 }
@@ -6023,24 +6428,19 @@ public class GroupChatActivity extends AppCompatActivity
                                 if (r.durationMs != null) { item.put("duration", formatDuration(r.durationMs)); item.put("durationMs", r.durationMs); }
                                 if (r.bytes != null) item.put("fileSize", r.bytes);
                                 if (itemCaption != null && !itemCaption.isEmpty()) item.put("caption", itemCaption);
-                                collected.add(item);
-                                uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
+                                done.done(item);
                             }
-                            @Override public void onError(String err) {
-                                uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
-                            }
+                            @Override public void onError(String err) { done.done(null); }
                         });
                 }
             });
     }
 
-    /** IMAGE branch of the multi-media group upload — see uploadSequentially(). */
-    private void uploadGroupImage(Uri uri, String itemCaption,
-                                   java.util.List<Uri> uris, java.util.List<String> perItemCaptions,
-                                   String caption, int index,
-                                   java.util.List<java.util.Map<String, Object>> collected, boolean isHD) {
+    /** IMAGE upload of one album file — see uploadSequentially(). */
+    private void uploadGroupImage(Uri uri, String itemCaption, int index, MultiItemDone done) {
         com.callx.app.utils.CloudinaryUploader.upload(this, uri, "callx/image", "image",
             new com.callx.app.utils.CloudinaryUploader.UploadCallback() {
+                @Override public void onProgress(int percent) { done.progress(percent); }
                 @Override public void onSuccess(com.callx.app.utils.CloudinaryUploader.Result r) {
                     java.util.Map<String, Object> item = new java.util.HashMap<>();
                     item.put("url", r.secureUrl);
@@ -6050,14 +6450,13 @@ public class GroupChatActivity extends AppCompatActivity
                     if (r.bytes != null) item.put("fileSize", r.bytes);
                     if (itemCaption != null && !itemCaption.isEmpty())
                         item.put("caption", itemCaption);
-                    collected.add(item);
-                    uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
+                    done.done(item);
                 }
                 @Override public void onError(String err) {
                     runOnUiThread(() -> Toast.makeText(GroupChatActivity.this,
                             "File " + (index + 1) + " fail: " + (err != null ? err : "Unknown"),
                             Toast.LENGTH_SHORT).show());
-                    uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
+                    done.done(null);
                 }
             });
     }
@@ -6073,36 +6472,57 @@ public class GroupChatActivity extends AppCompatActivity
         uploadAndSend(uri, msgType, resourceType, fileName, false);
     }
 
+    /**
+     * v1135: LOCAL-FIRST media send (online AND offline). The bubble (status=uploading, local file path) is
+     * inserted into Room immediately, so it shows the instant the user taps send instead of after the whole upload.
+     *  - offline: the outbox worker owns the upload (unchanged behaviour),
+     *  - online: the upload runs in-process (compress + progress ring via OutboxProgressBus), then the normal
+     *    pushMessage pipeline sends it (RTDB write + group metadata + notification) under the SAME message id.
+     *    If the in-process upload fails, the file is handed to the outbox worker for automatic retry.
+     * OfflineOutbox.markForegroundUpload() makes the worker skip this id while we are uploading, so a file is
+     * never uploaded twice.
+     */
     private void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName, boolean isHD) {
-        if (!isOnline()) {
-            String key = groupMessagesRef.push().getKey();
-            if (key != null) {
-                Message pending = buildOutgoing();
-                pending.id = key;
-                pending.type = msgType;
-                pending.mediaLocalPath = uri.toString();
-                pending.mediaResourceType = resourceType;
-                pending.fileName = fileName;
-                MessageEntity entity = modelToEntity(pending);
-                entity.status = "uploading";
-                ioExecutor.execute(() -> {
-                    db.messageDao().insertMessage(entity);
-                    com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(
-                            GroupChatActivity.this, entity);
-                });
-            }
-            // queued state is shown by the bubble clock icon + OutboxBannerController (no toast)
+        if (sendPermissionAdminsOnly && !isAdmin) {
+            Toast.makeText(this, "Only admins can send messages in this group", Toast.LENGTH_SHORT).show();
             return;
         }
+        final String key = groupMessagesRef.push().getKey();
+        if (key == null) return;
+        final boolean online = isOnline();
 
-        binding.uploadProgress.setVisibility(View.VISIBLE);
+        final Message pending = buildOutgoing();   // captures reply/time on main, cheap
+        pending.id = key;
+        pending.messageId = key;
+        pending.type = msgType;
+        pending.mediaLocalPath = uri.toString();
+        pending.mediaResourceType = resourceType;
+        pending.fileName = fileName;
+        clearReply();
+        if (online) com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
 
-        // Video: v21 pipeline — thumbnail + compress + dual Firebase upload
+        // v1135: ContentResolver size query + 5-JSON modelToEntity + Room insert all run off the main thread.
+        ioExecutor.execute(() -> {
+            long size = FileUtils.fileSize(this, uri);
+            if (size > 0) pending.fileSize = size;
+            MessageEntity entity = modelToEntity(pending);
+            entity.status = "uploading";
+            db.messageDao().insertMessage(entity);
+            if (!online) {
+                // queued state is shown by the bubble clock icon + OutboxBannerController (no toast)
+                com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(GroupChatActivity.this, entity);
+                return;
+            }
+            runOnUiThread(() -> runForegroundMediaUpload(pending, uri, msgType, resourceType, fileName, isHD));
+        });
+    }
+
+    /** Online half of uploadAndSend(): compress (image/video) + upload while the local bubble shows its progress ring. */
+    private void runForegroundMediaUpload(Message pending, Uri uri, String msgType, String resourceType,
+                                          String fileName, boolean isHD) {
+        final String key = pending.id;
         if ("video".equals(msgType)) {
-            binding.uploadProgress.setIndeterminate(false);
-            binding.uploadProgress.setMax(100);
-            binding.uploadProgress.setProgress(0);
-
+            // Video: v21 pipeline — thumbnail + compress + dual Firebase upload
             com.callx.app.utils.VideoQualityPreferences.Quality videoQuality = isHD
                     ? com.callx.app.utils.VideoQualityPreferences.Quality.HD
                     : com.callx.app.utils.VideoQualityPreferences.Quality.STANDARD;
@@ -6116,44 +6536,37 @@ public class GroupChatActivity extends AppCompatActivity
 
                 @Override
                 public void onProgress(int percent) {
-                    binding.uploadProgress.setProgress(percent / 2);
+                    com.callx.app.sync.OutboxProgressBus.publish(key, percent / 2);
                 }
 
                 @Override
                 public void onSuccess(com.callx.app.utils.VideoCompressor.Result result) {
-                    com.callx.app.utils.VideoUploader.upload(
+                    com.callx.app.utils.VideoUploader.uploadForChat(
                             GroupChatActivity.this, result,
                             new com.callx.app.utils.VideoUploader.UploadCallback() {
 
                         @Override
                         public void onProgress(int percent) {
-                            binding.uploadProgress.setProgress(50 + percent / 2);
+                            com.callx.app.sync.OutboxProgressBus.publish(key, 50 + percent / 2);
                         }
 
                         @Override
                         public void onSuccess(String thumbUrl, String videoUrl,
                                               int durationMs, int width, int height) {
-                            binding.uploadProgress.setVisibility(View.GONE);
-                            Message m      = buildOutgoing();
-                            m.type         = "video";
-                            m.mediaUrl     = videoUrl;
-                            m.thumbnailUrl = thumbUrl;
-                            m.duration     = (long) durationMs;
+                            pending.mediaUrl     = videoUrl;
+                            pending.thumbnailUrl = thumbUrl;
+                            pending.duration     = (long) durationMs;
                             int[] vb = vidBoundsRef.get();
                             if (vb != null && vb[0] > 0 && vb[1] > 0) {
-                                m.mediaWidth  = vb[0];
-                                m.mediaHeight = vb[1];
+                                pending.mediaWidth  = vb[0];
+                                pending.mediaHeight = vb[1];
                             }
-                            pushMessage(m, "\uD83C\uDFAC Video");
-                            clearReply();
+                            finishForegroundMediaUpload(pending, "🎬 Video");
                         }
 
                         @Override
                         public void onError(Exception e) {
-                            binding.uploadProgress.setVisibility(View.GONE);
-                            Toast.makeText(GroupChatActivity.this,
-                                    e != null ? e.getMessage() : "Upload failed",
-                                    Toast.LENGTH_LONG).show();
+                            handOffMediaToOutbox(pending, e != null ? e.getMessage() : null);
                         }
                     });
                 }
@@ -6161,37 +6574,98 @@ public class GroupChatActivity extends AppCompatActivity
                 @Override
                 public void onError(Exception e) {
                     android.util.Log.w("GroupChat", "Video compress failed, fallback", e);
-                    doUpload(uri, msgType, resourceType, fileName);
+                    uploadRawForeground(pending, uri, msgType, resourceType, fileName);
                 }
             });
-        } else {
-            doUpload(uri, msgType, resourceType, fileName);
+            return;
         }
-    }
 
-    private void doUpload(Uri uri, String msgType, String resourceType, String fileName) {
-        long size = FileUtils.fileSize(this, uri);
-        CloudinaryUploader.upload(this, uri, "callx/" + msgType, resourceType,
-                new CloudinaryUploader.UploadCallback() {
-                    @Override public void onSuccess(CloudinaryUploader.Result r) {
-                        binding.uploadProgress.setVisibility(View.GONE);
-                        Message m = buildOutgoing();
-                        m.type    = msgType;
-                        m.mediaUrl = r.secureUrl;
-                        m.imageUrl = "image".equals(msgType) ? r.secureUrl : null;
-                        m.fileName = fileName;
-                        m.fileSize = r.bytes != null ? r.bytes : size;
-                        m.duration = r.durationMs;
-                        String preview = mediaPreview(msgType, fileName);
-                        pushMessage(m, preview);
-                        clearReply();
+        if ("image".equals(msgType)) {
+            // v1135: single photos were uploaded at full camera size; same Standard/HD compression as albums + 1:1.
+            com.callx.app.utils.ImageCompressor.compress(this, uri, isHD,
+                new com.callx.app.utils.ImageCompressor.Callback() {
+                    @Override public void onSuccess(com.callx.app.utils.ImageCompressor.Result r) {
+                        uploadRawForeground(pending, Uri.fromFile(r.fullFile), msgType, resourceType, fileName);
                     }
-                    @Override public void onError(String err) {
-                        binding.uploadProgress.setVisibility(View.GONE);
-                        Toast.makeText(GroupChatActivity.this,
-                                err != null ? err : "Upload failed", Toast.LENGTH_LONG).show();
+                    @Override public void onError(Exception e) {
+                        android.util.Log.w("GroupChat", "Image compress failed, uploading original", e);
+                        uploadRawForeground(pending, uri, msgType, resourceType, fileName);
                     }
                 });
+            return;
+        }
+        uploadRawForeground(pending, uri, msgType, resourceType, fileName);
+    }
+
+    /** Straight Cloudinary upload for the local-first bubble (file / audio / image / video-compress fallback). */
+    private void uploadRawForeground(Message pending, Uri uploadUri, String msgType,
+                                     String resourceType, String fileName) {
+        final String key = pending.id;
+        CloudinaryUploader.upload(this, uploadUri, "callx/" + msgType, resourceType,
+                new CloudinaryUploader.UploadCallback() {
+                    @Override public void onProgress(int percent) {
+                        com.callx.app.sync.OutboxProgressBus.publish(key, percent);
+                    }
+                    @Override public void onSuccess(CloudinaryUploader.Result r) {
+                        pending.mediaUrl = r.secureUrl;
+                        pending.imageUrl = "image".equals(msgType) ? r.secureUrl : null;
+                        pending.fileName = fileName;
+                        if (r.bytes != null) pending.fileSize = r.bytes;   // else keeps the local size read earlier
+                        pending.duration = r.durationMs;
+                        finishForegroundMediaUpload(pending, mediaPreview(msgType, fileName));
+                    }
+                    @Override public void onError(String err) {
+                        handOffMediaToOutbox(pending, err);
+                    }
+                });
+    }
+
+    /** Upload done: the SAME id goes through the normal send pipeline (Room pending -> RTDB -> metadata -> push). */
+    private void finishForegroundMediaUpload(Message pending, String preview) {
+        final String key = pending.id;
+        com.callx.app.sync.OutboxProgressBus.finish(key);
+        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(key);
+        sendSerialExecutor.execute(() -> persistAndDispatchOnWorker(pending, key, preview, isOnline()));
+    }
+
+    /** In-process upload failed: let the outbox worker retry it (backoff, banner, tap-to-retry all come with it). */
+    private void handOffMediaToOutbox(Message pending, String err) {
+        final String key = pending.id;
+        com.callx.app.sync.OutboxProgressBus.finish(key);
+        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(key);
+        ioExecutor.execute(() -> {
+            MessageEntity e = db.messageDao().getMessageById(key);
+            if (e == null) return;   // bubble was deleted meanwhile
+            com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(GroupChatActivity.this, e);
+        });
+        runOnUiThread(() -> Toast.makeText(GroupChatActivity.this,
+                "Upload fail — auto retry hoga" + (err != null && !err.isEmpty() ? " (" + err + ")" : ""),
+                Toast.LENGTH_SHORT).show());
+    }
+
+    /**
+     * v1135: process death mid-upload leaves "uploading" rows with no outbox op (the in-process upload died with
+     * the process). Re-queue them so they resume instead of spinning forever. Rows still owned by a live
+     * foreground upload or by the queue are left alone.
+     */
+    private void resumeOrphanedUploads() {
+        ioExecutor.execute(() -> {
+            try {
+                java.util.List<MessageEntity> stuck = db.messageDao().getUploadingMessages(groupId);
+                if (stuck == null || stuck.isEmpty()) return;
+                for (MessageEntity e : stuck) {
+                    if (com.callx.app.sync.OfflineOutbox.isForegroundUpload(e.id)) continue;
+                    if (db.outboxOperationDao().countPendingSendFor(e.id) > 0) continue;
+                    if (e.mediaLocalPath == null || e.mediaLocalPath.isEmpty()) {
+                        db.messageDao().updateStatus(e.id, "failed");
+                        continue;
+                    }
+                    com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(getApplicationContext(), e);
+                }
+            } catch (Exception ex) {
+                android.util.Log.w(TAG, "resumeOrphanedUploads failed", ex);
+            }
+        });
     }
 
     private static String mediaPreview(String type, String fileName) {

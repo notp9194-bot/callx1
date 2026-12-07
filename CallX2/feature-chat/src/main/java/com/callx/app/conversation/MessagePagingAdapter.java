@@ -5562,6 +5562,11 @@ public class MessagePagingAdapter
         }
     }
 
+    /** v1132: cheap main-thread pre-check — only a message this device edited recently can be a redundant echo. */
+    public boolean hasLocalEditMark(@Nullable String id) {
+        return id != null && !localEditMarks.isEmpty() && localEditMarks.containsKey(id);
+    }
+
     /**
      * True when {@code incoming} (a Firebase onChildChanged snapshot) is just
      * the echo of an edit this device already applied via applyLocalEdit() and
@@ -5598,6 +5603,48 @@ public class MessagePagingAdapter
                 && java.util.Objects.equals(cur.reactions, incoming.reactions)
                 && java.util.Objects.equals(cur.readBy, incoming.readBy)
                 && java.util.Objects.equals(cur.deliveredBy, incoming.deliveredBy)
+                && (incoming.viewOnceState == null
+                        || java.util.Objects.equals(cur.viewOnceState, incoming.viewOnceState))
+                && (incoming.openedAt == null
+                        || java.util.Objects.equals(cur.openedAt, incoming.openedAt));
+    }
+
+    /**
+     * v1133: true when {@code incoming} (a group onChildChanged snapshot) differs from the row this adapter
+     * currently shows ONLY in receipts (deliveredBy / readBy / status / deliveredAt / readAt). The caller can then
+     * persist just those columns (MessageDao#updateGroupReceipts) instead of building + merging a full entity.
+     * Deliberately conservative: any content / reaction / poll / pin / edit / media difference, an unloaded row, or
+     * a multi-media payload returns false so the normal full-upsert path runs. MUST be called BEFORE
+     * applyRealtimeUpdate(incoming), which overwrites the adapter's copy. Main thread only.
+     */
+    public boolean isReceiptOnlyChange(@Nullable Message incoming) {
+        if (incoming == null) return false;
+        final String id = incoming.messageId != null ? incoming.messageId : incoming.id;
+        if (id == null || id.isEmpty()) return false;
+        if (incoming.mediaItems != null) return false;
+        final int position = findMessagePositionById(id);
+        if (position == RecyclerView.NO_POSITION) return false;
+        final Message cur = peek(position);
+        if (cur == null || !messageHasId(cur, id)) return false;
+        final boolean thumbSame = java.util.Objects.equals(cur.thumbnailUrl, incoming.thumbnailUrl)
+                || ((incoming.thumbnailUrl == null || incoming.thumbnailUrl.isEmpty())
+                        && cur.thumbnailUrl != null && cur.thumbnailUrl.startsWith("file://"));
+        return java.util.Objects.equals(cur.text, incoming.text)
+                && java.util.Objects.equals(cur.type, incoming.type)
+                && java.util.Objects.equals(cur.mediaUrl, incoming.mediaUrl)
+                && thumbSame
+                && java.util.Objects.equals(cur.caption, incoming.caption)
+                && java.util.Objects.equals(cur.deleted, incoming.deleted)
+                && java.util.Objects.equals(cur.edited, incoming.edited)
+                && java.util.Objects.equals(cur.editedAt, incoming.editedAt)
+                && java.util.Objects.equals(cur.reactions, incoming.reactions)
+                && java.util.Objects.equals(cur.pinned, incoming.pinned)
+                && java.util.Objects.equals(cur.expiresAt, incoming.expiresAt)
+                && java.util.Objects.equals(cur.pollOptions, incoming.pollOptions)
+                && java.util.Objects.equals(cur.pollVotes, incoming.pollVotes)
+                && java.util.Objects.equals(cur.pollClosed, incoming.pollClosed)
+                && java.util.Objects.equals(cur.senderName, incoming.senderName)
+                && java.util.Objects.equals(cur.senderPhoto, incoming.senderPhoto)
                 && (incoming.viewOnceState == null
                         || java.util.Objects.equals(cur.viewOnceState, incoming.viewOnceState))
                 && (incoming.openedAt == null

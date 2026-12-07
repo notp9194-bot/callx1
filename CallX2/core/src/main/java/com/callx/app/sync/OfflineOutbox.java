@@ -37,6 +37,26 @@ public final class OfflineOutbox {
 
     private OfflineOutbox() {}
 
+    /**
+     * v1135: message ids whose media is being uploaded IN-PROCESS by the chat screen (online local-first send).
+     * OutboxSyncWorker skips media ops for these ids so a handed-off / safety-net op can never double-upload
+     * a file the foreground path is still sending.
+     */
+    private static final java.util.Set<String> FOREGROUND_UPLOADS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    public static void markForegroundUpload(String messageId) {
+        if (messageId != null) FOREGROUND_UPLOADS.add(messageId);
+    }
+
+    public static void unmarkForegroundUpload(String messageId) {
+        if (messageId != null) FOREGROUND_UPLOADS.remove(messageId);
+    }
+
+    public static boolean isForegroundUpload(String messageId) {
+        return messageId != null && FOREGROUND_UPLOADS.contains(messageId);
+    }
+
     /** Safe from any thread (including main): the WorkManager state lookup runs on the bg executor. */
     public static void schedule(Context context) {
         final Context app = context.getApplicationContext();

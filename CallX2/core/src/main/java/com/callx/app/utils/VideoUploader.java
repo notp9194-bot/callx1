@@ -109,6 +109,9 @@ public class VideoUploader {
     private volatile boolean cancelled = false;
     /** v873: true => no separate thumbnail upload (inline JPEG poster is used instead). */
     private volatile boolean skipThumb = false;
+    /** v1137: chat/group send — no HLS eager transform (nothing in chat reads the manifest, and Cloudinary runs it
+     *  synchronously before answering the last chunk) and the thumbnail uploads IN PARALLEL with the video. */
+    private volatile boolean chatFast = false;
 
     private static VideoUploader activeUploader;
 
@@ -142,6 +145,21 @@ public class VideoUploader {
         VideoUploader uploader = new VideoUploader();
         activeUploader = uploader;
         new Thread(() -> uploader.doUpload(ctx, compressed, thumbFileOverride, thumbResourceType, callback, 1)).start();
+        return uploader;
+    }
+
+    /**
+     * v1137: fast path for chat / group video sends. Same result as {@link #upload(Context, VideoCompressor.Result,
+     * UploadCallback)} for callers that only use onSuccess(): no eager HLS transform (saves the synchronous
+     * transcode wait on the last chunk) and the small thumbnail uploads concurrently instead of before the video.
+     * A thumbnail failure is non-fatal here (thumbUrl == null; chat bubbles already fall back to the video frame).
+     */
+    public static VideoUploader uploadForChat(Context ctx, VideoCompressor.Result compressed,
+                                              UploadCallback callback) {
+        VideoUploader uploader = new VideoUploader();
+        uploader.chatFast = true;
+        activeUploader = uploader;
+        new Thread(() -> uploader.doUpload(ctx, compressed, null, "image", callback, 1)).start();
         return uploader;
     }
 
@@ -290,9 +308,27 @@ public class VideoUploader {
             // THAT (the encrypted temp file) with the given resourceType
             // ("raw") instead of the plaintext r.thumbFile.
             File thumbToUpload = (thumbFileOverride != null) ? thumbFileOverride : r.thumbFile;
-            String thumbUrl = skipThumb ? null
-                : uploadDirect(thumbToUpload, thumbResourceType, "callx/videos/thumb",
+            final boolean parallelThumb = chatFast && !skipThumb;
+            final String[] parallelThumbUrl = new String[1];
+            Thread thumbThread = null;
+            String thumbUrl = null;
+            if (parallelThumb) {
+                thumbThread = new Thread(() -> {
+                    try {
+                        if (thumbToUpload != null && thumbToUpload.exists()) {
+                            parallelThumbUrl[0] = uploadDirect(thumbToUpload, thumbResourceType,
+                                    "callx/videos/thumb", pct -> { });
+                        }
+                    } catch (Exception te) {
+                        Log.w(TAG, "Parallel thumb upload failed (non-fatal): " + te.getMessage());
+                    }
+                }, "video-thumb-upload");
+                thumbThread.start();
+            } else if (!skipThumb) {
+                thumbUrl = uploadDirect(thumbToUpload, thumbResourceType, "callx/videos/thumb",
                     pct -> MAIN.post(() -> cb.onProgress((int)(pct * 0.20f))));
+            }
+            final boolean fullRangeProgress = skipThumb || parallelThumb;
 
             // 2. Video (20–100%) — chunked for large files.
             // lastVideoResponseJson[] is filled in by uploadVideoChunked()/uploadDirect()
@@ -300,8 +336,12 @@ public class VideoUploader {
             // `eager` HLS manifest out of it without changing every call site's
             // return type from String → object.
             final JSONObject[] lastVideoResponseJson = new JSONObject[1];
-            String videoUrl = uploadVideoChunked(r.videoFile, "callx/videos/file", EAGER_HLS,
-                pct -> MAIN.post(() -> cb.onProgress(skipThumb ? (int) pct : 20 + (int)(pct * 0.80f))), lastVideoResponseJson);
+            String videoUrl = uploadVideoChunked(r.videoFile, "callx/videos/file", chatFast ? null : EAGER_HLS,
+                pct -> MAIN.post(() -> cb.onProgress(fullRangeProgress ? (int) pct : 20 + (int)(pct * 0.80f))), lastVideoResponseJson);
+            if (thumbThread != null) {
+                try { thumbThread.join(60_000L); } catch (InterruptedException ignored) {}
+                thumbUrl = parallelThumbUrl[0];
+            }
 
             // 3. Record compression stats internally (no API change needed)
             try {
@@ -320,10 +360,11 @@ public class VideoUploader {
             final String fVideo720  = cloudinaryQualityUrl(videoUrl, 1280, 720);
             final String fVideo1080 = cloudinaryQualityUrl(videoUrl, 1920, 1080);
             final String fHlsUrl    = parseEagerHlsUrl(lastVideoResponseJson[0]);
+            final String fThumbUrl  = thumbUrl;
 
             MAIN.post(() -> {
                 cb.onProgress(100);
-                cb.onSuccessWithHls(thumbUrl, videoUrl, fHlsUrl,
+                cb.onSuccessWithHls(fThumbUrl, videoUrl, fHlsUrl,
                     fVideo480, fVideo720, fVideo1080,
                     r.durationMs, r.width, r.height);
             });
@@ -449,19 +490,37 @@ public class VideoUploader {
                     .header("Content-Range", "bytes " + offset + "-" + end + "/" + fileSize)
                     .build();
 
-                Response res  = HTTP.newCall(req).execute();
-                String resBody = res.body() != null ? res.body().string() : "";
-                res.close();
+                // v1137: a failed chunk is re-sent (same Content-Range, same upload id) up to 3 times instead of
+                // throwing and restarting the WHOLE file from chunk 0 on the outer retry. 4xx fails fast.
+                int chunkTry = 0;
+                while (true) {
+                    try {
+                        Response res  = HTTP.newCall(req).execute();
+                        String resBody = res.body() != null ? res.body().string() : "";
+                        res.close();
+                        final int code = res.code();
 
-                if (res.code() == 200) {
-                    JSONObject j = new JSONObject(resBody);
-                    lastUrl = j.optString("secure_url", j.optString("url", ""));
-                    if (outLastResponseJson != null) outLastResponseJson[0] = j;
-                } else if (res.code() == 308) {
-                    Log.d(TAG, "Chunk " + chunkNum + " accepted (308), continuing");
-                } else {
-                    throw new IOException("Chunk " + chunkNum + " failed ("
-                        + res.code() + "): " + resBody);
+                        if (code == 200) {
+                            JSONObject j = new JSONObject(resBody);
+                            lastUrl = j.optString("secure_url", j.optString("url", ""));
+                            if (outLastResponseJson != null) outLastResponseJson[0] = j;
+                        } else if (code == 308) {
+                            Log.d(TAG, "Chunk " + chunkNum + " accepted (308), continuing");
+                        } else if (code >= 500 && ++chunkTry < 3 && !cancelled) {
+                            Log.w(TAG, "Chunk " + chunkNum + " got " + code + ", re-sending (" + chunkTry + ")");
+                            Thread.sleep(500L * chunkTry);
+                            continue;
+                        } else {
+                            throw new IOException("Chunk " + chunkNum + " failed ("
+                                + code + "): " + resBody);
+                        }
+                        break;
+                    } catch (java.net.SocketException | java.net.SocketTimeoutException
+                             | java.io.EOFException ne) {
+                        if (++chunkTry >= 3 || cancelled) throw ne;
+                        Log.w(TAG, "Chunk " + chunkNum + " network error, re-sending (" + chunkTry + ")", ne);
+                        try { Thread.sleep(500L * chunkTry); } catch (InterruptedException ignored) {}
+                    }
                 }
 
                 offset += bytesRead;

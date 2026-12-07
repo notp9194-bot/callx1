@@ -12,8 +12,8 @@ import com.callx.app.utils.FirebaseUtils;
 import com.callx.app.utils.SecurityManager;
 import com.google.firebase.database.DataSnapshot;
 import com.google.firebase.database.DatabaseError;
+import com.google.firebase.database.ChildEventListener;
 import com.google.firebase.database.DatabaseReference;
-import com.google.firebase.database.ValueEventListener;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -63,7 +63,7 @@ public class GroupWatchingController {
     }
 
     private final Delegate delegate;
-    private ValueEventListener presenceListener;
+    private ChildEventListener presenceListener;
 
     private final android.os.Handler presenceDebounceHandler =
             com.callx.app.conversation.controllers.ChatPresenceController.sharedMainHandler();
@@ -84,7 +84,7 @@ public class GroupWatchingController {
     // member so a bubble's dot lights up if ANY of them currently has it
     // scrolled into view.
 
-    private ValueEventListener viewingListener;
+    private ChildEventListener viewingListener;
     private final android.os.Handler viewingDebounceHandler =
             com.callx.app.conversation.controllers.ChatPresenceController.sharedMainHandler();
     private Runnable pendingViewingWrite;
@@ -148,23 +148,43 @@ public class GroupWatchingController {
         String groupId = delegate.getGroupId();
         if (groupId == null) return;
 
-        viewingListener = new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot s) {
-                java.util.Set<String> ids = new java.util.HashSet<>();
-                lastViewingByUid.clear();
-                for (DataSnapshot child : s.getChildren()) {
-                    String uid = child.getKey();
-                    if (uid == null || uid.equals(delegate.getCurrentUid())) continue;
-                    String mid = child.getValue(String.class);
-                    if (mid != null) { ids.add(mid); lastViewingByUid.put(uid, mid); }
-                }
-                if (delegate.getPagingAdapter() != null) {
-                    delegate.getPagingAdapter().setViewingMessageIds(ids);
-                }
+        // v1132: ChildEventListener — a member scrolling used to re-deliver (and re-parse) the WHOLE chatViewing node
+        // plus build a fresh HashSet on every tick of any member. Now one child arrives, the persistent uid->message
+        // map is diffed in place, and the dot set is rebuilt once per main-loop turn, only if something really moved.
+        viewingListener = new ChildEventListener() {
+            @Override public void onChildAdded(@NonNull DataSnapshot c, String prev) { applyViewingChild(c); }
+            @Override public void onChildChanged(@NonNull DataSnapshot c, String prev) { applyViewingChild(c); }
+            @Override public void onChildRemoved(@NonNull DataSnapshot c) {
+                final String uid = c.getKey();
+                if (uid != null && lastViewingByUid.remove(uid) != null) scheduleViewingFlush();
             }
+            @Override public void onChildMoved(@NonNull DataSnapshot c, String prev) {}
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         };
-        FirebaseUtils.getChatViewingRef(groupId).addValueEventListener(viewingListener);
+        FirebaseUtils.getChatViewingRef(groupId).addChildEventListener(viewingListener);
+    }
+
+    private void applyViewingChild(@NonNull DataSnapshot c) {
+        final String uid = c.getKey();
+        if (uid == null || uid.equals(delegate.getCurrentUid())) return;
+        final Object v = c.getValue();
+        final String mid = v instanceof String ? (String) v : null;
+        final String old = mid != null ? lastViewingByUid.put(uid, mid) : lastViewingByUid.remove(uid);
+        if (!java.util.Objects.equals(old, mid)) scheduleViewingFlush();
+    }
+
+    private boolean viewingFlushQueued;
+    private final Runnable viewingFlush = () -> {
+        viewingFlushQueued = false;
+        final com.callx.app.conversation.MessagePagingAdapter ad = delegate.getPagingAdapter();
+        if (ad == null) return;
+        ad.setViewingMessageIds(new java.util.HashSet<>(lastViewingByUid.values()));
+    };
+
+    private void scheduleViewingFlush() {
+        if (viewingFlushQueued) return;
+        viewingFlushQueued = true;
+        viewingDebounceHandler.post(viewingFlush);
     }
 
     // ── Tap banner → full watchers list bottom sheet ────────────────────────
@@ -383,23 +403,44 @@ public class GroupWatchingController {
         String groupId = delegate.getGroupId();
         if (groupId == null) return;
 
-        presenceListener = new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot s) {
-                List<String> watcherUids = new ArrayList<>();
-                for (DataSnapshot child : s.getChildren()) {
-                    String uid = child.getKey();
-                    if (uid == null || uid.equals(delegate.getCurrentUid())) continue;
-                    if (Boolean.TRUE.equals(child.getValue(Boolean.class))) {
-                        watcherUids.add(uid);
-                    }
-                }
-                lastWatcherUids = watcherUids;
-                if (watcherUids.isEmpty()) beginJustLeftWindow();
-                else { cancelJustLeftWindow(); lastSeenActiveAt = System.currentTimeMillis(); showWatchingBanner(watcherUids); }
+        // v1132: ChildEventListener + a persistent sorted watcher set (key order == the old snapshot order). The
+        // banner is re-rendered once per main-loop turn and only when the SET of active watchers changed — a
+        // false->false write or another member's unrelated flip no longer rebuilds the list / banner.
+        presenceListener = new ChildEventListener() {
+            @Override public void onChildAdded(@NonNull DataSnapshot c, String prev) { applyPresenceChild(c); }
+            @Override public void onChildChanged(@NonNull DataSnapshot c, String prev) { applyPresenceChild(c); }
+            @Override public void onChildRemoved(@NonNull DataSnapshot c) {
+                final String uid = c.getKey();
+                if (uid != null && activeWatchers.remove(uid)) schedulePresenceRender();
             }
+            @Override public void onChildMoved(@NonNull DataSnapshot c, String prev) {}
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         };
-        FirebaseUtils.getChatPresenceRef(groupId).addValueEventListener(presenceListener);
+        FirebaseUtils.getChatPresenceRef(groupId).addChildEventListener(presenceListener);
+    }
+
+    private final java.util.TreeSet<String> activeWatchers = new java.util.TreeSet<>();
+    private boolean presenceRenderQueued;
+    private final Runnable presenceRender = () -> {
+        presenceRenderQueued = false;
+        final List<String> watcherUids = new ArrayList<>(activeWatchers);
+        lastWatcherUids = watcherUids;
+        if (watcherUids.isEmpty()) beginJustLeftWindow();
+        else { cancelJustLeftWindow(); lastSeenActiveAt = System.currentTimeMillis(); showWatchingBanner(watcherUids); }
+    };
+
+    private void applyPresenceChild(@NonNull DataSnapshot c) {
+        final String uid = c.getKey();
+        if (uid == null || uid.equals(delegate.getCurrentUid())) return;
+        final boolean active = Boolean.TRUE.equals(c.getValue());
+        final boolean changed = active ? activeWatchers.add(uid) : activeWatchers.remove(uid);
+        if (changed) schedulePresenceRender();
+    }
+
+    private void schedulePresenceRender() {
+        if (presenceRenderQueued) return;
+        presenceRenderQueued = true;
+        presenceDebounceHandler.post(presenceRender);
     }
 
     // ── "Active Xm ago" grace window — last watcher(s) just left ───────────
@@ -530,6 +571,11 @@ public class GroupWatchingController {
         if (viewingListener != null && groupId != null) {
             FirebaseUtils.getChatViewingRef(groupId).removeEventListener(viewingListener);
         }
+        viewingDebounceHandler.removeCallbacks(viewingFlush);
+        presenceDebounceHandler.removeCallbacks(presenceRender);
+        viewingFlushQueued = false;
+        presenceRenderQueued = false;
+        activeWatchers.clear();
         cancelJustLeftWindow();
         if (pendingOffWrite != null) {
             presenceDebounceHandler.removeCallbacks(pendingOffWrite);

@@ -447,6 +447,18 @@ public interface MessageDao {
     @Query("UPDATE messages SET status = :status, deliveredAt = :deliveredAt, readAt = :readAt WHERE id = :messageId")
     void updateStatusTicks(String messageId, String status, Long deliveredAt, Long readAt);
 
+    /**
+     * v1133 group receipt-only fast path: a member's ack changes ONLY deliveredBy/readBy (+ the aggregate
+     * status/deliveredAt/readAt). Touches just those 5 columns instead of REPLACE-ing the whole row.
+     * Same rules as MessageMergePolicy.merge: status never regresses (rank guard, ties take incoming),
+     * and tombstoned / hidden-for-me rows are left alone. Returns rows changed; 0 means the row is
+     * missing or tombstoned so the caller falls back to the full merge path. No schema change.
+     */
+    @WorkerThread
+    @Query("UPDATE messages SET groupDeliveredByJson = :deliveredJson, groupReadByJson = :readJson, status = CASE WHEN (CASE :status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 WHEN 'failed' THEN 1 ELSE 0 END) >= (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 WHEN 'failed' THEN 1 ELSE 0 END) THEN :status ELSE status END, deliveredAt = CASE WHEN (CASE :status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 WHEN 'failed' THEN 1 ELSE 0 END) >= (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 WHEN 'failed' THEN 1 ELSE 0 END) THEN :deliveredAt ELSE deliveredAt END, readAt = CASE WHEN (CASE :status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 WHEN 'failed' THEN 1 ELSE 0 END) >= (CASE status WHEN 'read' THEN 4 WHEN 'delivered' THEN 3 WHEN 'sent' THEN 2 WHEN 'failed' THEN 1 ELSE 0 END) THEN :readAt ELSE readAt END WHERE id = :messageId AND (deleted IS NULL OR deleted = 0) AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me')")
+    int updateGroupReceipts(String messageId, String status, Long deliveredAt, Long readAt,
+                            String deliveredJson, String readJson);
+
     @WorkerThread
 
     /**

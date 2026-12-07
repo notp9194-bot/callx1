@@ -98,6 +98,49 @@ final class GroupSenderTextMetrics {
         return v;
     }
 
+
+    // ── v1131: width-capped ellipsized label (very long names) ───────────────
+    /** name -> last ellipsized form. One entry per name (view width is constant in practice), so a hit
+     *  allocates nothing; a different cap just replaces the entry. */
+    static final class Ellipsized {
+        final String text;
+        final float width;
+        final int maxW;
+        Ellipsized(String text, float width, int maxW) { this.text = text; this.width = width; this.maxW = maxW; }
+    }
+    private static final HashMap<String, Ellipsized> ELLIPSIZED = new HashMap<>(32);
+    private static float sEllSize = -1f;
+    private static final String ELLIPSIS = "\u2026";
+
+    /**
+     * Main thread. {@code name} is wider than {@code maxW} px: returns the cached "Nam…" form (text + its
+     * width) for this name/cap. Built with one breakText + one measureText on first use, then reused by every
+     * bind/record of that name -> no per-bind allocation, no per-bind shaping.
+     */
+    static Ellipsized ellipsize(TextPaint p, String name, int maxW) {
+        final float s = p.getTextSize();
+        if (s != sEllSize) { ELLIPSIZED.clear(); sEllSize = s; }
+        final Ellipsized hit = ELLIPSIZED.get(name);
+        if (hit != null && hit.maxW == maxW) return hit;
+        final float ellW = p.measureText(ELLIPSIS);
+        final float room = maxW - ellW;
+        String text;
+        float w;
+        if (room <= 0f) {
+            text = ELLIPSIS; w = ellW;
+        } else {
+            int n = p.breakText(name, true, room, null);
+            if (n > 0 && Character.isHighSurrogate(name.charAt(n - 1))) n--; // never split an emoji pair
+            while (n > 0 && Character.isWhitespace(name.charAt(n - 1))) n--;
+            if (n <= 0) { text = ELLIPSIS; w = ellW; }
+            else { text = name.substring(0, n).concat(ELLIPSIS); w = p.measureText(text); }
+        }
+        if (ELLIPSIZED.size() >= MAX_NAMES) ELLIPSIZED.clear();
+        final Ellipsized e = new Ellipsized(text, w, maxW);
+        ELLIPSIZED.put(name, e);
+        return e;
+    }
+
     private static TextPaint sWarmPaint; // bg thread only, guarded by WARM_LOCK
     private static final Object WARM_LOCK = new Object();
 

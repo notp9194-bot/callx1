@@ -64,6 +64,7 @@ public final class GroupOpenPrefetch {
         final Entry e = new Entry();
         PENDING.put(groupId, e);
         final Context app = ctx.getApplicationContext();
+        final String uid = com.callx.app.utils.FirebaseUtils.getCurrentUid();
         com.callx.app.utils.AppBgExecutor.execute(() -> {
             try {
                 android.os.Trace.beginSection("GroupOpen#prefetch");
@@ -72,6 +73,15 @@ public final class GroupOpenPrefetch {
                             com.callx.app.cache.ChatAvatarBinder.restoreInlineAvatars(app, groupId);
                     final GroupMemberSnapshot.Data snap = GroupMemberSnapshot.restore(app, groupId);
                     e.result = new Result(photos, snap);
+                    // The avatars/members result is ready: release the Activity's wait NOW (idempotent) ...
+                    e.done.countDown();
+                    // v1134: ... then also warm the last-messages snapshot (file read + decrypt + GSON, up to 20
+                    // messages) so onCreate's LastMessagesDiskCache.loadIntoMemory() is an in-memory hit instead
+                    // of running synchronously on the UI thread. If this is slower than the open, onCreate
+                    // simply loads it itself as before (seed is synchronized, so a double load is harmless).
+                    if (uid != null && !uid.isEmpty()) {
+                        com.callx.app.cache.LastMessagesDiskCache.loadIntoMemory(app, uid, groupId);
+                    }
                 } finally {
                     android.os.Trace.endSection();
                 }

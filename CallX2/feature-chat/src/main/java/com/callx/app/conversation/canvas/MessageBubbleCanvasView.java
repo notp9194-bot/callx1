@@ -2638,6 +2638,14 @@ public class MessageBubbleCanvasView extends View {
     private float groupBadgeTextX = 0f;
     private float groupBadgeTextY = 0f;
     private int groupBadgeGeomW = -1;
+    private float groupBadgeGeomLeft = Float.NaN;
+    // v1131: what is actually drawn in the name slot — the full name, or its width-capped "Nam…" form (long
+    // names no longer hide the pill). Resolved in layoutGroupBadge() from the process-wide ellipsize cache.
+    private String groupNameShown = "";
+    private float groupNameShownW = 0f;
+    // v1131: pre-baked pill (GroupBadgePillCache) + where to blit it; null -> inline rrect + text.
+    @Nullable private Bitmap groupBadgeBmp = null;
+    private float groupBadgeBmpX = 0f, groupBadgeBmpY = 0f;
     // v1130: name + pill recorded once into their own small RenderNode; every overlay redraw (footer tick,
     // seen-by, reactions, highlight...) replays it instead of re-shaping the name glyphs + pill each time.
     // Re-recorded only when the label / role / colour or the row's geometry actually changed.
@@ -10838,44 +10846,78 @@ public class MessageBubbleCanvasView extends View {
         // iv_sender_avatar in the legacy layout.
         // Also used for the 📢 broadcast badge — the caller composes
         // whichever string applies (see setGroupSender()'s doc).
-        canvas.drawText(groupSenderName, bubbleRect.left, groupSenderBaselineY, groupSenderPaint);
+        if (!groupBadgeGeomValid || groupBadgeGeomW != getWidth() || groupBadgeGeomLeft != bubbleRect.left) {
+            layoutGroupBadge();
+        }
+        canvas.drawText(groupNameShown, bubbleRect.left, groupSenderBaselineY, groupSenderPaint);
         if (groupSenderBadge != null) drawGroupSenderBadge(canvas);
     }
 
     /**
      * Admin / creator pill right after the name, tinted with the name's own
-     * color (fill @ ~18%, text solid). Skipped when it wouldn't fit in the
-     * row — the name row isn't width-constrained, so a very long name could
-     * otherwise push the pill past the view edge and clip it.
+     * color (fill @ ~18%, text solid). v1131: the pill is a pre-baked bitmap (one blit); a long name is
+     * ellipsized to leave room for it instead of hiding it. Hidden only if even the pill cannot fit.
      */
     private void drawGroupSenderBadge(Canvas canvas) {
-        if (!groupBadgeGeomValid || groupBadgeGeomW != getWidth()) layoutGroupBadge();
         if (!groupBadgeFits) return;
+        if (groupBadgeBmp != null) {
+            canvas.drawBitmap(groupBadgeBmp, groupBadgeBmpX, groupBadgeBmpY, null);
+            return;
+        }
         canvas.drawRoundRect(groupBadgeRect, groupBadgePillR, groupBadgePillR, groupBadgeBgPaint);
         canvas.drawText(groupSenderBadge, groupBadgeTextX, groupBadgeTextY, groupBadgeTextPaint);
     }
 
-    /** v1129: pill rect / radius / text origin — once per name, role or layout change (was every draw). */
+    /**
+     * v1129/v1131: name slot + pill geometry — once per name, role, colour or layout change (never per draw).
+     * Resolves (1) the shown name (full, or width-capped ellipsized from the cache) so the pill always
+     * fits, and (2) the pill rect / bitmap position.
+     */
     private void layoutGroupBadge() {
-        groupBadgeGeomValid = true;
-        groupBadgeGeomW = getWidth();
+        final int viewW = getWidth();
+        groupBadgeGeomValid = viewW > 0; // not laid out yet -> retry on the next draw
+        groupBadgeGeomW = viewW;
+        groupBadgeGeomLeft = bubbleRect.left;
+        groupBadgeBmp = null;
+        groupNameShown = groupSenderName;
+        groupNameShownW = groupSenderWidth;
+        final boolean hasPill = groupSenderBadge != null;
         final float padH = GROUP_BADGE_PAD_H_DP * density;
         final float textH = groupBadgeFm.descent - groupBadgeFm.ascent;
         // Clamped to the name's own text height so the pill can never grow the row.
         final float pillH = Math.min(textH + 2f * GROUP_BADGE_PAD_V_DP * density, (float) groupSenderTextHeight);
-        final float pillW = groupSenderBadgeTextW + 2f * padH;
-        final float left = bubbleRect.left + groupSenderWidth + GROUP_BADGE_GAP_DP * density;
-        final int viewW = getWidth();
-        groupBadgeFits = pillH > 0f && viewW > 0 && left + pillW <= viewW - 4f * density;
-        if (!groupBadgeFits) {
-            if (viewW <= 0) groupBadgeGeomValid = false; // not laid out yet -> retry on the next draw
-            return;
+        final float pillW = hasPill ? groupSenderBadgeTextW + 2f * padH : 0f;
+        final float gap = hasPill ? GROUP_BADGE_GAP_DP * density : 0f;
+        final float right = viewW - 4f * density;
+        groupBadgeFits = false;
+        if (viewW <= 0) return;
+
+        // (1) long name: cap it so [name][gap][pill] stays inside the row.
+        final float avail = right - bubbleRect.left - gap - pillW;
+        if (hasGroupSender && groupSenderWidth > avail) {
+            final GroupSenderTextMetrics.Ellipsized e =
+                    GroupSenderTextMetrics.ellipsize(groupSenderPaint, groupSenderName, (int) Math.max(0f, avail));
+            groupNameShown = e.text;
+            groupNameShownW = e.width;
         }
+        if (!hasPill) return;
+
+        // (2) pill
+        final float left = bubbleRect.left + groupNameShownW + gap;
+        groupBadgeFits = pillH > 0f && left + pillW <= right;
+        if (!groupBadgeFits) return;
         final float cy = groupSenderNameCenterY;
-        groupBadgeRect.set(left, cy - pillH / 2f, left + pillW, cy + pillH / 2f);
+        final float top = cy - pillH / 2f;
+        groupBadgeRect.set(left, top, left + pillW, top + pillH);
         groupBadgePillR = pillH / 2f;
         groupBadgeTextX = left + padH;
         groupBadgeTextY = cy - (groupBadgeFm.ascent + groupBadgeFm.descent) / 2f;
+        // pre-baked pill: baseline inside the bitmap = pill centre - font mid; snap blit origin to whole px
+        groupBadgeBmp = GroupBadgePillCache.get(groupBadgeTextPaint, groupSenderRole, groupSenderBadge,
+                groupSenderPaint.getColor(), GROUP_BADGE_BG_ALPHA, pillW, pillH,
+                pillH / 2f - (groupBadgeFm.ascent + groupBadgeFm.descent) / 2f, padH);
+        groupBadgeBmpX = Math.round(left);
+        groupBadgeBmpY = Math.round(top);
     }
 
     /**

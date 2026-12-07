@@ -77,6 +77,12 @@ public class OutboxSyncWorker extends Worker {
                     && db.outboxOperationDao().countPendingSendFor(op.messageId) > 0) {
                 continue;   // stays pending; picked up again once the send op is gone
             }
+            // v1135: the chat screen is uploading this very file in-process (online local-first send): leave the row
+            // untouched, it is only a safety net / hand-off. If the foreground upload fails it releases the mark.
+            if (OfflineOutbox.OP_MEDIA_UPLOAD.equals(op.operationType)
+                    && OfflineOutbox.isForegroundUpload(op.messageId)) {
+                continue;
+            }
             int attempt = op.attemptCount + 1;
             db.outboxOperationDao().updateAttempt(
                     op.id, "processing", attempt, Long.MAX_VALUE,
