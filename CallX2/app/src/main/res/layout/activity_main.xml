@@ -117,6 +117,19 @@
                         android:visibility="invisible"/>
                 </FrameLayout>
 
+                <!-- v1166: static 3-dot button (was ActionBar overflow, which AppCompat
+                     inflates one frame AFTER the header → "late 3-dot"). Now drawn in the
+                     first frame with search/bell; menu_main is inflated only on tap
+                     (PopupMenu in MainActivity). -->
+                <ImageButton
+                    android:id="@+id/btn_more_toolbar"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:src="@drawable/ic_more_vert_toolbar"
+                    app:tint="?attr/colorOnSurface"
+                    android:background="@drawable/bg_header_btn_ripple"
+                    android:contentDescription="More options"/>
+
                 <!-- v244: avatar removed — tap-to-open-Settings moved to the
                      3-dot overflow menu (action_settings, see MainActivity). -->
             </LinearLayout>

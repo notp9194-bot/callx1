@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1167: Chats-tab-only overflow items (inflated only when Chats tab is current -> no per-item setVisible).
+     Plain titles (no emoji): emoji glyph fallback made the first popup open slower. -->
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/action_new_group"      android:title="New Group"       app:showAsAction="never"/>
+    <item android:id="@+id/action_broadcast_list" android:title="Broadcast List"  app:showAsAction="never"/>
+    <item android:id="@+id/action_delete_all_chats" android:title="Delete All Chats" app:showAsAction="never"/>
+    <item android:id="@+id/action_open_x"         android:title="X"               app:showAsAction="never"/>
+    <item android:id="@+id/action_open_youtube"   android:title="YouTube"         app:showAsAction="never"/>
+    <item android:id="@+id/action_open_games"     android:title="Games"           app:showAsAction="never"/>
+    <item android:id="@+id/action_open_voice_rooms" android:title="Voice Rooms"   app:showAsAction="never"/>
+    <item android:id="@+id/action_about"          android:title="About"           app:showAsAction="never"/>
+</menu>

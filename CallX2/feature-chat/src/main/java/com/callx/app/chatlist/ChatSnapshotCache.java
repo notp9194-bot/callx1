@@ -60,6 +60,10 @@ public final class ChatSnapshotCache {
     /** Group rows kept in the snapshot (merged with the 1:1 rows by recency) so groups are on the very first frame too. */
     private static final int SNAPSHOT_GROUPS = 15;
     /** Avatars warmed ahead of the first frame. */
+    /** v1168: rows that are on the first frame: HIGH-priority warm, never thermal-gated. */
+    private static final int FIRST_SCREEN_ROWS = 8;
+    /** v1168: rows re-seeded synchronously from raw files on a bind that beat prewarm() / followed a cache trim. */
+    private static final int SYNC_SEED_ROWS = 12;
     private static final int WARM_AVATARS = 22;   // v1117: was 14 — covers ~2 screens of DMs + groups
     private static final int MAX_TEXT = 300;
     /** Per-row avatar files (circle-cropped, the same bitmap the row draws) restored at cold start.
@@ -171,8 +175,13 @@ public final class ChatSnapshotCache {
             boolean anyMissing = false;
             for (int i = 0; i < n; i++) if (restored[i] == null && urls[i] != null) { anyMissing = true; break; }
             if (anyMissing) warmAvatarHost(app, list);   // v1118: handshake in parallel with the decodes below
-            if (!AppThermalManager.get(app).canBackgroundPreload()) return;
-            for (int i = 0; i < n; i++) {
+            // v1168: first-screen rows (top FIRST_SCREEN_ROWS) are ALWAYS warmed at HIGH priority and are not
+            // thermal-gated (they are on the very first frame); only the look-ahead rows are gated / NORMAL.
+            for (int i = 0; i < n && i < FIRST_SCREEN_ROWS; i++) {
+                if (restored[i] == null && urls[i] != null) ChatAvatarBinder.warmRowHigh(app, photos[i], versions[i]);
+            }
+            if (n <= FIRST_SCREEN_ROWS || !AppThermalManager.get(app).canBackgroundPreload()) return;
+            for (int i = FIRST_SCREEN_ROWS; i < n; i++) {
                 if (restored[i] == null && urls[i] != null) ChatAvatarBinder.warmRow(app, photos[i], versions[i]);
             }
         } catch (Throwable t) { Log.w(TAG, "avatar prewarm skipped: " + t); }
@@ -418,7 +427,7 @@ public final class ChatSnapshotCache {
         try {
             final Context app = ctx.getApplicationContext();
             final File dir = avDir(app);
-            final int n = Math.min(8, list.size());
+            final int n = Math.min(SYNC_SEED_ROWS, list.size());
             for (int i = n - 1; i >= 0; i--) {
                 final User u = list.get(i);
                 final String photo = u.isGroup ? u.photoUrl : u.thumbUrl;
@@ -463,6 +472,16 @@ public final class ChatSnapshotCache {
 
     private static final android.os.Handler FLUSH_H = new android.os.Handler(android.os.Looper.getMainLooper());
     private static volatile boolean sFlushQueued;
+
+    /** v1168: no-debounce flush for onPause — a quick background/kill within the 1.5 s debounce window used to
+     *  lose the avatars that had just landed. Cheap: one exists() per row, writes only missing files. */
+    public static void flushAvatarsNow(Context ctx) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        final List<User> snap = sMem;
+        if (snap == null || snap.isEmpty()) return;
+        AppBgExecutor.execute(() -> saveAvatars(app, snap));
+    }
 
     /**
      * An avatar just finished decoding (ChatRowAvatarView). Persist the not-yet-saved top avatars shortly after,

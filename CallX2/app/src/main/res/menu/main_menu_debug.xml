@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1167: developer tools — inflated ONLY when BuildConfig.DEBUG (Chats tab only). Not shipped in release menu. -->
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/action_performance_report" android:title="Performance"   app:showAsAction="never"/>
+    <item android:id="@+id/action_chats_open_log"     android:title="Chats Open Log" app:showAsAction="never"/>
+    <item android:id="@+id/action_ultra_diagnostics"  android:title="Ultra Advanced Diagnostics" app:showAsAction="never"/>
+</menu>

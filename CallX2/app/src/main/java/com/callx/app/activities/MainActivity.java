@@ -435,17 +435,16 @@ public class MainActivity extends AppCompatActivity
         }
         // ──────────────────────────────────────────────────────────────────────
 
-        setSupportActionBar(binding.toolbar);
-        // v1155: header wordmark is the static tv_toolbar_title TextView —
-        // disable ActionBar's own title so it never creates/relayouts a 2nd title view.
-        if (getSupportActionBar() != null) getSupportActionBar().setDisplayShowTitleEnabled(false);
-
-          // v241: old toolbar X / YouTube / Games entry-strip buttons removed
-          // (setupXEntryButton() / setupYouTubeEntryButton() / setupGamesEntryButton()
-          // no longer called — those cards now live in the Chats tab quick-access
-          // header instead). YouTube's background notification worker still needs
-          // to run regardless of the button, so that one scheduling call is kept.
-          // YouTubeNotificationWorker.schedule(this) -> moved to startup stage 4 (see scheduleStartupStages()).
+        // v1166: NO setSupportActionBar — the toolbar is a plain view now (title = static
+        // tv_toolbar_title, 3-dot = static btn_more_toolbar). Skips ActionBar/ToolbarWidgetWrapper
+        // setup and the post-frame options-menu inflate that made the 3-dot appear late.
+        binding.btnMoreToolbar.setOnClickListener(v -> showMoreMenu());
+        // v1167: pre-build the Chats-tab popup once, when the main thread is idle after the first
+        // frame, so the first tap is just show(). (Menus are static -> safe to cache per tab type.)
+        binding.toolbar.post(() -> android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (!isFinishing() && !isDestroyed() && popupChats == null) popupChats = buildMoreMenu(true);
+            return false;
+        }));
 
         binding.btnSearchToolbar.setOnClickListener(v -> {
             startActivity(new Intent(this, SearchActivity.class));
@@ -492,6 +491,8 @@ public class MainActivity extends AppCompatActivity
         binding.bottomNav.addItem(R.id.nav_reels,  R.string.tab_reels,  R.drawable.ic_nav_reels_outline,  R.drawable.ic_nav_reels_filled);
         binding.bottomNav.addItem(R.id.nav_status, R.string.tab_status, R.drawable.ic_nav_status_outline, R.drawable.ic_nav_status_filled);
         binding.bottomNav.addItem(R.id.nav_calls,  R.string.tab_calls,  R.drawable.ic_nav_calls_outline,  R.drawable.ic_nav_calls_filled);
+        seedReelsNavAvatarSync();   // v1169: Reels avatar is on the nav BEFORE the first frame (tiny raw file, <1 ms)
+        seedNavBadgesSync();        // v1170: last-known badge counts are on the nav BEFORE the first frame
         // v1162: tab swipe is OFF on Chats/Status/Calls (no half-dragged Reels page while swiping, tabs switch
         // only by nav tap). It stays ON while on the Reels tab (nav is hidden there, swipe is the way out) unless
         // a multi-photo reel holds ReelTabSwipeLock.
@@ -599,16 +600,20 @@ public class MainActivity extends AppCompatActivity
     private boolean startupBadgesStarted = false;
 
     private void scheduleStartupStages() {
-        startupQueue.add(() -> loadMyAvatar());
-        startupQueue.add(() -> loadReelsAvatarIntoNavTab());
+        // v1170: user-visible work first (badges, tab prewarm); the Reels nav avatar is already seeded synchronously in
+        // onCreate, so loadReelsAvatarIntoNavTab() is only the TTL refresh (queued early ONLY when nothing was seeded,
+        // i.e. the very first launch). loadMyAvatar() just fills myName/myPhotoUrl for openMyReelsProfile() -> tail.
+        if (reelsAvatarLoadedUrl == null) startupQueue.add(() -> loadReelsAvatarIntoNavTab());
         startupQueue.add(() -> { startupBadgesStarted = true; startBadgeListeners(); });
+        startupQueue.add(() -> com.callx.app.feed.StatusCardViewPool.warm(this, 7)); // v952: Status carousel cards pre-inflated off-thread
+        startupQueue.add(this::prewarmTabLayouts);   // v1157: first tap on Status/Calls/Reels no longer pays cold inflate
+        if (reelsAvatarLoadedUrl != null) startupQueue.add(() -> loadReelsAvatarIntoNavTab());
+        startupQueue.add(() -> loadMyAvatar());
         if (!recreatedForNight) {   // v1101: already done this launch — a theme rebuild must not redo network / worker work
             startupQueue.add(() -> refreshFcmToken());
             startupQueue.add(() -> AppUpdateManager.check(this));
             startupQueue.add(() -> YouTubeNotificationWorker.schedule(this));
         }
-        startupQueue.add(() -> com.callx.app.feed.StatusCardViewPool.warm(this, 7)); // v952: Status carousel cards pre-inflated off-thread
-        startupQueue.add(this::prewarmTabLayouts);   // v1157: first tap on Status/Calls/Reels no longer pays cold inflate
         // Wait for the first frame, then drain.
         binding.getRoot().post(() -> android.view.Choreographer.getInstance().postFrameCallback(
                 f -> startupHandler.postDelayed(this::drainStartupQueue, 150L)));
@@ -1651,26 +1656,46 @@ public class MainActivity extends AppCompatActivity
             });
     }
 
-    // v1161: the decoded 24dp circle is cached on disk (cacheDir/reels_nav_avatar_<urlhash>.png), so a cold
-    // start decodes a tiny PNG instead of running Glide (network/disk cache + circleCrop transform) again.
+    // v1169: the decoded 24dp circle is stored as a tiny RAW ARGB file (AvatarRawStore: w/h header + pixels,
+    // ~20 KB) named by SHA-1 of the url. Restoring = one read + copyPixelsFromBuffer (no PNG inflate, no thread,
+    // no Glide) and it is done SYNCHRONOUSLY in onCreate (seedReelsNavAvatarSync) so the avatar is on the nav
+    // before the first frame instead of ~0.5 s later via the staged startup queue.
+    private java.io.File reelsNavAvatarFile(String url) {
+        return new java.io.File(getCacheDir(),
+                "reels_nav_avatar_v2_" + com.callx.app.cache.AvatarRawStore.name(url));
+    }
+
+    /** onCreate (main thread, before first frame): url from prefs + tiny raw file -> setIconOverride. */
+    private void seedReelsNavAvatarSync() {
+        try {
+            final String uid = currentUid();
+            if (uid == null) return;
+            final String url = getSharedPreferences(PREFS_MAIN_PROFILE_CACHE, MODE_PRIVATE)
+                    .getString(uid + "_reels_url", "");
+            if (url == null || url.isEmpty()) return;
+            final java.io.File f = reelsNavAvatarFile(url);
+            if (!f.isFile()) return;
+            final Bitmap bmp = com.callx.app.cache.AvatarRawStore.read(f);
+            if (bmp == null) { //noinspection ResultOfMethodCallIgnored
+                f.delete(); return; }
+            reelsAvatarLoadedUrl = url;
+            setReelsNavIcon(bmp);
+        } catch (Throwable ignored) { }
+    }
+
     private void applyReelsAvatar(String url) {
         if (url == null || url.isEmpty() || url.equals(reelsAvatarLoadedUrl)) return;
         reelsAvatarLoadedUrl = url;
         final int iconSizePx = (int) (24 * getResources().getDisplayMetrics().density);
-        final java.io.File cacheFile = new java.io.File(getCacheDir(),
-                "reels_nav_avatar_" + Integer.toHexString(url.hashCode()) + ".png");
-        if (!cacheFile.exists()) {
-            loadReelsAvatarViaGlide(url, iconSizePx, cacheFile);
-            return;
+        final java.io.File cacheFile = reelsNavAvatarFile(url);
+        if (cacheFile.isFile()) {
+            // v1169: tiny raw file -> read inline (no Thread / runOnUiThread hop)
+            final Bitmap bmp = com.callx.app.cache.AvatarRawStore.read(cacheFile);
+            if (bmp != null) { setReelsNavIcon(bmp); return; }
+            //noinspection ResultOfMethodCallIgnored
+            cacheFile.delete();   // corrupt -> fall through to Glide
         }
-        new Thread(() -> {
-            final Bitmap bmp = android.graphics.BitmapFactory.decodeFile(cacheFile.getAbsolutePath());
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || !url.equals(reelsAvatarLoadedUrl)) return;
-                if (bmp != null) setReelsNavIcon(bmp);
-                else loadReelsAvatarViaGlide(url, iconSizePx, cacheFile);   // corrupt cache file
-            });
-        }, "reels-nav-avatar").start();
+        loadReelsAvatarViaGlide(url, iconSizePx, cacheFile);
     }
 
     private void setReelsNavIcon(Bitmap resource) {
@@ -1679,12 +1704,19 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void loadReelsAvatarViaGlide(String url, int iconSizePx, java.io.File cacheFile) {
+        // v1169: first-ever load fetches the small CDN-resized 24dp variant (same url the app's other 24dp avatars
+        // use) instead of the full-size photo; falls back to the raw url when it is not a Cloudinary url.
+        String loadUrl = null;
+        try { loadUrl = com.callx.app.cache.ChatAvatarBinder.inlineUrl(getApplicationContext(), url); }
+        catch (Throwable ignored) { }
+        if (loadUrl == null || loadUrl.isEmpty()) loadUrl = url;
         reelsAvatarTarget = new CustomTarget<Bitmap>() {
             @Override public void onResourceReady(
                     @NonNull Bitmap resource,
                     @Nullable Transition<? super Bitmap> transition) {
                 setReelsNavIcon(resource);
-                // Tiny copy (24dp) -> written off the main thread; stale files of older urls are removed.
+                // Tiny copy (24dp) -> written off the main thread; stale files of older urls (and the legacy
+                // .png files) are removed.
                 final Bitmap copy = resource.copy(Bitmap.Config.ARGB_8888, false);
                 if (copy == null) return;
                 new Thread(() -> {
@@ -1694,16 +1726,13 @@ public class MainActivity extends AppCompatActivity
                                 (d, n) -> n.startsWith("reels_nav_avatar_") && !n.equals(cacheFile.getName()));
                         if (old != null) for (java.io.File o : old) o.delete();
                         java.io.File tmp = new java.io.File(dir, cacheFile.getName() + ".tmp");
-                        try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
-                            copy.compress(Bitmap.CompressFormat.PNG, 100, out);
-                        }
-                        if (!tmp.renameTo(cacheFile)) tmp.delete();
+                        if (!com.callx.app.cache.AvatarRawStore.write(copy, tmp) || !tmp.renameTo(cacheFile)) tmp.delete();
                     } catch (Exception ignored) {}
                 }, "reels-nav-avatar-save").start();
             }
             @Override public void onLoadCleared(@Nullable android.graphics.drawable.Drawable p) {}
         };
-        Glide.with(this).asBitmap().load(url)
+        Glide.with(this).asBitmap().load(loadUrl)
                 .apply(new RequestOptions().circleCrop().override(iconSizePx, iconSizePx))
                 .into(reelsAvatarTarget);
     }
@@ -1740,6 +1769,39 @@ public class MainActivity extends AppCompatActivity
         setBadge(R.id.nav_chats, chatBadgeUnread + groupBadgeUnread);
     }
 
+    // v1170: last applied badge counts are persisted (tiny prefs, per uid) and re-applied synchronously in onCreate, so the
+    // nav badges are there on the first frame instead of after startBadgeListeners (queued) + the Firebase round trip.
+    // The live listeners still correct them as soon as they report.
+    private android.content.SharedPreferences navBadgePrefs;
+    private android.content.SharedPreferences navBadgePrefs() {
+        if (navBadgePrefs == null) navBadgePrefs = getSharedPreferences("nav_badge_cache", MODE_PRIVATE);
+        return navBadgePrefs;
+    }
+    private static String navBadgeKey(String uid, int navItemId) {
+        final String t = navItemId == R.id.nav_chats ? "c" : navItemId == R.id.nav_reels ? "r"
+                : navItemId == R.id.nav_status ? "s" : navItemId == R.id.nav_calls ? "k" : null;
+        return t == null ? null : uid + "_" + t;
+    }
+    private void persistNavBadge(int navItemId, int count) {
+        final String uid = currentUid();
+        final String k = uid == null ? null : navBadgeKey(uid, navItemId);
+        if (k != null) navBadgePrefs().edit().putInt(k, count).apply();
+    }
+    private void seedNavBadgesSync() {
+        try {
+            final String uid = currentUid();
+            if (uid == null) return;
+            final android.content.SharedPreferences sp = navBadgePrefs();
+            final int[] ids = { R.id.nav_chats, R.id.nav_reels, R.id.nav_status, R.id.nav_calls };
+            for (int id : ids) {
+                final int n = sp.getInt(navBadgeKey(uid, id), 0);
+                if (n <= 0) continue;
+                navBadgeCounts.put(id, n);
+                binding.bottomNav.setBadge(id, n);
+            }
+        } catch (Throwable ignored) { }
+    }
+
     // v1162: badge updates are coalesced. Several Firebase events in one frame only record the latest count
     // per tab; ONE posted flush applies them (LiteBottomNav.setBadge only flips text/visibility on change).
     private final android.util.SparseIntArray pendingBadges = new android.util.SparseIntArray(4);
@@ -1754,6 +1816,7 @@ public class MainActivity extends AppCompatActivity
             if (previous != null && previous == count) continue;
             navBadgeCounts.put(id, count);
             binding.bottomNav.setBadge(id, count);
+            persistNavBadge(id, count);
         }
         pendingBadges.clear();
     };
@@ -1774,6 +1837,7 @@ public class MainActivity extends AppCompatActivity
         if (applied != null && applied == 0) return;
         navBadgeCounts.put(navItemId, 0);
         binding.bottomNav.setBadge(navItemId, 0);
+        persistNavBadge(navItemId, 0);
     }
 
     /**
@@ -2384,46 +2448,33 @@ public class MainActivity extends AppCompatActivity
 
     // ── v21: Overflow menu — Delete All Chats ────────────────────────────
 
-    @Override
-    public boolean onCreateOptionsMenu(android.view.Menu menu) {
-        getMenuInflater().inflate(R.menu.main_menu, menu);
-        return true;
+    // v1166: onCreateOptionsMenu removed — menu is inflated lazily by the 3-dot PopupMenu (see onCreate).
+
+    // v1167: 3-dot popup. Two cached variants (Chats tab / other tabs). Menus are split into
+    // chats / debug / common XML so no per-item setVisible is needed; debug items only in DEBUG builds.
+    private androidx.appcompat.widget.PopupMenu popupChats, popupOther;
+
+    private androidx.appcompat.widget.PopupMenu buildMoreMenu(boolean chatsTab) {
+        androidx.appcompat.widget.PopupMenu pm =
+                new androidx.appcompat.widget.PopupMenu(this, binding.btnMoreToolbar);
+        android.view.MenuInflater mi = pm.getMenuInflater();
+        if (chatsTab) {
+            mi.inflate(R.menu.main_menu_chats, pm.getMenu());
+            if (com.callx.app.BuildConfig.DEBUG) mi.inflate(R.menu.main_menu_debug, pm.getMenu());
+        }
+        mi.inflate(R.menu.main_menu_common, pm.getMenu());
+        pm.setOnMenuItemClickListener(this::onOptionsItemSelected);
+        return pm;
     }
 
-    @Override
-    public boolean onPrepareOptionsMenu(android.view.Menu menu) {
-        int pos = binding.viewPager.getCurrentItem();
-        // "Delete All Chats" sirf Chat tab pe visible ho
-        android.view.MenuItem deleteAll = menu.findItem(R.id.action_delete_all_chats);
-        if (deleteAll != null) deleteAll.setVisible(pos == TAB_CHATS);
-        android.view.MenuItem newGroup = menu.findItem(R.id.action_new_group);
-        if (newGroup != null) newGroup.setVisible(pos == TAB_CHATS);
-        // "Broadcast List" sirf Chat tab pe visible ho
-        android.view.MenuItem broadcast = menu.findItem(R.id.action_broadcast_list);
-        if (broadcast != null) broadcast.setVisible(pos == TAB_CHATS);
-        // "Performance" report sirf Chat tab pe visible ho
-        android.view.MenuItem performance = menu.findItem(R.id.action_performance_report);
-        if (performance != null) performance.setVisible(pos == TAB_CHATS);
-        // "Ultra Advanced Diagnostics" sirf Chat tab pe visible ho
-        android.view.MenuItem chatsOpenLog = menu.findItem(R.id.action_chats_open_log);
-        if (chatsOpenLog != null) chatsOpenLog.setVisible(pos == TAB_CHATS);
-        android.view.MenuItem ultraDiag = menu.findItem(R.id.action_ultra_diagnostics);
-        if (ultraDiag != null) ultraDiag.setVisible(pos == TAB_CHATS);
-        // v251: X / YouTube / Games — moved here from the Chats tab quick-access
-        // row, so sirf Chat tab pe hi visible ho (same as the row used to be).
-        android.view.MenuItem openX = menu.findItem(R.id.action_open_x);
-        if (openX != null) openX.setVisible(pos == TAB_CHATS);
-        android.view.MenuItem openYoutube = menu.findItem(R.id.action_open_youtube);
-        if (openYoutube != null) openYoutube.setVisible(pos == TAB_CHATS);
-        android.view.MenuItem openGames = menu.findItem(R.id.action_open_games);
-        if (openGames != null) openGames.setVisible(pos == TAB_CHATS);
-        // v792: Voice Rooms entry — Games ki tarah sirf Chat tab pe
-        android.view.MenuItem openVoiceRooms = menu.findItem(R.id.action_open_voice_rooms);
-        if (openVoiceRooms != null) openVoiceRooms.setVisible(pos == TAB_CHATS);
-        // "About" sirf Chat tab pe visible ho
-        android.view.MenuItem about = menu.findItem(R.id.action_about);
-        if (about != null) about.setVisible(pos == TAB_CHATS);
-        return super.onPrepareOptionsMenu(menu);
+    private void showMoreMenu() {
+        final boolean chatsTab = binding.viewPager.getCurrentItem() == TAB_CHATS;
+        androidx.appcompat.widget.PopupMenu pm = chatsTab ? popupChats : popupOther;
+        if (pm == null) {
+            pm = buildMoreMenu(chatsTab);
+            if (chatsTab) popupChats = pm; else popupOther = pm;
+        }
+        pm.show();
     }
 
     @Override
@@ -2522,16 +2573,12 @@ public class MainActivity extends AppCompatActivity
         }
 
         if (id == R.id.action_delete_all_chats) {
-            // ChatsFragment ko reflect karo aur confirmDeleteAll() call karo
-            try {
-                androidx.fragment.app.Fragment frag =
-                    getSupportFragmentManager()
-                        .findFragmentByTag("f" + binding.viewPager.getAdapter().getItemId(TAB_CHATS));
-                if (frag != null) {
-                    java.lang.reflect.Method m = frag.getClass().getMethod("confirmDeleteAll");
-                    m.invoke(frag);
-                }
-            } catch (Exception e) {
+            // v1167: direct call (was reflection getMethod/invoke)
+            androidx.fragment.app.Fragment frag = getSupportFragmentManager()
+                    .findFragmentByTag("f" + binding.viewPager.getAdapter().getItemId(TAB_CHATS));
+            if (frag instanceof com.callx.app.chatlist.ChatsFragment) {
+                ((com.callx.app.chatlist.ChatsFragment) frag).confirmDeleteAll();
+            } else {
                 android.widget.Toast.makeText(this,
                     "Delete All not available", android.widget.Toast.LENGTH_SHORT).show();
             }

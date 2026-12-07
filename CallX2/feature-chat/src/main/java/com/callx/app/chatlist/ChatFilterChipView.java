@@ -54,9 +54,9 @@ final class ChatFilterChipView extends TextView {
         final float d = c.getResources().getDisplayMetrics().density;
         final int key = Math.round(d * 100f);
         if (sDensityKey == key) return;
-        sHeightPx = Math.round(36f * d);
-        sPadPx = Math.round(14f * d);
-        sMarginPx = Math.round(6f * d);
+        sHeightPx = Math.round(30f * d);
+        sPadPx = Math.round(12f * d);
+        sMarginPx = Math.round(4f * d);
         sDensityKey = key;
     }
 

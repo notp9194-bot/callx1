@@ -43,7 +43,7 @@
     <color name="transparent">#00000000</color>
     <!-- v1156: bottom nav -->
     <color name="nav_active">#E6F4EA</color>
-    <color name="nav_inactive">#9AA3AE</color>
+    <color name="nav_inactive">#DDE3EA</color>
     <color name="nav_indicator">#0F4D2E</color>
     <color name="nav_badge">#25D366</color>
 </resources>

@@ -43,6 +43,7 @@ public class LiteBottomNav extends LinearLayout {
         TextView badge;
         @DrawableRes int iconOn, iconOff;
         Drawable override;      // e.g. Reels avatar: drawn as-is, never tinted
+        Drawable dOn, dOff;     // v1170: pre-resolved vector drawables (idle preload) -> no XML inflate on first tap
         String badgeText;
     }
 
@@ -140,11 +141,29 @@ public class LiteBottomNav extends LinearLayout {
         addView(root, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         items.put(id, it);
         order[count++] = id;
+        if (count == order.length) scheduleIconPreload();
         render(it, false);
         if (selectedId == View.NO_ID) {           // first tab starts selected (listener not set yet)
             selectedId = id;
             render(it, true);
         }
+    }
+
+    /** v1170: once all tabs exist and the main thread is idle, resolve every tab's on/off vector once, so the first tap
+     *  on each tab swaps an already-inflated drawable (setImageResource would inflate the vector XML on that tap). */
+    private void scheduleIconPreload() {
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            try {
+                final Context c = getContext();
+                for (int i = 0; i < count; i++) {
+                    final Item it = items.get(order[i]);
+                    if (it == null) continue;
+                    if (it.dOn == null)  it.dOn  = ContextCompat.getDrawable(c, it.iconOn);
+                    if (it.dOff == null) it.dOff = ContextCompat.getDrawable(c, it.iconOff);
+                }
+            } catch (Throwable ignored) { }
+            return false;
+        });
     }
 
     private void onItemClick(int id) {
@@ -202,7 +221,9 @@ public class LiteBottomNav extends LinearLayout {
             it.icon.setImageDrawable(it.override);
             ImageViewCompat.setImageTintList(it.icon, null);
         } else {
-            it.icon.setImageResource(selected ? it.iconOn : it.iconOff);
+            final Drawable cached = selected ? it.dOn : it.dOff;
+            if (cached != null) it.icon.setImageDrawable(cached);
+            else it.icon.setImageResource(selected ? it.iconOn : it.iconOff);
             ImageViewCompat.setImageTintList(it.icon, selected ? tintActive : tintInactive);
         }
     }

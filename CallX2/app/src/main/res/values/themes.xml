@@ -29,7 +29,7 @@
          slightly tight tracking (logo look). includeFontPadding=false trims
          extra vertical padding so it centres exactly in the toolbar. -->
     <style name="TextAppearance.CallX.ToolbarTitle" parent="TextAppearance.Material3.TitleLarge">
-        <item name="android:textSize">22sp</item>
+        <item name="android:textSize">30sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:fontFamily">sans-serif</item>
         <item name="android:textColor">@color/callx_title</item>

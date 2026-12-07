@@ -2105,6 +2105,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         if (android.os.Build.VERSION.SDK_INT >= 24 && getActivity() != null) {
             com.callx.app.perf.PerformanceMonitor.get().detachFrameTracking(getActivity());
         }
+        ChatSnapshotCache.flushAvatarsNow(getContext());   // v1168: persist freshly landed avatars before a possible kill
         super.onPause();
     }
 

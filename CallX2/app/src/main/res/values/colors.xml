@@ -87,7 +87,7 @@
     <color name="error">#EF4444</color>
     <!-- v1156: bottom nav -->
     <color name="nav_active">#14532D</color>
-    <color name="nav_inactive">#475569</color>
+    <color name="nav_inactive">#1F2937</color>
     <color name="nav_indicator">#D9FDD3</color>
     <color name="nav_badge">#1DAA61</color>
 </resources>
