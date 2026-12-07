@@ -164,6 +164,12 @@ exports.assignMessageSeq = functions.database
  * then attach exactly ONE listener — on groups/{groupId}/memberPresence —
  * to get every member's presence in a single snapshot/single callback.
  */
+// v1143: presence now lives in its own top-level node (groupPresence/{gid}/{uid}) so groups/{gid} stays small and
+// quiet (a whole-node listener on groups/{gid} no longer receives every member's online/lastSeen tick).
+// LEGACY_MEMBER_PRESENCE keeps writing groups/{gid}/memberPresence for app builds < v1143. Flip to false once
+// every client is on v1143+ (then also delete groups/*/memberPresence once).
+const LEGACY_MEMBER_PRESENCE = true;
+
 async function mirrorUserPresence(uid, onlyGroupId) {
   const db = getDatabase();
   const [onlineSnap, lastSeenSnap, photoSnap, userGroupsSnap, legacyGroupsSnap] = await Promise.all([
@@ -186,20 +192,49 @@ async function mirrorUserPresence(uid, onlyGroupId) {
       if (snap && snap.exists()) snap.forEach((child) => { groupIds.add(child.key); });
     });
   }
-  if (!groupIds.size) return null;
+  if (!groupIds.size) return [];
 
+  const online = onlineSnap.val() === true;
+  const lastSeen = lastSeenSnap.val() || 0;
+  const photo = photoSnap.val() || null;
   const updates = {};
   groupIds.forEach((groupId) => {
-    updates[`groups/${groupId}/memberPresence/${uid}/online`] = onlineSnap.val() === true;
-    updates[`groups/${groupId}/memberPresence/${uid}/lastSeen`] = lastSeenSnap.val() || 0;
-    updates[`groups/${groupId}/memberPresence/${uid}/photoUrl`] = photoSnap.val() || null;
+    updates[`groupPresence/${groupId}/${uid}/online`] = online;
+    updates[`groupPresence/${groupId}/${uid}/lastSeen`] = lastSeen;
+    updates[`groupPresence/${groupId}/${uid}/photoUrl`] = photo;
+    if (LEGACY_MEMBER_PRESENCE) {
+      updates[`groups/${groupId}/memberPresence/${uid}/online`] = online;
+      updates[`groups/${groupId}/memberPresence/${uid}/lastSeen`] = lastSeen;
+      updates[`groups/${groupId}/memberPresence/${uid}/photoUrl`] = photo;
+    }
   });
-  return db.ref().update(updates);
+  await db.ref().update(updates);
+  return Array.from(groupIds);
+}
+
+/**
+ * v1143: groupSummary/{gid}/onlineCount — number of members whose users/{uid}/online flag is true. Maintained with
+ * atomic increments on online flips (+ join / leave of an online user), so a client that only needs the number never
+ * has to download all of groupPresence. Clients clamp at 0 (a missed flip can only drift it, backfillGroupSummary
+ * recomputes it exactly).
+ */
+async function bumpGroupOnlineCount(groupIds, delta) {
+  if (!groupIds || !groupIds.length || !delta) return null;
+  const updates = {};
+  groupIds.forEach((gid) => { updates[`groupSummary/${gid}/onlineCount`] = ServerValue.increment(delta); });
+  return getDatabase().ref().update(updates);
 }
 
 exports.mirrorPresenceOnOnlineChange = functions.database
   .ref("/users/{uid}/online")
-  .onWrite((change, context) => mirrorUserPresence(context.params.uid));
+  .onWrite(async (change, context) => {
+    const uid = context.params.uid;
+    const was = change.before.val() === true;
+    const now = change.after.val() === true;
+    const groupIds = await mirrorUserPresence(uid);
+    if (was !== now) await bumpGroupOnlineCount(groupIds, now ? 1 : -1);   // v1143
+    return null;
+  });
 
 /**
  * v1128: lastSeen is written on every presence heartbeat. While the user is ONLINE their lastSeen is not shown
@@ -238,7 +273,13 @@ exports.mirrorPresenceOnGroupJoin = functions.database
  */
 exports.mirrorPresenceOnUserGroupJoin = functions.database
   .ref("/userGroups/{uid}/{groupId}")
-  .onCreate((snapshot, context) => mirrorUserPresence(context.params.uid, context.params.groupId));
+  .onCreate(async (snapshot, context) => {
+    const { uid, groupId } = context.params;
+    const ids = await mirrorUserPresence(uid, groupId);
+    const onlineSnap = await getDatabase().ref(`users/${uid}/online`).once("value");
+    if (onlineSnap.val() === true) await bumpGroupOnlineCount(ids, 1);   // v1143
+    return null;
+  });
 
 /**
  * v1114: when someone leaves / is removed (userGroups entry deleted), drop their memberPresence row
@@ -246,10 +287,177 @@ exports.mirrorPresenceOnUserGroupJoin = functions.database
  */
 exports.clearPresenceOnUserGroupLeave = functions.database
   .ref("/userGroups/{uid}/{groupId}")
-  .onDelete((snapshot, context) =>
-    getDatabase()
-      .ref(`groups/${context.params.groupId}/memberPresence/${context.params.uid}`)
-      .remove());
+  .onDelete(async (snapshot, context) => {
+    const { uid, groupId } = context.params;
+    const db = getDatabase();
+    const onlineSnap = await db.ref(`users/${uid}/online`).once("value");
+    const updates = {};
+    updates[`groupPresence/${groupId}/${uid}`] = null;                 // v1143
+    updates[`groups/${groupId}/memberPresence/${uid}`] = null;         // legacy
+    updates[`userGroupMeta/${uid}/${groupId}`] = null;                 // v1143: unread/muted of a group I left
+    if (onlineSnap.val() === true) updates[`groupSummary/${groupId}/onlineCount`] = ServerValue.increment(-1);
+    return db.ref().update(updates);
+  });
+
+// ══════════════════════════════════════════════════════════════════════════════
+// v1143 — groupSummary / groupAuditLog / userGroupMeta  (Chats-tab group row + Group Info diet)
+// ══════════════════════════════════════════════════════════════════════════════
+//
+// groupSummary/{gid}            small, server-written, member-readable: what a Chats-tab row draws.
+//   { v:1, name, description, iconUrl, adminUid, createdBy, createdAt, lastMessage, lastSenderName,
+//     lastMessageType, lastMessageStatus, lastMessageSenderUid, lastMessageId, lastMessageAt,
+//     memberCount, onlineCount }
+//   `v` marks a node as complete: clients fall back to the legacy groups/{gid} read when it is missing
+//   (group not backfilled yet), so deploy order is never a correctness problem.
+// groupAuditLog/{gid}/{pushId}  auditLog moved out of groups/{gid}. New clients write here; the legacy path is
+//                               mirrored in (syncGroupAuditLog) so old clients' entries are not lost.
+// userGroupMeta/{uid}/{gid}     { unread, muted } of ONE user for ONE group: the Chats tab listens to
+//                               userGroupMeta/{me} once (all groups) instead of every member's counter map.
+//                               unread is dual-written by server_index.js (/group/notify, /group/markRead) next to
+//                               the legacy groups/{gid}/unread/{uid}; muted is mirrored from groups/{gid}/mutedBy.
+
+const SUMMARY_COPY_KEYS = ["name", "description", "iconUrl", "adminUid", "createdBy", "createdAt"];
+const SUMMARY_LAST_KEYS = ["lastMessage", "lastSenderName", "lastMessageType", "lastMessageStatus",
+  "lastMessageSenderUid", "lastMessageId"];
+
+/** One trigger per scalar key: straight copy, no reads. */
+SUMMARY_COPY_KEYS.forEach((key) => {
+  exports[`syncGroupSummary_${key}`] = functions.database
+    .ref(`/groups/{groupId}/${key}`)
+    .onWrite((change, context) => {
+      const v = change.after.exists() ? change.after.val() : null;
+      return getDatabase().ref(`groupSummary/${context.params.groupId}/${key}`).set(v);
+    });
+});
+
+/** A message was sent (lastMessageAt is part of the same client update as the other last* keys). */
+exports.syncGroupSummaryLast = functions.database
+  .ref("/groups/{groupId}/lastMessageAt")
+  .onWrite(async (change, context) => {
+    const gid = context.params.groupId;
+    const db = getDatabase();
+    const snaps = await Promise.all(SUMMARY_LAST_KEYS.map((k) => db.ref(`groups/${gid}/${k}`).once("value")));
+    const u = {};
+    SUMMARY_LAST_KEYS.forEach((k, i) => { u[`groupSummary/${gid}/${k}`] = snaps[i].val(); });
+    u[`groupSummary/${gid}/lastMessageAt`] = change.after.exists() ? change.after.val() : null;
+    return db.ref().update(u);
+  });
+
+/** Tick aggregate (sent -> delivered -> read) and edits of the last message: straight copy. */
+["lastMessageStatus", "lastMessage"].forEach((key) => {
+  exports[`syncGroupSummary_${key}`] = functions.database
+    .ref(`/groups/{groupId}/${key}`)
+    .onUpdate((change, context) => {
+      const v = change.after.exists() ? change.after.val() : null;
+      return getDatabase().ref(`groupSummary/${context.params.groupId}/${key}`).set(v);
+    });
+});
+
+exports.groupMemberCountOnAdd = functions.database
+  .ref("/groups/{groupId}/members/{uid}")
+  .onCreate((snap, context) =>
+    getDatabase().ref(`groupSummary/${context.params.groupId}/memberCount`).set(ServerValue.increment(1)));
+
+exports.groupMemberCountOnRemove = functions.database
+  .ref("/groups/{groupId}/members/{uid}")
+  .onDelete((snap, context) =>
+    getDatabase().ref(`groupSummary/${context.params.groupId}/memberCount`).set(ServerValue.increment(-1)));
+
+/** New group: seed everything except memberCount (the member triggers above count the members written with it). */
+exports.groupSummaryOnCreate = functions.database
+  .ref("/groups/{groupId}")
+  .onCreate((snap, context) => {
+    if (!snap.child("name").exists()) return null;   // a presence-only / partial node is not a group
+    const gid = context.params.groupId;
+    const u = {};
+    SUMMARY_COPY_KEYS.concat(SUMMARY_LAST_KEYS, ["lastMessageAt"]).forEach((k) => {
+      const v = snap.child(k).val();
+      if (v !== null && v !== undefined) u[`groupSummary/${gid}/${k}`] = v;
+    });
+    u[`groupSummary/${gid}/v`] = 1;
+    return getDatabase().ref().update(u);
+  });
+
+exports.groupSummaryOnDelete = functions.database
+  .ref("/groups/{groupId}")
+  .onDelete((snap, context) => {
+    const gid = context.params.groupId;
+    const u = {};
+    u[`groupSummary/${gid}`] = null;
+    u[`groupPresence/${gid}`] = null;
+    u[`groupAuditLog/${gid}`] = null;
+    return getDatabase().ref().update(u);
+  });
+
+/** Old clients still push audit entries under groups/{gid}/auditLog: mirror them into the new node. */
+exports.syncGroupAuditLog = functions.database
+  .ref("/groups/{groupId}/auditLog/{logId}")
+  .onCreate((snap, context) =>
+    getDatabase().ref(`groupAuditLog/${context.params.groupId}/${context.params.logId}`).set(snap.val()));
+
+/** groups/{gid}/mutedBy/{uid} (written by many client paths) -> userGroupMeta/{uid}/{gid}/muted. */
+exports.syncGroupMuteMeta = functions.database
+  .ref("/groups/{groupId}/mutedBy/{uid}")
+  .onWrite((change, context) => {
+    const { groupId, uid } = context.params;
+    const muted = change.after.exists() && change.after.val() === true;
+    return getDatabase().ref(`userGroupMeta/${uid}/${groupId}/muted`).set(muted ? true : null);
+  });
+
+/**
+ * One-time (re-runnable) backfill for groups that existed before v1143. Admin-only callable.
+ *   data: { startAfter?: "<groupId>", pageSize?: 25 }  -> { done, next, groups }
+ * Call it repeatedly with `next` until done === true. For every group it writes groupSummary (v:1, exact
+ * memberCount + onlineCount), copies memberPresence -> groupPresence and auditLog -> groupAuditLog, and seeds
+ * userGroupMeta/{uid}/{gid} {unread, muted} from the legacy maps. Idempotent.
+ */
+exports.backfillGroupSummary = functions
+  .runWith({ timeoutSeconds: 540, memory: "1GB" })
+  .https.onCall(async (data, context) => {
+    await requireAdmin(context, "backfillGroupSummary");
+    const db = getDatabase();
+    const pageSize = Math.max(1, Math.min(50, Number((data && data.pageSize) || 25)));
+    const startAfter = data && data.startAfter ? String(data.startAfter) : null;
+    let q = db.ref("groups").orderByKey();
+    if (startAfter) q = q.startAt(startAfter);
+    q = q.limitToFirst(pageSize + (startAfter ? 2 : 1));
+    const snap = await q.once("value");
+    const keys = [];
+    snap.forEach((c) => { keys.push(c.key); });
+    if (startAfter && keys[0] === startAfter) keys.shift();
+    const hasMore = keys.length > pageSize;
+    const todo = keys.slice(0, pageSize);
+    let n = 0;
+    for (const gid of todo) {
+      const g = snap.child(gid);
+      if (!g.child("name").exists()) continue;
+      const u = {};
+      SUMMARY_COPY_KEYS.concat(SUMMARY_LAST_KEYS, ["lastMessageAt"]).forEach((k) => {
+        const v = g.child(k).val();
+        u[`groupSummary/${gid}/${k}`] = (v === undefined ? null : v);
+      });
+      const presence = g.child("memberPresence");
+      let online = 0;
+      presence.forEach((p) => {
+        if (p.child("online").val() === true) online++;
+        u[`groupPresence/${gid}/${p.key}`] = p.val();
+      });
+      u[`groupSummary/${gid}/memberCount`] = g.child("members").numChildren();
+      u[`groupSummary/${gid}/onlineCount`] = online;
+      g.child("auditLog").forEach((a) => { u[`groupAuditLog/${gid}/${a.key}`] = a.val(); });
+      g.child("unread").forEach((x) => {
+        const val = Number(x.val()) || 0;
+        if (val > 0) u[`userGroupMeta/${x.key}/${gid}/unread`] = val;
+      });
+      g.child("mutedBy").forEach((x) => {
+        if (x.val() === true) u[`userGroupMeta/${x.key}/${gid}/muted`] = true;
+      });
+      u[`groupSummary/${gid}/v`] = 1;
+      await db.ref().update(u);
+      n++;
+    }
+    return { done: !hasMore, next: hasMore ? todo[todo.length - 1] : null, groups: n };
+  });
 
 /**
  * Remove pairing sessions that the web client left behind after expiry.

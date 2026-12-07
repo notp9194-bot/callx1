@@ -83,7 +83,6 @@
         ".write": "auth != null && $chatId.contains(auth.uid)",
         "messages": {
           ".indexOn": [
-            "status",
             "timestamp",
             "seq",
             "expiresAt",
@@ -215,7 +214,6 @@
         ".read": "auth != null && $chatId.contains(auth.uid)",
         ".write": "auth != null && $chatId.contains(auth.uid)",
         ".indexOn": [
-          "status",
           "timestamp",
           "seq",
           "expiresAt",
@@ -467,6 +465,39 @@
         },
         "inviteToken": {
           ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+        }
+      }
+    },
+    "groupSummary": {
+      "$groupId": {
+        ".read": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists()"
+      }
+    },
+    "groupPresence": {
+      "$groupId": {
+        ".read": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists()"
+      }
+    },
+    "groupAuditLog": {
+      "$groupId": {
+        ".read": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists()",
+        "$logId": {
+          ".write": "auth != null && !data.exists() && (root.child('groups').child($groupId).child('members').child(auth.uid).child('role').val() === 'admin' || root.child('groups').child($groupId).child('admins').child(auth.uid).exists() || root.child('groups').child($groupId).child('adminUid').val() === auth.uid || root.child('groups').child($groupId).child('ownerId').val() === auth.uid)",
+          ".validate": "newData.hasChildren(['action','byUid','byName','timestamp']) && newData.child('timestamp').val() <= now + 5000"
+        }
+      }
+    },
+    "userGroupMeta": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$groupId": {
+          ".write": "auth != null && auth.uid === $uid",
+          "unread": {
+            ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0)"
+          },
+          "muted": {
+            ".validate": "!newData.exists() || newData.isBoolean()"
+          }
         }
       }
     },
@@ -741,13 +772,19 @@
                 ".write": "auth != null && data.parent().parent().parent().parent().parent().child('members').child(auth.uid).exists()"
               }
             }
-          }
+          },
+          ".indexOn": [
+            "isAnnouncement"
+          ]
         },
         "join_requests": {
           ".read": "auth != null && (data.parent().child('members').child(auth.uid).child('role').val() === 'OWNER' || data.parent().child('members').child(auth.uid).child('role').val() === 'ADMIN')",
           "$requestId": {
             ".write": "auth != null && (newData.child('requesterUid').val() === auth.uid || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'OWNER' || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'ADMIN')"
-          }
+          },
+          ".indexOn": [
+            "status"
+          ]
         },
         "events": {
           ".read": "auth != null && data.parent().child('members').child(auth.uid).exists()",
@@ -775,7 +812,10 @@
             ".write": "auth != null && (data.parent().parent().child('members').child(auth.uid).child('role').val() === 'OWNER' || data.parent().parent().child('members').child(auth.uid).child('role').val() === 'ADMIN')"
           }
         }
-      }
+      },
+      ".indexOn": [
+        "isPrivate"
+      ]
     },
     "community_by_owner": {
       "$ownerUid": {
@@ -794,7 +834,10 @@
         ".read": "auth != null && auth.uid === $uid",
         "$notifId": {
           ".write": "auth != null"
-        }
+        },
+        ".indexOn": [
+          "communityId"
+        ]
       }
     },
     "community_reports": {
@@ -2723,7 +2766,6 @@
       "$groupId": {
         ".read": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists()",
         ".indexOn": [
-          "status",
           "timestamp",
           "expiresAt",
           "starred",

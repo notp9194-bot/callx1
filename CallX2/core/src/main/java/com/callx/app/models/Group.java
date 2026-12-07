@@ -39,6 +39,8 @@ public class Group {
     @Exclude public boolean localPinned;
     @Exclude public boolean localArchived;
     @Exclude public boolean localMuted;
+    /** v1143: member count taken from groupSummary (the row never needs the members map). -1 = not set (legacy path). */
+    @Exclude public int summaryMemberCount = -1;
     public Group() {}
 
     // ── Group Topics (Telegram-style threads) ────────────────────────────

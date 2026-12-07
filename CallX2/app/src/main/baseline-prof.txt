@@ -3038,3 +3038,18 @@ HSPLcom/callx/app/conversation/MessagePagingAdapter;->notePhotosChanged(Ljava/ut
 HSPLcom/callx/app/conversation/MessagePagingAdapter;->photosStaleSince([Ljava/lang/String;II)Z
 HSPLcom/callx/app/conversation/MessagePagingAdapter;->onMemberPhotosChanged(Ljava/util/Collection;)V
 HSPLcom/callx/app/conversation/MessagePagingAdapter;->flushMemberPhotoChanges()V
+
+# v1143: Chats-tab group row (summary + userGroupMeta path), presence/unread helpers, Group Info
+Lcom/callx/app/chatlist/GroupChatListSource;
+Lcom/callx/app/chatlist/GroupChatListSource$*;
+HSPLcom/callx/app/chatlist/GroupChatListSource;->*(**)**
+HSPLcom/callx/app/chatlist/GroupChatListSource$*;->*(**)**
+HSPLcom/callx/app/utils/FirebaseUtils;->getGroupSummaryRef(Ljava/lang/String;)Lcom/google/firebase/database/DatabaseReference;
+HSPLcom/callx/app/utils/FirebaseUtils;->getGroupPresenceRef(Ljava/lang/String;)Lcom/google/firebase/database/DatabaseReference;
+HSPLcom/callx/app/utils/FirebaseUtils;->getUserGroupMetaRef(Ljava/lang/String;)Lcom/google/firebase/database/DatabaseReference;
+HSPLcom/callx/app/utils/FirebaseUtils;->getGroupAuditLogRef(Ljava/lang/String;)Lcom/google/firebase/database/DatabaseReference;
+HSPLcom/callx/app/utils/FirebaseUtils;->resetGroupUnread(Ljava/lang/String;Ljava/lang/String;)V
+Lcom/callx/app/group/GroupInfoActivity;
+Lcom/callx/app/group/GroupInfoActivity$*;
+HSPLcom/callx/app/group/GroupInfoActivity;->*(**)**
+HSPLcom/callx/app/group/GroupInfoActivity$*;->*(**)**

@@ -59,6 +59,17 @@ public class MediaThumbCanvasView extends View {
     private Bitmap bitmap;
     private boolean matrixDirty = true;
 
+    // Square cell mode (GroupInfo / GroupMediaViewer grids): height = width, so the
+    // adapter needs no measured-parent-width guess (was parent.getMeasuredWidth()/3,
+    // which is 0 before the first layout pass).
+    private boolean square = false;
+    // Optional overlays: play badge for videos, file label (ext + name) for documents.
+    private boolean playBadge = false;
+    private String  label;
+    private Paint overlayPaint;
+    private Paint labelPaint;
+    private android.graphics.Path playPath;
+
     private String pendingUrl;
     private CustomTarget<Bitmap> pendingTarget;
 
@@ -99,6 +110,46 @@ public class MediaThumbCanvasView extends View {
         this.clickListener = l;
     }
 
+    /** Make the cell a perfect square (height follows measured width). */
+    public void setSquare(boolean sq) {
+        if (square == sq) return;
+        square = sq;
+        requestLayout();
+    }
+
+    /** Draw a centered play badge (video cells). */
+    public void setPlayBadge(boolean show) {
+        if (playBadge == show) return;
+        playBadge = show;
+        invalidate();
+    }
+
+    /** Document label drawn on the placeholder when there is no bitmap (files tab). */
+    public void setLabel(@Nullable String text) {
+        String t = (text == null || text.isEmpty()) ? null : text;
+        if (t == null ? label == null : t.equals(label)) return;
+        label = t;
+        invalidate();
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (square) {
+            int w = MeasureSpec.getSize(widthMeasureSpec);
+            if (w > 0) {
+                setMeasuredDimension(w, w);
+                return;
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+    }
+
+    private int decodePx() {
+        int w = getWidth();
+        if (w <= 0) w = getResources().getDisplayMetrics().widthPixels / 3;
+        return Math.max(96, w);
+    }
+
     /**
      * Loads (or reuses) the thumbnail for {@code url}. Cheap no-op if the
      * same URL is already loaded/loading, so re-binds during scroll
@@ -137,7 +188,9 @@ public class MediaThumbCanvasView extends View {
         requestManager
                 .asBitmap()
                 .load(url)
-                    .override(480, 853)
+                .format(com.bumptech.glide.load.DecodeFormat.PREFER_RGB_565)
+                .override(decodePx())
+                .dontAnimate()
                 .into(pendingTarget);
     }
 
@@ -203,6 +256,8 @@ public class MediaThumbCanvasView extends View {
         if (bitmap == null || bitmap.isRecycled()) {
             drawBounds.set(left, top, right, bottom);
             canvas.drawRect(drawBounds, placeholderPaint);
+            drawLabel(canvas, left, top, right, bottom);
+            drawPlayBadge(canvas, left, top, right, bottom);
             return;
         }
 
@@ -211,6 +266,51 @@ public class MediaThumbCanvasView extends View {
         canvas.clipRect(left, top, right, bottom);
         canvas.drawBitmap(bitmap, cropMatrix, bitmapPaint);
         canvas.restore();
+        drawPlayBadge(canvas, left, top, right, bottom);
+    }
+
+    private void drawPlayBadge(Canvas canvas, int l, int t, int r, int b) {
+        if (!playBadge) return;
+        if (overlayPaint == null) {
+            overlayPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            playPath = new android.graphics.Path();
+        }
+        float cx = (l + r) / 2f, cy = (t + b) / 2f;
+        float rad = Math.min(r - l, b - t) * 0.18f;
+        overlayPaint.setColor(0x99000000);
+        canvas.drawCircle(cx, cy, rad, overlayPaint);
+        playPath.reset();
+        float tri = rad * 0.5f;
+        playPath.moveTo(cx - tri * 0.6f, cy - tri);
+        playPath.lineTo(cx - tri * 0.6f, cy + tri);
+        playPath.lineTo(cx + tri, cy);
+        playPath.close();
+        overlayPaint.setColor(Color.WHITE);
+        canvas.drawPath(playPath, overlayPaint);
+    }
+
+    private void drawLabel(Canvas canvas, int l, int t, int r, int b) {
+        if (label == null) return;
+        if (labelPaint == null) {
+            labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            labelPaint.setColor(0xFF6B7280);
+            labelPaint.setTextAlign(Paint.Align.CENTER);
+        }
+        float w = r - l;
+        String ext = "";
+        int dot = label.lastIndexOf('.');
+        if (dot >= 0 && dot < label.length() - 1 && label.length() - dot <= 6) {
+            ext = label.substring(dot + 1).toUpperCase(java.util.Locale.ROOT);
+        }
+        float cy = (t + b) / 2f;
+        labelPaint.setFakeBoldText(true);
+        labelPaint.setTextSize(w * 0.2f);
+        if (!ext.isEmpty()) canvas.drawText(ext, (l + r) / 2f, cy, labelPaint);
+        labelPaint.setFakeBoldText(false);
+        labelPaint.setTextSize(w * 0.1f);
+        CharSequence name = android.text.TextUtils.ellipsize(label, new android.text.TextPaint(labelPaint),
+                w - 12f, android.text.TextUtils.TruncateAt.MIDDLE);
+        canvas.drawText(name.toString(), (l + r) / 2f, cy + w * 0.16f, labelPaint);
     }
 
     @Override

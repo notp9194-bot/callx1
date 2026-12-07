@@ -1308,6 +1308,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         Intent i = new Intent(ctx, com.callx.app.group.GroupChatActivity.class);
         i.putExtra("groupId", u.groupId);
         i.putExtra("groupName", u.name);
+        // v1142: lets GroupChatActivity skip the groups/{gid}/unread/{me} = 0 write when there is nothing to reset.
+        i.putExtra("unreadHint", u.unread == null ? 0L : Math.max(0L, u.unread));
         if (unwrapActivity(ctx) == null) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ctx.startActivity(i);
     }

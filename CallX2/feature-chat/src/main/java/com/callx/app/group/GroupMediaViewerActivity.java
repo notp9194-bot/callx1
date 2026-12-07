@@ -1,6 +1,5 @@
 package com.callx.app.group;
 
-import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.ImageView;
@@ -10,51 +9,44 @@ import androidx.appcompat.widget.Toolbar;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import com.callx.app.chat.R;
+import com.callx.app.media.GroupSharedMediaSource;
 import com.callx.app.media.MediaThumbAdapter;
-import com.callx.app.utils.FirebaseUtils;
+import com.callx.app.media.SharedMediaItem;
 import com.google.android.material.tabs.TabLayout;
-import com.google.firebase.database.DataSnapshot;
-import com.google.firebase.database.DatabaseError;
-import com.google.firebase.database.Query;
-import com.google.firebase.database.ValueEventListener;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
- * GroupMediaViewerActivity — View all shared media (images, videos, files) in a group.
- * 
- * Shows media in a 3-column grid layout with tabs for:
- * - Photos
- * - Videos  
- * - Documents/Files
+ * GroupMediaViewerActivity — View all shared media (photos, videos, files) in a group.
  *
- * Clicking on any media opens full-screen viewer like in 1:1 chats.
+ * v2 (perf + correctness):
+ *  - Data comes from {@link GroupSharedMediaSource}: instant Room paint, one-shot Firebase
+ *    reconcile. Deleted / delete-for-me / view-once media never show.
+ *  - No always-on Firebase listeners: the old code attached a NEW addValueEventListener on every
+ *    tab switch and never removed any (removeEventListener was called on the wrong ref).
+ *  - Files tab used to fetch the last 100 messages of ANY type and filter in Java (old files
+ *    missed); it now queries file/document/pdf directly.
+ *  - Shows all items (the shared adapter used to cap at 9) and a working empty state.
+ *  - Taps open MediaViewerActivity with swipe-gallery (GroupMediaOpener).
  */
 public class GroupMediaViewerActivity extends AppCompatActivity {
 
-    // Intent extras
     public static final String EXTRA_GROUP_ID   = "groupId";
     public static final String EXTRA_GROUP_NAME = "groupName";
 
-    // Views
+    private static final int MAX_ITEMS = 300;
+
     private Toolbar toolbar;
     private TextView tvTitle;
     private TabLayout tabMedia;
     private RecyclerView rvMedia;
     private ImageView ivNoMedia;
     private TextView tvNoMedia;
+    private View emptyState;
 
-    // State
     private String groupId, groupName;
-    private String currentMediaType = "image"; // image, video, file
-    private final List<String> mediaUrls = new ArrayList<>();
-    private final List<String> mediaTypes = new ArrayList<>();
-    
-    // Adapter
+    private int currentTab = GroupSharedMediaSource.TAB_PHOTOS;
+
     private MediaThumbAdapter mediaAdapter;
-    
-    // Firebase listener
-    private ValueEventListener mediaListener;
+    private GroupSharedMediaSource mediaSource;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -71,30 +63,31 @@ public class GroupMediaViewerActivity extends AppCompatActivity {
 
         bindViews();
         setupToolbar();
-        setupMediaTabs();
         setupMediaRecycler();
-        loadMedia("image");
+        setupMediaTabs();
+
+        mediaSource = new GroupSharedMediaSource(this, this, groupId, MAX_ITEMS, this::onItems);
+        mediaSource.setTab(currentTab);
     }
 
     @Override
     protected void onDestroy() {
-        if (mediaListener != null) {
-            FirebaseUtils.getGroupMessagesRef(groupId).removeEventListener(mediaListener);
-        }
+        if (mediaSource != null) mediaSource.destroy();
         super.onDestroy();
     }
 
-    // ── View Binding ──────────────────────────────────────────────────────
     private void bindViews() {
-        toolbar = findViewById(R.id.toolbar);
-        tvTitle = findViewById(R.id.tv_title);
-        tabMedia = findViewById(R.id.tab_media);
-        rvMedia = findViewById(R.id.rv_media);
+        toolbar   = findViewById(R.id.toolbar);
+        tvTitle   = findViewById(R.id.tv_title);
+        tabMedia  = findViewById(R.id.tab_media);
+        rvMedia   = findViewById(R.id.rv_media);
         ivNoMedia = findViewById(R.id.iv_no_media);
         tvNoMedia = findViewById(R.id.tv_no_media);
+        // The empty-state container is the (initially gone) parent of the icon + text. The old code
+        // toggled only the children, so the empty state could never appear.
+        emptyState = (View) ivNoMedia.getParent();
     }
 
-    // ── Toolbar ───────────────────────────────────────────────────────────
     private void setupToolbar() {
         setSupportActionBar(toolbar);
         if (getSupportActionBar() != null) {
@@ -105,116 +98,42 @@ public class GroupMediaViewerActivity extends AppCompatActivity {
         toolbar.setNavigationOnClickListener(v -> finish());
     }
 
-    // ── Media Tabs ─────────────────────────────────────────────────────────
     private void setupMediaTabs() {
         tabMedia.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
-            @Override
-            public void onTabSelected(TabLayout.Tab tab) {
-                int pos = tab.getPosition();
-                String type = "image"; // default
-                if (pos == 1) type = "video";
-                else if (pos == 2) type = "file";
-                
-                loadMedia(type);
+            @Override public void onTabSelected(TabLayout.Tab tab) {
+                currentTab = tab.getPosition();
+                if (mediaSource != null) mediaSource.setTab(currentTab);
             }
-
             @Override public void onTabUnselected(TabLayout.Tab tab) {}
             @Override public void onTabReselected(TabLayout.Tab tab) {}
         });
     }
 
-    // ── Media RecyclerView ─────────────────────────────────────────────────
     private void setupMediaRecycler() {
-        mediaAdapter = new MediaThumbAdapter(mediaUrls, url -> {
-            // Determine media type from URL or type list
-            int index = mediaUrls.indexOf(url);
-            String type = "image";
-            if (index >= 0 && index < mediaTypes.size()) {
-                type = mediaTypes.get(index);
-            }
-
-            // Open full media viewer
-            Intent i = new Intent().setClassName(this, "com.callx.app.activities.MediaViewerActivity");
-            i.putExtra("mediaUrl", url);
-            i.putExtra("mediaType", type);
-            i.putExtra("groupId", groupId);
-            startActivity(i);
-        });
-
+        mediaAdapter = new MediaThumbAdapter(Integer.MAX_VALUE, this::openItem);
         GridLayoutManager glm = new GridLayoutManager(this, 3);
         rvMedia.setLayoutManager(glm);
-        rvMedia.setNestedScrollingEnabled(false);
+        rvMedia.setHasFixedSize(true);
+        rvMedia.setItemViewCacheSize(12);
+        rvMedia.setItemAnimator(null);
         rvMedia.setAdapter(mediaAdapter);
     }
 
-    // ── Load Media ─────────────────────────────────────────────────────────
-    private void loadMedia(String type) {
-        currentMediaType = type;
-        mediaUrls.clear();
-        mediaTypes.clear();
-
-        Query q;
-        if ("file".equals(type)) {
-            // Files: document, pdf, etc
-            q = FirebaseUtils.getGroupMessagesRef(groupId)
-                    .orderByChild("type")
-                    .limitToLast(100);
-        } else {
-            q = FirebaseUtils.getGroupMessagesRef(groupId)
-                    .orderByChild("type")
-                    .equalTo(type)
-                    .limitToLast(100);
+    private void onItems(java.util.List<SharedMediaItem> items) {
+        mediaAdapter.submit(items);
+        boolean empty = items.isEmpty();
+        rvMedia.setVisibility(empty ? View.GONE : View.VISIBLE);
+        emptyState.setVisibility(empty ? View.VISIBLE : View.GONE);
+        ivNoMedia.setVisibility(empty ? View.VISIBLE : View.GONE);
+        tvNoMedia.setVisibility(empty ? View.VISIBLE : View.GONE);
+        if (empty) {
+            String what = currentTab == GroupSharedMediaSource.TAB_VIDEOS ? "videos"
+                    : currentTab == GroupSharedMediaSource.TAB_FILES ? "files" : "photos";
+            tvNoMedia.setText("No " + what + " shared yet");
         }
+    }
 
-        mediaListener = new ValueEventListener() {
-            @Override
-            public void onDataChange(DataSnapshot snap) {
-                mediaUrls.clear();
-                mediaTypes.clear();
-
-                for (DataSnapshot c : snap.getChildren()) {
-                    String msgType = c.child("type").getValue(String.class);
-                    String url     = c.child("mediaUrl").getValue(String.class);
-
-                    // Filter by current type
-                    boolean include = false;
-                    if ("file".equals(type)) {
-                        include = "document".equals(msgType) || "pdf".equals(msgType) || "file".equals(msgType);
-                    } else {
-                        include = type.equals(msgType);
-                    }
-
-                    if (include && url != null && !url.isEmpty()) {
-                        mediaUrls.add(url);
-                        mediaTypes.add(msgType != null ? msgType : type);
-                    }
-                }
-
-                // Show empty state if no media
-                if (mediaUrls.isEmpty()) {
-                    rvMedia.setVisibility(View.GONE);
-                    ivNoMedia.setVisibility(View.VISIBLE);
-                    tvNoMedia.setVisibility(View.VISIBLE);
-                    tvNoMedia.setText("No " + type + "s shared yet");
-                } else {
-                    rvMedia.setVisibility(View.VISIBLE);
-                    ivNoMedia.setVisibility(View.GONE);
-                    tvNoMedia.setVisibility(View.GONE);
-                }
-
-                if (mediaAdapter != null) {
-                    mediaAdapter.notifyDataSetChanged();
-                }
-            }
-
-            @Override
-            public void onCancelled(DatabaseError e) {
-                rvMedia.setVisibility(View.GONE);
-                ivNoMedia.setVisibility(View.VISIBLE);
-                tvNoMedia.setVisibility(View.VISIBLE);
-                tvNoMedia.setText("Error loading media");
-            }
-        };
-        q.addValueEventListener(mediaListener);
+    private void openItem(SharedMediaItem item) {
+        com.callx.app.media.GroupMediaOpener.open(this, groupId, item);
     }
 }

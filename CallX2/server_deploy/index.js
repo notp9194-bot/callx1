@@ -3810,6 +3810,9 @@ app.post("/notify/group", async (req, res) => {
         const isMuted = mutedBy[uid] === true;
         updates["groups/" + groupId + "/unread/" + uid] =
           admin.database.ServerValue.increment(1);
+        // v1143: per-user mirror — the Chats tab listens to userGroupMeta/{me} only (not every member's counter).
+        updates["userGroupMeta/" + uid + "/" + groupId + "/unread"] =
+          admin.database.ServerValue.increment(1);
 
         await admin.messaging().send({
           token: tk,
@@ -3872,8 +3875,10 @@ app.post("/group/markRead", async (req, res) => {
   if (!groupId || !uid)
     return res.status(400).json({ error: "groupId & uid required" });
   try {
-    await admin.database()
-      .ref("groups/" + groupId + "/unread/" + uid).set(0);
+    const upd = {};
+    upd["groups/" + groupId + "/unread/" + uid] = 0;
+    upd["userGroupMeta/" + uid + "/" + groupId + "/unread"] = null;   // v1143 (absent == 0)
+    await admin.database().ref().update(upd);
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message });

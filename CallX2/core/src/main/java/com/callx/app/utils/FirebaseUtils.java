@@ -457,7 +457,36 @@ public class FirebaseUtils {
      * group's chat, so admins have a structured record to review later.
      */
     public static DatabaseReference getGroupAuditLogRef(String groupId) {
-        return db().getReference("groups").child(groupId).child("auditLog");
+        // v1143: moved out of groups/{gid} (see groupAuditLog rules). Old builds still push to the legacy path;
+        // the syncGroupAuditLog Cloud Function mirrors those entries into this node.
+        return db().getReference("groupAuditLog").child(groupId);
+    }
+
+    /** v1143: server-written, member-readable small node a Chats-tab row draws from (name, icon, last-message fields, counts). */
+    public static DatabaseReference getGroupSummaryRef(String groupId) {
+        return db().getReference("groupSummary").child(groupId);
+    }
+
+    /** v1143: groupPresence/{gid}/{uid} = {online, lastSeen, photoUrl} (mirrored by Cloud Functions). */
+    public static DatabaseReference getGroupPresenceRef(String groupId) {
+        return db().getReference("groupPresence").child(groupId);
+    }
+
+    /** v1143: userGroupMeta/{uid}/{gid} = {unread, muted}. ONE listener on userGroupMeta/{me} covers every group. */
+    public static DatabaseReference getUserGroupMetaRef(String uid) {
+        return db().getReference("userGroupMeta").child(uid);
+    }
+
+    /**
+     * v1143: reset MY unread counter for a group. Writes the legacy counter (MainActivity badge, old builds) and the
+     * per-user mirror the Chats tab listens to (absent == 0) in ONE atomic update.
+     */
+    public static void resetGroupUnread(String groupId, String uid) {
+        if (groupId == null || groupId.isEmpty() || uid == null || uid.isEmpty()) return;
+        java.util.Map<String, Object> upd = new java.util.HashMap<>(4);
+        upd.put("groups/" + groupId + "/unread/" + uid, 0);
+        upd.put("userGroupMeta/" + uid + "/" + groupId + "/unread", null);
+        db().getReference().updateChildren(upd);
     }
 
     public static DatabaseReference getStatusRef() {

@@ -20,7 +20,9 @@ import androidx.recyclerview.widget.*;
 import com.bumptech.glide.Glide;
 import com.callx.app.chat.R;
 import com.callx.app.group.GroupMemberAdapter;
+import com.callx.app.media.GroupSharedMediaSource;
 import com.callx.app.media.MediaThumbAdapter;
+import com.callx.app.media.SharedMediaItem;
 import com.callx.app.db.AppDatabase;
 import com.callx.app.db.entity.GroupEntity;
 import com.callx.app.models.Group;
@@ -109,10 +111,10 @@ public class GroupInfoActivity extends AppCompatActivity {
     private MediaThumbAdapter  mediaAdapter;
 
     private final List<GroupMemberAdapter.MemberItem> members  = new ArrayList<>();
-    private final List<String>                         mediaUrls = new ArrayList<>();
+    private GroupSharedMediaSource mediaSource;
 
     // Firebase listeners (for cleanup)
-    private ValueEventListener groupListener, membersListener, mediaListener, groupSettingsListener;
+    private ValueEventListener groupListener, membersListener;
 
     // Image picker for group icon
     private ActivityResultLauncher<String> iconPicker;
@@ -140,18 +142,16 @@ public class GroupInfoActivity extends AppCompatActivity {
         setupIconPicker();
         setupClickListeners();
 
-        loadGroupData();
+        loadGroupData();      // v1142: also carries groupSettings + topicsEnabled (same snapshot) — no 2nd listener / extra read
         listenMembers();
         listenMediaMessages();
-        listenGroupSettings();
     }
 
     @Override
     protected void onDestroy() {
         if (groupListener  != null) FirebaseUtils.getGroupsRef().child(groupId).removeEventListener(groupListener);
         if (membersListener != null) FirebaseUtils.getGroupMembersRef(groupId).removeEventListener(membersListener);
-        if (mediaListener  != null) FirebaseUtils.getGroupMessagesRef(groupId).removeEventListener(mediaListener);
-        if (groupSettingsListener != null) FirebaseUtils.getGroupsRef().child(groupId).child("groupSettings").removeEventListener(groupSettingsListener);
+        if (mediaSource != null) mediaSource.destroy();
         if (joinRequestsListener != null) FirebaseUtils.getGroupJoinRequestsRef(groupId).removeEventListener(joinRequestsListener);
         // FIX (avatar pipeline parity): stop the header group-icon request
         // from GroupAvatarBinder.bind() if it's still in flight.
@@ -219,7 +219,7 @@ public class GroupInfoActivity extends AppCompatActivity {
         tabMedia.addTab(tabMedia.newTab().setText("Videos"));
         tabMedia.addTab(tabMedia.newTab().setText("Files"));
         tabMedia.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
-            @Override public void onTabSelected(TabLayout.Tab tab) { refreshMediaGrid(tab.getPosition()); }
+            @Override public void onTabSelected(TabLayout.Tab tab) { if (mediaSource != null) mediaSource.setTab(tab.getPosition()); }
             @Override public void onTabUnselected(TabLayout.Tab tab) {}
             @Override public void onTabReselected(TabLayout.Tab tab) {}
         });
@@ -292,17 +292,20 @@ public class GroupInfoActivity extends AppCompatActivity {
         });
     }
 
+    private static final int MEDIA_PREVIEW_MAX = 6; // 2 rows of 3 in the info screen
+
     private void setupMediaRecycler() {
-        mediaAdapter = new MediaThumbAdapter(mediaUrls, url -> {
-            Intent i = new Intent().setClassName(this, "com.callx.app.activities.MediaViewerActivity");
-            i.putExtra("mediaUrl", url);
-            i.putExtra("mediaType", "image");
-            startActivity(i);
-        });
+        mediaAdapter = new MediaThumbAdapter(MEDIA_PREVIEW_MAX, this::openSharedMedia);
         GridLayoutManager glm = new GridLayoutManager(this, 3);
         rvMedia.setLayoutManager(glm);
         rvMedia.setNestedScrollingEnabled(false);
+        rvMedia.setItemAnimator(null);
         rvMedia.setAdapter(mediaAdapter);
+    }
+
+    /** Swipe-gallery viewer (see GroupMediaOpener). */
+    private void openSharedMedia(SharedMediaItem item) {
+        com.callx.app.media.GroupMediaOpener.open(this, groupId, item);
     }
 
     // ── Icon Picker ───────────────────────────────────────────────────────
@@ -357,23 +360,8 @@ public class GroupInfoActivity extends AppCompatActivity {
         // Add member
         btnAddMember.setOnClickListener(v -> showAddMemberDialog());
 
-        // Topics button visibility based on topicsEnabled flag.
-        // v1113: this read used to sit INSIDE the Copy-link click lambda, so the Topics
-        // button only got its visibility after the user tapped Copy (and every tap re-read it).
-        FirebaseUtils.getGroupsRef().child(groupId).child("topicsEnabled")
-                .addListenerForSingleValueEvent(new com.google.firebase.database.ValueEventListener() {
-                    @Override public void onDataChange(com.google.firebase.database.DataSnapshot snap) {
-                        View btnTopics = findViewById(R.id.btn_topics);
-                        if (btnTopics != null) {
-                            // CRASH FIX: read the raw value and type-check instead of
-                            // getValue(Boolean.class), which throws on malformed data.
-                            Object raw = snap.getValue();
-                            boolean enabled = (raw instanceof Boolean) && (Boolean) raw;
-                            btnTopics.setVisibility(enabled ? View.VISIBLE : View.GONE);
-                        }
-                    }
-                    @Override public void onCancelled(com.google.firebase.database.DatabaseError e) {}
-                });
+        // v1142: Topics button visibility now comes from the groups/{id} snapshot loadGroupData() already listens to
+        // (topicsEnabled) — the separate one-shot read here is gone.
 
         // Invite link — copy
         findViewById(R.id.btn_copy_link).setOnClickListener(v -> {
@@ -435,6 +423,7 @@ public class GroupInfoActivity extends AppCompatActivity {
                     }
                     currentIconUrl = cached.iconUrl;
                     if (currentIconUrl != null && !currentIconUrl.isEmpty()) {
+                        lastBoundIconUrl = currentIconUrl;
                         // FIX (avatar pipeline parity): was a flat
                         // .override(720, 720) — see GroupAvatarBinder class doc.
                         com.callx.app.cache.GroupAvatarBinder.bind(GroupInfoActivity.this, ivGroupIcon,
@@ -448,54 +437,87 @@ public class GroupInfoActivity extends AppCompatActivity {
         groupListener = new ValueEventListener() {
             @Override
             public void onDataChange(DataSnapshot snap) {
-                // CRASH FIX: fromSnapshot() instead of snap.getValue(Group.class)
-                // directly — see Group.java for why the raw call can throw.
-                Group g = Group.fromSnapshot(snap);
-                if (g == null) return;
+                // v1142 PERF: groups/{id} also carries memberPresence (Cloud-Function mirror of every member's
+                // online/lastSeen/photo), the per-member unread map, members, auditLog ... — any of those writes
+                // used to re-run Group.fromSnapshot (reflection), re-set every TextView + the description EditText
+                // (clobbering an admin's typing), re-bind the header icon and get+insert the Room row. Now: read just
+                // the handful of keys this screen shows, bail out on an unchanged signature, hit Room only when
+                // name/description/icon really changed.
+                if (!snap.exists()) return;
+                final String gName      = strOf(snap.child("name"));
+                final String gDesc      = strOf(snap.child("description"));
+                final String gIcon      = strOf(snap.child("iconUrl"));
+                final String gAdminUid  = strOf(snap.child("adminUid"));
+                final String gCreatedBy = strOf(snap.child("createdBy"));
+                final Object rawCreated = snap.child("createdAt").getValue();
+                final Long gCreatedAt   = rawCreated instanceof Number ? ((Number) rawCreated).longValue() : null;
+                final String tk         = strOf(snap.child("inviteToken"));
+                final java.util.Set<String> adm = new java.util.HashSet<>();   // Boolean-valued entries only, like the old bean map
+                final DataSnapshot admSnap = snap.child("admins");
+                if (admSnap.hasChildren()) {
+                    for (DataSnapshot c : admSnap.getChildren()) {
+                        if (c.getKey() != null && !c.hasChildren() && c.getValue() instanceof Boolean) adm.add(c.getKey());
+                    }
+                }
+                final DataSnapshot gs   = snap.child("groupSettings");
+                final String gsAddOnly  = strOf(gs.child("adminAddOnly"));
+                final String gsEdit     = strOf(gs.child("editPermission"));
+                final Object rawTopics  = snap.child("topicsEnabled").getValue();
+                final boolean topics    = (rawTopics instanceof Boolean) && (Boolean) rawTopics;
 
-                groupName = g.name != null ? g.name : "Group";
-                tvGroupName.setText(groupName);
+                final String idSig = gName + '\u0001' + gDesc + '\u0001' + gIcon;
+                final String sig = idSig + '\u0001' + gCreatedAt + '\u0001' + tk + '\u0001' + gAdminUid + '\u0001'
+                        + gCreatedBy + '\u0001' + new java.util.TreeSet<>(adm) + '\u0001' + gsAddOnly + '\u0001' + gsEdit + '\u0001' + topics;
+                if (sig.equals(lastGroupSig)) return;
+                final boolean identityChanged = !idSig.equals(lastGroupIdSig);
+                lastGroupSig = sig;
+                lastGroupIdSig = idSig;
 
-                String desc = g.description;
-                if (desc != null && !desc.isEmpty()) {
-                    tvGroupDesc.setText(desc);
-                    tvGroupDesc.setVisibility(View.VISIBLE);
-                    etDescEdit.setText(desc);
-                } else {
-                    tvGroupDesc.setText("Tap to add description");
-                    tvGroupDesc.setVisibility(View.VISIBLE);
-                    etDescEdit.setText("");
+                if (identityChanged) {
+                    groupName = gName != null ? gName : "Group";
+                    tvGroupName.setText(groupName);
+                    if (gDesc != null && !gDesc.isEmpty()) {
+                        tvGroupDesc.setText(gDesc);
+                        tvGroupDesc.setVisibility(View.VISIBLE);
+                        etDescEdit.setText(gDesc);
+                    } else {
+                        tvGroupDesc.setText("Tap to add description");
+                        tvGroupDesc.setVisibility(View.VISIBLE);
+                        etDescEdit.setText("");
+                    }
                 }
 
-                if (g.createdAt != null) {
+                if (gCreatedAt != null) {
                     SimpleDateFormat sdf = new SimpleDateFormat("dd MMM yyyy", Locale.getDefault());
-                    tvCreatedAt.setText("Created " + sdf.format(new Date(g.createdAt)));
+                    tvCreatedAt.setText("Created " + sdf.format(new Date(gCreatedAt)));
                 }
 
-                // Load group icon
-                // FIX (avatar pipeline parity): was a flat .override(720, 720)
-                // — see GroupAvatarBinder class doc.
-                currentIconUrl = g.iconUrl;
-                if (currentIconUrl != null && !currentIconUrl.isEmpty()) {
+                // Load group icon — only when the url really changed (FIX (avatar pipeline parity): see GroupAvatarBinder).
+                currentIconUrl = gIcon;
+                if (gIcon != null && !gIcon.isEmpty() && !gIcon.equals(lastBoundIconUrl)) {
+                    lastBoundIconUrl = gIcon;
                     com.callx.app.cache.GroupAvatarBinder.bind(GroupInfoActivity.this, ivGroupIcon,
-                            currentIconUrl, com.callx.app.cache.GroupAvatarBinder.TIER_HEADER, R.drawable.ic_group);
+                            gIcon, com.callx.app.cache.GroupAvatarBinder.TIER_HEADER, R.drawable.ic_group);
                 }
 
                 // Invite link — v1113: pick the live token off the snapshot we already have,
-                // so Copy/Share/QR always carry ?t= after a reset (they used to drop it,
-                // which made every freshly shared link fail the server token check).
-                String tk = snap.child("inviteToken").getValue(String.class);
+                // so Copy/Share/QR always carry ?t= after a reset.
                 inviteToken = (tk == null || tk.isEmpty()) ? null : tk;
                 tvInviteLink.setText(inviteLink());
 
+                // v1142: groupSettings + topicsEnabled come from this same snapshot (were a 2nd listener + a 3rd read).
+                // Stored as "1"/"0" strings — see GroupSettingsActivity#saveGroupSetting.
+                adminAddOnlySetting = !"0".equals(gsAddOnly);
+                editInfoAllMembers = "all".equals(gsEdit);
+                View btnTopicsView = findViewById(R.id.btn_topics);
+                if (btnTopicsView != null) btnTopicsView.setVisibility(topics ? View.VISIBLE : View.GONE);
+
                 // Check if current user is admin
-                boolean adminByMap  = g.admins   != null && g.admins.containsKey(currentUid);
-                boolean adminByField = currentUid.equals(g.adminUid);
+                boolean adminByMap  = currentUid != null && adm.contains(currentUid);
+                boolean adminByField = currentUid.equals(gAdminUid);
                 creatorByField = adminByField;
                 refreshCreatorFlag();
-                final String cu = (g.createdBy != null && !g.createdBy.isEmpty()) ? g.createdBy : g.adminUid;
-                final java.util.Set<String> adm = g.admins != null
-                        ? new java.util.HashSet<>(g.admins.keySet()) : java.util.Collections.<String>emptySet();
+                final String cu = (gCreatedBy != null && !gCreatedBy.isEmpty()) ? gCreatedBy : gAdminUid;
                 if (!java.util.Objects.equals(cu, creatorUid) || !adm.equals(adminUidSet)) {
                     creatorUid = cu;
                     adminUidSet = adm;
@@ -503,24 +525,34 @@ public class GroupInfoActivity extends AppCompatActivity {
                 }
                 setAdminMode(adminByMap || adminByField);
 
-                // v18 IMPROVEMENT 3: Room mein update karo for next offline visit
-                AppBgExecutor.execute(() -> {
-                    AppDatabase db = AppDatabase.getInstance(getApplicationContext());
-                    GroupEntity entity = db.groupDao().getGroup(groupId);
-                    if (entity == null) entity = new GroupEntity();
-                    entity.id          = groupId;
-                    entity.name        = g.name;
-                    entity.description = g.description;
-                    entity.iconUrl     = g.iconUrl;
-                    entity.syncedAt    = System.currentTimeMillis();
-                    db.groupDao().insertGroup(entity);
-                });
+                // v18 IMPROVEMENT 3: Room mein update karo for next offline visit (only when it changed)
+                if (identityChanged) {
+                    AppBgExecutor.execute(() -> {
+                        AppDatabase db = AppDatabase.getInstance(getApplicationContext());
+                        GroupEntity entity = db.groupDao().getGroup(groupId);
+                        if (entity == null) entity = new GroupEntity();
+                        entity.id          = groupId;
+                        entity.name        = gName;
+                        entity.description = gDesc;
+                        entity.iconUrl     = gIcon;
+                        entity.syncedAt    = System.currentTimeMillis();
+                        db.groupDao().insertGroup(entity);
+                    });
+                }
             }
 
             @Override
             public void onCancelled(DatabaseError e) {}
         };
         FirebaseUtils.getGroupsRef().child(groupId).addValueEventListener(groupListener);
+    }
+
+    // v1142: last applied group snapshot signatures (full / name+desc+icon) and the icon url last handed to the binder.
+    private String lastGroupSig, lastGroupIdSig, lastBoundIconUrl;
+
+    private static String strOf(DataSnapshot s) {
+        Object v = s.getValue();
+        return v instanceof String ? (String) v : null;
     }
 
     private void refreshCreatorFlag() {
@@ -591,7 +623,7 @@ public class GroupInfoActivity extends AppCompatActivity {
      * WHATSAPP-LEVEL FIX: "Add Member" is visible when the current user is
      * an admin, OR when the group's "Only Admins Can Add Members" toggle is
      * off (groupSettings/adminAddOnly == "0"). Safe to call repeatedly —
-     * setAdminMode() and listenGroupSettings() resolve independently/async,
+     * setAdminMode() and the group snapshot (groupSettings) resolve independently/async,
      * so both call this to converge on the right state.
      */
     private void refreshEditInfoVisibility() {
@@ -605,22 +637,6 @@ public class GroupInfoActivity extends AppCompatActivity {
         if (btnAddMember == null) return;
         boolean canAdd = isAdmin || !adminAddOnlySetting;
         btnAddMember.setVisibility(canAdd ? View.VISIBLE : View.GONE);
-    }
-
-    private void listenGroupSettings() {
-        groupSettingsListener = new ValueEventListener() {
-            @Override public void onDataChange(DataSnapshot snap) {
-                // Stored as "1"/"0" strings — see GroupSettingsActivity#saveGroupSetting.
-                String v = snap.child("adminAddOnly").getValue(String.class);
-                adminAddOnlySetting = !"0".equals(v);
-                editInfoAllMembers = "all".equals(snap.child("editPermission").getValue(String.class));
-                refreshAddMemberVisibility();
-                refreshEditInfoVisibility();
-            }
-            @Override public void onCancelled(DatabaseError e) {}
-        };
-        FirebaseUtils.getGroupsRef().child(groupId).child("groupSettings")
-                .addValueEventListener(groupSettingsListener);
     }
 
     // ── Firebase: Members listener ────────────────────────────────────────
@@ -642,6 +658,33 @@ public class GroupInfoActivity extends AppCompatActivity {
     private boolean membersLoaded = false;
 
     private void listenMembers() {
+        GroupMemberProfiles.init(getApplicationContext());   // persisted profiles -> no users/{uid} read per member per open
+
+        // 1) Instant first paint from Room (group_members) — no network, no "Loading members…" wait.
+        AppBgExecutor.execute(() -> {
+            try {
+                List<com.callx.app.db.entity.GroupMemberEntity> cached = AppDatabase
+                        .getInstance(getApplicationContext()).groupMemberDao().getMembersSync(groupId);
+                if (cached == null || cached.isEmpty()) return;
+                final List<GroupMemberAdapter.MemberItem> items = new ArrayList<>(cached.size());
+                for (com.callx.app.db.entity.GroupMemberEntity e : cached) {
+                    GroupMemberProfiles.P p = GroupMemberProfiles.get(e.uid);
+                    String photo = p != null && p.photo != null ? p.photo : e.photoUrl;
+                    String thumb = p != null && p.thumb != null ? p.thumb : e.thumbUrl;
+                    items.add(new GroupMemberAdapter.MemberItem(e.uid,
+                            e.name != null ? e.name : "Member", e.role != null ? e.role : "member",
+                            photo, thumb, false, e.lastSeen, p != null ? p.avatarVersion : 0L));
+                }
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || membersLoaded) return; // live data already won
+                    members.clear();
+                    members.addAll(items);
+                    membersLoaded = true;
+                    sortAndUpdateMembers();
+                });
+            } catch (Throwable ignored) {}
+        });
+
         membersListener = new ValueEventListener() {
             @Override
             public void onDataChange(DataSnapshot snap) {
@@ -649,7 +692,7 @@ public class GroupInfoActivity extends AppCompatActivity {
                 long onlineMs = com.callx.app.utils.Constants.ONLINE_WINDOW_MS;
                 long now = System.currentTimeMillis();
 
-                List<String> memberUids = new ArrayList<>();
+                final List<String> memberUids = new ArrayList<>();
                 for (DataSnapshot c : snap.getChildren()) {
                     memberUids.add(c.getKey());
                 }
@@ -658,12 +701,11 @@ public class GroupInfoActivity extends AppCompatActivity {
                     members.clear();
                     membersLoaded = true;
                     sortAndUpdateMembers();
+                    persistMembersToRoom();
                     return;
                 }
 
-                // name/role/lastSeen are already local (part of this same
-                // snapshot) — only photoUrl/thumbUrl/avatarVersion need a
-                // per-uid network round-trip.
+                // name/role/lastSeen are already local (part of this same snapshot).
                 final Map<String, GroupMemberAdapter.MemberItem> basics = new HashMap<>();
                 for (String uid : memberUids) {
                     DataSnapshot memberSnap = snap.child(uid);
@@ -676,44 +718,19 @@ public class GroupInfoActivity extends AppCompatActivity {
                             null, null, online, lastSeen, 0L));
                 }
 
-                final Map<String, GroupMemberAdapter.MemberItem> resolved = new java.util.concurrent.ConcurrentHashMap<>();
-                final java.util.concurrent.atomic.AtomicInteger remaining =
-                        new java.util.concurrent.atomic.AtomicInteger(memberUids.size());
+                // 2) Paint NOW with whatever profiles are cached (persisted, 6h freshness) — don't wait
+                //    for N users/{uid} reads like the old code did.
+                applyMembers(memberUids, basics);
 
+                // 3) Fetch only the uids that are missing/stale (parallel), then repaint once.
+                boolean anyStale = false;
                 for (String uid : memberUids) {
-                    FirebaseUtils.getUserRef(uid).addListenerForSingleValueEvent(new ValueEventListener() {
-                        @Override
-                        public void onDataChange(DataSnapshot userSnap) {
-                            if (token == membersLoadToken) {
-                                GroupMemberAdapter.MemberItem b = basics.get(uid);
-                                if (b != null && userSnap.exists()) {
-                                    String photo = userSnap.child("photoUrl").getValue(String.class);
-                                    String thumb = userSnap.child("thumbUrl").getValue(String.class);
-                                    Long avatarVer = userSnap.child("avatarVersion").getValue(Long.class);
-                                    // v3 (avatar pipeline parity): avatarVersion passed through so
-                                    // GroupMemberAdapter's ChatAvatarBinder.bind() gets the same
-                                    // ?v= cache-bust every other avatar screen relies on — see
-                                    // AvatarUrlBuilder's class doc for why this matters.
-                                    resolved.put(uid, new GroupMemberAdapter.MemberItem(
-                                            uid, b.name, b.role, photo, thumb, b.online, b.lastSeen,
-                                            avatarVer != null ? avatarVer : 0L));
-                                } else if (b != null) {
-                                    resolved.put(uid, b);
-                                }
-                            }
-                            finishIfDone();
-                        }
-                        @Override
-                        public void onCancelled(DatabaseError e) { finishIfDone(); }
-
-                        private void finishIfDone() {
-                            if (remaining.decrementAndGet() == 0 && token == membersLoadToken) {
-                                members.clear();
-                                members.addAll(resolved.values());
-                                membersLoaded = true;
-                                sortAndUpdateMembers();
-                            }
-                        }
+                    if (!GroupMemberProfiles.isFresh(GroupMemberProfiles.get(uid))) { anyStale = true; break; }
+                }
+                if (anyStale) {
+                    GroupMemberProfiles.resolve(getApplicationContext(), memberUids, () -> {
+                        if (token != membersLoadToken || isFinishing() || isDestroyed()) return;
+                        applyMembers(memberUids, basics);
                     });
                 }
             }
@@ -722,6 +739,62 @@ public class GroupInfoActivity extends AppCompatActivity {
             public void onCancelled(DatabaseError e) {}
         };
         FirebaseUtils.getGroupMembersRef(groupId).addValueEventListener(membersListener);
+    }
+
+    /** Builds the member list from the live basics + cached profiles, paints, and writes through to Room. */
+    private void applyMembers(List<String> uids, Map<String, GroupMemberAdapter.MemberItem> basics) {
+        members.clear();
+        for (String uid : uids) {
+            GroupMemberAdapter.MemberItem b = basics.get(uid);
+            if (b == null) continue;
+            GroupMemberProfiles.P p = GroupMemberProfiles.get(uid);
+            if (p != null && (p.photo != null || p.thumb != null || p.avatarVersion != 0L)) {
+                members.add(new GroupMemberAdapter.MemberItem(uid, b.name, b.role,
+                        p.photo, p.thumb, b.online, b.lastSeen, p.avatarVersion));
+            } else {
+                members.add(b);
+            }
+        }
+        membersLoaded = true;
+        sortAndUpdateMembers();
+        persistMembersToRoom();
+    }
+
+    /** Write-through of the resolved list to Room's group_members so the next open paints instantly. */
+    private String lastPersistSig;
+
+    private void persistMembersToRoom() {
+        // v1142: lastSeen / online ticks re-fire the members listener far more often than anything Room stores
+        // (presence is never trusted from cache) — don't delete+reinsert the whole group_members set for them.
+        final StringBuilder psig = new StringBuilder(members.size() * 48);
+        for (GroupMemberAdapter.MemberItem m : members) {
+            psig.append(m.uid).append('\u0001').append(m.name).append('\u0001').append(m.role).append('\u0001')
+                    .append(m.photoUrl).append('\u0001').append(m.thumbUrl).append('\u0002');
+        }
+        final String persistSig = psig.toString();
+        if (persistSig.equals(lastPersistSig)) return;
+        lastPersistSig = persistSig;
+        final List<GroupMemberAdapter.MemberItem> snapshot = new ArrayList<>(members);
+        final String gid = groupId;
+        AppBgExecutor.execute(() -> {
+            try {
+                final AppDatabase db = AppDatabase.getInstance(getApplicationContext());
+                final List<com.callx.app.db.entity.GroupMemberEntity> rows = new ArrayList<>(snapshot.size());
+                for (GroupMemberAdapter.MemberItem m : snapshot) {
+                    if (m.uid == null) continue;
+                    com.callx.app.db.entity.GroupMemberEntity e = new com.callx.app.db.entity.GroupMemberEntity();
+                    e.groupId = gid; e.uid = m.uid; e.name = m.name; e.role = m.role;
+                    e.photoUrl = m.photoUrl; e.thumbUrl = m.thumbUrl;
+                    e.online = false;               // presence is never trusted from cache
+                    e.lastSeen = m.lastSeen;
+                    rows.add(e);
+                }
+                db.runInTransaction(() -> {
+                    db.groupMemberDao().deleteMembersForGroup(gid);
+                    db.groupMemberDao().insertMembers(rows);
+                });
+            } catch (Throwable ignored) {}
+        });
     }
 
     private void sortAndUpdateMembers() {
@@ -784,59 +857,15 @@ public class GroupInfoActivity extends AppCompatActivity {
         return m.online ? 3 : 4;
     }
 
-    // ── Firebase: Media messages listener ─────────────────────────────────
-    // Current tab: 0=images, 1=videos, 2=files
-    private int currentMediaTab = 0;
-
+    // ── Shared media (Room-first, one-shot Firebase reconcile) ────────────
+    // Deleted / delete-for-me / view-once media are excluded — see GroupSharedMediaSource.
     private void listenMediaMessages() {
-        // Show recent images by default (limit to 5 for group info preview)
-        FirebaseUtils.getGroupMessagesRef(groupId)
-                .orderByChild("type")
-                .equalTo("image")
-                .limitToLast(5)
-                .addValueEventListener(new ValueEventListener() {
-                    @Override
-                    public void onDataChange(DataSnapshot snap) {
-                        mediaUrls.clear();
-                        for (DataSnapshot c : snap.getChildren()) {
-                            String url = c.child("mediaUrl").getValue(String.class);
-                            if (url != null && !url.isEmpty()) mediaUrls.add(url);
-                        }
-                        mediaAdapter.notifyDataSetChanged();
-                    }
-
-                    @Override
-                    public void onCancelled(DatabaseError e) {}
-                });
-    }
-
-    private void refreshMediaGrid(int tab) {
-        currentMediaTab = tab;
-        mediaUrls.clear();
-        // Load different media based on tab — re-query Firebase (limit to 5 for preview)
-        String mediaType;
-        switch (tab) {
-            case 1: mediaType = "video"; break;
-            case 2: mediaType = "file";  break;
-            default: mediaType = "image"; break;
-        }
-        
-        FirebaseUtils.getGroupMessagesRef(groupId)
-                .orderByChild("type")
-                .equalTo(mediaType)
-                .limitToLast(5)
-                .addListenerForSingleValueEvent(new ValueEventListener() {
-                    @Override
-                    public void onDataChange(DataSnapshot snap) {
-                        mediaUrls.clear();
-                        for (DataSnapshot c : snap.getChildren()) {
-                            String url = c.child("mediaUrl").getValue(String.class);
-                            if (url != null && !url.isEmpty()) mediaUrls.add(url);
-                        }
-                        if (mediaAdapter != null) mediaAdapter.notifyDataSetChanged();
-                    }
-                    @Override public void onCancelled(DatabaseError e) {}
-                });
+        mediaSource = new GroupSharedMediaSource(this, this, groupId, MEDIA_PREVIEW_MAX, items -> {
+            if (mediaAdapter == null) return;
+            mediaAdapter.submit(items);
+            rvMedia.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
+        });
+        mediaSource.setTab(GroupSharedMediaSource.TAB_PHOTOS);
     }
 
     // ── Member action handler ─────────────────────────────────────────────

@@ -414,6 +414,29 @@ public interface MessageDao {
     List<com.callx.app.db.ChatMediaRow> getChatMediaRows(String chatId);
 
     /**
+     * Group Info / "Shared Media" grid — lean, reactive (LiveData) projection.
+     * Excludes delete-for-everyone tombstones, delete-for-me rows (both have
+     * deleted = 1) and view-once media, so deleted media can never show in the
+     * grid. Rides the (chatId, type, timestamp) index; LIMIT keeps it O(limit).
+     * Photos tab: image + multi_media (album) rows; videos: video (+ multi_media);
+     * files: file/document/pdf. Album rows are expanded in Java.
+     */
+    @Query("SELECT id, timestamp, type, mediaUrl, thumbnailUrl, mediaItemsJson, fileName " +
+           "FROM messages WHERE chatId = :chatId " +
+           "AND type IN (:types) " +
+           "AND (deleted IS NULL OR deleted = 0) " +
+           "AND (viewOnce IS NULL OR viewOnce = 0) " +
+           "ORDER BY timestamp DESC LIMIT :limit")
+    LiveData<List<com.callx.app.db.SharedMediaRow>> observeSharedMedia(String chatId, List<String> types, int limit);
+
+    /** Ids already deleted locally (for-everyone tombstone or delete-for-me) — used to
+     *  stop a stale Firebase reply from resurrecting them in the shared-media grid. */
+    @WorkerThread
+    @Query("SELECT id FROM messages WHERE chatId = :chatId AND deleted = 1 " +
+           "AND type IN ('image','video','multi_media','file','document','pdf')")
+    List<String> getDeletedMediaIds(String chatId);
+
+    /**
      * Media/links/docs screen: restrict the full-row fetch in SQLite before
      * the UI's URL regex runs. The previous caller loaded every message in the
      * chat (including text-only rows with no URL) and filtered in Java.

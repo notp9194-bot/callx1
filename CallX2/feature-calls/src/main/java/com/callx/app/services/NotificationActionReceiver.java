@@ -584,8 +584,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
         // Group: Mark as read — local notification cancel + server unread reset
         if (Constants.ACTION_GROUP_MARK_READ.equals(action)) {
             if (groupId != null && !groupId.isEmpty()) {
-                FirebaseUtils.db().getReference("groups")
-                    .child(groupId).child("unread").child(myUid).setValue(0);
+                FirebaseUtils.resetGroupUnread(groupId, myUid);   // v1143
             }
             if (nm != null) nm.cancel(notifId);
             pendingResult.finish();

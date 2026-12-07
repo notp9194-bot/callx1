@@ -484,7 +484,7 @@ public class GroupChatActivity extends AppCompatActivity
         // v961: warm the drafts SharedPreferences file on IO while the layout inflates (restoreGroupDraft reads it sync).
         {
             final android.content.Context warmCtx = getApplicationContext();
-            new Thread(() -> com.callx.app.utils.DraftStore.get(warmCtx, "warm"), "draft-prefs-warm").start();
+            com.callx.app.utils.AppBgExecutor.execute(() -> com.callx.app.utils.DraftStore.get(warmCtx, "warm"));   // v1142: pooled, not a new Thread per open
         }
         binding = ActivityChatBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
@@ -710,9 +710,12 @@ public class GroupChatActivity extends AppCompatActivity
 
         // Fix 10: Group unread counter reset karo jab chat khulo
         // Server pe increment hota tha lekin reset call missing tha — badge badhta rehta tha
-        if (currentUid != null && !currentUid.isEmpty()) {
-            FirebaseUtils.db().getReference("groups")
-                .child(groupId).child("unread").child(currentUid).setValue(0);
+        // v1142: the chat-list row already knows the counter (live listener). Opened from a row with unread == 0 ->
+        // nothing to reset, so no write + rules evaluation + server round trip per open. Notification / deep-link
+        // opens carry no hint (-1) and still reset like before.
+        if (currentUid != null && !currentUid.isEmpty()
+                && getIntent().getLongExtra("unreadHint", -1L) != 0L) {
+            FirebaseUtils.resetGroupUnread(groupId, currentUid);   // v1143: legacy counter + userGroupMeta mirror, one update
         }
 
         handleIncomingForward(getIntent());
@@ -4936,7 +4939,7 @@ public class GroupChatActivity extends AppCompatActivity
         // + mirrorUserPresence() in functions/index.js). One snapshot here
         // contains every member's online/lastSeen/photoUrl — replaces what
         // used to be one live Firebase listener PER MEMBER.
-        memberPresenceRef = FirebaseUtils.getGroupsRef().child(groupId).child("memberPresence");
+        memberPresenceRef = FirebaseUtils.getGroupPresenceRef(groupId);   // v1143: groupPresence/{gid} (was groups/{gid}/memberPresence)
         // v1127: ChildEventListener — a member's lastSeen tick delivers ONLY that member (was: the whole
         // memberPresence snapshot, N children x getValue() + boxing, on every tick of any member). The initial
         // load arrives as N onChildAdded calls in one burst; flushPresence() coalesces them into one subtitle
