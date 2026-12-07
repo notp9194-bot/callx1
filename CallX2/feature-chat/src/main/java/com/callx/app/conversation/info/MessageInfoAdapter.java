@@ -16,7 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-import de.hdodenhof.circleimageview.CircleImageView;
+import com.callx.app.cache.RowAvatarTarget;
 
 /**
  * MessageInfoAdapter — backs MessageInfoBottomSheet's RecyclerView.
@@ -46,13 +46,8 @@ public class MessageInfoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
     public static final int VT_MEMBER  = 3;
     public static final int VT_EMPTY   = 4;
 
-    /** Member avatars are decoded at exactly the size they're displayed at
-     *  (38dp, matching item_message_info_member.xml) instead of full
-     *  original resolution — smaller Bitmap, less Glide memory-cache
-     *  pressure, especially with a large group's "Read by" list all
-     *  potentially in cache at once. Public so callers that prefetch
-     *  avatars ahead of the sheet opening (GroupChatActivity) can request
-     *  the same size and land on the same Glide cache key. */
+    /** Member avatar box (dp), matching item_message_info_member.xml. Since v1124 the bitmap itself comes from the
+     *  shared 47dp row-tier pipeline (ChatAvatarBinder.rowUrl/peekRow/bindRow), not a 38dp custom tier. */
     public static final int AVATAR_SIZE_DP = 38;
 
     private final List<MessageInfoRow> rows = new ArrayList<>();
@@ -67,6 +62,12 @@ public class MessageInfoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
     /** Diffs newRows against the current list and dispatches only the
      *  actual inserts/removes/changes instead of rebinding everything. */
     public void submitList(List<MessageInfoRow> newRows) {
+        if (rows.isEmpty()) {   // v1125: first fill (every open) — a plain insert, no DiffUtil pass
+            if (newRows.isEmpty()) return;
+            rows.addAll(newRows);
+            notifyItemRangeInserted(0, newRows.size());
+            return;
+        }
         DiffUtil.DiffResult result = DiffUtil.calculateDiff(new RowDiffCallback(rows, newRows));
         rows.clear();
         rows.addAll(newRows);
@@ -122,10 +123,7 @@ public class MessageInfoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
         super.onViewRecycled(holder);
         // Cancel any in-flight avatar load so a recycled row can't get a
         // stale image swapped in a frame after it's already been rebound.
-        if (holder instanceof MemberVH) {
-            com.callx.app.cache.ChatAvatarBinder.cancel(
-                    ((MemberVH) holder).ivAvatar.getContext(), ((MemberVH) holder).ivAvatar);
-        }
+        if (holder instanceof MemberVH) ((MemberVH) holder).avatar.cancel();
     }
 
     // ── ViewHolders ───────────────────────────────────────────────────────
@@ -172,48 +170,45 @@ public class MessageInfoAdapter extends RecyclerView.Adapter<RecyclerView.ViewHo
     }
 
     static class MemberVH extends RecyclerView.ViewHolder {
-        final CircleImageView ivAvatar;
+        final ImageView ivAvatar;
+        final RowAvatarTarget avatar;
         final TextView tvName, tvTime;
         final ImageView ivTick;
+        // v1124: resolved once per holder instead of two Resources.getColor() lookups on every bind.
+        final int colorPrimary, colorMuted;
         MemberVH(View v) {
             super(v);
             ivAvatar = v.findViewById(R.id.iv_member_avatar);
+            avatar = new RowAvatarTarget(ivAvatar, R.drawable.ic_person);
             tvName = v.findViewById(R.id.tv_member_name);
             tvTime = v.findViewById(R.id.tv_member_time);
             ivTick = v.findViewById(R.id.iv_member_tick);
+            colorPrimary = androidx.core.content.ContextCompat.getColor(v.getContext(), R.color.text_primary);
+            colorMuted   = androidx.core.content.ContextCompat.getColor(v.getContext(), R.color.text_muted);
         }
         void bind(MessageInfoRow row) {
             ivAvatar.setVisibility(View.VISIBLE);
             tvTime.setVisibility(View.VISIBLE);
             tvName.setText(row.label);
-            tvName.setTextColor(tvName.getResources().getColor(R.color.text_primary));
+            tvName.setTextColor(colorPrimary);
             tvTime.setText(row.timeLabel);
 
             boolean showTick = row.iconRes != 0 && row.timeLabel != null && !row.timeLabel.isEmpty();
             ivTick.setVisibility(showTick ? View.VISIBLE : View.GONE);
             if (showTick) ivTick.setImageResource(row.iconRes);
 
-            if (row.photoUrl != null && !row.photoUrl.isEmpty()) {
-                // FIX (avatar optimization — reuse core pipeline): was a
-                // flat Glide load with no L2/L3 tier reuse — a large
-                // group's "Read by" list could mean dozens of independent
-                // decodes of avatars the chat list/group-info screens
-                // already have warm. Custom AVATAR_SIZE_DP(38) tier keeps
-                // this on its own cache bucket rather than guessing at the
-                // default 50dp row tier.
-                com.callx.app.cache.ChatAvatarBinder.bind(ivAvatar.getContext(), ivAvatar,
-                        row.photoUrl, 0L, R.drawable.ic_person,
-                        com.callx.app.utils.AvatarSizeTier.forViewSizeDp(AVATAR_SIZE_DP));
-            } else {
-                ivAvatar.setImageResource(R.drawable.ic_person);
-            }
+            // v1124: same row-tier bitmap pipeline as the chat list (url built once off-main in
+            // MessageInfoRowBuilder). Hit = synchronous setImageBitmap; miss = one deduped HIGH load.
+            // No per-bind Glide request, no URL string work, no CircleImageView shader.
+            avatar.set(ivAvatar.getContext(), row.rowUrl);
         }
         void bindEmpty(MessageInfoRow row) {
+            avatar.cancel();
             ivAvatar.setVisibility(View.GONE);
             ivTick.setVisibility(View.GONE);
             tvTime.setVisibility(View.GONE);
             tvName.setText(row.label);
-            tvName.setTextColor(tvName.getResources().getColor(R.color.text_muted));
+            tvName.setTextColor(colorMuted);
         }
     }
 

@@ -213,13 +213,16 @@ public final class AvatarBitmapPipeline {
                 existing.priority = priority;
                 inFlight.put(url, existing);
                 start = true;
-            } else if (priority.ordinal() < existing.priority.ordinal() && existing.target != null) {
+            } else if (priority.ordinal() < existing.priority.ordinal()) {
                 // v1118 — PRIORITY INVERSION FIX. A visible row (HIGH) that joins a still-queued look-ahead (LOW)
                 // load used to inherit LOW and wait behind every other queued request, even though the user is
                 // looking at it. Re-issue the request at the higher priority (Glide cannot re-prioritise a queued
                 // one); the old request is cleared and its late callbacks ignored via the generation counter.
                 // The re-issued load is served from Glide's caches / joins the HTTP response in progress.
-                supersede = existing.target;
+                // v1119: also upgrade when existing.target is still null (the LOW request is still inside into() on
+                // another thread, e.g. a background warmRow). startLoad() sees gen != myGen right after into() returns
+                // and clears that old request itself, so nothing is left behind at LOW.
+                supersede = existing.target;      // may be null
                 existing.target = null;
                 existing.gen++;
                 existing.priority = priority;

@@ -32,6 +32,8 @@ import java.util.*;
  *   EXTRA_MSG_ID     — String  (Firebase key of the message)
  *   EXTRA_MSG_TEXT   — String? (preview text, optional)
  *   EXTRA_TOTAL_OTHERS — int   (number of other members at send time)
+ *   EXTRA_MEMBER_UIDS / EXTRA_MEMBER_NAMES — String[] (optional, v1124): the group chat screen's live member list,
+ *       so the first frame already has names (avatars come from GroupMemberProfiles.seed()).
  *
  * Member names/photos: loaded once from groups/{groupId}/members.
  */
@@ -41,6 +43,8 @@ public class GroupReadByActivity extends AppCompatActivity {
     public static final String EXTRA_MSG_ID       = "msgId";
     public static final String EXTRA_MSG_TEXT     = "msgText";
     public static final String EXTRA_TOTAL_OTHERS = "totalOthers";
+    public static final String EXTRA_MEMBER_UIDS  = "memberUids";
+    public static final String EXTRA_MEMBER_NAMES = "memberNames";
 
     private String groupId, msgId, currentUid;
     private int totalOthers;
@@ -89,29 +93,44 @@ public class GroupReadByActivity extends AppCompatActivity {
         adapter = new SectionAdapter();
         rv.setAdapter(adapter);
 
+        // v1124: first frame from the group chat screen's live maps — no waiting on groups/{id}/members.
+        final String[] seedUids  = getIntent().getStringArrayExtra(EXTRA_MEMBER_UIDS);
+        final String[] seedNames = getIntent().getStringArrayExtra(EXTRA_MEMBER_NAMES);
+        if (seedUids != null && seedNames != null && seedUids.length == seedNames.length) {
+            for (int i = 0; i < seedUids.length; i++)
+                if (seedUids[i] != null) memberNames.put(seedUids[i], seedNames[i] != null ? seedNames[i] : "");
+            if (!memberNames.isEmpty()) { startObserver(); rebuildList(); }
+        }
+
         loadMembers();
     }
 
     private void loadMembers() {
         membersListener = new ValueEventListener() {
             @Override public void onDataChange(DataSnapshot snap) {
+                final Set<String> live = new HashSet<>();
                 for (DataSnapshot c : snap.getChildren()) {
                     String uid   = c.getKey();
                     Object nameO = c.child("name").getValue();
                     if (uid != null) {
-                        // name may be "" for members added from contacts without a name -> resolved below
-                        memberNames.put(uid, nameO != null ? nameO.toString() : "");
+                        live.add(uid);
+                        // name may be "" for members added from contacts without a name -> resolved below.
+                        // Never blank out a name the group chat screen already handed us.
+                        final String n = nameO != null ? nameO.toString() : "";
+                        final String old = memberNames.get(uid);
+                        if (old == null || !n.isEmpty()) memberNames.put(uid, n);
                     }
                 }
-                startObserver();   // read/delivered ticks do not wait for avatars
+                if (!live.isEmpty()) memberNames.keySet().retainAll(live);   // members removed since the seed
+                if (observer == null) startObserver();   // read/delivered ticks do not wait for avatars
                 // groups/{id}/members never stored a photo (only name/role/addedAt) — that is why the rows had no
                 // avatars. Resolve photo/thumb/version/name from users/{uid}, cached + parallel, then repaint.
-                GroupMemberProfiles.resolve(new ArrayList<>(memberNames.keySet()), () -> {
+                GroupMemberProfiles.resolve(getApplicationContext(), new ArrayList<>(memberNames.keySet()), () -> {
                     if (isDestroyed()) return;
                     rebuildList();
                 });
             }
-            @Override public void onCancelled(DatabaseError e) { startObserver(); }
+            @Override public void onCancelled(DatabaseError e) { if (observer == null) startObserver(); }
         };
         FirebaseUtils.getGroupsRef().child(groupId).child("members").addListenerForSingleValueEvent(membersListener);
     }
@@ -132,14 +151,62 @@ public class GroupReadByActivity extends AppCompatActivity {
         return p != null && p.name != null && !p.name.isEmpty() ? p.name : "Member";
     }
 
+    // v1124: row-tier avatar URL per member, built once (not on every rebuild / bind). Re-built only if the
+    // raw photo or version changed.
+    private static final class RowUrl { String raw; long ver; String url; }
+    private final Map<String, RowUrl> rowUrlMemo = new HashMap<>();
+
+    private String rowUrlOf(String uid, GroupMemberProfiles.P p) {
+        final String raw = p != null ? p.rowUrl() : null;
+        if (raw == null) return null;
+        RowUrl m = rowUrlMemo.get(uid);
+        if (m == null || m.ver != p.avatarVersion || !raw.equals(m.raw)) {
+            if (m == null) { m = new RowUrl(); rowUrlMemo.put(uid, m); }
+            m.raw = raw; m.ver = p.avatarVersion;
+            m.url = com.callx.app.cache.ChatAvatarBinder.rowUrl(getApplicationContext(), raw, p.avatarVersion);
+        }
+        return m.url;
+    }
+
+    // v1124: one Date + minute-bucketed label cache instead of new Date + SimpleDateFormat.format per row bind.
+    private static final java.text.SimpleDateFormat TIME_FMT =
+            new java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.getDefault());
+    private final java.util.Date reuseDate = new java.util.Date();
+    private final android.util.LongSparseArray<String> timeLabels = new android.util.LongSparseArray<>();
+
+    private String timeLabel(Long ts) {
+        if (ts == null || ts <= 0) return "Pending";
+        final long bucket = ts / 60000L;
+        String l = timeLabels.get(bucket);
+        if (l == null) {
+            reuseDate.setTime(ts);
+            l = TIME_FMT.format(reuseDate);
+            timeLabels.put(bucket, l);
+        }
+        return l;
+    }
+
     private SectionAdapter.Row memberRow(String uid, Long ts, int tick) {
         final GroupMemberProfiles.P p = GroupMemberProfiles.get(uid);
         return new SectionAdapter.Row(SectionAdapter.TYPE_MEMBER, nameOf(uid),
-                p != null ? p.rowUrl() : null, ts, tick,
-                uid, p != null ? p.avatarVersion : 0L);
+                rowUrlOf(uid, p), ts, timeLabel(ts), tick, uid);
     }
 
+    // v1125: observer ticks + the profile resolve callback often land in the same frame — one rebuild per frame.
+    private boolean rebuildQueued;
+    private final Runnable rebuildRunnable = () -> {
+        rebuildQueued = false;
+        if (!isDestroyed() && !isFinishing()) doRebuildList();
+    };
+
     private void rebuildList() {
+        if (rebuildQueued) return;
+        rebuildQueued = true;
+        final RecyclerView rv = findViewById(R.id.rv_read_by);
+        if (rv != null) rv.postOnAnimation(rebuildRunnable); else rebuildRunnable.run();
+    }
+
+    private void doRebuildList() {
         List<SectionAdapter.Row> rows = new ArrayList<>();
 
         // ── Read section ──────────────────────────────────────────────────
@@ -179,7 +246,7 @@ public class GroupReadByActivity extends AppCompatActivity {
             for (String uid : pendingUids) rows.add(memberRow(uid, null, 0));
         }
 
-        runOnUiThread(() -> adapter.setRows(rows));
+        adapter.setRows(rows);
     }
 
     @Override protected void onDestroy() {
@@ -201,15 +268,17 @@ public class GroupReadByActivity extends AppCompatActivity {
         static final int TYPE_EMPTY  = 2;
 
         static class Row {
-            final int type; final String label; final String photoUrl;
-            final Long timestamp; final Integer tickRes;
-            final String uid; final long avatarVersion;
-            Row(int type, String label, String photoUrl, Long ts, Integer tick) {
-                this(type, label, photoUrl, ts, tick, null, 0L);
+            final int type; final String label;
+            /** Row-tier avatar URL (ChatAvatarBinder.rowUrl), null = no photo. */
+            final String rowUrl;
+            final Long timestamp; final String timeLabel; final Integer tickRes;
+            final String uid;
+            Row(int type, String label, String rowUrl, Long ts, Integer tick) {
+                this(type, label, rowUrl, ts, null, tick, null);
             }
-            Row(int type, String label, String photoUrl, Long ts, Integer tick, String uid, long avatarVersion) {
-                this.type = type; this.label = label; this.photoUrl = photoUrl;
-                this.timestamp = ts; this.tickRes = tick; this.uid = uid; this.avatarVersion = avatarVersion;
+            Row(int type, String label, String rowUrl, Long ts, String timeLabel, Integer tick, String uid) {
+                this.type = type; this.label = label; this.rowUrl = rowUrl;
+                this.timestamp = ts; this.timeLabel = timeLabel; this.tickRes = tick; this.uid = uid;
             }
         }
 
@@ -224,10 +293,9 @@ public class GroupReadByActivity extends AppCompatActivity {
                     }
                     @Override public boolean areContentsTheSame(@NonNull Row a, @NonNull Row b) {
                         return java.util.Objects.equals(a.label, b.label)
-                                && java.util.Objects.equals(a.photoUrl, b.photoUrl)
-                                && java.util.Objects.equals(a.timestamp, b.timestamp)
-                                && java.util.Objects.equals(a.tickRes, b.tickRes)
-                                && a.avatarVersion == b.avatarVersion;
+                                && java.util.Objects.equals(a.rowUrl, b.rowUrl)
+                                && java.util.Objects.equals(a.timeLabel, b.timeLabel)
+                                && java.util.Objects.equals(a.tickRes, b.tickRes);
                     }
                 };
         private final androidx.recyclerview.widget.AsyncListDiffer<Row> differ =
@@ -261,10 +329,7 @@ public class GroupReadByActivity extends AppCompatActivity {
 
         @Override public void onViewRecycled(@NonNull RecyclerView.ViewHolder h) {
             super.onViewRecycled(h);
-            if (h instanceof MemberVH && ((MemberVH) h).ivAvatar != null) {
-                com.callx.app.cache.ChatAvatarBinder.cancel(
-                        ((MemberVH) h).ivAvatar.getContext(), ((MemberVH) h).ivAvatar);
-            }
+            if (h instanceof MemberVH) ((MemberVH) h).avatar.cancel();
         }
 
         static class HeaderVH extends RecyclerView.ViewHolder {
@@ -273,15 +338,16 @@ public class GroupReadByActivity extends AppCompatActivity {
         }
 
         static class MemberVH extends RecyclerView.ViewHolder {
-            de.hdodenhof.circleimageview.CircleImageView ivAvatar;
-            TextView tvName, tvTime;
-            android.widget.ImageView ivTick;
-            private static final java.text.SimpleDateFormat FMT =
-                    new java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.getDefault());
+            final android.widget.ImageView ivAvatar;
+            final com.callx.app.cache.RowAvatarTarget avatar;
+            final TextView tvName, tvTime;
+            final android.widget.ImageView ivTick;
+            private int shownTick = -1;
 
             MemberVH(View v) {
                 super(v);
                 ivAvatar = v.findViewById(R.id.iv_avatar);
+                avatar   = new com.callx.app.cache.RowAvatarTarget(ivAvatar, R.drawable.ic_person);
                 tvName   = v.findViewById(R.id.tv_name);
                 tvTime   = v.findViewById(R.id.tv_time);
                 ivTick   = v.findViewById(R.id.iv_tick);
@@ -289,29 +355,18 @@ public class GroupReadByActivity extends AppCompatActivity {
 
             void bind(Row row) {
                 tvName.setText(row.label);
-                tvTime.setText(row.timestamp != null && row.timestamp > 0
-                        ? FMT.format(new java.util.Date(row.timestamp)) : "Pending");
+                tvTime.setText(row.timeLabel);
                 if (ivTick != null) {
-                    if (row.tickRes != null && row.tickRes != 0) {
+                    final int tick = row.tickRes != null ? row.tickRes : 0;
+                    if (tick != 0) {
                         ivTick.setVisibility(View.VISIBLE);
-                        ivTick.setImageResource(row.tickRes);
+                        if (tick != shownTick) { ivTick.setImageResource(tick); shownTick = tick; }
                     } else {
                         ivTick.setVisibility(View.GONE);
                     }
                 }
-                if (ivAvatar != null) {
-                    if (row.photoUrl != null && !row.photoUrl.isEmpty()) {
-                        // FIX (avatar optimization — reuse core pipeline):
-                        // was a flat, un-tiered Glide load — same shape as
-                        // MessageInfoAdapter's member rows, now shares
-                        // L2/L3 cache with GroupMemberAdapter's own row for
-                        // this exact member.
-                        com.callx.app.cache.ChatAvatarBinder.bind(ivAvatar.getContext(), ivAvatar,
-                                row.photoUrl, row.avatarVersion, R.drawable.ic_person);
-                    } else {
-                        ivAvatar.setImageResource(R.drawable.ic_person);
-                    }
-                }
+                // v1124: chat-list row pipeline (see RowAvatarTarget) — no Glide request, no CircleImageView shader.
+                avatar.set(ivAvatar.getContext(), row.rowUrl);
             }
         }
     }

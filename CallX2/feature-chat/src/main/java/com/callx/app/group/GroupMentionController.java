@@ -82,7 +82,8 @@ public class GroupMentionController {
                 || binding.etMessage == null) return;
         attached = true;
         suggestAdapter = new MentionSuggestAdapter(activity, item -> insertMention(item.name));
-        rebuildItems();
+        // v1125: lazy — the sorted suggestion list is built the first time an "@" is typed (ensureItems), not on open.
+        itemsDirty = true;
         textWatcher = buildWatcher();
         binding.etMessage.addTextChangedListener(textWatcher);
     }
@@ -94,7 +95,35 @@ public class GroupMentionController {
     public void updateMembers(Map<String, String> names, Map<String, String> photos) {
         this.memberNames  = names;
         this.memberPhotos = photos;
-        if (attached) rebuildItems();
+        if (!attached) return;
+        // v1125: this fires on every presence tick / profile arrival. An order-independent O(N) hash (no allocation)
+        // decides whether anything the list shows (uid, name, photo) really changed; if not there is nothing to do.
+        final int sig = membersSignature(names, photos);
+        if (sig == lastSig && !itemsDirty) return;
+        lastSig = sig;
+        itemsDirty = true;                        // rebuilt lazily by ensureItems() ...
+        if (suggestionsShown) ensureItems();      // ... or right now if the dropdown is on screen
+    }
+
+    private boolean itemsDirty = true;
+    private int lastSig = 0;
+
+    private static int membersSignature(Map<String, String> names, Map<String, String> photos) {
+        if (names == null) return 0;
+        int h = names.size();
+        for (Map.Entry<String, String> e : names.entrySet()) {
+            final String uid = e.getKey(), name = e.getValue();
+            final String photo = photos != null ? photos.get(uid) : null;
+            h += ((uid != null ? uid.hashCode() : 0) * 31 + (name != null ? name.hashCode() : 0)) * 31
+                    + (photo != null ? photo.hashCode() : 0);
+        }
+        return h;
+    }
+
+    private void ensureItems() {
+        if (!itemsDirty) return;
+        itemsDirty = false;
+        rebuildItems();
     }
 
     // v957: tracked so the per-keystroke path never does a whole-window findViewById to learn nothing is showing.
@@ -190,6 +219,7 @@ public class GroupMentionController {
                 int atIdx  = findAtBefore(s, cursor);   // v957: no full-text copy per keystroke
                 if (atIdx < 0) { dismissSuggestions(); return; }
                 String prefix = s.subSequence(atIdx + 1, cursor).toString();
+                ensureItems();   // v1125: first "@" builds the list; later keystrokes reuse it
                 suggestAdapter.filter(prefix);
                 if (suggestAdapter.getItemCount() > 0) {
                     RecyclerView list = ensureRecyclerView();

@@ -576,8 +576,14 @@ public class CloudinaryUploader {
                     post(cb, null, null, "Thumbnail compress failed");
                     return;
                 }
+                // v1119: pre-generate (eager) the exact chat-list row variants so the first viewer never waits for
+                // an on-the-fly CDN derivative. Retries once without eager — the avatar always uploads.
                 String thumbUrl = uploadBytes(ctx, thumbBytes, "image/webp",
-                    "thumb.webp", "callx/avatars/thumbs", "image");
+                    "thumb.webp", "callx/avatars/thumbs", "image", rowEagerTransforms());
+                if (thumbUrl == null) {
+                    thumbUrl = uploadBytes(ctx, thumbBytes, "image/webp",
+                        "thumb.webp", "callx/avatars/thumbs", "image");
+                }
                 if (thumbUrl == null) {
                     post(cb, null, null, "Thumbnail upload failed");
                     return;
@@ -591,8 +597,14 @@ public class CloudinaryUploader {
                     post(cb, null, null, "Full photo compress failed");
                     return;
                 }
+                // v1120: the group-chat 24dp sender avatar is derived from THIS full photo (memberPresence mirrors
+                // users/{uid}/photoUrl), with g_face -> pre-generate exactly those variants (TINY tier, dpr 2/3).
                 String photoUrl = uploadBytes(ctx, fullBytes, "image/jpeg",
-                    "photo.jpg", "callx/avatars", "image");
+                    "photo.jpg", "callx/avatars", "image", inlineEagerTransforms());
+                if (photoUrl == null) {
+                    photoUrl = uploadBytes(ctx, fullBytes, "image/jpeg",
+                        "photo.jpg", "callx/avatars", "image");
+                }
                 if (photoUrl == null) {
                     post(cb, null, null, "Full photo upload failed");
                     return;
@@ -620,7 +632,7 @@ public class CloudinaryUploader {
             try {
                 byte[] bytes = MediaCompressor.compressImageWithQuality(ctx, uri, 512, 85, false);
                 if (bytes == null || bytes.length == 0) { post(cb, null, "Image compress failed"); return; }
-                final String eager = groupRowEagerTransforms();
+                final String eager = rowEagerTransforms();
                 String url = uploadBytes(ctx, bytes, "image/jpeg", "icon.jpg", folder, "image", eager);
                 if (url == null) url = uploadBytes(ctx, bytes, "image/jpeg", "icon.jpg", folder, "image", null);
                 if (url == null) { post(cb, null, "Upload failed"); return; }
@@ -634,14 +646,31 @@ public class CloudinaryUploader {
         }).start();
     }
 
-    /** Must mirror AvatarUrlBuilder.buildResponsive() for a GROUP row at the 50dp->MEDIUM(64dp) tier. */
-    private static String groupRowEagerTransforms() {
+    /**
+     * Must mirror AvatarUrlBuilder.buildRowResponsive() at the 50dp->MEDIUM(64dp) tier EXACTLY (same params, same
+     * order): flat centre crop, no g_face, q_auto, f_webp, dpr 2.0 / 3.0. Shared by group icons and DM thumbs.
+     * (Low-RAM devices request the 48dp tier and mdpi devices dpr 1.5 — those derive on demand, as before.)
+     */
+    private static String rowEagerTransforms() {
         final String[] dpr = {"2.0", "3.0"};
-        final String[] fmt = {"f_avif", "f_webp"};
         StringBuilder sb = new StringBuilder();
-        for (String d : dpr) for (String f : fmt) {
+        for (String d : dpr) {
             if (sb.length() > 0) sb.append('|');
-            sb.append("w_64,h_64,c_fill,dpr_").append(d).append(",q_auto,").append(f);
+            sb.append("w_64,h_64,c_fill,dpr_").append(d).append(",q_auto,f_webp");
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Must mirror AvatarUrlBuilder.buildResponsive() for the INLINE tier (24dp -> TINY 32dp): g_face kept (the source
+     * is the non-square full photo), q_auto, f_webp, dpr 2.0 / 3.0. Same param order as the builder.
+     */
+    private static String inlineEagerTransforms() {
+        final String[] dpr = {"2.0", "3.0"};
+        StringBuilder sb = new StringBuilder();
+        for (String d : dpr) {
+            if (sb.length() > 0) sb.append('|');
+            sb.append("w_32,h_32,c_fill,g_face,dpr_").append(d).append(",q_auto,f_webp");
         }
         return sb.toString();
     }

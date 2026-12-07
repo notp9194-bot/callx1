@@ -744,7 +744,10 @@ public class CallxApp extends Application implements Configuration.Provider {
             if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
                 cache.evictLowPriority();
                 NetworkCacheHelper.evictConnectionPool(this);
-                com.callx.app.cache.AvatarHttpCache.evictConnectionPool();
+                // v1119: do NOT evict the avatar CDN connection pool on UI_HIDDEN (fires on every backgrounding).
+                // Idle connections expire on their own (OkHttp keep-alive); keeping the HTTP/2 connection means a
+                // quick return pays zero DNS+TCP+TLS for the first cold avatar. Only flush the HTTP cache journal.
+                com.callx.app.cache.AvatarHttpCache.flushCache();
                 Log.d(TAG, "onTrimMemory UI_HIDDEN — light cleanup only, video cache preserved");
                 return;
             }
@@ -766,6 +769,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             // eviction — the only level where trimming decoded bitmaps is
             // actually justified.
             if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+                com.callx.app.cache.AvatarHttpCache.evictConnectionPool();   // v1119: real memory pressure only
                 com.bumptech.glide.Glide.get(this).setMemoryCategory(
                         com.bumptech.glide.MemoryCategory.LOW);
             }

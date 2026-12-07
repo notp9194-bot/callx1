@@ -62,8 +62,11 @@ public final class ChatSnapshotCache {
     /** Avatars warmed ahead of the first frame. */
     private static final int WARM_AVATARS = 22;   // v1117: was 14 — covers ~2 screens of DMs + groups
     private static final int MAX_TEXT = 300;
-    /** Per-row avatar files (circle-cropped PNG, the same bitmap the row draws) restored at cold start. */
-    private static final String AV_DIR = "chat_row_avatars_v3";   // v3: files are now the exact 47dp draw size (1:1 blit)
+    /** Per-row avatar files (circle-cropped, the same bitmap the row draws) restored at cold start.
+     *  v1119: v4 = RAW premultiplied ARGB_8888 (8-byte w/h header + pixels) instead of PNG: restoring is one
+     *  read + copyPixelsFromBuffer — no inflate, no BitmapFactory, no colour-space/option setup per avatar. */
+    private static final String AV_DIR = "chat_row_avatars_v4";
+    private static final String AV_EXT = ".raw";
     /** Max decoded bytes seeded into the strong hot cache at cold start (hot cache is 4 MB / 1.5 MB low-RAM). */
     private static final int AV_SEED_BUDGET_BYTES = 5 * 512 * 1024;   // v1117: 2.5 MB for 22 rows   // v1003: hot cache is now 4 MB (1.5 MB low-RAM); 14 rows ~0.9 MB
 
@@ -152,9 +155,7 @@ public final class ChatSnapshotCache {
                 if (urls[i] == null) continue;
                 final File f = new File(dir, avName(urls[i]));
                 if (!f.isFile()) continue;
-                final BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                final Bitmap bmp = BitmapFactory.decodeFile(f.getPath(), o);
+                final Bitmap bmp = readRawAvatar(f);
                 if (bmp == null) { //noinspection ResultOfMethodCallIgnored
                     f.delete(); continue; }
                 if (usedBytes + bmp.getByteCount() > AV_SEED_BUDGET_BYTES) continue; // keep the strong hot cache from thrashing
@@ -313,14 +314,16 @@ public final class ChatSnapshotCache {
         if (!d.exists()) {
             //noinspection ResultOfMethodCallIgnored
             d.mkdirs();
-            // v1003: first run of the v3 layout — drop the orphaned v2 folder (old, larger PNGs) once.
+            // first run of this layout — drop the orphaned PNG folders (v2 / v3) once.
             try {
-                final File old = new File(app.getCacheDir(), "chat_row_avatars_v2");
-                final File[] fs = old.listFiles();
-                if (fs != null) for (File f : fs) //noinspection ResultOfMethodCallIgnored
-                    f.delete();
-                //noinspection ResultOfMethodCallIgnored
-                old.delete();
+                for (String oldName : new String[]{"chat_row_avatars_v2", "chat_row_avatars_v3"}) {
+                    final File old = new File(app.getCacheDir(), oldName);
+                    final File[] fs = old.listFiles();
+                    if (fs != null) for (File f : fs) //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    //noinspection ResultOfMethodCallIgnored
+                    old.delete();
+                }
             } catch (Throwable ignored) { }
         }
         return d;
@@ -333,9 +336,54 @@ public final class ChatSnapshotCache {
                     .digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(24);
             for (int i = 0; i < 10; i++) sb.append(String.format("%02x", h[i]));
-            return sb.append(".png").toString();
+            return sb.append(AV_EXT).toString();
         } catch (Exception e) {
-            return Integer.toHexString(url.hashCode()) + "_" + url.length() + ".png";
+            return Integer.toHexString(url.hashCode()) + "_" + url.length() + AV_EXT;
+        }
+    }
+
+    /** v1119: raw avatar file -> software ARGB_8888 bitmap; null if missing/corrupt (caller deletes the file). */
+    private static Bitmap readRawAvatar(File f) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f);
+             java.nio.channels.FileChannel ch = in.getChannel()) {
+            final long len = ch.size();
+            if (len < 8) return null;
+            final java.nio.ByteBuffer hdr = java.nio.ByteBuffer.allocate(8);
+            while (hdr.hasRemaining()) if (ch.read(hdr) < 0) return null;
+            hdr.flip();
+            final int w = hdr.getInt(), h = hdr.getInt();
+            if (w <= 0 || h <= 0 || w > 512 || h > 512 || len != 8L + (long) w * h * 4L) return null;
+            final java.nio.ByteBuffer px = java.nio.ByteBuffer.allocateDirect(w * h * 4);
+            while (px.hasRemaining()) if (ch.read(px) < 0) return null;
+            px.rewind();
+            final Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            b.copyPixelsFromBuffer(px);
+            return b;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** v1119: writes {@code b} (converted to ARGB_8888 if needed) as w,h + premultiplied pixels. */
+    private static boolean writeRawAvatar(Bitmap b, File out) {
+        try {
+            if (b.getConfig() != Bitmap.Config.ARGB_8888) {
+                b = b.copy(Bitmap.Config.ARGB_8888, false);
+                if (b == null) return false;
+            }
+            final int w = b.getWidth(), h = b.getHeight();
+            if (w <= 0 || h <= 0 || w > 512 || h > 512) return false;
+            final java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(8 + w * h * 4);
+            buf.putInt(w).putInt(h);
+            b.copyPixelsToBuffer(buf);     // appends w*h*4 bytes at the current position
+            buf.rewind();
+            try (FileOutputStream fo = new FileOutputStream(out);
+                 java.nio.channels.FileChannel ch = fo.getChannel()) {
+                while (buf.hasRemaining()) ch.write(buf);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -376,7 +424,7 @@ public final class ChatSnapshotCache {
                 if (url == null || ChatAvatarBinder.peekRow(app, url) != null) continue;
                 final File f = new File(dir, avName(url));
                 if (!f.isFile()) continue;
-                final Bitmap bmp = BitmapFactory.decodeFile(f.getPath());
+                final Bitmap bmp = readRawAvatar(f);
                 if (bmp != null) ChatAvatarBinder.seedRow(app, url, bmp);
             }
             sAvSeeded = true;
@@ -455,15 +503,13 @@ public final class ChatSnapshotCache {
                 if (b.getConfig() == Bitmap.Config.HARDWARE) b = b.copy(Bitmap.Config.ARGB_8888, false);
                 if (b == null) continue;
                 final File tmp = new File(f.getPath() + ".tmp");
-                try (FileOutputStream out = new FileOutputStream(tmp)) {
-                    if (!b.compress(Bitmap.CompressFormat.PNG, 100, out)) { tmp.delete(); continue; }
-                } catch (Throwable t) { tmp.delete(); continue; }
+                if (!writeRawAvatar(b, tmp)) { tmp.delete(); continue; }
                 if (!tmp.renameTo(f)) tmp.delete();
             }
             final File[] all = dir.listFiles();
             if (all != null) {
                 for (File f : all) {
-                    if (f.getName().endsWith(".png") && live.contains(f.getName())) continue;
+                    if (f.getName().endsWith(AV_EXT) && live.contains(f.getName())) continue;
                     //noinspection ResultOfMethodCallIgnored
                     f.delete();
                 }

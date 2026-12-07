@@ -3223,6 +3223,34 @@ public class MessagePagingAdapter
         prefetchSenderAvatars();
         RecyclerView rv = attachedRecyclerView;
         if (rv == null) return; // not attached yet — first bind reads the fresh map
+        // v1123: the epoch bumps above stay immediate (a bind in between already reads the fresh map/keys), but the
+        // row scan + notifyItemChanged fan-out is coalesced: on open the member photos trickle in one profile read
+        // at a time, and every call used to rescan the window and re-notify every visible own/reactor/poll row.
+        // Now a burst becomes ONE scan per frame over the union of changed uids.
+        pendingPhotoUids.addAll(changedUids);
+        if (photoFlushQueued) return;
+        photoFlushQueued = true;
+        rv.postOnAnimation(memberPhotoFlushRunnable);
+    }
+
+    /** v1123: uids whose photo changed since the last flush (main thread only). */
+    private final java.util.HashSet<String> pendingPhotoUids = new java.util.HashSet<>();
+    private boolean photoFlushQueued;
+    private final Runnable memberPhotoFlushRunnable = () -> {
+        photoFlushQueued = false;
+        flushMemberPhotoChanges();
+    };
+
+    private void flushMemberPhotoChanges() {
+        final RecyclerView rv = attachedRecyclerView;
+        final java.util.Collection<String> changedUids = pendingPhotoUids;
+        if (rv != null && !changedUids.isEmpty() && rv.isComputingLayout()) {
+            photoFlushQueued = true; // never notify mid-layout: try again next frame, keep the pending set
+            rv.postOnAnimation(memberPhotoFlushRunnable);
+            return;
+        }
+        try {
+            if (rv == null || changedUids.isEmpty()) return;
         int count = getItemCount();
         if (count == 0) return;
 
@@ -3276,6 +3304,9 @@ public class MessagePagingAdapter
             if (changedUids.contains(m.senderId) && isGroupAvatarRunTail(i, m)) {
                 notifyItemChanged(i, PAYLOAD_GROUP_SENDER);
             }
+        }
+        } finally {
+            changedUids.clear();
         }
     }
 
@@ -3373,14 +3404,16 @@ public class MessagePagingAdapter
             }
 
             if (m.senderId.equals(currentUid)) {
-                // My own row: warm the (few) readers its "Seen by" strip will draw.
-                if (m.readBy != null) {
-                    int seen = 0;
-                    for (String ruid : m.readBy.keySet()) {
-                        if (++seen > SEEN_BY_MAX_CIRCLES || photos.size() >= SENDER_AVATAR_PREFETCH_MAX) break;
-                        if (ruid == null || ruid.equals(currentUid)) continue;
-                        String rp = groupMemberPhotos.get(ruid);
-                        if (rp != null && !rp.isEmpty() && prefetchedSenderPhotoUrls.add(rp)) photos.add(rp);
+                // My own row: warm EXACTLY the faces its "Seen by" strip will draw (v1122: same selection as the
+                // bind — earliest readers, moved-down readers excluded, 4 + "+N" chip — via the shared memo, so
+                // the later bind also skips its 80-row scan). Was: first 5 of readBy in HashMap order.
+                if (canShowSeenBy(m)) {
+                    final SeenByBound sb = seenByBoundFor(i, m, rv.getContext());
+                    if (sb != null) {
+                        for (int k = 0; k < sb.shown && photos.size() < SENDER_AVATAR_PREFETCH_MAX; k++) {
+                            final String rp = sb.urls[k];
+                            if (rp != null && !rp.isEmpty() && prefetchedSenderPhotoUrls.add(rp)) photos.add(rp);
+                        }
                     }
                 }
                 continue; // v832: no sent-side avatar to warm
@@ -3684,13 +3717,19 @@ public class MessagePagingAdapter
                 // prepended, and the row after a deleted message.
                 @Override public void onItemRangeChanged(int positionStart, int itemCount) {
                     // v443: a changed row below may be some own row's "next own row".
-                    if (isGroup) bumpSeenByEpoch();
+                    // v1123: only if an own row (or an unloaded one) is in the range — a changed RECEIVED row can't move a face.
+                    if (isGroup && rangeMayAffectSeenBy(positionStart, itemCount)) bumpSeenByEpoch();
                 }
                 @Override public void onItemRangeChanged(int positionStart, int itemCount, @Nullable Object payload) {
-                    if (isGroup) bumpSeenByEpoch();
+                    // v1123: the int-flag payloads (status/reactions/poll/edited/text/media-ready), group-sender and search
+                    // never touch readBy or the photo map → they keep every memoized strip. readBy changes bump in their own
+                    // paths (applyRealtimeUpdate / notifyReadByChanged / onMemberPhotosChanged); the read_by payload and any
+                    // unknown payload still bump here as a safety net.
+                    if (isGroup && !(payload instanceof Integer) && !PAYLOAD_GROUP_SENDER.equals(payload)
+                            && !PAYLOAD_SEARCH.equals(payload)) bumpSeenByEpoch();
                 }
                 @Override public void onItemRangeInserted(int positionStart, int itemCount) {
-                    if (isGroup) bumpSeenByEpoch();
+                    if (isGroup && rangeMayAffectSeenBy(positionStart, itemCount)) bumpSeenByEpoch(); // v1123: received-only inserts keep the memos
                     refreshGroupSenderRow(positionStart - 1);
                     refreshGroupSenderRow(positionStart + itemCount); // avatar (tail) + name depend on the PREVIOUS row
                     // A new own row below changes which readers the own row above shows.
@@ -3958,6 +3997,9 @@ public class MessagePagingAdapter
         detachMediaPreloader(recyclerView);
         recyclerView.removeCallbacks(senderAvatarPrefetchRunnable);
         senderAvatarPrefetchQueued = false;
+        recyclerView.removeCallbacks(memberPhotoFlushRunnable); // v1123
+        photoFlushQueued = false;
+        pendingPhotoUids.clear();
         recyclerView.removeCallbacks(deferredTailRunnable);
         deferredTailPosted = false;
         deferredTailCount = 0;
@@ -13156,6 +13198,10 @@ public class MessagePagingAdapter
     private static final int SEEN_BY_MAX_CIRCLES = 5;      // avatars + optional "+N" chip
     private static final int SEEN_BY_SCAN_ROWS   = 80;     // how far to look for the neighbouring own row
 
+    /** v1123: scratch for selectSeenByReaders (main thread only, cleared right after use). */
+    private final String[] selUidScratch = new String[SEEN_BY_MAX_CIRCLES];
+    private final long[] selTsScratch = new long[SEEN_BY_MAX_CIRCLES];
+
     private static final class SeenBySelection {
         final String[] uids; // earliest readers first, at most SEEN_BY_MAX_CIRCLES (or MAX-1 when a "+N" chip follows)
         final int total;     // all readers of this row (uids.length + overflow)
@@ -13191,36 +13237,37 @@ public class MessagePagingAdapter
             if (canShowSeenBy(nm)) { nextRb = nm.readBy; break; }
         }
 
+        // v1123: ONE pass over readBy (was two: count, then select) into reusable scratch arrays — keeps the K
+        // earliest readers by timestamp (K = max circles) and counts the rest; one exact-size array at the end.
+        final String[] su = selUidScratch;
+        final long[] st = selTsScratch;
         int total = 0;
-        for (String uid : rb.keySet()) {
+        int n = 0;
+        for (java.util.Map.Entry<String, Long> e : rb.entrySet()) {
+            final String uid = e.getKey();
             if (uid == null || uid.equals(currentUid)) continue;
             if (nextRb != null && nextRb.containsKey(uid)) continue;
             total++;
-        }
-        if (total == 0) return null;
-
-        // ≤5 readers → all as avatars; more → 4 avatars + a "+N" chip (5 circles total).
-        int k = total <= SEEN_BY_MAX_CIRCLES ? total : SEEN_BY_MAX_CIRCLES - 1;
-        String[] uids = new String[k];
-        long[] ts = new long[k];
-        int n = 0;
-        for (java.util.Map.Entry<String, Long> e : rb.entrySet()) {
-            String uid = e.getKey();
-            if (uid == null || uid.equals(currentUid)) continue;
-            if (nextRb != null && nextRb.containsKey(uid)) continue;
-            long t = e.getValue() != null ? e.getValue() : 0L;
+            final long t = e.getValue() != null ? e.getValue() : 0L;
             int j;
-            if (n < k) {
+            if (n < SEEN_BY_MAX_CIRCLES) {
                 j = n++;
-            } else if (t < ts[k - 1]) {
-                j = k - 1; // displaces the current latest of the k earliest
+            } else if (t < st[SEEN_BY_MAX_CIRCLES - 1]) {
+                j = SEEN_BY_MAX_CIRCLES - 1; // displaces the current latest of the earliest
             } else {
                 continue;
             }
-            while (j > 0 && ts[j - 1] > t) { ts[j] = ts[j - 1]; uids[j] = uids[j - 1]; j--; }
-            ts[j] = t;
-            uids[j] = uid;
+            while (j > 0 && st[j - 1] > t) { st[j] = st[j - 1]; su[j] = su[j - 1]; j--; }
+            st[j] = t;
+            su[j] = uid;
         }
+        if (total == 0) return null;
+
+        // ≤5 readers → all as avatars; more → the 4 earliest + a "+N" chip (5 circles total).
+        final int k = total <= SEEN_BY_MAX_CIRCLES ? total : SEEN_BY_MAX_CIRCLES - 1;
+        final String[] uids = new String[k];
+        System.arraycopy(su, 0, uids, 0, k);
+        java.util.Arrays.fill(su, 0, n, null); // scratch must not keep uid strings alive
         return new SeenBySelection(uids, total);
     }
 
@@ -13232,43 +13279,64 @@ public class MessagePagingAdapter
         if (cv == null) return;
         if (!canShowSeenBy(m)) { cv.clearSeenBy(); return; }
 
-        // v443: per-bind memoization. The strip is a pure function of (this
-        // row's readBy, the next own row's readBy, groupMemberPhotos). All
-        // three change only through paths that call bumpSeenByEpoch(), so a
-        // plain scroll re-bind (same epoch) skips the 80-row peek() scan,
-        // the readBy iteration, the StringBuilder key, the String[] allocs
-        // and the photo-map lookups — it just reuses the frozen result.
-        final SeenByBound b;
-        final Object cached = m.cachedSeenBy;
-        if (m.cachedSeenByEpoch == seenByEpoch && cached != null) {
-            b = (cached == SEEN_BY_NONE) ? null : (SeenByBound) cached;
-        } else {
-            b = computeSeenByBound(position, m);
-            m.cachedSeenBy = (b != null) ? b : SEEN_BY_NONE;
-            m.cachedSeenByEpoch = seenByEpoch;
-        }
+        final android.content.Context ctx = h.itemView.getContext();
+        final SeenByBound b = seenByBoundFor(position, m, ctx); // v443 memo (v1122: shared with the prefetch pass)
         if (b == null) { cv.clearSeenBy(); return; }
 
         final String key = b.key;
-        if (!cv.setSeenBy(key, b.shown, b.overflow)) return; // same readers already shown, bitmaps held
-        final android.content.Context ctx = h.itemView.getContext();
-        for (int i = 0; i < b.shown; i++) {
-            final String url = b.urls[i];
-            if (url == null || url.isEmpty()) continue; // no photo → placeholder circle
-            final int slot = i;
-            final android.graphics.Bitmap l2 = com.callx.app.cache.ChatAvatarBinder.peekInline(ctx, url);
-            if (l2 != null) { cv.setSeenByAvatarBitmap(key, slot, l2); continue; } // v445: no lambda on L2 hit
-            com.callx.app.cache.ChatAvatarBinder.bindBitmap(ctx, url, 0L,
-                    resource -> cv.setSeenByAvatarBitmap(key, slot, resource)); // key-guarded in the view
+        final int shown = b.shown;
+        if (cv.seenByMatches(key, shown, b.overflow)) return; // same readers already shown, bitmaps held
+
+        // v1122: resolve every warm (hot/L2) slot first, hand them over in ONE setSeenBy (one state change,
+        // one invalidate) — was setSeenBy + one invalidate per slot. URLs are pre-resolved in the memo.
+        final android.graphics.Bitmap[] warm = seenByWarmScratch;
+        boolean anyMiss = false;
+        for (int i = 0; i < shown; i++) {
+            final String ru = b.resolved[i];
+            final android.graphics.Bitmap bm = ru == null ? null : com.callx.app.cache.ChatAvatarBinder.peekResolved(ctx, ru);
+            warm[i] = bm;
+            if (bm == null && ru != null) anyMiss = true;
         }
+        final boolean changed = cv.setSeenBy(key, shown, b.overflow, warm);
+        java.util.Arrays.fill(warm, 0, shown, null); // never keep bitmaps alive from the adapter
+        if (!changed || !anyMiss) return;
+        for (int i = 0; i < shown; i++) {
+            final String ru = b.resolved[i];
+            if (ru == null) continue; // no photo → placeholder circle
+            if (com.callx.app.cache.ChatAvatarBinder.peekResolved(ctx, ru) != null) continue; // was a warm hit above
+            final int slot = i;
+            com.callx.app.cache.ChatAvatarBinder.bindResolved(ctx, ru,
+                    resource -> cv.setSeenByAvatarBitmap(key, slot, resource)); // key-guarded + frame-coalesced in the view
+        }
+    }
+
+    /** v1122: scratch for the warm-hit bitmaps of one bind (main thread only, cleared right after use). */
+    private final android.graphics.Bitmap[] seenByWarmScratch = new android.graphics.Bitmap[SEEN_BY_MAX_CIRCLES];
+
+    /**
+     * v443 memo, now shared by bind AND prefetch: the strip is a pure function of (this row's readBy, the next
+     * own row's readBy, groupMemberPhotos). All three change only through paths that call bumpSeenByEpoch(), so a
+     * plain scroll re-bind (same epoch) skips the 80-row peek() scan, the readBy iteration, the StringBuilder key,
+     * the String[] allocs, the photo-map lookups AND (v1122) the per-slot URL resolve. Null = nothing to show.
+     */
+    @Nullable
+    private SeenByBound seenByBoundFor(int position, @NonNull Message m, @NonNull android.content.Context ctx) {
+        final Object cached = m.cachedSeenBy;
+        if (m.cachedSeenByEpoch == seenByEpoch && cached != null) {
+            return (cached == SEEN_BY_NONE) ? null : (SeenByBound) cached;
+        }
+        final SeenByBound b = computeSeenByBound(position, m, ctx);
+        m.cachedSeenBy = (b != null) ? b : SEEN_BY_NONE;
+        m.cachedSeenByEpoch = seenByEpoch;
+        return b;
     }
 
     // ── v443: seen-by per-bind memoization ────────────────────────────────
     /** Frozen result of one strip computation (immutable once built). */
     private static final class SeenByBound {
-        final String key; final String[] urls; final int shown; final int overflow;
-        SeenByBound(String key, String[] urls, int shown, int overflow) {
-            this.key = key; this.urls = urls; this.shown = shown; this.overflow = overflow;
+        final String key; final String[] urls; final String[] resolved; final int shown; final int overflow;
+        SeenByBound(String key, String[] urls, String[] resolved, int shown, int overflow) {
+            this.key = key; this.urls = urls; this.resolved = resolved; this.shown = shown; this.overflow = overflow;
         }
     }
     /** Cached "nothing to show" marker (distinct from "not computed yet" = null). */
@@ -13283,21 +13351,24 @@ public class MessagePagingAdapter
     public void invalidateSeenByCache() { bumpSeenByEpoch(); }
 
     @Nullable
-    private SeenByBound computeSeenByBound(int position, @NonNull Message m) {
+    private SeenByBound computeSeenByBound(int position, @NonNull Message m, @NonNull android.content.Context ctx) {
         final SeenBySelection sel = selectSeenByReaders(position, m);
         if (sel == null) return null;
         final int shown = sel.uids.length;
         final String[] urls = new String[shown];
+        final String[] resolved = new String[shown]; // v1122: 24dp inline URL, resolved once per memo
         // Key = who is shown + which photo each has, so a changed profile
         // photo alone is enough to re-request the bitmap.
         StringBuilder kb = new StringBuilder(shown * 24 + 8);
         for (int i = 0; i < shown; i++) {
             String url = groupMemberPhotos.get(sel.uids[i]);
             urls[i] = url;
+            resolved[i] = (url == null || url.isEmpty()) ? null
+                    : com.callx.app.cache.ChatAvatarBinder.inlineUrl(ctx, url);
             kb.append(sel.uids[i]).append('@').append(url != null ? url.hashCode() : 0).append(',');
         }
         final String key = kb.append('+').append(sel.total - shown).toString();
-        return new SeenByBound(key, urls, shown, sel.total - shown);
+        return new SeenByBound(key, urls, resolved, shown, sel.total - shown);
     }
 
     /**
@@ -13332,6 +13403,20 @@ public class MessagePagingAdapter
                 return;
             }
         }
+    }
+
+    /**
+     * v1123: can a change to rows [start, start+count) alter some strip? Only my own rows carry one and only own
+     * rows' readBy feed them; an unloaded (null) row is "can't tell" → yes; a huge range → yes (cheaper than scanning).
+     */
+    private boolean rangeMayAffectSeenBy(int start, int count) {
+        if (currentUid == null || count > 64) return true;
+        final int end = Math.min(getItemCount(), start + count);
+        for (int i = Math.max(0, start); i < end; i++) {
+            final Message pm = peek(i);
+            if (pm == null || currentUid.equals(pm.senderId)) return true;
+        }
+        return false;
     }
 
     /** True if any of the (up to 30) rows in [start, start+count) is one of my own messages. */

@@ -226,6 +226,18 @@ public final class AvatarUrlBuilder {
         return appendVersion(buildResponsiveInternal(ctx, baseUrl, tier, avatarVersion == GROUP_ROW_VERSION), avatarVersion);
     }
 
+    /**
+     * v1119: chat-list ROW variant (DM avatar thumb OR group icon). Always the FLAT variant: centre crop, no
+     * {@code g_face}. DM rows are fed from the 100x100 thumb (already a tight square crop made at upload), so a
+     * face-detection pass on the CDN buys nothing and makes every first-time derivative slower. Because the
+     * transform is now identical for DMs and groups, uploads can pre-generate it with one shared eager list
+     * (CloudinaryUploader#rowEagerTransforms must mirror this string exactly). Group icons keep passing
+     * {@link #GROUP_ROW_VERSION} (no ?v= suffix); DMs pass their avatarVersion as before.
+     */
+    public static String buildRowResponsive(Context ctx, String baseUrl, AvatarSizeTier tier, long avatarVersion) {
+        return appendVersion(buildResponsiveInternal(ctx, baseUrl, tier, true), avatarVersion);
+    }
+
     /** Responsive variant of {@link #build(Context, String, AvatarSizeTier)} — see class doc above. */
     public static String buildResponsive(Context ctx, String baseUrl, AvatarSizeTier tier) {
         return buildResponsiveInternal(ctx, baseUrl, tier, false);
@@ -250,8 +262,12 @@ public final class AvatarUrlBuilder {
         String qAuto = effective.dp <= 64
                 ? "q_auto"
                 : AvatarNetworkQuality.qAutoParam(AvatarNetworkQuality.current(ctx));
+        // v1119: tiers <= 64dp request WebP on every API level. At that size AVIF saves ~1 KB but its CPU decode is
+        // slower than WebP and Cloudinary's FIRST derivative generation for AVIF is much slower (same reason
+        // buildCard() uses f_webp). Larger tiers keep AVIF on API 31+.
+        String fmt = effective.dp <= 64 ? "f_webp" : bestFormatParam();
         String transform = "w_" + effective.dp + ",h_" + effective.dp
-                + ",c_fill" + (group ? "" : ",g_face") + ",dpr_" + dprBucket(ctx) + "," + qAuto + "," + bestFormatParam() + "/";
+                + ",c_fill" + (group ? "" : ",g_face") + ",dpr_" + dprBucket(ctx) + "," + qAuto + "," + fmt + "/";
         return baseUrl.substring(0, idx + marker.length())
                 + transform
                 + baseUrl.substring(idx + marker.length());

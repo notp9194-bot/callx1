@@ -22,12 +22,19 @@ public class MessageInfoData {
         public final String photoUrl;
         /** read-timestamp or delivered-timestamp depending which list this sits in. */
         public final Long timestamp;
+        /** v1124: member's avatarVersion (0 = unknown) — part of the row-tier URL / cache key. */
+        public final long avatarVersion;
 
         public MemberReceipt(String uid, String name, String photoUrl, Long timestamp) {
+            this(uid, name, photoUrl, timestamp, 0L);
+        }
+
+        public MemberReceipt(String uid, String name, String photoUrl, Long timestamp, long avatarVersion) {
             this.uid = uid;
             this.name = name;
             this.photoUrl = photoUrl;
             this.timestamp = timestamp;
+            this.avatarVersion = avatarVersion;
         }
     }
 

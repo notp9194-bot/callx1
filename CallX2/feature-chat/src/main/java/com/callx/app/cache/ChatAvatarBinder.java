@@ -203,6 +203,23 @@ public final class ChatAvatarBinder {
         return url == null ? null : PIPELINE.peek(ctx, url);
     }
 
+    // ── v1122: resolved-URL variants for canvas strips (resolve ONCE per memoized bind, not per slot per bind) ──
+    /** Resolved 24dp inline URL for {@code photo} (memoized); null when there is no photo. */
+    public static String inlineUrl(Context ctx, String photo) {
+        return resolveInlineUrl(ctx, photo);
+    }
+
+    /** Synchronous hot/L2 hit for an already-resolved {@link #inlineUrl}; null on a miss. */
+    public static Bitmap peekResolved(Context ctx, String resolvedUrl) {
+        return resolvedUrl == null ? null : PIPELINE.peek(ctx, resolvedUrl);
+    }
+
+    /** Same pipeline request {@link #bindBitmap(Context, String, long, BitmapCallback)} makes, minus the URL re-resolve. */
+    public static AvatarBitmapPipeline.Cancelable bindResolved(Context ctx, String resolvedUrl, BitmapCallback callback) {
+        if (resolvedUrl == null) return AvatarBitmapPipeline.NOOP;
+        return PIPELINE.bind(ctx, resolvedUrl, cdnPx(ctx, TIER_INLINE), Priority.HIGH, callback);
+    }
+
     /** Same as {@link #bindBitmap(Context, String, long, BitmapCallback)} but
      *  for a caller-specified tier -- e.g. the ~36dp "seen this reel/status"
      *  bubble avatar, which under-resolves at the default 24dp TIER_INLINE. */
@@ -231,7 +248,9 @@ public final class ChatAvatarBinder {
                 ? resolveInlineUrl(ctx, photo)
                 : AvatarUrlBuilder.buildResponsive(ctx, photo, tier, avatarVersion);
         if (url == null) return AvatarBitmapPipeline.NOOP;
-        return PIPELINE.bind(ctx, url, cdnPx(ctx, tier), callback);
+        // v1120: a bind here is a VISIBLE avatar (sender / seen-by / reactor strips) -> HIGH, so it never sits behind
+        // the NORMAL/LOW batch warms; an already-queued warm of the same url is upgraded in place (v1118).
+        return PIPELINE.bind(ctx, url, cdnPx(ctx, tier), Priority.HIGH, callback);
     }
 
     /**
@@ -268,17 +287,131 @@ public final class ChatAvatarBinder {
      */
     public static void prefetchBatch(Context ctx, java.util.Collection<String> photos) {
         if (ctx == null || photos == null || photos.isEmpty()) return;
-        int px = cdnPx(ctx, TIER_INLINE);
+        // v1120: warm THROUGH the pipeline (LOW) instead of Glide .preload(). preload() only warmed Glide's own
+        // caches, so the later bind still had to cross Glide + an async main-thread hop (avatar one frame late).
+        // Now the decode lands in hot cache + L2 as an owned copy, so the row's peekInline() hits synchronously on
+        // the first draw. LOW is safe: a visible bind (HIGH) joining a queued warm upgrades it (v1118).
+        final int px = cdnPx(ctx, TIER_INLINE);
+        final Context app = ctx.getApplicationContext();
         for (String photo : photos) {
             if (photo == null || photo.isEmpty()) continue;
-            String url = AvatarUrlBuilder.buildResponsive(ctx, photo, TIER_INLINE, 0L);
+            final String url = resolveInlineUrl(app, photo);
             if (url == null) continue;
-            Bitmap l2Hit = ChatAvatarL2Cache.get(ctx).get(url);
+            final Bitmap l2Hit = ChatAvatarL2Cache.get(app).get(url);
             if (l2Hit != null && !l2Hit.isRecycled()) continue; // already decoded in memory
-            bitmapRequest(ctx, url, px)
-                    .priority(Priority.NORMAL) // tiny (~72px) assets — must not queue behind, or sit LOW under, a visible row's own load
-                    .preload();
+            PIPELINE.bind(app, url, px, Priority.LOW, WARM_CB);
         }
+    }
+
+    // ── v1120: group-chat 24dp avatars survive a cold open ─────────────────────────────────────────────────────
+    // On every group open the member photos + their decoded avatars started from nothing (Firebase presence ->
+    // url -> CDN/Glide -> decode). persistInlineAvatars() (on pause) stores the decoded bitmaps of the members
+    // currently cached (raw files) plus a uid->photo list per group; restoreInlineAvatars() (onCreate) reads that
+    // list, seeds the bitmaps into hot cache + L2 and returns uid->photo so the activity can pre-fill memberPhotos.
+    // The first bind of every row is then a synchronous peekInline() hit. A changed photo arrives later through
+    // the normal presence diff (new url -> payload refresh); until then the previous photo is shown.
+    private static final int INLINE_PERSIST_MAX = 12;
+    private static final int INLINE_GROUPS_MAX = 30;
+    private static final String INLINE_PREFS = "group_inline_avatars";
+    private static final String INLINE_ORDER_KEY = "_order";
+    private static final char SEP_KV = '\u0001';
+    private static final char SEP_ENTRY = '\u0002';
+
+    /** Main thread: snapshots the map, persists on a background thread. */
+    public static void persistInlineAvatars(Context ctx, String groupId, java.util.Map<String, String> uidToPhoto) {
+        if (ctx == null || groupId == null || groupId.isEmpty() || uidToPhoto == null || uidToPhoto.isEmpty()) return;
+        final Context app = ctx.getApplicationContext();
+        final java.util.ArrayList<String[]> entries = new java.util.ArrayList<>(uidToPhoto.size());
+        for (java.util.Map.Entry<String, String> e : uidToPhoto.entrySet()) {
+            final String k = e.getKey(), v = e.getValue();
+            if (k == null || k.isEmpty() || v == null || v.isEmpty()) continue;
+            entries.add(new String[]{k, v});
+        }
+        if (entries.isEmpty()) return;
+        com.callx.app.utils.AppBgExecutor.execute(() -> persistInlineBg(app, groupId, entries));
+    }
+
+    private static void persistInlineBg(Context app, String groupId, java.util.List<String[]> entries) {
+        try {
+            final java.io.File dir = AvatarRawStore.dir(app);
+            final StringBuilder sb = new StringBuilder();
+            int n = 0;
+            for (String[] e : entries) {
+                if (n >= INLINE_PERSIST_MAX) break;
+                final String url = resolveInlineUrl(app, e[1]);
+                if (url == null) continue;
+                final Bitmap b = PIPELINE.peek(app, url);
+                if (b == null || b.isRecycled()) continue;               // not decoded: nothing to restore
+                final java.io.File f = new java.io.File(dir, AvatarRawStore.name(url));
+                if (f.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.setLastModified(System.currentTimeMillis());       // keep recently used files out of prune()
+                } else {
+                    final java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+                    if (!AvatarRawStore.write(b, tmp)) { //noinspection ResultOfMethodCallIgnored
+                        tmp.delete(); continue; }
+                    if (!tmp.renameTo(f)) { //noinspection ResultOfMethodCallIgnored
+                        tmp.delete(); continue; }
+                }
+                if (n > 0) sb.append(SEP_ENTRY);
+                sb.append(e[0]).append(SEP_KV).append(e[1]);
+                n++;
+            }
+            if (n == 0) return;                                          // keep the previous record
+            final android.content.SharedPreferences sp =
+                    app.getSharedPreferences(INLINE_PREFS, Context.MODE_PRIVATE);
+            // v1125: same record + group already first in the MRU list (the usual re-open/pause of the same chat) —
+            // nothing to write: no Editor, no order-list rebuild, no apply(), no prune() directory scan.
+            final String rec = sb.toString();
+            final String prevOrder = sp.getString(INLINE_ORDER_KEY, "");
+            if (rec.equals(sp.getString(groupId, null))
+                    && (prevOrder.equals(groupId) || prevOrder.startsWith(groupId + ","))) return;
+            final android.content.SharedPreferences.Editor ed = sp.edit();
+            ed.putString(groupId, rec);
+            // MRU list of groups, bounded: records of evicted groups are removed.
+            final String order = sp.getString(INLINE_ORDER_KEY, "");
+            final java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+            ids.add(groupId);
+            if (!order.isEmpty()) for (String id : order.split(",")) if (!id.isEmpty() && !id.equals(groupId)) ids.add(id);
+            while (ids.size() > INLINE_GROUPS_MAX) ed.remove(ids.remove(ids.size() - 1));
+            ed.putString(INLINE_ORDER_KEY, android.text.TextUtils.join(",", ids));
+            ed.apply();
+            AvatarRawStore.prune(dir);
+        } catch (Throwable ignored) { }
+    }
+
+    /**
+     * onCreate: seeds the stored avatars of this group into the inline caches (a few raw-file reads, no decode)
+     * and returns the stored uid->photo pairs (empty if none). Never null.
+     */
+    public static java.util.Map<String, String> restoreInlineAvatars(Context ctx, String groupId) {
+        final java.util.LinkedHashMap<String, String> out = new java.util.LinkedHashMap<>();
+        if (ctx == null || groupId == null || groupId.isEmpty()) return out;
+        try {
+            final Context app = ctx.getApplicationContext();
+            final String rec = app.getSharedPreferences(INLINE_PREFS, Context.MODE_PRIVATE).getString(groupId, null);
+            if (rec == null || rec.isEmpty()) return out;
+            final java.io.File dir = AvatarRawStore.dir(app);
+            final String[] parts = rec.split(String.valueOf(SEP_ENTRY));
+            // Seed bottom-up so the first entries are the most recently used in the hot LRU.
+            for (int i = parts.length - 1; i >= 0; i--) {
+                final int kv = parts[i].indexOf(SEP_KV);
+                if (kv <= 0 || kv >= parts[i].length() - 1) continue;
+                final String uid = parts[i].substring(0, kv), photo = parts[i].substring(kv + 1);
+                out.put(uid, photo);
+                final String url = resolveInlineUrl(app, photo);
+                if (url == null) continue;
+                final Bitmap cached = ChatAvatarL2Cache.get(app).get(url);
+                if (cached != null && !cached.isRecycled()) continue;     // already in memory
+                final java.io.File f = new java.io.File(dir, AvatarRawStore.name(url));
+                if (!f.isFile()) continue;
+                final Bitmap bmp = AvatarRawStore.read(f);
+                if (bmp == null) { //noinspection ResultOfMethodCallIgnored
+                    f.delete(); continue; }
+                PIPELINE.seed(app, url, bmp);
+            }
+        } catch (Throwable ignored) { }
+        return out;
     }
 
     /**
@@ -329,7 +462,9 @@ public final class ChatAvatarBinder {
 
     /** Row-tier (50dp) responsive URL for a user avatar or a group icon (group: pass {@link #GROUP_ROW_VERSION}). */
     public static String rowUrl(Context ctx, String photo, long avatarVersion) {
-        return com.callx.app.cache.AvatarBinderCore.url(ctx, photo, avatarVersion, TIER);
+        if (photo == null || photo.isEmpty()) return null;
+        // v1119: flat (no g_face) + WebP row variant for DMs and groups alike — see AvatarUrlBuilder#buildRowResponsive.
+        return com.callx.app.utils.AvatarUrlBuilder.buildRowResponsive(ctx, photo, TIER, avatarVersion);
     }
 
     /** Cold-start seed of a row avatar decoded from disk (no Glide). See {@link AvatarBitmapPipeline#seed}. */

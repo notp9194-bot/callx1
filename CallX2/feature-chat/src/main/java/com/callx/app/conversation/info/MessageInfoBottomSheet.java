@@ -156,9 +156,9 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
             dismissAllowingStateLoss();
             return;
         }
-        currentData = copyData(data);
+        currentData = data;   // v1125: the bridge hands over ownership (take()) — no defensive copies
         shownMessageId = currentData.messageId;
-        final MessageInfoData initialRenderData = copyData(currentData);
+        final MessageInfoData initialRenderData = currentData;
         final long initialVersion = renderVersion;
 
         rv = v.findViewById(R.id.rv_message_info);
@@ -173,8 +173,9 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
 
         v.findViewById(R.id.iv_sheet_close).setOnClickListener(x -> dismiss());
 
+        final android.content.Context appCtx = requireContext().getApplicationContext();
         ROW_BUILD_EXECUTOR.execute(() -> {
-            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(initialRenderData);
+            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(appCtx, initialRenderData);
             mainHandler.post(() -> {
                 // Fragment may have been dismissed while rows were building
                 // on the background thread — view's gone, nothing to bind.
@@ -220,6 +221,10 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
                 && !shownMessageId.equals(newData.messageId)) return;
         if (currentData == null) return;
 
+        // v1125: live callbacks (fresh read + observer ticks) often re-deliver the same receipts — nothing to rebuild.
+        if (currentData.isGroup && newData.isGroup && sameReceipts(currentData, newData)
+                && (newData.totalOthers <= 0 || newData.totalOthers == currentData.totalOthers)) return;
+
         // GroupChatActivity deliberately sends a lightweight receipt delta.
         // Merge it with the original preview/sent metadata before rebuilding.
         MessageInfoData snapshot = copyData(currentData);
@@ -239,8 +244,9 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
         currentData = snapshot;
         final MessageInfoData renderData = copyData(snapshot);
         final long version = ++renderVersion;
+        final android.content.Context appCtx = requireContext().getApplicationContext();
         ROW_BUILD_EXECUTOR.execute(() -> {
-            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(renderData);
+            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(appCtx, renderData);
             mainHandler.post(() -> {
                 if (!isAdded() || getView() == null || adapter == null
                         || version != renderVersion) return;
@@ -279,6 +285,24 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
         super.onDestroyView();
     }
 
+    private static boolean sameReceipts(MessageInfoData a, MessageInfoData b) {
+        return sameList(a.readBy, b.readBy) && sameList(a.deliveredOnly, b.deliveredOnly)
+                && sameList(a.pending, b.pending);
+    }
+
+    private static boolean sameList(List<MessageInfoData.MemberReceipt> x, List<MessageInfoData.MemberReceipt> y) {
+        if (x.size() != y.size()) return false;
+        for (int i = 0; i < x.size(); i++) {
+            final MessageInfoData.MemberReceipt p = x.get(i), q = y.get(i);
+            if (p == q) continue;
+            if (!java.util.Objects.equals(p.uid, q.uid) || !java.util.Objects.equals(p.name, q.name)
+                    || !java.util.Objects.equals(p.photoUrl, q.photoUrl)
+                    || !java.util.Objects.equals(p.timestamp, q.timestamp)
+                    || p.avatarVersion != q.avatarVersion) return false;
+        }
+        return true;
+    }
+
     private static MessageInfoData copyData(MessageInfoData source) {
         MessageInfoData copy = new MessageInfoData();
         copy.messageId = source.messageId;
@@ -291,15 +315,10 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
         copy.readAt = source.readAt;
         copy.incomingStatus = source.incomingStatus;
         copy.totalOthers = source.totalOthers;
-        for (MessageInfoData.MemberReceipt r : source.readBy) {
-            copy.readBy.add(new MessageInfoData.MemberReceipt(r.uid, r.name, r.photoUrl, r.timestamp));
-        }
-        for (MessageInfoData.MemberReceipt r : source.deliveredOnly) {
-            copy.deliveredOnly.add(new MessageInfoData.MemberReceipt(r.uid, r.name, r.photoUrl, r.timestamp));
-        }
-        for (MessageInfoData.MemberReceipt r : source.pending) {
-            copy.pending.add(new MessageInfoData.MemberReceipt(r.uid, r.name, r.photoUrl, r.timestamp));
-        }
+        // v1125: MemberReceipt is immutable (all final fields) — share the instances, copy only the lists.
+        copy.readBy.addAll(source.readBy);
+        copy.deliveredOnly.addAll(source.deliveredOnly);
+        copy.pending.addAll(source.pending);
         return copy;
     }
 }

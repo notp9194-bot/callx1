@@ -2705,21 +2705,21 @@ public class MessageBubbleCanvasView extends View {
      *  hashes, built by the adapter). Lets the adapter skip re-requesting
      *  bitmaps when a rebind carries the same readers, and lets a late
      *  async bitmap for a stale reader set be dropped. */
-    @Nullable private String seenByKey = null;
-    private int seenByCount = 0;      // avatar circles drawn (<= SEEN_BY_MAX_AVATARS)
-    private int seenByOverflow = 0;   // >0 → trailing "+N" chip
-    private String seenByOverflowText = "";
-    private final Bitmap[] seenByBitmaps = new Bitmap[SEEN_BY_MAX_AVATARS];
-    private final android.graphics.BitmapShader[] seenByShaders = new android.graphics.BitmapShader[SEEN_BY_MAX_AVATARS];
-    private final Bitmap[] seenByShaderBmps = new Bitmap[SEEN_BY_MAX_AVATARS];
-    private final android.graphics.Matrix seenByShaderMatrix = new android.graphics.Matrix();
+    /** v1122: the strip's state + draw live in MiniAvatarStrip (shared static paints, lazy Bitmap[]) — the
+     *  per-view Paint/TextPaint/FontMetrics/RectF/Bitmap[] copies are gone. Assigned in the constructor. */
+    private MiniAvatarStrip seenByAvatars;
+    /** v1122: late async avatar arrivals (cold cache) coalesce into ONE dirty-rect redraw per frame. */
+    private boolean seenByInvalidatePending;
+    private Runnable seenByInvalidateRunnable; // lazy: only views that ever see an async arrival
+    /** v1123: the whole strip recorded once into a tiny RenderNode (API 29+) and replayed with ONE op whenever this
+     *  view's overlay redraws for another reason (footer tick, voice progress, upload state...). Lazy: only created
+     *  after the strip was drawn twice unchanged; re-recorded only when its state / rect changes. */
+    private android.graphics.RenderNode seenByNode;
+    private RectF seenByNodeRect;           // rect the node was recorded for
+    private boolean seenByNodeValid;
+    private int seenByDrawsSinceChange;
     final RectF seenByRect = new RectF();
     private final android.graphics.Rect seenByDirtyRect = new android.graphics.Rect();
-    private final Paint seenByAvatarPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Paint seenByFillPaint   = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint seenByRingPaint   = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint seenByChipTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint.FontMetrics seenByChipFm = new Paint.FontMetrics();
 
     // ── Forwarded-label state — stacks below the pinned-label/group-sender
     // row above the bubble (own row, own baseline; see onMeasure). ──
@@ -4384,14 +4384,7 @@ public class MessageBubbleCanvasView extends View {
         groupBadgeTextPaint.setFakeBoldText(true);
         groupBadgeTextPaint.getFontMetrics(groupBadgeFm);
 
-        seenByRingPaint.setStyle(Paint.Style.STROKE);
-        seenByRingPaint.setStrokeWidth(Math.max(1f, density));
-        seenByRingPaint.setColor(SEEN_BY_RING_COLOR);
-        seenByChipTextPaint.setTextSize(spToPx(SEEN_BY_CHIP_TEXT_SP));
-        seenByChipTextPaint.setColor(Color.WHITE);
-        seenByChipTextPaint.setFakeBoldText(true);
-        seenByChipTextPaint.setTextAlign(Paint.Align.CENTER);
-        seenByChipTextPaint.getFontMetrics(seenByChipFm);
+        seenByAvatars = new MiniAvatarStrip(density, spToPx(SEEN_BY_CHIP_TEXT_SP), GROUP_AVATAR_PLACEHOLDER_COLOR);
 
         // COLOR: forwarded label gets a soft brand-teal tint instead of
         // plain grey, so "↪ Forwarded from X" reads as a distinct, on-brand
@@ -6798,12 +6791,8 @@ public class MessageBubbleCanvasView extends View {
         groupSenderAvatarBitmap = null;
         // Seen-by bitmaps go too; key reset so the next bind (even with the
         // same reader set) re-requests them instead of trusting empty slots.
-        for (int i = 0; i < seenByBitmaps.length; i++) {
-            seenByBitmaps[i] = null;
-            seenByShaders[i] = null;
-            seenByShaderBmps[i] = null;
-        }
-        seenByKey = null;
+        seenByAvatars.clearBitmaps(); // also resets the key so the next bind re-requests
+        seenByStateChanged();
         reactionAvatars.clearBitmaps();
         pollVoterAvatars.clearBitmaps();
     }
@@ -8077,17 +8066,26 @@ public class MessageBubbleCanvasView extends View {
      * can skip the loads. Only the strip's presence re-measures the bubble.
      */
     public boolean setSeenBy(@NonNull String key, int avatarCount, int overflow) {
-        int count = Math.max(0, Math.min(avatarCount, SEEN_BY_MAX_AVATARS));
-        int of = Math.max(0, overflow);
-        if (count == 0 && of == 0) { clearSeenBy(); return false; }
-        if (hasSeenBy && key.equals(seenByKey) && count == seenByCount && of == seenByOverflow) {
+        return setSeenBy(key, avatarCount, overflow, null);
+    }
+
+    /** True when {@link #setSeenBy} with these arguments would be a no-op (same readers, bitmaps held). */
+    public boolean seenByMatches(@NonNull String key, int avatarCount, int overflow) {
+        return hasSeenBy && seenByAvatars.matches(key, avatarCount, overflow);
+    }
+
+    /**
+     * v1122: same as {@link #setSeenBy(String, int, int)} but takes the already-resolved (L2 / hot-cache hit)
+     * bitmaps for slots [0, avatarCount) in the SAME call — nulls = not cached yet. One state change, one
+     * invalidate, instead of setSeenBy + one invalidate per slot on every bind. The array is only read.
+     */
+    public boolean setSeenBy(@NonNull String key, int avatarCount, int overflow, @Nullable Bitmap[] warm) {
+        if (!seenByAvatars.set(key, avatarCount, overflow)) {
+            if (seenByAvatars.isEmpty()) clearSeenBy();
             return false;
         }
-        for (int i = 0; i < seenByBitmaps.length; i++) seenByBitmaps[i] = null; // stale readers' bitmaps
-        seenByKey = key;
-        seenByCount = count;
-        seenByOverflow = of;
-        seenByOverflowText = of > 0 ? (of > 9 ? "9+" : "+" + of) : "";
+        seenByAvatars.setBitmaps(warm);
+        seenByStateChanged();
         boolean wasShowing = hasSeenBy;
         hasSeenBy = true;
         if (!wasShowing) {
@@ -8108,20 +8106,27 @@ public class MessageBubbleCanvasView extends View {
      * {@code key} must be the one passed to setSeenBy() — a late async load
      * for a reader set this view no longer shows (recycled / rebound /
      * a new reader read since) is dropped here instead of pinning a wrong face.
+     * v1122: arrivals coalesce — a burst of slots (or the same photo fanning out to many rows)
+     * costs ONE dirty-rect redraw per view per frame.
      */
     public void setSeenByAvatarBitmap(@NonNull String key, int slot, @Nullable Bitmap bitmap) {
-        if (!hasSeenBy || !key.equals(seenByKey)) return;
-        if (slot < 0 || slot >= seenByCount) return;
-        seenByBitmaps[slot] = bitmap;
-        invalidateSeenByRegion(false);
+        if (!hasSeenBy) return;
+        if (!seenByAvatars.setBitmap(key, slot, bitmap)) return;
+        seenByStateChanged();
+        if (seenByInvalidatePending) return;
+        seenByInvalidatePending = true;
+        if (seenByInvalidateRunnable == null) {
+            seenByInvalidateRunnable = () -> {
+                seenByInvalidatePending = false;
+                if (hasSeenBy) invalidateSeenByRegion(false);
+            };
+        }
+        postOnAnimation(seenByInvalidateRunnable);
     }
 
     /** Strip width for the current circle count (avatars + optional "+N" chip). */
     private float seenByStripWidth() {
-        float size = SEEN_BY_AVATAR_SIZE_DP * density;
-        float step = size - SEEN_BY_AVATAR_OVERLAP_DP * density;
-        int circles = seenByCount + (seenByOverflow > 0 ? 1 : 0);
-        return circles > 0 ? size + (circles - 1) * step : 0f;
+        return seenByAvatars.width(SEEN_BY_AVATAR_SIZE_DP * density, SEEN_BY_AVATAR_OVERLAP_DP * density);
     }
 
     /**
@@ -8153,16 +8158,9 @@ public class MessageBubbleCanvasView extends View {
 
     /** No readers to show (or not a sent group bubble) — drops the strip and its reserved height. */
     public void clearSeenBy() {
-        if (!hasSeenBy && seenByKey == null) return;
-        for (int i = 0; i < seenByBitmaps.length; i++) {
-            seenByBitmaps[i] = null;
-            seenByShaders[i] = null;
-            seenByShaderBmps[i] = null;
-        }
-        seenByKey = null;
-        seenByCount = 0;
-        seenByOverflow = 0;
-        seenByOverflowText = "";
+        if (!hasSeenBy && seenByAvatars.isEmpty()) return;
+        seenByAvatars.clear();
+        seenByStateChanged();
         seenByRect.setEmpty();
         boolean wasShowing = hasSeenBy;
         hasSeenBy = false;
@@ -10641,52 +10639,45 @@ public class MessageBubbleCanvasView extends View {
      * local matrix — nothing is allocated per frame. A slot whose photo
      * hasn't resolved (or that has none) draws a flat placeholder circle.
      */
+    private void seenByStateChanged() {
+        seenByNodeValid = false;
+        seenByDrawsSinceChange = 0;
+    }
+
     private void drawSeenByStrip(Canvas canvas) {
         if (seenByRect.isEmpty()) return;
         final float size = SEEN_BY_AVATAR_SIZE_DP * density;
-        final float step = size - SEEN_BY_AVATAR_OVERLAP_DP * density;
-        final float r = size / 2f;
-        final float ringR = r - seenByRingPaint.getStrokeWidth() / 2f;
-        final float top = seenByRect.top;
-        final float cy = top + r;
-        float left = seenByRect.left;
-
-        for (int i = 0; i < seenByCount; i++) {
-            final float cx = left + r;
-            Bitmap bmp = seenByBitmaps[i];
-            if (bmp == null || bmp.isRecycled()) {
-                seenByFillPaint.setColor(GROUP_AVATAR_PLACEHOLDER_COLOR);
-                canvas.drawCircle(cx, cy, r, seenByFillPaint);
-            } else {
-                android.graphics.BitmapShader sh = seenByShaders[i];
-                if (sh == null || seenByShaderBmps[i] != bmp) {
-                    sh = new android.graphics.BitmapShader(bmp,
-                            android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
-                    seenByShaders[i] = sh;
-                    seenByShaderBmps[i] = bmp;
-                }
-                float scale = Math.max(size / bmp.getWidth(), size / bmp.getHeight());
-                float dx = left - (bmp.getWidth() * scale - size) / 2f;
-                float dy = top - (bmp.getHeight() * scale - size) / 2f;
-                seenByShaderMatrix.reset();
-                seenByShaderMatrix.setScale(scale, scale);
-                seenByShaderMatrix.postTranslate(dx, dy);
-                sh.setLocalMatrix(seenByShaderMatrix);
-                seenByAvatarPaint.setShader(sh);
-                canvas.drawCircle(cx, cy, r, seenByAvatarPaint);
+        final float overlap = SEEN_BY_AVATAR_OVERLAP_DP * density;
+        // v1123: first draw after any change goes straight to the canvas (a one-shot draw must not pay for recording a
+        // node); from the second unchanged draw on, the strip is one drawRenderNode instead of up to 11 draw ops.
+        if (SUPPORTS_RENDER_NODE && canvas.isHardwareAccelerated()
+                && (seenByNodeValid || ++seenByDrawsSinceChange > 1)) {
+            if (seenByNode == null) {
+                seenByNode = new android.graphics.RenderNode("seenBy");
+                seenByNodeRect = new RectF();
             }
-            canvas.drawCircle(cx, cy, ringR, seenByRingPaint); // separates the overlap
-            left += step;
+            if (!seenByNodeValid || !seenByNodeRect.equals(seenByRect)) {
+                final int l = (int) Math.floor(seenByRect.left);
+                final int t = (int) Math.floor(seenByRect.top);
+                final float fx = seenByRect.left - l;   // keep the exact sub-pixel placement of the direct draw
+                final float fy = seenByRect.top - t;
+                final int w = (int) Math.ceil(fx + seenByRect.width()) + 1;
+                final int h = (int) Math.ceil(fy + size) + 1;
+                seenByNode.setPosition(l, t, l + w, t + h);
+                final android.graphics.RecordingCanvas rc = seenByNode.beginRecording();
+                try {
+                    seenByAvatars.draw(rc, fx, fy, size, overlap);
+                } finally {
+                    seenByNode.endRecording();
+                }
+                seenByNodeRect.set(seenByRect);
+                seenByNodeValid = true;
+            }
+            canvas.drawRenderNode(seenByNode);
+            return;
         }
-
-        if (seenByOverflow > 0) {
-            final float cx = left + r;
-            seenByFillPaint.setColor(SEEN_BY_CHIP_COLOR);
-            canvas.drawCircle(cx, cy, r, seenByFillPaint);
-            canvas.drawCircle(cx, cy, ringR, seenByRingPaint);
-            float baseline = cy - (seenByChipFm.ascent + seenByChipFm.descent) / 2f;
-            canvas.drawText(seenByOverflowText, cx, baseline, seenByChipTextPaint);
-        }
+        // v1122: shared MiniAvatarStrip (one plain blit per slot, shared static paints) — no per-view copy.
+        seenByAvatars.draw(canvas, seenByRect.left, seenByRect.top, size, overlap);
     }
 
     private void drawReactionsBadge(Canvas canvas) {

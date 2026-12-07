@@ -237,6 +237,8 @@ public class GroupChatActivity extends AppCompatActivity
     private final Map<String, String> memberRoles = new HashMap<>();
     private final Map<String, Long>   memberLastSeen = new HashMap<>();
     private final Map<String, String> memberPhotos   = new HashMap<>();
+    /** v1120: the avatar CDN connection was already opened for this screen (AvatarHttpCache.warmConnection). */
+    private boolean cdnWarmed;
     // WHATSAPP-LEVEL FIX: memberPhotos used to be fed ONLY from
     // groups/{id}/memberPresence, which mirrorUserPresence() (functions/
     // index.js) only populates once that member's presence has actually
@@ -469,6 +471,23 @@ public class GroupChatActivity extends AppCompatActivity
         if (groupId == null || FirebaseAuth.getInstance().getCurrentUser() == null) {
             finish(); return;
         }
+        // v1120: restore last session's member photo urls + their decoded 24dp avatars BEFORE anything binds, so the
+        // first frame's sender avatars are synchronous L2/hot hits instead of waiting for Firebase presence + CDN.
+        // The presence/profile listeners still diff over it (putMemberPhoto) and swap any photo that changed.
+        GroupMemberProfiles.init(getApplicationContext());   // v1125: persisted member profiles -> no users/{uid} read per member per open
+        try {
+            final Map<String, String> savedPhotos =
+                    com.callx.app.cache.ChatAvatarBinder.restoreInlineAvatars(getApplicationContext(), groupId);
+            String sampleUrl = null;
+            for (Map.Entry<String, String> savedEntry : savedPhotos.entrySet()) {
+                memberPhotos.put(savedEntry.getKey(), savedEntry.getValue());
+                if (sampleUrl == null) sampleUrl = savedEntry.getValue();
+            }
+            if (sampleUrl != null) {
+                cdnWarmed = true;
+                com.callx.app.cache.AvatarHttpCache.warmConnection(getApplicationContext(), sampleUrl);
+            }
+        } catch (Throwable ignored) { }
 
         // Chat Lock — same gate as 1:1 ChatActivity, keyed by groupId.
         com.callx.app.lock.ChatLockGate.attachIfLocked(this, binding.getRoot(),
@@ -867,6 +886,7 @@ public class GroupChatActivity extends AppCompatActivity
     protected void onDestroy() {
         if (groupMoreMenu != null) groupMoreMenu.dismiss();   // v942: never leak the popup window
         chatUiEventBatcher.cancel();
+        profileFlushHandler.removeCallbacks(profileFlushRunnable);   // v1125
         flushGroupDraftSave();
         // PERF FIX: matching leak-safety half of switching to the shared
         // static Canvas ViewHolder pool above — same trim ChatActivity does.
@@ -1031,6 +1051,11 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     private void runPauseWork() {
+        // v1120: remember which members' 24dp avatars are decoded, for the next cold open of this group.
+        if (groupId != null && !memberPhotos.isEmpty()) {
+            com.callx.app.cache.ChatAvatarBinder.persistInlineAvatars(
+                    getApplicationContext(), groupId, new HashMap<>(memberPhotos));
+        }
         persistLastMessagesSnapshotFromRoom();
         // BUG FIX: same reel-share mini-preview leak as 1:1 ChatActivity —
         // the long-press peek popup's ExoPlayer is never told to stop when
@@ -2774,6 +2799,16 @@ public class GroupChatActivity extends AppCompatActivity
                         m.text != null ? m.text : "[" + (m.type != null ? m.type : "message") + "]");
                 readByIntent.putExtra(GroupReadByActivity.EXTRA_TOTAL_OTHERS,
                         (int)(memberNames != null ? Math.max(0, memberNames.size() - 1) : 0));
+                // v1124: hand over the live member maps so the Seen-by screen paints names + avatars on its first
+                // frame; it only reads users/{uid} for the members these maps could not fully cover.
+                GroupMemberProfiles.seed(memberNames, memberPhotos);
+                final String[] rbUids = new String[memberNames.size()], rbNames = new String[memberNames.size()];
+                int rbIdx = 0;
+                for (Map.Entry<String, String> rbE : memberNames.entrySet()) {
+                    rbUids[rbIdx] = rbE.getKey(); rbNames[rbIdx] = rbE.getValue(); rbIdx++;
+                }
+                readByIntent.putExtra(GroupReadByActivity.EXTRA_MEMBER_UIDS, rbUids);
+                readByIntent.putExtra(GroupReadByActivity.EXTRA_MEMBER_NAMES, rbNames);
                 startActivity(readByIntent);
             });
         }
@@ -4027,28 +4062,13 @@ public class GroupChatActivity extends AppCompatActivity
         data.totalOthers = otherUids.size();
         fillGroupReceiptBuckets(data, otherUids, m.readBy, m.deliveredBy);
 
-        // Prefetch avatars now, while the sheet is still being shown/
-        // inflated, instead of letting each row's bind() kick off its own
-        // network fetch the moment it scrolls on screen. FIX (avatar
-        // optimization — reuse core pipeline): MessageInfoAdapter's rows
-        // now bind via ChatAvatarBinder.bind() (responsive/tiered CDN URL,
-        // 38dp custom tier — see that class), so a raw
-        // Glide.load(rawPhotoUrl).preload() here was warming a completely
-        // different cache key than what bind() actually requests — this
-        // now builds the SAME tiered URL bind() will look up, so the
-        // prefetch and the real bind land on the same disk-cache entry.
-        com.callx.app.utils.AvatarSizeTier infoTier = com.callx.app.utils.AvatarSizeTier
-                .forViewSizeDp(com.callx.app.conversation.info.MessageInfoAdapter.AVATAR_SIZE_DP);
-        for (String uid : otherUids) {
-            String photo = memberPhotos != null ? memberPhotos.get(uid) : null;
-            if (photo != null && !photo.isEmpty()) {
-                String prefetchUrl = com.callx.app.cache.AvatarBinderCore.url(this, photo, 0L, infoTier);
-                com.bumptech.glide.Glide.with(this).load(prefetchUrl)
-                        .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.DATA)
-                        .priority(com.bumptech.glide.Priority.LOW)
-                        .preload();
-            }
-        }
+        // v1124 PREFETCH FIX: the old loop fired Glide.preload() (DATA, LOW, no override) for EVERY member — 256
+        // requests that only warmed raw bytes under a key the row bind never used, so each visible row decoded
+        // again. Now: the same warmRow() the chat list uses (same row url, size, circle-crop and caches as the
+        // sheet's RowAvatarTarget bind), only for the rows that fit the first screen of the sheet, in display
+        // order (read -> delivered -> pending), first ones HIGH. Deduped by the pipeline (in-flight + L1/L2 peek);
+        // rows further down load on bind (HIGH, deduped with anything still in flight).
+        warmInfoSheetRows(data);
 
         com.callx.app.conversation.info.MessageInfoBridge.set(data);
         com.callx.app.conversation.info.MessageInfoBottomSheet sheet =
@@ -4145,6 +4165,24 @@ public class GroupChatActivity extends AppCompatActivity
         activeInfoSheet.updateGroupData(fresh);
     }
 
+    /** Rows warmed ahead of the Message-info sheet: roughly its first screen. */
+    private static final int INFO_WARM_MAX = 12, INFO_WARM_HIGH = 6;
+
+    private void warmInfoSheetRows(com.callx.app.conversation.info.MessageInfoData data) {
+        final android.content.Context app = getApplicationContext();
+        int n = 0;
+        for (java.util.List<com.callx.app.conversation.info.MessageInfoData.MemberReceipt> l :
+                java.util.Arrays.asList(data.readBy, data.deliveredOnly, data.pending)) {
+            for (com.callx.app.conversation.info.MessageInfoData.MemberReceipt r : l) {
+                if (n >= INFO_WARM_MAX) return;
+                if (r.photoUrl == null || r.photoUrl.isEmpty()) continue;
+                if (n < INFO_WARM_HIGH) com.callx.app.cache.ChatAvatarBinder.warmRowHigh(app, r.photoUrl, r.avatarVersion);
+                else com.callx.app.cache.ChatAvatarBinder.warmRow(app, r.photoUrl, r.avatarVersion);
+                n++;
+            }
+        }
+    }
+
     /** Buckets each of otherUids into data.readBy / data.deliveredOnly / data.pending. */
     private void fillGroupReceiptBuckets(com.callx.app.conversation.info.MessageInfoData data,
                                           java.util.List<String> otherUids,
@@ -4159,14 +4197,15 @@ public class GroupChatActivity extends AppCompatActivity
             String name = memberNames.get(uid);
             if (name == null || name.isEmpty()) name = "Member";
             String photo = memberPhotos != null ? memberPhotos.get(uid) : null;
+            final long avVer = GroupMemberProfiles.versionOf(uid);
             Long readTs = readByMap != null ? readByMap.get(uid) : null;
             Long delTs  = deliveredByMap != null ? deliveredByMap.get(uid) : null;
             if (readTs != null && readTs > 0) {
-                data.readBy.add(new com.callx.app.conversation.info.MessageInfoData.MemberReceipt(uid, name, photo, readTs));
+                data.readBy.add(new com.callx.app.conversation.info.MessageInfoData.MemberReceipt(uid, name, photo, readTs, avVer));
             } else if (delTs != null && delTs > 0) {
-                data.deliveredOnly.add(new com.callx.app.conversation.info.MessageInfoData.MemberReceipt(uid, name, photo, delTs));
+                data.deliveredOnly.add(new com.callx.app.conversation.info.MessageInfoData.MemberReceipt(uid, name, photo, delTs, avVer));
             } else {
-                data.pending.add(new com.callx.app.conversation.info.MessageInfoData.MemberReceipt(uid, name, photo, null));
+                data.pending.add(new com.callx.app.conversation.info.MessageInfoData.MemberReceipt(uid, name, photo, null, avVer));
             }
         }
         java.util.Comparator<com.callx.app.conversation.info.MessageInfoData.MemberReceipt> newestFirst =
@@ -4417,16 +4456,23 @@ public class GroupChatActivity extends AppCompatActivity
                     final Long oldLs = memberLastSeen.put(uid, newLs);
                     if (!newLs.equals(oldLs)) subtitleDirty = true;   // only a real lastSeen change invalidates the count
                     String photo = c.child("photoUrl").getValue(String.class);
+                    if (!cdnWarmed && photo != null && !photo.isEmpty()) {   // v1120: open the CDN connection early
+                        cdnWarmed = true;
+                        com.callx.app.cache.AvatarHttpCache.warmConnection(getApplicationContext(), photo);
+                    }
                     if (photo != null && putMemberPhoto(uid, photo)) {
                         if (photoChangedUids == null) photoChangedUids = new java.util.ArrayList<>(4);
                         photoChangedUids.add(uid);
                     }
                 }
                 refreshSubtitle();
-                if (groupMentionController != null)
-                    groupMentionController.updateMembers(memberNames, memberPhotos);
-                if (photoChangedUids != null && pagingAdapter != null)
-                    pagingAdapter.onMemberPhotosChanged(photoChangedUids);
+                // v1125: this snapshot re-fires on every member's lastSeen tick — only touch the mention list /
+                // adapter when a photo really changed.
+                if (photoChangedUids != null) {
+                    if (groupMentionController != null)
+                        groupMentionController.updateMembers(memberNames, memberPhotos);
+                    if (pagingAdapter != null) pagingAdapter.onMemberPhotosChanged(photoChangedUids);
+                }
             }
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         };
@@ -4456,39 +4502,71 @@ public class GroupChatActivity extends AppCompatActivity
      */
     private void resolveMemberProfileIfNeeded(String uid, boolean nameMissing) {
         if (uid == null || uid.equals(currentUid)) return;
-        if (!photoResolvedUids.add(uid)) return; // already fetched once
+        // v1125: process-wide + persisted profile cache first. A fresh entry needs NO users/{uid} read at all (this used
+        // to be one read per member on EVERY open — the per-instance set below only deduped within one screen). A stale
+        // entry is applied right away and refreshed once in the background.
+        final GroupMemberProfiles.P cached = GroupMemberProfiles.get(uid);
+        if (cached != null) {
+            applyResolvedProfile(uid, cached.photo != null && !cached.photo.isEmpty() ? cached.photo : cached.thumb,
+                    cached.name, nameMissing);
+            if (GroupMemberProfiles.isFresh(cached)) { photoResolvedUids.add(uid); return; }
+        }
+        if (!photoResolvedUids.add(uid)) return; // already fetched once on this screen
+        final android.content.Context app = getApplicationContext();
         FirebaseUtils.getUserRef(uid).addListenerForSingleValueEvent(new ValueEventListener() {
             @Override public void onDataChange(@NonNull DataSnapshot userSnap) {
-                boolean changed = false;
-                boolean photoChanged = false;
-                String photo = userSnap.child("photoUrl").getValue(String.class);
-                if (photo == null) photo = userSnap.child("thumbUrl").getValue(String.class);
-                if (photo != null && !photo.isEmpty()) {
-                    photoChanged = putMemberPhoto(uid, photo);
-                    changed = true;
+                if (isDestroyed()) return;
+                final String photoUrl = userSnap.child("photoUrl").getValue(String.class);
+                final String thumbUrl = userSnap.child("thumbUrl").getValue(String.class);
+                final String name = userSnap.child("name").getValue(String.class);
+                final Long ver = userSnap.child("avatarVersion").getValue(Long.class);
+                if (userSnap.exists()) {
+                    GroupMemberProfiles.put(app, uid, new GroupMemberProfiles.P(photoUrl, thumbUrl,
+                            ver != null ? ver : 0L, name));
                 }
-                if (nameMissing) {
-                    String realName = userSnap.child("name").getValue(String.class);
-                    if (realName != null && !realName.isEmpty()) {
-                        memberNames.put(uid, realName);
-                        changed = true;
-                    }
-                }
-                if (changed) {
-                    if (groupMentionController != null)
-                        groupMentionController.updateMembers(memberNames, memberPhotos);
-                    if (pagingAdapter != null) pagingAdapter.setMemberPhotos(memberPhotos);
-                }
-                // PERF: a photo that resolved AFTER its rows were bound (the
-                // common case — this is an async single-value read) used to
-                // leave those rows on the placeholder until scrolled away and
-                // back. Payload-refresh just this member's visible rows:
-                // avatar bitmap swap only, no re-measure / full rebind.
-                if (photoChanged && pagingAdapter != null)
-                    pagingAdapter.onMemberPhotoChanged(uid);
+                applyResolvedProfile(uid, photoUrl != null ? photoUrl : thumbUrl, name, nameMissing);
             }
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         });
+    }
+
+    // v1125: resolved profiles (cached OR freshly read) are applied here and flushed ONCE per ~2 frames. On open the
+    // profiles of the whole group arrive together; each one used to rebuild the mention list, re-set the paging
+    // adapter's map and bump the seen-by / photo epochs separately (N x). Now one updateMembers + one batched
+    // onMemberPhotosChanged (which itself coalesces the row scan).
+    private final java.util.LinkedHashSet<String> pendingProfilePhotoUids = new java.util.LinkedHashSet<>();
+    private boolean profileFlushQueued;
+    private final android.os.Handler profileFlushHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable profileFlushRunnable = () -> {
+        profileFlushQueued = false;
+        if (isDestroyed()) return;
+        if (groupMentionController != null) groupMentionController.updateMembers(memberNames, memberPhotos);
+        if (pagingAdapter != null) {
+            pagingAdapter.setMemberPhotos(memberPhotos);
+            if (!pendingProfilePhotoUids.isEmpty()) {
+                final java.util.ArrayList<String> changed = new java.util.ArrayList<>(pendingProfilePhotoUids);
+                pendingProfilePhotoUids.clear();
+                pagingAdapter.onMemberPhotosChanged(changed);
+            }
+        } else {
+            pendingProfilePhotoUids.clear();
+        }
+    };
+
+    private void applyResolvedProfile(String uid, @Nullable String photo, @Nullable String name, boolean nameMissing) {
+        boolean changed = false;
+        if (photo != null && !photo.isEmpty()) {
+            if (putMemberPhoto(uid, photo)) pendingProfilePhotoUids.add(uid);
+            changed = true;
+        }
+        if (nameMissing && name != null && !name.isEmpty()) {
+            memberNames.put(uid, name);
+            changed = true;
+        }
+        if (changed && !profileFlushQueued) {
+            profileFlushQueued = true;
+            profileFlushHandler.postDelayed(profileFlushRunnable, 32L);
+        }
     }
 
     /**

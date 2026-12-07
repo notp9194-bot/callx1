@@ -2997,3 +2997,19 @@ HSPLcom/callx/app/chat/ui/ChatHeaderAvatarView;->onDraw(Landroid/graphics/Canvas
 HSPLcom/callx/app/chat/ui/ChatHeaderActionsView;->onDraw(Landroid/graphics/Canvas;)V
 HSPLcom/callx/app/chat/ui/ChatHeaderActionsView;->onTouchEvent(Landroid/view/MotionEvent;)Z
 HSPLcom/callx/app/chat/ui/ChatHeaderBackView;->onDraw(Landroid/graphics/Canvas;)V
+# v1119: avatar pipeline (v1117/v1118/v1119 classes were missing from the profile)
+HSPLcom/callx/app/cache/AvatarBitmapPipeline;->*(**)**
+HSPLcom/callx/app/cache/AvatarBitmapPipeline$Pending;->*(**)**
+HSPLcom/callx/app/cache/AvatarBitmapPipeline$Waiter;->*(**)**
+HSPLcom/callx/app/cache/AvatarBitmapPipeline$HotCache;->*(**)**
+HSPLcom/callx/app/cache/AvatarBitmapPipeline$1;->*(**)**
+HSPLcom/callx/app/cache/AvatarBitmapPipeline$2;->*(**)**
+HSPLcom/callx/app/cache/AvatarHttpCache;->*(**)**
+HSPLcom/callx/app/CallxGlideModule;->*(**)**
+HSPLcom/callx/app/CallxGlideModule$AvatarRoutingFactory;->*(**)**
+HSPLcom/callx/app/CallxGlideModule$AvatarRoutingFactory$1;->*(**)**
+HSPLcom/callx/app/cache/ChatAvatarBinder;->*(**)**
+HSPLcom/callx/app/chatlist/ChatSnapshotCache;->*(**)**
+HSPLcom/callx/app/utils/AvatarUrlBuilder;->*(**)**
+HSPLcom/callx/app/utils/AvatarSizeTier;->*(**)**
+HSPLcom/callx/app/cache/AvatarRawStore;->*(**)**

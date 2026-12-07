@@ -8,7 +8,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 import com.callx.app.chat.R;
-import de.hdodenhof.circleimageview.CircleImageView;
+import com.callx.app.cache.RowAvatarTarget;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -52,17 +52,19 @@ public class GroupReadByAdapter extends ListAdapter<GroupReadByAdapter.MemberIte
 
     @Override public void onViewRecycled(@NonNull VH h) {
         super.onViewRecycled(h);
-        com.callx.app.cache.ChatAvatarBinder.cancel(h.ivAvatar.getContext(), h.ivAvatar);
+        h.avatar.cancel();
     }
 
     static class VH extends RecyclerView.ViewHolder {
-        final CircleImageView ivAvatar;
+        final ImageView ivAvatar;
+        final RowAvatarTarget avatar;
         final TextView tvName, tvTime;
         final ImageView ivTick;
 
         VH(View v) {
             super(v);
             ivAvatar = v.findViewById(R.id.iv_avatar);
+            avatar   = new RowAvatarTarget(ivAvatar, R.drawable.ic_person);
             tvName   = v.findViewById(R.id.tv_name);
             tvTime   = v.findViewById(R.id.tv_time);
             ivTick   = v.findViewById(R.id.iv_tick);
@@ -75,15 +77,10 @@ public class GroupReadByAdapter extends ListAdapter<GroupReadByAdapter.MemberIte
             if (ivTick != null)
                 ivTick.setVisibility(item.timestamp != null ? View.VISIBLE : View.GONE);
 
-            if (item.photoUrl != null && !item.photoUrl.isEmpty()) {
-                // FIX (avatar optimization — reuse core pipeline): was a
-                // flat, un-tiered Glide load — shares L2/L3 with
-                // GroupMemberAdapter's row for this exact member now.
-                com.callx.app.cache.ChatAvatarBinder.bind(ivAvatar.getContext(), ivAvatar,
-                        item.photoUrl, 0L, R.drawable.ic_person);
-            } else {
-                ivAvatar.setImageResource(R.drawable.ic_person);
-            }
+            // v1124: row-tier bitmap pipeline (shared with the chat list); url built here only because this legacy
+            // adapter has no pre-built row url. Prefer GroupReadByActivity.SectionAdapter for new work.
+            avatar.set(ivAvatar.getContext(), item.photoUrl == null || item.photoUrl.isEmpty() ? null
+                    : com.callx.app.cache.ChatAvatarBinder.rowUrl(ivAvatar.getContext(), item.photoUrl, 0L));
         }
     }
 }

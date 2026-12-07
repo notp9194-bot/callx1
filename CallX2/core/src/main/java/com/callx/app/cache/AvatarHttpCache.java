@@ -125,6 +125,16 @@ public final class AvatarHttpCache {
         } catch (Throwable ignored) { }
     }
 
+    /** v1119: persist the HTTP cache journal without touching live connections (safe on every UI_HIDDEN). */
+    public static void flushCache() {
+        OkHttpClient client = sClient;
+        if (client == null) return;
+        try {
+            Cache cache = client.cache();
+            if (cache != null) cache.flush();
+        } catch (Exception ignored) {}
+    }
+
     /** Mirrors NetworkCacheHelper#evictConnectionPool — call from CallxApp.onTrimMemory(UI_HIDDEN). */
     public static void evictConnectionPool() {
         OkHttpClient client = sClient;

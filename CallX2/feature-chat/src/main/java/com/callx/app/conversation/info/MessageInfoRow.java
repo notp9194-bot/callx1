@@ -32,6 +32,9 @@ public class MessageInfoRow {
     public boolean dim;
     /** MEMBER only. */
     public String photoUrl;
+    /** MEMBER only, v1124: row-tier URL (ChatAvatarBinder.rowUrl) built once off-main by the row builder, so the
+     *  bind does no URL string work and shares the chat list's bitmap-cache key. null = no photo. */
+    public String rowUrl;
 
     private MessageInfoRow(Type type) {
         this.type = type;
@@ -70,7 +73,13 @@ public class MessageInfoRow {
 
     public static MessageInfoRow member(String uid, String name, String timeLabel,
                                         int iconRes, String photoUrl) {
+        return member(uid, name, timeLabel, iconRes, photoUrl, null);
+    }
+
+    public static MessageInfoRow member(String uid, String name, String timeLabel,
+                                        int iconRes, String photoUrl, String rowUrl) {
         MessageInfoRow r = new MessageInfoRow(Type.MEMBER);
+        r.rowUrl = rowUrl;
         r.stableKey = uid == null ? "member:" + name : "member:" + uid;
         r.label = name;
         r.timeLabel = timeLabel;
@@ -96,6 +105,7 @@ public class MessageInfoRow {
                 && java.util.Objects.equals(timeLabel, o.timeLabel)
                 && iconRes == o.iconRes
                 && dim == o.dim
-                && java.util.Objects.equals(photoUrl, o.photoUrl);
+                && java.util.Objects.equals(photoUrl, o.photoUrl)
+                && java.util.Objects.equals(rowUrl, o.rowUrl);
     }
 }
