@@ -200,6 +200,8 @@ public class GroupNotificationHelper {
         Intent openIntent = new Intent(ctx, GroupChatActivity.class);
         openIntent.putExtra(Constants.EXTRA_GROUP_ID,   groupId);
         openIntent.putExtra(Constants.EXTRA_GROUP_NAME, groupName);
+        openIntent.putExtra("groupId",   groupId);    // v1116: key GroupChatActivity actually reads
+        openIntent.putExtra("groupName", groupName);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentPi = PendingIntent.getActivity(ctx,
                 notifIdForGroup(groupId), openIntent,
@@ -408,6 +410,8 @@ public class GroupNotificationHelper {
           openIntent.setClassName(ctx, "com.callx.app.group.GroupChatActivity");
           openIntent.putExtra(Constants.EXTRA_GROUP_ID,   groupId);
           openIntent.putExtra(Constants.EXTRA_GROUP_NAME, groupName);
+          openIntent.putExtra("groupId",   groupId);    // v1116: key GroupChatActivity actually reads
+          openIntent.putExtra("groupName", groupName);
           openIntent.putExtra(Constants.EXTRA_IS_MENTION, true);
           openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
           PendingIntent contentPi = PendingIntent.getActivity(ctx, notifId, openIntent,
@@ -457,6 +461,8 @@ public class GroupNotificationHelper {
           openIntent.setClassName(ctx, "com.callx.app.group.GroupChatActivity");
           openIntent.putExtra(Constants.EXTRA_GROUP_ID,   groupId);
           openIntent.putExtra(Constants.EXTRA_GROUP_NAME, groupName);
+          openIntent.putExtra("groupId",   groupId);    // v1116: key GroupChatActivity actually reads
+          openIntent.putExtra("groupName", groupName);
           openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
           PendingIntent pi = PendingIntent.getActivity(ctx, notifId, openIntent,
               PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

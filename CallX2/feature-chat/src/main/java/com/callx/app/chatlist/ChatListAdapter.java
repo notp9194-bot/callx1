@@ -676,7 +676,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         // no ImageView, no BitmapShader per row). The url string is memoised per VH (photo/version/group key),
         // so a rebind with unchanged inputs does no URL building and setAvatar() is a free no-op.
         final String avPhoto = u.isGroup ? u.photoUrl : u.thumbUrl;
-        final long avVer = u.isGroup ? 0L : resolveAvatarVersion(ctx, u.uid, u.avatarVersion);
+        final long avVer = u.isGroup ? ChatAvatarBinder.GROUP_ROW_VERSION : resolveAvatarVersion(ctx, u.uid, u.avatarVersion);
         if (!(h.avKeyValid && h.avGroup == u.isGroup && h.avVer == avVer && strEq(h.avPhoto, avPhoto))) {
             h.avUrl = (avPhoto == null || avPhoto.isEmpty()) ? null : ChatAvatarBinder.rowUrl(ctx, avPhoto, avVer);
             h.avPhoto = avPhoto; h.avVer = avVer; h.avGroup = u.isGroup; h.avKeyValid = true;
@@ -1010,7 +1010,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         // Decode the next row's avatar into the row caches (same pipeline/url/size as its real bind). The old
         // DATA-bytes preload was never read by the RESOURCE-strategy row load, so it warmed nothing useful.
         final String photo = adj.isGroup ? adj.photoUrl : adj.thumbUrl;
-        final long ver = adj.isGroup ? 0L : resolveAvatarVersion(ctx, adj.uid, adj.avatarVersion);
+        final long ver = adj.isGroup ? ChatAvatarBinder.GROUP_ROW_VERSION : resolveAvatarVersion(ctx, adj.uid, adj.avatarVersion);
         ChatAvatarBinder.warmRow(ctx, photo, ver);
     }
 

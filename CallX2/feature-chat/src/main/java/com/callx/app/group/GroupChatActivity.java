@@ -460,6 +460,11 @@ public class GroupChatActivity extends AppCompatActivity
         groupId     = getIntent().getStringExtra("groupId");
         groupName   = getIntent().getStringExtra("groupName");
         groupPhoto  = getIntent().getStringExtra("groupPhoto");
+        // v1116: some launchers (group message / mention / member-joined notifications) pass the
+        // Constants.EXTRA_GROUP_* keys ("extra_group_id") instead of "groupId" → groupId was null →
+        // the screen closed instantly and onDestroy crashed. Accept both key styles.
+        if (groupId == null)   groupId   = getIntent().getStringExtra(com.callx.app.utils.Constants.EXTRA_GROUP_ID);
+        if (groupName == null) groupName = getIntent().getStringExtra(com.callx.app.utils.Constants.EXTRA_GROUP_NAME);
         com.callx.app.chat.ui.WallpaperApplier.preloadFor(getApplicationContext(), groupId);   // v1073
         if (groupId == null || FirebaseAuth.getInstance().getCurrentUser() == null) {
             finish(); return;
@@ -4684,6 +4689,9 @@ public class GroupChatActivity extends AppCompatActivity
 
 
     private void setMyTyping(boolean typing) {
+        // v1116: onCreate finish()es early when groupId is null (bad launcher extras / logged out),
+        // and onDestroy/onPause still run → child(null) NPE crash. Nothing to publish in that case.
+        if (groupId == null || currentUid == null) return;
         DatabaseReference replyRef = FirebaseUtils.getChatTypingReplyRef(groupId).child(currentUid);
         if (typing == amTyping) {
             // Typing state itself unchanged — still re-publish the reply

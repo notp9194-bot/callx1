@@ -324,7 +324,10 @@ public final class ChatAvatarBinder {
     // ── v947: bitmap-only path for the chat-list row (ChatRowAvatarView draws the bitmap itself —
     //    no ImageView, no Glide target per row). Same url / L2 key / pipeline as bind(ImageView…). ──
 
-    /** Row-tier (50dp) responsive URL for a user avatar or a group icon (group: pass avatarVersion 0). */
+    /** v1117: pass this as avatarVersion for GROUP icons (see AvatarUrlBuilder.GROUP_ROW_VERSION). */
+    public static final long GROUP_ROW_VERSION = com.callx.app.utils.AvatarUrlBuilder.GROUP_ROW_VERSION;
+
+    /** Row-tier (50dp) responsive URL for a user avatar or a group icon (group: pass {@link #GROUP_ROW_VERSION}). */
     public static String rowUrl(Context ctx, String photo, long avatarVersion) {
         return com.callx.app.cache.AvatarBinderCore.url(ctx, photo, avatarVersion, TIER);
     }
@@ -346,6 +349,11 @@ public final class ChatAvatarBinder {
      */
     public static void warmRow(Context ctx, @Nullable String photo, long avatarVersion) {
         warmRow(ctx, photo, avatarVersion, Priority.NORMAL);
+    }
+
+    /** v1117: same as warmRow() but HIGH priority — for the rows that are on the very first frame. */
+    public static void warmRowHigh(Context ctx, @Nullable String photo, long avatarVersion) {
+        warmRow(ctx, photo, avatarVersion, Priority.HIGH);
     }
 
     private static AvatarBitmapPipeline.Cancelable warmRow(Context ctx, @Nullable String photo, long avatarVersion,

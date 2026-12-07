@@ -60,12 +60,12 @@ public final class ChatSnapshotCache {
     /** Group rows kept in the snapshot (merged with the 1:1 rows by recency) so groups are on the very first frame too. */
     private static final int SNAPSHOT_GROUPS = 15;
     /** Avatars warmed ahead of the first frame. */
-    private static final int WARM_AVATARS = 14;
+    private static final int WARM_AVATARS = 22;   // v1117: was 14 — covers ~2 screens of DMs + groups
     private static final int MAX_TEXT = 300;
     /** Per-row avatar files (circle-cropped PNG, the same bitmap the row draws) restored at cold start. */
     private static final String AV_DIR = "chat_row_avatars_v3";   // v3: files are now the exact 47dp draw size (1:1 blit)
     /** Max decoded bytes seeded into the strong hot cache at cold start (hot cache is 4 MB / 1.5 MB low-RAM). */
-    private static final int AV_SEED_BUDGET_BYTES = 2 * 1024 * 1024;   // v1003: hot cache is now 4 MB (1.5 MB low-RAM); 14 rows ~0.9 MB
+    private static final int AV_SEED_BUDGET_BYTES = 5 * 512 * 1024;   // v1117: 2.5 MB for 22 rows   // v1003: hot cache is now 4 MB (1.5 MB low-RAM); 14 rows ~0.9 MB
 
     private static final Object IO = new Object();
     /** Parsed snapshot (immutable entries; callers get copies). null = not loaded yet. */
@@ -96,6 +96,7 @@ public final class ChatSnapshotCache {
         if (m == null) m = loadIntoMemory(ctx.getApplicationContext());
         List<User> out = new ArrayList<>(m.size());
         for (User u : m) if (!u.isGroup) out.add(copyOf(u));   // 1:1 rows only: groups come via loadInstantGroups()
+        ensureAvatarsSeeded(ctx);
         return out;
     }
 
@@ -109,6 +110,7 @@ public final class ChatSnapshotCache {
         if (m == null) m = loadIntoMemory(ctx.getApplicationContext());
         List<User> out = new ArrayList<>();
         for (User u : m) if (u.isGroup) out.add(copyOf(u));
+        ensureAvatarsSeeded(ctx);
         return out;
     }
 
@@ -142,7 +144,7 @@ public final class ChatSnapshotCache {
                 User u = list.get(i);
                 // Exactly the adapter's rule: groups use photoUrl + version 0, DMs thumbUrl + resolved version.
                 photos[i] = u.isGroup ? u.photoUrl : u.thumbUrl;
-                versions[i] = u.isGroup ? 0L
+                versions[i] = u.isGroup ? ChatAvatarBinder.GROUP_ROW_VERSION
                         : (u.avatarVersion > 0 ? u.avatarVersion
                             : (u.uid != null && !u.uid.isEmpty()
                                 ? AvatarVersionSyncManager.getInstance(app).getCachedVersion(u.uid) : 0L));
@@ -163,7 +165,11 @@ public final class ChatSnapshotCache {
             for (int i = n - 1; i >= 0; i--) {
                 if (restored[i] != null) ChatAvatarBinder.seedRow(app, urls[i], restored[i]);
             }
+            sAvSeeded = true;
             // 2) Rows with no stored avatar yet: async decode through the same pipeline (thermal-gated).
+            boolean anyMissing = false;
+            for (int i = 0; i < n; i++) if (restored[i] == null && urls[i] != null) { anyMissing = true; break; }
+            if (anyMissing) warmAvatarHost(app, list);   // v1118: handshake in parallel with the decodes below
             if (!AppThermalManager.get(app).canBackgroundPreload()) return;
             for (int i = 0; i < n; i++) {
                 if (restored[i] == null && urls[i] != null) ChatAvatarBinder.warmRow(app, photos[i], versions[i]);
@@ -339,6 +345,88 @@ public final class ChatSnapshotCache {
         return (url == null || url.isEmpty()) ? null : url;
     }
 
+    // ── v1117 ─────────────────────────────────────────────────────────────────────────────────────────────
+    /** True once the persisted avatar PNGs were seeded into the row caches (prewarm() or the fallback below). */
+    private static volatile boolean sAvSeeded;
+
+    /**
+     * Fallback for a first frame that binds BEFORE the background prewarm() finished (cold start race): seed the
+     * top 8 rows' avatars from their tiny PNG files right now (8 x ~150px decodes, a few ms) instead of drawing
+     * placeholders that pop into photos a moment later. No-op once prewarm() (or this) already ran.
+     */
+    private static void ensureAvatarsSeeded(Context ctx) {
+        // v1118: NOT gated on sAvSeeded any more. The seeded bitmaps can be evicted (hot LRU trim on a long
+        // background stay, weak L2 GC) between two openings of the Chats tab; the per-row cost when everything is
+        // still cached is one URL build + one peek for 8 rows, and the PNG decode only happens for a real miss.
+        if (ctx == null) return;
+        final List<User> list = sMem;
+        if (list == null || list.isEmpty()) return;
+        try {
+            final Context app = ctx.getApplicationContext();
+            final File dir = avDir(app);
+            final int n = Math.min(8, list.size());
+            for (int i = n - 1; i >= 0; i--) {
+                final User u = list.get(i);
+                final String photo = u.isGroup ? u.photoUrl : u.thumbUrl;
+                final long ver = u.isGroup ? ChatAvatarBinder.GROUP_ROW_VERSION
+                        : (u.avatarVersion > 0 ? u.avatarVersion
+                            : (u.uid != null && !u.uid.isEmpty()
+                                ? AvatarVersionSyncManager.getInstance(app).getCachedVersion(u.uid) : 0L));
+                final String url = rowUrlFor(app, photo, ver);
+                if (url == null || ChatAvatarBinder.peekRow(app, url) != null) continue;
+                final File f = new File(dir, avName(url));
+                if (!f.isFile()) continue;
+                final Bitmap bmp = BitmapFactory.decodeFile(f.getPath());
+                if (bmp != null) ChatAvatarBinder.seedRow(app, url, bmp);
+            }
+            sAvSeeded = true;
+            warmAvatarHost(app, list);
+        } catch (Throwable t) { Log.w(TAG, "avatar fallback seed skipped: " + t); }
+    }
+
+    /** v1118: open the CDN connection for the avatars that will have to be fetched (see AvatarHttpCache.warmConnection). */
+    private static void warmAvatarHost(Context app, List<User> list) {
+        try {
+            final int n = Math.min(8, list.size());
+            for (int i = 0; i < n; i++) {
+                final User u = list.get(i);
+                final String photo = u.isGroup ? u.photoUrl : u.thumbUrl;
+                if (photo != null && photo.startsWith("http")) {
+                    com.callx.app.cache.AvatarHttpCache.warmConnection(app, photo);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** Public entry for ChatsFragment.onResume: re-open the avatar CDN connection after a background stay. */
+    public static void warmAvatarHost(Context ctx) {
+        if (ctx == null) return;
+        final List<User> list = sMem;
+        if (list == null || list.isEmpty()) return;
+        warmAvatarHost(ctx.getApplicationContext(), list);
+    }
+
+    private static final android.os.Handler FLUSH_H = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static volatile boolean sFlushQueued;
+
+    /**
+     * An avatar just finished decoding (ChatRowAvatarView). Persist the not-yet-saved top avatars shortly after,
+     * instead of waiting for the next snapshot save — so a changed group icon / new contact is already on disk
+     * for the next cold start. Debounced (1.5 s) and cheap: saveAvatars() only writes files that don't exist yet.
+     */
+    public static void requestAvatarFlush(Context ctx) {
+        if (ctx == null || sFlushQueued) return;
+        final Context app = ctx.getApplicationContext();
+        sFlushQueued = true;
+        FLUSH_H.postDelayed(() -> {
+            sFlushQueued = false;
+            final List<User> snap = sMem;
+            if (snap == null || snap.isEmpty()) return;
+            AppBgExecutor.execute(() -> saveAvatars(app, snap));
+        }, 1500L);
+    }
+
     /**
      * Background thread: persist the avatars the rows currently show (taken from the row caches — nothing is
      * decoded or downloaded here) so the next cold start can restore them without Glide. Files are keyed by the
@@ -352,7 +440,7 @@ public final class ChatSnapshotCache {
             for (int i = 0; i < n; i++) {
                 User u = keep.get(i);
                 final String photo = u.isGroup ? u.photoUrl : u.thumbUrl;
-                final long ver = u.isGroup ? 0L
+                final long ver = u.isGroup ? ChatAvatarBinder.GROUP_ROW_VERSION
                         : (u.avatarVersion > 0 ? u.avatarVersion
                             : (u.uid != null && !u.uid.isEmpty()
                                 ? AvatarVersionSyncManager.getInstance(app).getCachedVersion(u.uid) : 0L));

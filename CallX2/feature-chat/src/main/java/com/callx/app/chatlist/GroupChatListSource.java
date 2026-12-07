@@ -166,7 +166,12 @@ public final class GroupChatListSource {
                     int n = 0;
                     for (Group g : restored) {
                         if (g.iconUrl == null || g.iconUrl.isEmpty()) continue;
-                        com.callx.app.cache.ChatAvatarBinder.warmRow(appContext, g.iconUrl, 0L);
+                        // v1117: the first rows are on the first frame -> HIGH priority + the group row key
+                        // (GROUP_ROW_VERSION), so the bind's synchronous peek hits instead of drawing a placeholder.
+                        if (n < 8) com.callx.app.cache.ChatAvatarBinder.warmRowHigh(appContext, g.iconUrl,
+                                com.callx.app.cache.ChatAvatarBinder.GROUP_ROW_VERSION);
+                        else com.callx.app.cache.ChatAvatarBinder.warmRow(appContext, g.iconUrl,
+                                com.callx.app.cache.ChatAvatarBinder.GROUP_ROW_VERSION);
                         if (++n >= 14) break;
                     }
                 }

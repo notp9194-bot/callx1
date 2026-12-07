@@ -75,6 +75,56 @@ public final class AvatarHttpCache {
         return client;
     }
 
+    private static volatile OkHttpClient sAvatarClient;
+    private static volatile long sLastWarmMs;
+
+    /**
+     * v1118: same cache + connection pool + settings as {@link #getClient}, but its OWN dispatcher with a high
+     * per-host limit. OkHttp's default is 5 concurrent calls per host and avatars all live on one CDN host, so a
+     * cold chat list (20+ rows) loaded in waves of 5 — and sat in the same queue as big chat-media downloads.
+     * HTTP/2 multiplexes these tiny requests over ONE connection, so a wide limit is cheap.
+     */
+    public static OkHttpClient getAvatarClient(Context ctx) {
+        OkHttpClient c = sAvatarClient;
+        if (c == null) {
+            synchronized (AvatarHttpCache.class) {
+                c = sAvatarClient;
+                if (c == null) {
+                    okhttp3.Dispatcher d = new okhttp3.Dispatcher();
+                    d.setMaxRequests(48);
+                    d.setMaxRequestsPerHost(24);
+                    c = getClient(ctx).newBuilder().dispatcher(d).build();
+                    sAvatarClient = c;
+                }
+            }
+        }
+        return c;
+    }
+
+    /**
+     * v1118: open (DNS + TCP + TLS + HTTP/2) the connection to the avatar CDN host before the first real avatar
+     * request needs it. CallxApp evicts the whole connection pool on UI_HIDDEN, so every return to the app used to
+     * make the first cold avatar pay a full handshake. A HEAD on the host root is enough; the result is ignored.
+     * Debounced (20 s). Safe from any thread.
+     */
+    public static void warmConnection(Context ctx, String sampleUrl) {
+        if (ctx == null || sampleUrl == null || sampleUrl.isEmpty()) return;
+        final long now = System.currentTimeMillis();
+        if (now - sLastWarmMs < 20_000L) return;
+        sLastWarmMs = now;
+        try {
+            okhttp3.HttpUrl u = okhttp3.HttpUrl.parse(sampleUrl);
+            if (u == null) return;
+            okhttp3.HttpUrl root = new okhttp3.HttpUrl.Builder().scheme(u.scheme()).host(u.host()).build();
+            okhttp3.Request req = new okhttp3.Request.Builder()
+                    .url(root).head().cacheControl(okhttp3.CacheControl.FORCE_NETWORK).build();
+            getAvatarClient(ctx).newCall(req).enqueue(new okhttp3.Callback() {
+                @Override public void onFailure(okhttp3.Call call, java.io.IOException e) { }
+                @Override public void onResponse(okhttp3.Call call, okhttp3.Response response) { response.close(); }
+            });
+        } catch (Throwable ignored) { }
+    }
+
     /** Mirrors NetworkCacheHelper#evictConnectionPool — call from CallxApp.onTrimMemory(UI_HIDDEN). */
     public static void evictConnectionPool() {
         OkHttpClient client = sClient;

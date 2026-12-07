@@ -15,7 +15,13 @@ import com.bumptech.glide.load.DecodeFormat;
 import com.bumptech.glide.load.engine.bitmap_recycle.LruBitmapPool;
 import com.bumptech.glide.load.engine.cache.InternalCacheDiskCacheFactory;
 import com.bumptech.glide.load.engine.cache.LruResourceCache;
+import com.bumptech.glide.load.Options;
+import com.bumptech.glide.load.engine.executor.GlideExecutor;
 import com.bumptech.glide.load.model.GlideUrl;
+import com.bumptech.glide.load.model.ModelLoader;
+import com.bumptech.glide.load.model.ModelLoaderFactory;
+import com.bumptech.glide.load.model.MultiModelLoaderFactory;
+import androidx.annotation.Nullable;
 import com.bumptech.glide.module.AppGlideModule;
 import com.bumptech.glide.request.RequestOptions;
 import com.callx.app.cache.AvatarHttpCache;
@@ -87,6 +93,7 @@ public final class CallxGlideModule extends AppGlideModule {
     private static final int LOW_RAM_MEMORY_CLASS_MB = 128;
     private static final float LOW_RAM_SCALE = 0.5f;
 
+    @SuppressWarnings("deprecation")   // GlideExecutor.new*Executor(int, String, strategy): deprecated in 4.15+, still present in 4.16
     @Override
     public void applyOptions(@NonNull Context context, @NonNull GlideBuilder builder) {
         boolean hwBitmaps = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O;
@@ -122,6 +129,18 @@ public final class CallxGlideModule extends AppGlideModule {
 
             // ── Decode format ────────────────────────────────────────────────
             .setDefaultRequestOptions(new RequestOptions().format(format));
+
+        // v1118: Glide's defaults are min(4, cores) source threads and ONE disk-cache thread. A cold Chats tab
+        // resolves 20+ avatars: every RESOURCE disk-cache read queued behind the single disk thread, and every
+        // decode behind <= 4 workers. Slightly wider (still tiny, I/O-bound work); low-RAM devices keep defaults.
+        if (!lowRam) {
+            final int cores = Runtime.getRuntime().availableProcessors();
+            builder.setSourceExecutor(GlideExecutor.newSourceExecutor(
+                            Math.max(4, Math.min(6, cores)), "callx-source",
+                            GlideExecutor.UncaughtThrowableStrategy.DEFAULT))
+                   .setDiskCacheExecutor(GlideExecutor.newDiskCacheExecutor(
+                            2, "callx-disk-cache", GlideExecutor.UncaughtThrowableStrategy.DEFAULT));
+        }
     }
 
     private boolean isLowRamDevice(@NonNull Context context) {
@@ -129,6 +148,41 @@ public final class CallxGlideModule extends AppGlideModule {
         if (am == null) return false;
         if (am.isLowRamDevice()) return true;
         return am.getMemoryClass() < LOW_RAM_MEMORY_CLASS_MB;
+    }
+
+    /** Cloudinary avatar variants: {@code .../upload/w_<dp>,h_<dp>,c_fill,...} (AvatarUrlBuilder.buildResponsive). */
+    private static boolean isAvatarUrl(GlideUrl url) {
+        final String s = url.toStringUrl();
+        return s.contains("/upload/w_") && s.contains(",c_fill");
+    }
+
+    private static final class AvatarRoutingFactory implements ModelLoaderFactory<GlideUrl, InputStream> {
+        private final OkHttpUrlLoader.Factory avatarFactory;
+        private final OkHttpUrlLoader.Factory generalFactory;
+
+        AvatarRoutingFactory(OkHttpClient avatarClient, OkHttpClient generalClient) {
+            this.avatarFactory = new OkHttpUrlLoader.Factory(avatarClient);
+            this.generalFactory = new OkHttpUrlLoader.Factory(generalClient);
+        }
+
+        @NonNull @Override
+        public ModelLoader<GlideUrl, InputStream> build(@NonNull MultiModelLoaderFactory multiFactory) {
+            final ModelLoader<GlideUrl, InputStream> avatar = avatarFactory.build(multiFactory);
+            final ModelLoader<GlideUrl, InputStream> general = generalFactory.build(multiFactory);
+            return new ModelLoader<GlideUrl, InputStream>() {
+                @Nullable @Override
+                public LoadData<InputStream> buildLoadData(@NonNull GlideUrl model, int width, int height,
+                                                           @NonNull Options options) {
+                    return (isAvatarUrl(model) ? avatar : general).buildLoadData(model, width, height, options);
+                }
+                @Override public boolean handles(@NonNull GlideUrl model) { return true; }
+            };
+        }
+
+        @Override public void teardown() {
+            avatarFactory.teardown();
+            generalFactory.teardown();
+        }
     }
 
     @Override
@@ -151,7 +205,10 @@ public final class CallxGlideModule extends AppGlideModule {
     @Override
     public void registerComponents(@NonNull Context context, @NonNull Glide glide, @NonNull Registry registry) {
         OkHttpClient client = AvatarHttpCache.getClient(context);
-        registry.replace(GlideUrl.class, InputStream.class, new OkHttpUrlLoader.Factory(client));
+        // v1118: avatar-sized CDN variants use a dedicated dispatcher (24 concurrent / host, HTTP/2 multiplexed)
+        // so they neither load in waves of 5 nor queue behind chat-media downloads; everything else is unchanged.
+        registry.replace(GlideUrl.class, InputStream.class,
+                new AvatarRoutingFactory(AvatarHttpCache.getAvatarClient(context), client));
         // Attach-sheet grid thumbnails from MediaStore's pre-built thumbnails (API 29+, see RecentMediaThumbLoader).
         registry.prepend(com.callx.app.conversation.controllers.RecentMediaThumb.class, android.graphics.Bitmap.class,
                 new com.callx.app.conversation.controllers.RecentMediaThumbLoader.Factory(context));

@@ -1030,7 +1030,7 @@ public class GroupInfoActivity extends AppCompatActivity {
         btnChangeIcon.setEnabled(false);
         // NOTE: arg order is (folder, resourceType). It was swapped before
         // ("image","callx_groups") -> POST .../callx_groups/upload -> 404.
-        CloudinaryUploader.upload(this, uri, "callx_groups", "image",
+        CloudinaryUploader.uploadGroupIcon(this, uri, "callx_groups",
                 new CloudinaryUploader.UploadCallback() {
                     @Override
                     public void onSuccess(CloudinaryUploader.Result r) {

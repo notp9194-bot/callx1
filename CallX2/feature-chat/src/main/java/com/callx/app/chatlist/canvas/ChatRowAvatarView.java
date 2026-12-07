@@ -103,6 +103,7 @@ public class ChatRowAvatarView extends View {
             if (b == null || b.isRecycled()) return;
             avatar = b;
             invalidate();
+            com.callx.app.chatlist.ChatSnapshotCache.requestAvatarFlush(getContext());   // v1117: persist for next cold start
         }
     };
 

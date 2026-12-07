@@ -205,16 +205,32 @@ public final class AvatarBitmapPipeline {
         final Waiter w = new Waiter(callback);
         final Pending pending;
         boolean start = false;
+        Target<Bitmap> supersede = null;
         synchronized (inFlight) {
             Pending existing = inFlight.get(url);
             if (existing == null) {
                 existing = new Pending(url, appCtx);
+                existing.priority = priority;
                 inFlight.put(url, existing);
+                start = true;
+            } else if (priority.ordinal() < existing.priority.ordinal() && existing.target != null) {
+                // v1118 — PRIORITY INVERSION FIX. A visible row (HIGH) that joins a still-queued look-ahead (LOW)
+                // load used to inherit LOW and wait behind every other queued request, even though the user is
+                // looking at it. Re-issue the request at the higher priority (Glide cannot re-prioritise a queued
+                // one); the old request is cleared and its late callbacks ignored via the generation counter.
+                // The re-issued load is served from Glide's caches / joins the HTTP response in progress.
+                supersede = existing.target;
+                existing.target = null;
+                existing.gen++;
+                existing.priority = priority;
                 start = true;
             }
             pending = existing;
             pending.waiters.add(w);
             w.owner = pending;
+        }
+        if (supersede != null) {
+            try { Glide.with(appCtx).clear(supersede); } catch (Throwable ignored) { }
         }
         if (start) startLoad(appCtx, pending, px, priority);
         return w;
@@ -243,6 +259,10 @@ public final class AvatarBitmapPipeline {
         final Context glideCtx;                       // application context: not tied to one Activity
         final ArrayList<Waiter> waiters = new ArrayList<>(2);
         Target<Bitmap> target;
+        /** v1118: priority of the CURRENT Glide request + a generation counter so a superseded request's late
+         *  callbacks (cleared by an upgrade) can never finish/deliver this shared load. */
+        Priority priority = Priority.NORMAL;
+        int gen;
         boolean finished;
         boolean cancelled;      // finished because the last waiter left (NOT because it was delivered)
         Pending(String url, Context glideCtx) { this.url = url; this.glideCtx = glideCtx; }
@@ -257,6 +277,8 @@ public final class AvatarBitmapPipeline {
 
     private void startLoad(final Context appCtx, final Pending pending, int px, Priority priority) {
         final String url = pending.url;
+        final int myGen;
+        synchronized (inFlight) { myGen = pending.gen; }
         Target<Bitmap> t = request(appCtx, url, px)
             .priority(priority)
             .listener(new RequestListener<Bitmap>() {
@@ -276,6 +298,7 @@ public final class AvatarBitmapPipeline {
             .into(new CustomTarget<Bitmap>() {
                 @Override
                 public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> transition) {
+                    if (isStale(pending, myGen)) return;   // superseded by a higher-priority re-issue
                     final Bitmap owned = ownedCopy(resource);
                     if (owned != null) {
                         owned.prepareToDraw(); // GPU upload hint: the first draw of a fresh avatar does no texture upload
@@ -294,20 +317,27 @@ public final class AvatarBitmapPipeline {
                 }
                 @Override
                 public void onLoadFailed(@Nullable Drawable errorDrawable) {
+                    if (isStale(pending, myGen)) return;
                     finish(pending, null);           // free the slot so the next bind can retry
                 }
                 @Override
                 public void onLoadCleared(@Nullable Drawable placeholder) {
+                    if (isStale(pending, myGen)) return;   // the OLD request cleared by an upgrade — NOT a cancel
                     finish(pending, null);           // request cancelled (last waiter left / Glide torn down)
                 }
             });
         boolean clearNow;
         synchronized (inFlight) {
-            // Cancelled while into() was still running -> clear now.
-            clearNow = pending.cancelled;
+            // Cancelled while into() was still running -> clear now. Also clear now if THIS request was
+            // superseded while into() was still running (a newer generation owns the load).
+            clearNow = pending.cancelled || pending.gen != myGen;
             if (!clearNow) pending.target = t;
         }
         if (clearNow) Glide.with(appCtx).clear(t);
+    }
+
+    private boolean isStale(Pending p, int gen) {
+        synchronized (inFlight) { return p.gen != gen; }
     }
 
     /** Private, non-pooled, software copy of Glide's bitmap; null if it can't be made. */

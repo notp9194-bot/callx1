@@ -50,7 +50,7 @@ public class NewGroupActivity extends AppCompatActivity {
                     // Upload to Cloudinary
                     binding.btnCreate.setEnabled(false);
                     binding.btnCreate.setText("Photo upload ho rahi hai...");
-                    CloudinaryUploader.upload(this, uri, "group_avatars", "image",
+                    CloudinaryUploader.uploadGroupIcon(this, uri, "group_avatars",
                         new CloudinaryUploader.UploadCallback() {
                             @Override public void onSuccess(CloudinaryUploader.Result result) {
                                 runOnUiThread(() -> {

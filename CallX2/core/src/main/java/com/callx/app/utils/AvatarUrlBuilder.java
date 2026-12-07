@@ -212,13 +212,26 @@ public final class AvatarUrlBuilder {
     // two dimensions (logical size vs. density) are expressed as Cloudinary's
     // own independent transform params instead of pre-multiplied by hand.
 
+    /**
+     * v1117: sentinel avatarVersion for GROUP icons. Group icons are logos/collages, not faces, so the row
+     * variant is cropped from the centre ({@code c_fill} without {@code g_face} — no face-detection pass when the
+     * CDN derives a new variant) and carries no {@code ?v=} suffix (appendVersion ignores values <= 0).
+     * Every place that builds a group row URL (row bind, look-ahead, cold-start seed, snapshot PNG name) must pass
+     * this same value so they all produce the identical cache key.
+     */
+    public static final long GROUP_ROW_VERSION = -1L;
+
     /** Responsive variant of {@link #build(Context, String, AvatarSizeTier, long)} — see class doc above. */
     public static String buildResponsive(Context ctx, String baseUrl, AvatarSizeTier tier, long avatarVersion) {
-        return appendVersion(buildResponsive(ctx, baseUrl, tier), avatarVersion);
+        return appendVersion(buildResponsiveInternal(ctx, baseUrl, tier, avatarVersion == GROUP_ROW_VERSION), avatarVersion);
     }
 
     /** Responsive variant of {@link #build(Context, String, AvatarSizeTier)} — see class doc above. */
     public static String buildResponsive(Context ctx, String baseUrl, AvatarSizeTier tier) {
+        return buildResponsiveInternal(ctx, baseUrl, tier, false);
+    }
+
+    private static String buildResponsiveInternal(Context ctx, String baseUrl, AvatarSizeTier tier, boolean group) {
         if (baseUrl == null || baseUrl.isEmpty()) return baseUrl;
         String marker = "/upload/";
         int idx = baseUrl.indexOf(marker);
@@ -229,9 +242,16 @@ public final class AvatarUrlBuilder {
         // same q_auto:<level> degrade-on-slow-connection buildPx() now does,
         // applied here too since buildResponsive() is the path ~95% of real
         // avatar binds actually go through (see AvatarBinderCore#url).
-        String qAuto = AvatarNetworkQuality.qAutoParam(AvatarNetworkQuality.current(ctx));
+        // v1117: STABLE KEY for small tiers (<= 64dp: chat-list rows, member rows). The delivered bytes of a
+        // 64dp avatar are ~2-4 KB whatever the q_auto level, so adaptive quality saves nothing here — but it put
+        // the live network estimate INTO the URL, which is the key of the hot LRU, the L2 cache, the snapshot PNG
+        // file name and Glide's disk cache. Whenever the estimate flipped (wifi<->mobile, bandwidth jitter) every
+        // row missed all of them and the avatars were re-fetched / re-decoded and "built" on screen again.
+        String qAuto = effective.dp <= 64
+                ? "q_auto"
+                : AvatarNetworkQuality.qAutoParam(AvatarNetworkQuality.current(ctx));
         String transform = "w_" + effective.dp + ",h_" + effective.dp
-                + ",c_fill,g_face,dpr_" + dprBucket(ctx) + "," + qAuto + "," + bestFormatParam() + "/";
+                + ",c_fill" + (group ? "" : ",g_face") + ",dpr_" + dprBucket(ctx) + "," + qAuto + "," + bestFormatParam() + "/";
         return baseUrl.substring(0, idx + marker.length())
                 + transform
                 + baseUrl.substring(idx + marker.length());

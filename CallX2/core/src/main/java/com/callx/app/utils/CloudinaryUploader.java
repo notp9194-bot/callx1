@@ -606,15 +606,62 @@ public class CloudinaryUploader {
         }).start();
     }
 
+    /**
+     * v1117: group icon upload. The picked photo used to go up at full camera resolution (several MB), so every
+     * 64dp chat-list variant the CDN derived started from a huge original (slow first load, g_face detection on
+     * megapixels). Now:
+     *   1) downscale on-device to 512px JPEG 85% (a group icon is never shown larger than ~150dp), and
+     *   2) ask Cloudinary to pre-generate (eager) exactly the chat-list row variants the app will request
+     *      (64dp, dpr 2/3, avif/webp), so the first time anyone opens Chats the variant already exists.
+     * If the eager upload is rejected for any reason it retries once without eager — the icon always uploads.
+     */
+    public static void uploadGroupIcon(Context ctx, Uri uri, String folder, UploadCallback cb) {
+        new Thread(() -> {
+            try {
+                byte[] bytes = MediaCompressor.compressImageWithQuality(ctx, uri, 512, 85, false);
+                if (bytes == null || bytes.length == 0) { post(cb, null, "Image compress failed"); return; }
+                final String eager = groupRowEagerTransforms();
+                String url = uploadBytes(ctx, bytes, "image/jpeg", "icon.jpg", folder, "image", eager);
+                if (url == null) url = uploadBytes(ctx, bytes, "image/jpeg", "icon.jpg", folder, "image", null);
+                if (url == null) { post(cb, null, "Upload failed"); return; }
+                Result r = new Result();
+                r.secureUrl = url; r.resourceType = "image"; r.format = "jpg"; r.bytes = (long) bytes.length;
+                post(cb, r, null);
+            } catch (Exception e) {
+                Log.e(TAG, "uploadGroupIcon error", e);
+                post(cb, null, e.getMessage() != null ? e.getMessage() : "Upload error");
+            }
+        }).start();
+    }
+
+    /** Must mirror AvatarUrlBuilder.buildResponsive() for a GROUP row at the 50dp->MEDIUM(64dp) tier. */
+    private static String groupRowEagerTransforms() {
+        final String[] dpr = {"2.0", "3.0"};
+        final String[] fmt = {"f_avif", "f_webp"};
+        StringBuilder sb = new StringBuilder();
+        for (String d : dpr) for (String f : fmt) {
+            if (sb.length() > 0) sb.append('|');
+            sb.append("w_64,h_64,c_fill,dpr_").append(d).append(",q_auto,").append(f);
+        }
+        return sb.toString();
+    }
+
     /** Internal: byte[] → Cloudinary → secureUrl. Returns null on failure. */
     private static String uploadBytes(Context ctx, byte[] bytes, String mime,
                                       String filename, String folder,
                                       String resourceType) {
+        return uploadBytes(ctx, bytes, mime, filename, folder, resourceType, null);
+    }
+
+    private static String uploadBytes(Context ctx, byte[] bytes, String mime,
+                                      String filename, String folder,
+                                      String resourceType, String eager) {
         try {
             // Sign
             JSONObject payload = new JSONObject()
                 .put("folder", folder)
                 .put("resource_type", resourceType);
+            if (eager != null && !eager.isEmpty()) payload.put("eager", eager);
             Request signReq = new Request.Builder()
                 .url(Constants.SERVER_URL + "/cloudinary/sign")
                 .post(RequestBody.create(payload.toString(),
@@ -642,6 +689,8 @@ public class CloudinaryUploader {
                 .addFormDataPart("timestamp", timestamp)
                 .addFormDataPart("signature", signature)
                 .addFormDataPart("folder", f);
+            String eagerEcho = signJson.optString("eager", "");
+            if (!eagerEcho.isEmpty()) mp.addFormDataPart("eager", eagerEcho);
             String upUrl = "https://api.cloudinary.com/v1_1/" + cloudName + "/" + rt + "/upload";
             Request upReq = new Request.Builder().url(upUrl).post(mp.build()).build();
             Response upRes = client.newCall(upReq).execute();

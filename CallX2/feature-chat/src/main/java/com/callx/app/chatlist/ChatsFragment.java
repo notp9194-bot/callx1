@@ -1347,7 +1347,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             }
             @Override public long avatarVersion(int index) {
                 com.callx.app.models.User c = shown.get(index);
-                if (c.isGroup) return 0L;
+                if (c.isGroup) return ChatAvatarBinder.GROUP_ROW_VERSION;
                 if (c.avatarVersion > 0) return c.avatarVersion;
                 if (c.uid == null || c.uid.isEmpty()) return 0L;
                 return AvatarVersionSyncManager.getInstance(vctx).getCachedVersion(c.uid);
@@ -1950,6 +1950,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     @Override
     public void onResume() {
         super.onResume();
+        ChatSnapshotCache.warmAvatarHost(getContext());   // v1118: CallxApp evicts the connection pool on UI_HIDDEN
         // v954 safety net (O(1)): tab return with data present but an empty, not-pending layout = the
         // blank-list state (see ChatListLayoutManager.onAttachedToWindow) — kick one layout pass.
         final RecyclerView rvNow = rvChats;
