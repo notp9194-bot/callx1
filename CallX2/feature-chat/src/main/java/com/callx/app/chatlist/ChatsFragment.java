@@ -945,6 +945,18 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         llChatFilters.addView(chip);
     }
 
+    /** v1156: bottom-nav Chats tab re-tap — jump near the top, then glide the last few rows. */
+    public void scrollToTop() {
+        RecyclerView rv = rvChats;
+        if (rv == null) return;
+        RecyclerView.LayoutManager lm = rv.getLayoutManager();
+        if (lm instanceof LinearLayoutManager
+                && ((LinearLayoutManager) lm).findFirstVisibleItemPosition() > 8) {
+            rv.scrollToPosition(8);
+        }
+        rv.smoothScrollToPosition(0);
+    }
+
     private void onChatFilterTapped(int mode) {
         if (mode == chatFilterMode) return;
         chatFilterMode = mode;

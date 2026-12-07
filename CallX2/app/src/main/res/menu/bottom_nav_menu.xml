@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:id="@+id/nav_chats"   android:title="Chats"   android:icon="@drawable/ic_message_notification"/>
-    <item android:id="@+id/nav_reels"   android:title="Reels"   android:icon="@drawable/ic_reels"/>
-    <item android:id="@+id/nav_status"  android:title="Status"  android:icon="@drawable/ic_status_notification"/>
-    <item android:id="@+id/nav_calls"   android:title="Calls"   android:icon="@drawable/ic_phone"/>
+    <item android:id="@+id/nav_chats"   android:title="@string/tab_chats"  android:icon="@drawable/ic_nav_chats"/>
+    <item android:id="@+id/nav_reels"   android:title="@string/tab_reels"  android:icon="@drawable/ic_nav_reels"/>
+    <item android:id="@+id/nav_status"  android:title="@string/tab_status" android:icon="@drawable/ic_nav_status"/>
+    <item android:id="@+id/nav_calls"   android:title="@string/tab_calls"  android:icon="@drawable/ic_nav_calls"/>
 </menu>

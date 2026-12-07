@@ -28,7 +28,6 @@ import com.callx.app.adapters.ViewPagerAdapter;
 import com.callx.app.databinding.ActivityMainBinding;
 import com.callx.app.utils.Constants;
 import com.callx.app.utils.FirebaseUtils;
-import com.google.android.material.badge.BadgeDrawable;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.database.*;
 import com.google.firebase.messaging.FirebaseMessaging;
@@ -156,13 +155,11 @@ public class MainActivity extends AppCompatActivity
     private String badgeListenersUid;
 
     // Firebase listeners — attached only while MainActivity is started.
-    private ValueEventListener unreadChatsListener;
     private ValueEventListener missedCallsListener;
-    private ValueEventListener unseenStatusListener; // statusSeen/{me} (live)
+    private com.google.firebase.database.Query missedCallsQuery;   // v1158: bounded (startAt lastSeen, last 100)
     // v554: unseen-status badge listens per contact (status/{uid}) instead of the whole status root.
     private final java.util.Map<String, ValueEventListener> statusBadgeListeners = new java.util.HashMap<>();
     private final java.util.Map<String, DataSnapshot> statusBadgeSnaps = new java.util.HashMap<>();
-    private ValueEventListener unreadGroupsListener;
     // Raw per-group unread from userGroups/{me}; badge excludes muted/archived
     // groups (those lists are kept in "group_list_settings" prefs by
     // GroupChatListSource), so it is recomputed when either changes.
@@ -189,13 +186,66 @@ public class MainActivity extends AppCompatActivity
         updateNotifBadge();
     }
     private ValueEventListener unreadReelNotifsListener;
+    private com.google.firebase.database.Query unreadReelNotifsQuery;   // v1158: last 100 only
     private final java.util.Map<DatabaseReference, ChildEventListener>
             storyStatusListeners = new java.util.HashMap<>();
     private boolean storyListenersLoading;
     // v757: ONE statusFeed/{me} listener (StatusFeedHub) replaces the per-contact status listeners;
     // the per-contact ones remain only as a fallback when the server feed is unavailable.
     private com.callx.app.utils.StatusFeedHub.Listener statusFeedListener;
-    private DataSnapshot lastContactsSnapForStatus;
+    private java.util.Set<String> lastContactKeys;   // v1159: live contact uid set (child-delta), replaces full snapshot
+    // v1159: contacts/{me} child-delta state -> no full-node loop on every lastMessage/unread change
+    private final java.util.Map<String, Long> contactUnread = new java.util.HashMap<>();
+    private final java.util.Set<String> contactKeySet = new java.util.HashSet<>();
+    private long contactUnreadTotal = 0;
+    private int contactUnreadThreads = 0;
+    private boolean contactKeysDirty = false;
+    private ChildEventListener contactsChildListener;
+    private ChildEventListener statusSeenChildListener;
+    private ChildEventListener userGroupsChildListener;
+    private final java.util.Map<String, java.util.Set<String>> seenByOwner = new java.util.HashMap<>();
+    private final android.os.Handler badgeDeltaHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable contactsDeltaRun = new Runnable() {
+        @Override public void run() {
+            String uid = badgeListenersUid;
+            if (uid == null) return;
+            chatBadgeUnread = (int) contactUnreadTotal;
+            refreshChatsNavBadge();
+            notifChatUnread = contactUnreadThreads;
+            updateNotifBadge();
+            if (contactKeysDirty) {
+                contactKeysDirty = false;
+                lastContactKeys = new java.util.HashSet<>(contactKeySet);
+                syncStatusBadgeListeners(uid, lastContactKeys);
+                maybeStartLegacyStoryNotif(uid, lastContactKeys);
+            }
+        }
+    };
+    private final Runnable seenDeltaRun = new Runnable() {
+        @Override public void run() {
+            java.util.Map<String, java.util.Set<String>> m = new java.util.HashMap<>(seenByOwner);
+            lastStatusSeenMap = m;
+            scheduleStatusBadgeRecount();
+        }
+    };
+    private final Runnable groupsDeltaRun = new Runnable() {
+        @Override public void run() { recomputeGroupBadge(); }
+    };
+    private void scheduleBadgeDelta(Runnable r) {
+        badgeDeltaHandler.removeCallbacks(r);
+        badgeDeltaHandler.postDelayed(r, 40L);
+    }
+    private void applyContactUnread(DataSnapshot c) {
+        String k = c.getKey();
+        if (k == null) return;
+        Long u = c.child("unread").getValue(Long.class);
+        long nu = (u != null && u > 0) ? u : 0L;
+        Long old = nu > 0 ? contactUnread.put(k, nu) : contactUnread.remove(k);
+        long ov = old == null ? 0L : old;
+        contactUnreadTotal += nu - ov;
+        if (ov > 0 && nu == 0) contactUnreadThreads--;
+        else if (ov == 0 && nu > 0) contactUnreadThreads++;
+    }
 
     // Header/chrome views are resolved once from ViewBinding. These methods are
     // hit on tab changes and lifecycle callbacks, so walking the root view tree
@@ -206,8 +256,7 @@ public class MainActivity extends AppCompatActivity
     private View returnToCallBannerView;
     private TextView returnToCallNameView;
     private TextView returnToCallTimerView;
-    private ViewGroup.MarginLayoutParams viewPagerMargins;
-    private int chromeBackgroundColor = Integer.MIN_VALUE;
+    private View navDividerView;   // v1161
     private boolean chromeNavVisible;
     private boolean chromeHeaderVisible;
     private boolean chromeStateInitialized;
@@ -387,6 +436,9 @@ public class MainActivity extends AppCompatActivity
         // ──────────────────────────────────────────────────────────────────────
 
         setSupportActionBar(binding.toolbar);
+        // v1155: header wordmark is the static tv_toolbar_title TextView —
+        // disable ActionBar's own title so it never creates/relayouts a 2nd title view.
+        if (getSupportActionBar() != null) getSupportActionBar().setDisplayShowTitleEnabled(false);
 
           // v241: old toolbar X / YouTube / Games entry-strip buttons removed
           // (setupXEntryButton() / setupYouTubeEntryButton() / setupGamesEntryButton()
@@ -418,6 +470,14 @@ public class MainActivity extends AppCompatActivity
         // every cold start; the default lets RecyclerView retain only what
         // the current layout actually needs.
         binding.viewPager.setOffscreenPageLimit(ViewPager2.OFFSCREEN_PAGE_LIMIT_DEFAULT);
+        // v1158: pages are still created lazily (first visit), but once created they stay cached instead of being
+        // recycled after two other tabs are visited (Chats/Status/Calls no longer rebuild their views on return).
+        try {
+            View vpChild = binding.viewPager.getChildAt(0);
+            if (vpChild instanceof androidx.recyclerview.widget.RecyclerView) {
+                ((androidx.recyclerview.widget.RecyclerView) vpChild).setItemViewCacheSize(3);
+            }
+        } catch (Throwable ignored) { /* best effort */ }
         
         // Initialize tab history with starting tab (chats)
         tabHistoryStack.push(TAB_CHATS);
@@ -427,13 +487,21 @@ public class MainActivity extends AppCompatActivity
         }
         sTabHistory = null;
         // Bottom nav tap par instant switch (no scroll animation) — WhatsApp jaisa
-        binding.viewPager.setUserInputEnabled(true);
+        // v1162: LiteBottomNav tabs (order = pager order: Chats, Reels, Status, Calls).
+        binding.bottomNav.addItem(R.id.nav_chats,  R.string.tab_chats,  R.drawable.ic_nav_chats_outline,  R.drawable.ic_nav_chats_filled);
+        binding.bottomNav.addItem(R.id.nav_reels,  R.string.tab_reels,  R.drawable.ic_nav_reels_outline,  R.drawable.ic_nav_reels_filled);
+        binding.bottomNav.addItem(R.id.nav_status, R.string.tab_status, R.drawable.ic_nav_status_outline, R.drawable.ic_nav_status_filled);
+        binding.bottomNav.addItem(R.id.nav_calls,  R.string.tab_calls,  R.drawable.ic_nav_calls_outline,  R.drawable.ic_nav_calls_filled);
+        // v1162: tab swipe is OFF on Chats/Status/Calls (no half-dragged Reels page while swiping, tabs switch
+        // only by nav tap). It stays ON while on the Reels tab (nav is hidden there, swipe is the way out) unless
+        // a multi-photo reel holds ReelTabSwipeLock.
+        applyPagerSwipe(binding.viewPager.getCurrentItem());
         // FIX: multi-photo reel ke left/right swipe se tab switch ho jaata tha —
         // Reels feature (different module) is deterministic backstop ke through
         // is pager ka swipe on/off karta hai jab tak koi multi-photo reel screen
         // par visible hai. See ReelTabSwipeLock for the full explanation.
         com.callx.app.utils.ReelTabSwipeLock.setController(
-            enabled -> binding.viewPager.setUserInputEnabled(enabled));
+            enabled -> { reelSwipeAllowed = enabled; applyPagerSwipe(binding.viewPager.getCurrentItem()); });
         binding.viewPager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
             @Override public void onPageSelected(int position) {
                 // Add to history stack if different from current top
@@ -448,7 +516,11 @@ public class MainActivity extends AppCompatActivity
                     R.id.nav_status,
                     R.id.nav_calls
                 };
-                if (position >= 0 && position < ids.length)
+                // v1156: only sync when it actually differs — otherwise a tap (tap ->
+                // setCurrentItem -> onPageSelected -> setSelectedItemId) re-enters the nav
+                // listener / fires a bogus "reselected" event on every tab switch.
+                if (position >= 0 && position < ids.length
+                        && binding.bottomNav.getSelectedItemId() != ids[position])
                     binding.bottomNav.setSelectedItemId(ids[position]);
                 updateFab(position);
                 // First time ever landing on the Reels tab: ask the user which
@@ -460,20 +532,17 @@ public class MainActivity extends AppCompatActivity
                 // Hide app's own header + bottom nav when Reels tab is active
                 // (always, in both display modes); phone status/nav bar
                 // visibility depends on the chosen Reels display mode.
-                applyReelsTabChrome(position == TAB_REELS);
-                // WhatsApp-style: the app header (title/search/bell/avatar +
-                // X/YouTube/Games entry) only belongs on the Chats tab. Status,
-                // Groups and Calls each have their own top area (or none) —
-                // Reels is skipped here since it already fully owns its chrome.
-                // ── Reel playback: pause when leaving, resume when entering ──
-                // Track previous tab so we know whether user is going TO or FROM Reels
-                notifyReelsTabVisibility(position == TAB_REELS, position);
+                // v1162: only the cheap visibility flips run on the tap frame; the window-inset work
+                // (setDecorFitsSystemWindows) and the Reels player hand-off run right after that frame is drawn,
+                // so the nav indicator / ripple / new page appear first.
+                applyPagerSwipe(position);
+                applyReelsNavChrome(position == TAB_REELS);
+                scheduleTabHeavyWork();
                 prevTabPosition = position;
             }
         });
 
-        binding.bottomNav.setOnItemSelectedListener(item -> {
-            int id = item.getItemId();
+        binding.bottomNav.setOnItemSelectedListener(id -> {
             // false = instant switch (no scroll animation) — WhatsApp/Instagram jaisa snap
             if      (id == R.id.nav_chats)  { binding.viewPager.setCurrentItem(TAB_CHATS, false); }
             else if (id == R.id.nav_status) {
@@ -495,6 +564,15 @@ public class MainActivity extends AppCompatActivity
                 clearBadge(R.id.nav_calls);
             }
             return true;
+        });
+
+        // v1156: WhatsApp-style — tapping the already-selected tab scrolls its list to top.
+        binding.bottomNav.setOnItemReselectedListener(id -> {
+            if (id != R.id.nav_chats) return;
+            androidx.fragment.app.Fragment f = getSupportFragmentManager()
+                    .findFragmentByTag("f" + binding.viewPager.getAdapter().getItemId(TAB_CHATS));
+            if (f instanceof com.callx.app.chatlist.ChatsFragment)
+                ((com.callx.app.chatlist.ChatsFragment) f).scrollToTop();
         });
 
         binding.fabAction.setOnClickListener(v -> {
@@ -530,9 +608,30 @@ public class MainActivity extends AppCompatActivity
             startupQueue.add(() -> YouTubeNotificationWorker.schedule(this));
         }
         startupQueue.add(() -> com.callx.app.feed.StatusCardViewPool.warm(this, 7)); // v952: Status carousel cards pre-inflated off-thread
+        startupQueue.add(this::prewarmTabLayouts);   // v1157: first tap on Status/Calls/Reels no longer pays cold inflate
         // Wait for the first frame, then drain.
         binding.getRoot().post(() -> android.view.Choreographer.getInstance().postFrameCallback(
                 f -> startupHandler.postDelayed(this::drainStartupQueue, 150L)));
+    }
+
+    /**
+     * v1157: inflate the Status / Calls / Reels fragment layouts once on a low-priority worker thread
+     * and throw the result away. This warms class loading, the XML/resource caches and the drawable
+     * cache, so the first real tab open (on the main thread) is much cheaper. Best effort: any view that
+     * needs a Looper simply throws on the worker and is ignored.
+     */
+    private void prewarmTabLayouts() {
+        final android.view.LayoutInflater li = getLayoutInflater().cloneInContext(this);
+        final int[] layouts = { R.layout.fragment_status, R.layout.fragment_calls, R.layout.fragment_reels };
+        final Thread t = new Thread(() -> {
+            for (int id : layouts) {
+                if (isFinishing() || isDestroyed()) return;
+                try { li.inflate(id, null, false); } catch (Throwable ignored) { /* best effort */ }
+            }
+        }, "tab-prewarm");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        t.start();
     }
 
     private void drainStartupQueue() {
@@ -638,12 +737,12 @@ public class MainActivity extends AppCompatActivity
     // onDetachedFromRecyclerView for the hand-off that keeps it alive.
     private void cacheHeaderViews() {
         headerView = binding.appBarLayout;
-        navContainerView = binding.navContainer;
+        navContainerView = binding.bottomNav;   // v1156: wrapper removed — nav is the container itself
         notificationBadgeView = binding.tvNotifBadge;
         // v949: return-to-call banner + voice mini player are ViewStubs, resolved lazily (ensureReturnBanner /
         // ensureMiniPlayer) — not even inflated unless a call / voice note is active.
         returnToCallBannerView = null;
-        viewPagerMargins = (ViewGroup.MarginLayoutParams) binding.viewPager.getLayoutParams();
+        navDividerView = binding.navDivider;
         chromeStateInitialized = false;
     }
 
@@ -1089,13 +1188,25 @@ public class MainActivity extends AppCompatActivity
     private void updateFab(int position) {
         if (position == fabPosition) return;
         fabPosition = position;
+        int res;
         switch (position) {
-            case TAB_CHATS:  binding.fabAction.setImageResource(R.drawable.ic_status_add); break;
-            case TAB_STATUS: binding.fabAction.setImageResource(R.drawable.ic_camera);     break;
-            case TAB_REELS:  binding.fabAction.setImageResource(R.drawable.ic_add_reels);  break;
-            case TAB_CALLS:  binding.fabAction.setImageResource(R.drawable.ic_phone);      break;
+            case TAB_CHATS:  res = R.drawable.ic_status_add; break;
+            case TAB_STATUS: res = R.drawable.ic_camera;     break;
+            case TAB_REELS:  res = R.drawable.ic_add_reels;  break;
+            case TAB_CALLS:  res = R.drawable.ic_phone;      break;
+            default: return;
         }
+        // v1157: vector is inflated once per tab, later switches reuse the Drawable
+        // (setImageResource re-decoded the VectorDrawable XML on every tab change).
+        if (position < 0 || position >= fabIcons.length) return;
+        android.graphics.drawable.Drawable d = fabIcons[position];
+        if (d == null) {
+            d = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, res);
+            fabIcons[position] = d;
+        }
+        binding.fabAction.setImageDrawable(d);
     }
+    private final android.graphics.drawable.Drawable[] fabIcons = new android.graphics.drawable.Drawable[4];
 
     private void loadMyAvatar() {
         String uid = currentUid();
@@ -1148,6 +1259,7 @@ public class MainActivity extends AppCompatActivity
     }
 
     // ── Badge System ────────────────────────────────────────────────────────
+
     private void startBadgeListeners() {
         String uid = currentUid();
         if (uid == null) return;
@@ -1157,33 +1269,45 @@ public class MainActivity extends AppCompatActivity
         badgeListenersUid = uid;
 
         // 1. Unread chats → nav_chats badge
-        unreadChatsListener = new ValueEventListener() {
-            @Override public void onDataChange(DataSnapshot snap) {
-                long total = 0;
-                int threads = 0;
-                for (DataSnapshot c : snap.getChildren()) {
-                    Long u = c.child("unread").getValue(Long.class);
-                    if (u != null && u > 0) {
-                        total += u;
-                        threads++;
-                    }
-                }
-                chatBadgeUnread = (int) total;
-                refreshChatsNavBadge();
-                notifChatUnread = threads;
-                updateNotifBadge();
-                lastContactsSnapForStatus = snap;
-                syncStatusBadgeListeners(uid, snap); // v757: follows the server feed (fallback: contact list)
-                maybeStartLegacyStoryNotif(uid, snap);
+        // v1159: ChildEventListener — only the changed contact row is parsed; total/threads are kept incrementally.
+        contactsChildListener = new ChildEventListener() {
+            @Override public void onChildAdded(DataSnapshot c, String prev) {
+                String k = c.getKey();
+                if (k != null && contactKeySet.add(k)) contactKeysDirty = true;
+                applyContactUnread(c);
+                scheduleBadgeDelta(contactsDeltaRun);
             }
+            @Override public void onChildChanged(DataSnapshot c, String prev) {
+                applyContactUnread(c);
+                scheduleBadgeDelta(contactsDeltaRun);
+            }
+            @Override public void onChildRemoved(DataSnapshot c) {
+                String k = c.getKey();
+                if (k != null) {
+                    if (contactKeySet.remove(k)) contactKeysDirty = true;
+                    Long old = contactUnread.remove(k);
+                    if (old != null && old > 0) { contactUnreadTotal -= old; contactUnreadThreads--; }
+                }
+                scheduleBadgeDelta(contactsDeltaRun);
+            }
+            @Override public void onChildMoved(DataSnapshot c, String prev) {}
             @Override public void onCancelled(DatabaseError e) {}
         };
-        FirebaseUtils.getContactsRef(uid).addValueEventListener(unreadChatsListener);
+        FirebaseUtils.getContactsRef(uid).addChildEventListener(contactsChildListener);
+        // Child events land first, then this fires once: guarantees the initial sync runs even with zero contacts.
+        FirebaseUtils.getContactsRef(uid).addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override public void onDataChange(DataSnapshot snap) {
+                if (!badgeListenersAttached || !uid.equals(badgeListenersUid)) return;
+                contactKeysDirty = true;
+                scheduleBadgeDelta(contactsDeltaRun);
+            }
+            @Override public void onCancelled(DatabaseError e) {}
+        });
 
         // v757: server-built status feed. Re-runs the badge/notification wiring whenever the feed changes.
         statusFeedListener = (feedState, feedOwners) -> {
             if (!badgeListenersAttached || !uid.equals(badgeListenersUid)) return;
-            DataSnapshot cs = lastContactsSnapForStatus;
+            java.util.Set<String> cs = lastContactKeys;
             if (cs != null) {
                 syncStatusBadgeListeners(uid, cs);
                 maybeStartLegacyStoryNotif(uid, cs);
@@ -1215,28 +1339,46 @@ public class MainActivity extends AppCompatActivity
             }
             @Override public void onCancelled(DatabaseError e) {}
         };
-        FirebaseUtils.getCallsRef(uid).addValueEventListener(missedCallsListener);
+        // v1158: only calls newer than the last-seen mark (index: calls/$uid/.indexOn timestamp), capped at 100,
+        // instead of downloading + recounting the whole calls history on every change.
+        long attachSeenTs = getSharedPreferences("callx_prefs", MODE_PRIVATE).getLong("last_seen_calls_ts", 0L);
+        missedCallsQuery = FirebaseUtils.getCallsRef(uid)
+            .orderByChild("timestamp").startAt((double) (attachSeenTs + 1)).limitToLast(100);
+        missedCallsQuery.addValueEventListener(missedCallsListener);
 
         // 3. Unseen statuses → nav_status badge
         //    Cross-references statusSeen/{myUid}/{ownerUid}/{statusId} for accurate count.
         //    Only items whose timestamp is within 24 h AND not in statusSeen are "unseen".
         // Seen map is live: marking a story seen updates the badge immediately.
         // Contact status listeners are attached by syncStatusBadgeListeners() (called from the contacts listener above).
-        unseenStatusListener = new ValueEventListener() {
-            @Override public void onDataChange(DataSnapshot seenSnap) {
-                java.util.Map<String, java.util.Set<String>> seenMap = new java.util.HashMap<>();
-                for (DataSnapshot ownerNode : seenSnap.getChildren()) {
-                    java.util.Set<String> ids = new java.util.HashSet<>();
-                    for (DataSnapshot idNode : ownerNode.getChildren())
-                        ids.add(idNode.getKey());
-                    seenMap.put(ownerNode.getKey(), ids);
-                }
-                lastStatusSeenMap = seenMap;
-                scheduleStatusBadgeRecount();
+        // v1159: child-delta per owner (only the changed owner's seen-ids are rebuilt).
+        statusSeenChildListener = new ChildEventListener() {
+            private void put(DataSnapshot owner) {
+                String k = owner.getKey();
+                if (k == null) return;
+                java.util.Set<String> ids = new java.util.HashSet<>();
+                for (DataSnapshot idNode : owner.getChildren()) ids.add(idNode.getKey());
+                seenByOwner.put(k, ids);
+                scheduleBadgeDelta(seenDeltaRun);
             }
+            @Override public void onChildAdded(DataSnapshot d, String p) { put(d); }
+            @Override public void onChildChanged(DataSnapshot d, String p) { put(d); }
+            @Override public void onChildRemoved(DataSnapshot d) {
+                if (d.getKey() != null) seenByOwner.remove(d.getKey());
+                scheduleBadgeDelta(seenDeltaRun);
+            }
+            @Override public void onChildMoved(DataSnapshot d, String p) {}
             @Override public void onCancelled(DatabaseError e) {}
         };
-        FirebaseUtils.getStatusSeenRef(uid).addValueEventListener(unseenStatusListener);
+        FirebaseUtils.getStatusSeenRef(uid).addChildEventListener(statusSeenChildListener);
+        // Initial-load marker: lastStatusSeenMap stays null until seen data landed (no flash of a wrong badge).
+        FirebaseUtils.getStatusSeenRef(uid).addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override public void onDataChange(DataSnapshot snap) {
+                if (!badgeListenersAttached || !uid.equals(badgeListenersUid)) return;
+                scheduleBadgeDelta(seenDeltaRun);
+            }
+            @Override public void onCancelled(DatabaseError e) {}
+        });
 
         // 4. Unread group messages → folded into the nav_chats badge (Groups tab removed)
         groupListPrefs = getSharedPreferences("group_list_settings", MODE_PRIVATE);
@@ -1244,18 +1386,25 @@ public class MainActivity extends AppCompatActivity
             if ("muted_ids".equals(key) || "archived".equals(key)) recomputeGroupBadge();
         };
         groupListPrefs.registerOnSharedPreferenceChangeListener(groupPrefsListener);
-        unreadGroupsListener = new ValueEventListener() {
-            @Override public void onDataChange(DataSnapshot snap) {
-                groupUnreadById.clear();
-                for (DataSnapshot g : snap.getChildren()) {
-                    Long u = g.child("unread").getValue(Long.class);
-                    if (g.getKey() != null && u != null && u > 0) groupUnreadById.put(g.getKey(), u);
-                }
-                recomputeGroupBadge();
+        // v1159: child-delta; groupUnreadById updated per group, badge recomputed once per burst.
+        userGroupsChildListener = new ChildEventListener() {
+            private void apply(DataSnapshot g) {
+                String k = g.getKey();
+                if (k == null) return;
+                Long u = g.child("unread").getValue(Long.class);
+                if (u != null && u > 0) groupUnreadById.put(k, u); else groupUnreadById.remove(k);
+                scheduleBadgeDelta(groupsDeltaRun);
             }
+            @Override public void onChildAdded(DataSnapshot g, String p) { apply(g); }
+            @Override public void onChildChanged(DataSnapshot g, String p) { apply(g); }
+            @Override public void onChildRemoved(DataSnapshot g) {
+                if (g.getKey() != null) groupUnreadById.remove(g.getKey());
+                scheduleBadgeDelta(groupsDeltaRun);
+            }
+            @Override public void onChildMoved(DataSnapshot g, String p) {}
             @Override public void onCancelled(DatabaseError e) {}
         };
-        FirebaseUtils.getUserGroupsRef(uid).addValueEventListener(unreadGroupsListener);
+        FirebaseUtils.getUserGroupsRef(uid).addChildEventListener(userGroupsChildListener);
 
         // 5. Unread reel notifications → nav_reels badge
         unreadReelNotifsListener = new ValueEventListener() {
@@ -1271,8 +1420,11 @@ public class MainActivity extends AppCompatActivity
             }
             @Override public void onCancelled(DatabaseError e) {}
         };
-        FirebaseUtils.db().getReference("reel_notifications")
-            .child(uid).addValueEventListener(unreadReelNotifsListener);
+        // v1158: bounded to the newest 100 (index: reel_notifications/$uid/.indexOn timestamp). 'read' is often
+        // absent on new rows, so equalTo(false) would miss them; a recent window keeps the same count semantics.
+        unreadReelNotifsQuery = FirebaseUtils.db().getReference("reel_notifications")
+            .child(uid).orderByChild("timestamp").limitToLast(100);
+        unreadReelNotifsQuery.addValueEventListener(unreadReelNotifsListener);
     }
 
     // ── Status badge: expiry-aware count ───────────────────────────────────
@@ -1299,11 +1451,10 @@ public class MainActivity extends AppCompatActivity
     }
 
     /** Keeps one status/{uid} listener per contact (adds new ones, drops removed ones). */
-    private void syncStatusBadgeListeners(String myUid, DataSnapshot contactsSnap) {
+    private void syncStatusBadgeListeners(String myUid, java.util.Set<String> contactKeys) {
         if (!badgeListenersAttached || !myUid.equals(badgeListenersUid)) return;
         java.util.Set<String> want = new java.util.HashSet<>();
-        for (DataSnapshot c : contactsSnap.getChildren()) {
-            String k = c.getKey();
+        for (String k : contactKeys) {
             if (k != null && !k.isEmpty() && !k.equals(myUid)) want.add(k);
         }
         // v757: only contacts that currently have a live, visible status need a listener.
@@ -1342,6 +1493,8 @@ public class MainActivity extends AppCompatActivity
         if (changed) scheduleStatusBadgeRecount();
     }
 
+    private final java.util.Map<String, String> warmedStatusKeys = new java.util.HashMap<>();   // v1158
+
     /** v557: preload the contact's latest live status thumb with the exact request the carousel card will use. */
     private void prewarmStatusCard(DataSnapshot ownerSnap) {
         try {
@@ -1357,6 +1510,13 @@ public class MainActivity extends AppCompatActivity
                 if (ts > bestTs) { bestTs = ts; best = st; }
             }
             if (best == null) return;
+            // v1158: snapshot fires on every view/reply count change too; warm only when the newest status changed.
+            final String ownerKey = ownerSnap.getKey();
+            final String warmKey = best.getKey() + ":" + bestTs;
+            if (ownerKey != null) {
+                if (warmKey.equals(warmedStatusKeys.get(ownerKey))) return;
+                warmedStatusKeys.put(ownerKey, warmKey);
+            }
             com.callx.app.feed.StatusCardPrewarm.warm(getApplicationContext(),
                     best.child("type").getValue(String.class),
                     best.child("thumbnailUrl").getValue(String.class),
@@ -1400,34 +1560,40 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void detachBadgeListeners() {
+        contactUnread.clear(); contactKeySet.clear(); seenByOwner.clear();
+        contactUnreadTotal = 0; contactUnreadThreads = 0; contactKeysDirty = false;
+        badgeDeltaHandler.removeCallbacks(contactsDeltaRun);
+        badgeDeltaHandler.removeCallbacks(seenDeltaRun);
+        badgeDeltaHandler.removeCallbacks(groupsDeltaRun);
+        groupUnreadById.clear();
         statusBadgeHandler.removeCallbacks(statusBadgeRecount);
         lastStatusSeenMap = null;
         for (java.util.Map.Entry<String, ValueEventListener> e : statusBadgeListeners.entrySet())
             FirebaseUtils.getStatusRef().child(e.getKey()).removeEventListener(e.getValue());
         statusBadgeListeners.clear();
         statusBadgeSnaps.clear();
+        warmedStatusKeys.clear();
         if (statusFeedListener != null) {
             com.callx.app.utils.StatusFeedHub.detach(statusFeedListener);
             statusFeedListener = null;
         }
-        lastContactsSnapForStatus = null;
+        lastContactKeys = null;
         String uid = badgeListenersUid;
         if (uid != null) {
-            if (unreadChatsListener != null) {
-                FirebaseUtils.getContactsRef(uid).removeEventListener(unreadChatsListener);
+            if (contactsChildListener != null) {
+                FirebaseUtils.getContactsRef(uid).removeEventListener(contactsChildListener);
             }
-            if (missedCallsListener != null) {
-                FirebaseUtils.getCallsRef(uid).removeEventListener(missedCallsListener);
+            if (missedCallsListener != null && missedCallsQuery != null) {
+                missedCallsQuery.removeEventListener(missedCallsListener);
             }
-            if (unseenStatusListener != null) {
-                FirebaseUtils.getStatusSeenRef(uid).removeEventListener(unseenStatusListener);
+            if (statusSeenChildListener != null) {
+                FirebaseUtils.getStatusSeenRef(uid).removeEventListener(statusSeenChildListener);
             }
-            if (unreadGroupsListener != null) {
-                FirebaseUtils.getUserGroupsRef(uid).removeEventListener(unreadGroupsListener);
+            if (userGroupsChildListener != null) {
+                FirebaseUtils.getUserGroupsRef(uid).removeEventListener(userGroupsChildListener);
             }
-            if (unreadReelNotifsListener != null) {
-                FirebaseUtils.db().getReference("reel_notifications").child(uid)
-                        .removeEventListener(unreadReelNotifsListener);
+            if (unreadReelNotifsListener != null && unreadReelNotifsQuery != null) {
+                unreadReelNotifsQuery.removeEventListener(unreadReelNotifsListener);
             }
         }
         for (java.util.Map.Entry<DatabaseReference, ChildEventListener> entry
@@ -1436,15 +1602,17 @@ public class MainActivity extends AppCompatActivity
         }
         storyStatusListeners.clear();
         storyListenersLoading = false;
-        unreadChatsListener = null;
+        contactsChildListener = null;
         missedCallsListener = null;
-        unseenStatusListener = null;
-        unreadGroupsListener = null;
+        missedCallsQuery = null;
+        statusSeenChildListener = null;
+        userGroupsChildListener = null;
         if (groupListPrefs != null && groupPrefsListener != null) {
             groupListPrefs.unregisterOnSharedPreferenceChangeListener(groupPrefsListener);
         }
         groupPrefsListener = null;
         unreadReelNotifsListener = null;
+        unreadReelNotifsQuery = null;
         badgeListenersAttached = false;
         badgeListenersUid = null;
     }
@@ -1483,38 +1651,55 @@ public class MainActivity extends AppCompatActivity
             });
     }
 
+    // v1161: the decoded 24dp circle is cached on disk (cacheDir/reels_nav_avatar_<urlhash>.png), so a cold
+    // start decodes a tiny PNG instead of running Glide (network/disk cache + circleCrop transform) again.
     private void applyReelsAvatar(String url) {
         if (url == null || url.isEmpty() || url.equals(reelsAvatarLoadedUrl)) return;
         reelsAvatarLoadedUrl = url;
-        int iconSizePx = (int) (24 * getResources().getDisplayMetrics().density);
+        final int iconSizePx = (int) (24 * getResources().getDisplayMetrics().density);
+        final java.io.File cacheFile = new java.io.File(getCacheDir(),
+                "reels_nav_avatar_" + Integer.toHexString(url.hashCode()) + ".png");
+        if (!cacheFile.exists()) {
+            loadReelsAvatarViaGlide(url, iconSizePx, cacheFile);
+            return;
+        }
+        new Thread(() -> {
+            final Bitmap bmp = android.graphics.BitmapFactory.decodeFile(cacheFile.getAbsolutePath());
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || !url.equals(reelsAvatarLoadedUrl)) return;
+                if (bmp != null) setReelsNavIcon(bmp);
+                else loadReelsAvatarViaGlide(url, iconSizePx, cacheFile);   // corrupt cache file
+            });
+        }, "reels-nav-avatar").start();
+    }
+
+    private void setReelsNavIcon(Bitmap resource) {
+        // v1162: LiteBottomNav draws the override as-is (never tinted), same in selected / unselected state.
+        binding.bottomNav.setIconOverride(R.id.nav_reels, new BitmapDrawable(getResources(), resource));
+    }
+
+    private void loadReelsAvatarViaGlide(String url, int iconSizePx, java.io.File cacheFile) {
         reelsAvatarTarget = new CustomTarget<Bitmap>() {
             @Override public void onResourceReady(
                     @NonNull Bitmap resource,
                     @Nullable Transition<? super Bitmap> transition) {
-                android.view.MenuItem item = binding.bottomNav.getMenu()
-                        .findItem(R.id.nav_reels);
-                if (item == null) return;
-                item.setIcon(new BitmapDrawable(getResources(), resource));
-                // BottomNavigationView's default tint would grey out the avatar.
-                if (binding.bottomNav.getChildCount() > 0
-                        && binding.bottomNav.getChildAt(0)
-                        instanceof com.google.android.material.bottomnavigation.BottomNavigationMenuView) {
-                    com.google.android.material.bottomnavigation.BottomNavigationMenuView menuView =
-                            (com.google.android.material.bottomnavigation.BottomNavigationMenuView)
-                                    binding.bottomNav.getChildAt(0);
-                    for (int i = 0; i < menuView.getChildCount(); i++) {
-                        View child = menuView.getChildAt(i);
-                        if (child instanceof com.google.android.material.bottomnavigation.BottomNavigationItemView) {
-                            com.google.android.material.bottomnavigation.BottomNavigationItemView itemView =
-                                    (com.google.android.material.bottomnavigation.BottomNavigationItemView) child;
-                            if (itemView.getItemData() != null
-                                    && itemView.getItemData().getItemId() == R.id.nav_reels) {
-                                itemView.setIconTintList(null);
-                                break;
-                            }
+                setReelsNavIcon(resource);
+                // Tiny copy (24dp) -> written off the main thread; stale files of older urls are removed.
+                final Bitmap copy = resource.copy(Bitmap.Config.ARGB_8888, false);
+                if (copy == null) return;
+                new Thread(() -> {
+                    try {
+                        java.io.File dir = cacheFile.getParentFile();
+                        java.io.File[] old = dir == null ? null : dir.listFiles(
+                                (d, n) -> n.startsWith("reels_nav_avatar_") && !n.equals(cacheFile.getName()));
+                        if (old != null) for (java.io.File o : old) o.delete();
+                        java.io.File tmp = new java.io.File(dir, cacheFile.getName() + ".tmp");
+                        try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                            copy.compress(Bitmap.CompressFormat.PNG, 100, out);
                         }
-                    }
-                }
+                        if (!tmp.renameTo(cacheFile)) tmp.delete();
+                    } catch (Exception ignored) {}
+                }, "reels-nav-avatar-save").start();
             }
             @Override public void onLoadCleared(@Nullable android.graphics.drawable.Drawable p) {}
         };
@@ -1543,7 +1728,7 @@ public class MainActivity extends AppCompatActivity
             if (badge.getVisibility() != View.VISIBLE) badge.setVisibility(View.VISIBLE);
         } else {
             lastNotificationBadgeText = null;
-            if (badge.getVisibility() != View.GONE) badge.setVisibility(View.GONE);
+            if (badge.getVisibility() != View.INVISIBLE) badge.setVisibility(View.INVISIBLE);   // v1160: INVISIBLE = no relayout
         }
     }
 
@@ -1555,24 +1740,40 @@ public class MainActivity extends AppCompatActivity
         setBadge(R.id.nav_chats, chatBadgeUnread + groupBadgeUnread);
     }
 
+    // v1162: badge updates are coalesced. Several Firebase events in one frame only record the latest count
+    // per tab; ONE posted flush applies them (LiteBottomNav.setBadge only flips text/visibility on change).
+    private final android.util.SparseIntArray pendingBadges = new android.util.SparseIntArray(4);
+    private boolean badgeFlushPosted;
+    private final Runnable badgeFlush = () -> {
+        badgeFlushPosted = false;
+        if (binding == null) return;
+        for (int i = 0; i < pendingBadges.size(); i++) {
+            final int id = pendingBadges.keyAt(i);
+            final int count = pendingBadges.valueAt(i);
+            Integer previous = navBadgeCounts.get(id);
+            if (previous != null && previous == count) continue;
+            navBadgeCounts.put(id, count);
+            binding.bottomNav.setBadge(id, count);
+        }
+        pendingBadges.clear();
+    };
+
     private void setBadge(int navItemId, int count) {
-        Integer previous = navBadgeCounts.get(navItemId);
-        if (previous != null && previous == count) return;
-        navBadgeCounts.put(navItemId, count);
-        if (count > 0) {
-            BadgeDrawable badge = binding.bottomNav.getOrCreateBadge(navItemId);
-            badge.setVisible(true);
-            badge.setNumber(count);
-            badge.setBackgroundColor(0xFFEF4444); // red badge
-            badge.setBadgeTextColor(0xFFFFFFFF);
-        } else {
-            clearBadge(navItemId);
+        Integer applied = navBadgeCounts.get(navItemId);
+        if (pendingBadges.indexOfKey(navItemId) < 0 && applied != null && applied == count) return;
+        pendingBadges.put(navItemId, count);
+        if (!badgeFlushPosted) {
+            badgeFlushPosted = true;
+            startupHandler.post(badgeFlush);
         }
     }
 
     private void clearBadge(int navItemId) {
+        pendingBadges.delete(navItemId);   // a queued count for this tab must not resurrect it
+        Integer applied = navBadgeCounts.get(navItemId);
+        if (applied != null && applied == 0) return;
         navBadgeCounts.put(navItemId, 0);
-        binding.bottomNav.removeBadge(navItemId);
+        binding.bottomNav.setBadge(navItemId, 0);
     }
 
     /**
@@ -1586,8 +1787,10 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void setMainNavVisible(boolean navVisible, boolean headerVisible) {
-        int navVisibility = navVisible ? View.VISIBLE : View.GONE;
-        int headerVisibility = headerVisible ? View.VISIBLE : View.GONE;
+        // v1161: INVISIBLE (not GONE) for nav/divider/FAB: they are overlays now, so toggling never relayouts the pager.
+        int navVisibility = navVisible ? View.VISIBLE : View.INVISIBLE;
+        // v1158: INVISIBLE (not GONE): header is an overlay now, so hiding it must not trigger a CoordinatorLayout relayout.
+        int headerVisibility = headerVisible ? View.VISIBLE : View.INVISIBLE;
         boolean changed = !chromeStateInitialized
                 || chromeNavVisible != navVisible
                 || chromeHeaderVisible != headerVisible;
@@ -1601,38 +1804,24 @@ public class MainActivity extends AppCompatActivity
             navContainerView.setVisibility(navVisibility);
             changed = true;
         }
-        if (binding.fabAction.getVisibility() != navVisibility) {
-            binding.fabAction.setVisibility(navVisibility);
+        // v1162: on Status the fragment draws its own pencil + camera FAB stack: the shared FAB stays INVISIBLE
+        // there (was a third FAB drawn on top of the two = extra shadow/overdraw pass).
+        final int fabVisibility = (navVisible && fabPosition != TAB_STATUS) ? View.VISIBLE : View.INVISIBLE;
+        if (binding.fabAction.getVisibility() != fabVisibility) {
+            binding.fabAction.setVisibility(fabVisibility);
+            changed = true;
+        }
+        if (navDividerView != null && navDividerView.getVisibility() != navVisibility) {
+            navDividerView.setVisibility(navVisibility);
             changed = true;
         }
 
-        int density = Math.round(getResources().getDisplayMetrics().density);
-        int topMargin = headerVisible ? 56 * density : 0;
-        int bottomMargin = navVisible ? 58 * density : 0;
-        if (viewPagerMargins == null) {
-            viewPagerMargins = (ViewGroup.MarginLayoutParams)
-                    binding.viewPager.getLayoutParams();
-        }
-        if (viewPagerMargins.topMargin != topMargin
-                || viewPagerMargins.bottomMargin != bottomMargin) {
-            viewPagerMargins.topMargin = topMargin;
-            viewPagerMargins.bottomMargin = bottomMargin;
-            binding.viewPager.setLayoutParams(viewPagerMargins);
-            changed = true;
-        }
-
-        int background = navVisible ? 0xFFF5F6FA : 0xFF000000;
-        if (chromeBackgroundColor != background) {
-            binding.getRoot().setBackgroundColor(background);
-            chromeBackgroundColor = background;
-            changed = true;
-        }
+        // v1161: pager margin + root background are no longer touched here (pager is constant full-size,
+        // pages draw their own colour; Reels page is black itself) = no setLayoutParams, no root invalidate.
         chromeNavVisible = navVisible;
         chromeHeaderVisible = headerVisible;
         chromeStateInitialized = true;
-        // Visibility/margin changes already schedule layout. Avoid the
-        // unconditional requestLayout() that used to run on every tab event.
-        if (changed) binding.viewPager.invalidate();
+        // Visibility changes invalidate themselves; nothing else to do (v1161).
     }
 
     /**
@@ -1670,6 +1859,44 @@ public class MainActivity extends AppCompatActivity
      *                    - Normal mode:    phone status bar + nav bar VISIBLE
      *                      (only the app's own header/tab-bar stay hidden).
      */
+    // ── v1162 helpers ─────────────────────────────────────────────────────
+    private boolean reelSwipeAllowed = true;   // driven by ReelTabSwipeLock (multi-photo reel on screen = false)
+
+    private void applyPagerSwipe(int position) {
+        final boolean enabled = position == TAB_REELS && reelSwipeAllowed;
+        if (binding.viewPager.isUserInputEnabled() != enabled) binding.viewPager.setUserInputEnabled(enabled);
+    }
+
+    /** Cheap part of the tab chrome (visibility flips only): runs synchronously on the tab frame. */
+    private void applyReelsNavChrome(boolean isReelsTab) {
+        if (!isReelsTab) setMainNavVisible(true, binding.viewPager.getCurrentItem() == TAB_CHATS);
+        else             setMainNavVisible(false, false);
+    }
+
+    private boolean tabHeavyPosted;
+    private final Runnable tabHeavyRunnable = () -> {
+        tabHeavyPosted = false;
+        if (isFinishing() || isDestroyed() || binding == null) return;
+        final int pos = binding.viewPager.getCurrentItem();   // latest tab wins if taps came in quick succession
+        applyReelsSystemBars(pos == TAB_REELS);
+        notifyReelsTabVisibility(pos == TAB_REELS, pos);
+    };
+
+    /** Window-inset work + Reels player hand-off: one coalesced run right AFTER the tab frame is drawn. */
+    private void scheduleTabHeavyWork() {
+        if (tabHeavyPosted) return;
+        tabHeavyPosted = true;
+        android.view.Choreographer.getInstance().postFrameCallback(t -> startupHandler.post(tabHeavyRunnable));
+    }
+
+    private void applyReelsSystemBars(boolean isReelsTab) {
+        if (!isReelsTab) {
+            setImmersiveMode(false);
+            return;
+        }
+        setReelsSystemBarsVisible(com.callx.app.utils.ReelDisplayModePrefs.isNormalMode(this));
+    }
+
     private void applyReelsTabChrome(boolean isReelsTab) {
         if (!isReelsTab) {
             setMainNavVisible(true, binding.viewPager.getCurrentItem() == TAB_CHATS);
@@ -2008,7 +2235,7 @@ public class MainActivity extends AppCompatActivity
     }
 
     /** v757: per-contact story-notification listeners are only the fallback when the server feed is unavailable. */
-    private void maybeStartLegacyStoryNotif(String uid, DataSnapshot contactsSnap) {
+    private void maybeStartLegacyStoryNotif(String uid, java.util.Set<String> contactsSnap) {
         com.callx.app.utils.StatusFeedHub.State st = com.callx.app.utils.StatusFeedHub.state();
         if (st == com.callx.app.utils.StatusFeedHub.State.READY) {
             if (!storyStatusListeners.isEmpty()) {
@@ -2061,9 +2288,8 @@ public class MainActivity extends AppCompatActivity
      * statuses/{contactUid} for each contact. When a new child is added (new status
      * posted), enqueues StoryNotificationWorker to show a notification kill-safely.
      */
-    private void loadContactUidsForStoryNotif(String myUid, DataSnapshot snap) {
-        for (DataSnapshot c : snap.getChildren()) {
-                        String contactUid = c.getKey();
+    private void loadContactUidsForStoryNotif(String myUid, java.util.Set<String> snap) {
+        for (final String contactUid : snap) {
                         if (contactUid == null) continue;
 
                         // Fetch contact's name + photo for the notification

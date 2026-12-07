@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="brand_primary">#4CAF50</color>
+    <!-- v1155: header wordmark green — contrast-checked per theme (AA on white / black) -->
+    <color name="callx_title">#2E7D32</color>
     <color name="brand_primary_dark">#388E3C</color>
     <color name="brand_accent">#22D3A6</color>
     <color name="brand_gradient_start">#4CAF50</color>
@@ -83,4 +85,9 @@
     <color name="shimmer_base">#E0E0E0</color>
     <!-- Error / destructive colour -->
     <color name="error">#EF4444</color>
+    <!-- v1156: bottom nav -->
+    <color name="nav_active">#14532D</color>
+    <color name="nav_inactive">#475569</color>
+    <color name="nav_indicator">#D9FDD3</color>
+    <color name="nav_badge">#1DAA61</color>
 </resources>

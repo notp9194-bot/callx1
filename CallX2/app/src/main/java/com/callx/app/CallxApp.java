@@ -420,7 +420,6 @@ public class CallxApp extends Application implements Configuration.Provider {
                     "com.callx.app.chatlist.canvas.ChatRowAvatarView",
                     "com.callx.app.chatlist.canvas.ChatRowMetaView",
                     "com.google.android.material.bottomnavigation.BottomNavigationView",
-                    "com.google.android.material.appbar.AppBarLayout",
                     "androidx.viewpager2.widget.ViewPager2",
                     "com.callx.app.databinding.ActivityMainBinding"
             };

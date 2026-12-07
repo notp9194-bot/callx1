@@ -25,6 +25,34 @@
         <item name="android:windowContentTransitions">true</item>
     </style>
 
+    <!-- v1155: Chats header wordmark "CallX" — bold, larger, brand green,
+         slightly tight tracking (logo look). includeFontPadding=false trims
+         extra vertical padding so it centres exactly in the toolbar. -->
+    <style name="TextAppearance.CallX.ToolbarTitle" parent="TextAppearance.Material3.TitleLarge">
+        <item name="android:textSize">22sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textColor">@color/callx_title</item>
+        <item name="android:letterSpacing">-0.02</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+
+    <!-- v1156: bottom nav styles -->
+    <style name="Widget.CallX.BottomNav.ActiveIndicator" parent="Widget.Material3.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">@color/nav_indicator</item>
+    </style>
+    <style name="TextAppearance.CallX.BottomNav.Active" parent="TextAppearance.Material3.LabelMedium">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textStyle">normal</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="TextAppearance.CallX.BottomNav.Inactive" parent="TextAppearance.Material3.LabelMedium">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textStyle">normal</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+
     <style name="Theme.CallX" parent="Theme.Material3.DayNight.NoActionBar">
         <!-- ADV-OPT (predictive back / shared-element, capture→edit flow):
              cross-Activity scene transitions (the ChatCameraActivity capture

@@ -1,0 +1,209 @@
+package com.callx.app.views;
+
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.util.AttributeSet;
+import android.util.SparseArray;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import androidx.annotation.DrawableRes;
+import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
+import androidx.core.widget.ImageViewCompat;
+
+import com.callx.app.R;
+
+/**
+ * v1162: lightweight replacement for Material BottomNavigationView (4 fixed tabs).
+ * No indicator / label animations, no BadgeDrawable, no menu inflation: a tap = 3 property flips
+ * (pill background, icon drawable + tint, label colour). Same public contract MainActivity used:
+ * setSelectedItemId / getSelectedItemId (fires the listener like Material), item selected/reselected
+ * listeners, per-tab badge, per-tab icon override (Reels avatar).
+ */
+public class LiteBottomNav extends LinearLayout {
+
+    public interface OnSelected   { boolean onSelected(int itemId); }
+    public interface OnReselected { void onReselected(int itemId); }
+
+    private static final class Item {
+        int id;
+        View root;
+        FrameLayout pill;
+        ImageView icon;
+        TextView label;
+        TextView badge;
+        @DrawableRes int iconOn, iconOff;
+        Drawable override;      // e.g. Reels avatar: drawn as-is, never tinted
+        String badgeText;
+    }
+
+    private final SparseArray<Item> items = new SparseArray<>(4);
+    private final int[] order = new int[4];
+    private int count = 0;
+    private int selectedId = View.NO_ID;
+    private OnSelected selectedListener;
+    private OnReselected reselectedListener;
+
+    private final int colActive, colInactive;
+    private final Drawable.ConstantState pillState;
+    private final ColorStateList tintActive, tintInactive;
+    private final int dp;
+
+    public LiteBottomNav(Context c) { this(c, null); }
+
+    public LiteBottomNav(Context c, @Nullable AttributeSet a) {
+        super(c, a);
+        setOrientation(HORIZONTAL);
+        dp = Math.round(getResources().getDisplayMetrics().density);
+        colActive = ContextCompat.getColor(c, R.color.nav_active);
+        colInactive = ContextCompat.getColor(c, R.color.nav_inactive);
+        tintActive = ColorStateList.valueOf(colActive);
+        tintInactive = ColorStateList.valueOf(colInactive);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(ContextCompat.getColor(c, R.color.nav_indicator));
+        pill.setCornerRadius(16 * dp);
+        pillState = pill.getConstantState();
+    }
+
+    /** Adds a tab. Call once per tab, in display order, right after inflate. */
+    public void addItem(int id, int labelRes, @DrawableRes int iconOffRes, @DrawableRes int iconOnRes) {
+        if (count >= order.length) return;
+        final Context c = getContext();
+        final Item it = new Item();
+        it.id = id; it.iconOff = iconOffRes; it.iconOn = iconOnRes;
+
+        LinearLayout root = new LinearLayout(c);
+        root.setOrientation(VERTICAL);
+        root.setGravity(Gravity.CENTER);
+        root.setId(id);
+        root.setClickable(true);
+        root.setFocusable(true);
+        TypedValue tv = new TypedValue();
+        if (c.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true))
+            root.setBackgroundResource(tv.resourceId);
+        root.setContentDescription(c.getString(labelRes));
+        root.setOnClickListener(v -> onItemClick(id));
+
+        FrameLayout pill = new FrameLayout(c);
+        it.pill = pill;
+        ImageView icon = new ImageView(c);
+        icon.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(24 * dp, 24 * dp, Gravity.CENTER);
+        pill.addView(icon, ilp);
+        it.icon = icon;
+
+        TextView badge = new TextView(c);
+        badge.setTextColor(0xFFFFFFFF);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        badge.setGravity(Gravity.CENTER);
+        badge.setIncludeFontPadding(false);
+        badge.setMinWidth(16 * dp);
+        badge.setMinHeight(16 * dp);
+        badge.setPadding(4 * dp, 0, 4 * dp, 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(ContextCompat.getColor(c, R.color.nav_badge));
+        bg.setCornerRadius(999 * dp);
+        badge.setBackground(bg);
+        badge.setVisibility(INVISIBLE);   // INVISIBLE: toggling never relayouts
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        blp.topMargin = 0; blp.setMarginEnd(4 * dp);
+        pill.addView(badge, blp);
+        it.badge = badge;
+
+        root.addView(pill, new LinearLayout.LayoutParams(64 * dp, 32 * dp));
+
+        TextView label = new TextView(c);
+        label.setText(labelRes);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        label.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        label.setMaxLines(1);
+        label.setIncludeFontPadding(false);
+        label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.topMargin = 4 * dp;
+        root.addView(label, llp);
+        it.label = label;
+        it.root = root;
+
+        addView(root, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        items.put(id, it);
+        order[count++] = id;
+        render(it, false);
+        if (selectedId == View.NO_ID) {           // first tab starts selected (listener not set yet)
+            selectedId = id;
+            render(it, true);
+        }
+    }
+
+    private void onItemClick(int id) {
+        if (id == selectedId) {
+            if (reselectedListener != null) reselectedListener.onReselected(id);
+        } else {
+            setSelectedItemId(id);
+        }
+    }
+
+    /** Same contract as Material: updates the UI, then fires the selected listener. */
+    public void setSelectedItemId(int id) {
+        if (id == selectedId) return;
+        Item next = items.get(id);
+        if (next == null) return;
+        Item prev = items.get(selectedId);
+        selectedId = id;
+        if (prev != null) render(prev, false);
+        render(next, true);
+        if (selectedListener != null) selectedListener.onSelected(id);
+    }
+
+    public int getSelectedItemId() { return selectedId; }
+
+    public void setOnItemSelectedListener(@Nullable OnSelected l) { selectedListener = l; }
+    public void setOnItemReselectedListener(@Nullable OnReselected l) { reselectedListener = l; }
+
+    /** Draws this drawable as-is (no tint, same for both states) — Reels avatar. */
+    public void setIconOverride(int id, @Nullable Drawable d) {
+        Item it = items.get(id);
+        if (it == null) return;
+        it.override = d;
+        render(it, id == selectedId);
+    }
+
+    /** count <= 0 hides the badge. Text and visibility are only touched when they change. */
+    public void setBadge(int id, int n) {
+        Item it = items.get(id);
+        if (it == null) return;
+        if (n <= 0) {
+            if (it.badge.getVisibility() != INVISIBLE) it.badge.setVisibility(INVISIBLE);
+            it.badgeText = null;
+            return;
+        }
+        String t = n > 99 ? "99+" : String.valueOf(n);
+        if (!t.equals(it.badgeText)) { it.badgeText = t; it.badge.setText(t); }
+        if (it.badge.getVisibility() != VISIBLE) it.badge.setVisibility(VISIBLE);
+    }
+
+    private void render(Item it, boolean selected) {
+        it.pill.setBackground(selected ? pillState.newDrawable() : null);
+        it.label.setTextColor(selected ? colActive : colInactive);
+        it.root.setSelected(selected);
+        if (it.override != null) {
+            it.icon.setImageDrawable(it.override);
+            ImageViewCompat.setImageTintList(it.icon, null);
+        } else {
+            it.icon.setImageResource(selected ? it.iconOn : it.iconOff);
+            ImageViewCompat.setImageTintList(it.icon, selected ? tintActive : tintInactive);
+        }
+    }
+}
