@@ -2070,11 +2070,11 @@ public class MainActivity extends AppCompatActivity
         if (chatsChromeState == (chats ? 1 : 0)) return;
         chatsChromeState = chats ? 1 : 0;
         binding.bottomNav.setNeon(chats);
-        binding.fabAction.setBackgroundTintList(android.content.res.ColorStateList.valueOf(chats ? 0xFF10D955
+        binding.fabAction.setBackgroundTintList(android.content.res.ColorStateList.valueOf(chats ? getColor(com.callx.app.core.R.color.neon_fab)
                 : androidx.core.content.ContextCompat.getColor(this, R.color.brand_primary)));
         if (android.os.Build.VERSION.SDK_INT >= 28) {
-            binding.fabAction.setOutlineSpotShadowColor(chats ? 0xFF1BF25E : 0xFF000000);
-            binding.fabAction.setOutlineAmbientShadowColor(chats ? 0xFF1BF25E : 0xFF000000);
+            binding.fabAction.setOutlineSpotShadowColor(chats ? getColor(com.callx.app.core.R.color.neon_fab) : 0xFF000000);
+            binding.fabAction.setOutlineAmbientShadowColor(chats ? getColor(com.callx.app.core.R.color.neon_fab) : 0xFF000000);
         }
         binding.fabAction.setCompatElevation((chats ? 10f : 2f) * getResources().getDisplayMetrics().density);
         if (navDividerView != null && chats) navDividerView.setVisibility(View.INVISIBLE);

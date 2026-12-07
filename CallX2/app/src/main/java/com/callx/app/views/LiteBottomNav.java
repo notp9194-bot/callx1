@@ -242,7 +242,7 @@ public class LiteBottomNav extends LinearLayout {
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                     new int[]{0x1A00E652, 0x4D00C845});
             g.setCornerRadius(30 * dp);
-            g.setStroke(dp, 0xAA1BF25E);
+            g.setStroke(dp, getContext().getColor(com.callx.app.core.R.color.neon_stroke_strong));
             it.root.setBackground(g);
         } else {
             TypedValue tv = new TypedValue();

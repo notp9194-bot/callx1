@@ -43,7 +43,7 @@
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:hint="Search contacts"
-            android:textColorHint="@color/text_muted"
+            android:textColorHint="@color/neon_text2"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
             android:background="@null"

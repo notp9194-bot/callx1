@@ -1,14 +1,23 @@
 <resources>
-    <color name="neon_bg">#FFF6FBF7</color>
-    <color name="neon_card_top">#F2FFFFFF</color>
-    <color name="neon_card_bottom">#F2F1F8F3</color>
-    <color name="neon_surface">#F2FFFFFF</color>
+    <color name="neon_bg">#FFF7F9F8</color>
+    <color name="neon_card_top">#FFFFFFFF</color>
+    <color name="neon_card_bottom">#FFFFFFFF</color>
+    <color name="neon_surface">#FFFFFFFF</color>
     <color name="neon_text">#FF0C1410</color>
-    <color name="neon_text2">#FF55615A</color>
-    <color name="neon_line">#1F0B3D1E</color>
-    <color name="neon_wave_a">#4D2EE66B</color>
+    <color name="neon_text2">#FF47534C</color>
+    <color name="neon_line">#330B3D1E</color>
+    <color name="neon_wave_a">#262EE66B</color>
     <color name="neon_wave_b">#052EE66B</color>
-    <color name="neon_accent">#FF00A844</color>
+    <color name="neon_accent">#FF00742F</color>
     <color name="neon_circle">#FFEEF1F6</color>
     <color name="neon_circle_call">#FFE2F6E9</color>
+    <color name="neon_fill">#FF00803A</color>
+    <color name="neon_fill_top">#FF00803A</color>
+    <color name="neon_badge">#FF00803A</color>
+    <color name="neon_fab">#FF00803A</color>
+    <color name="neon_glow">#1400803A</color>
+    <color name="neon_glow_strong">#3300803A</color>
+    <color name="neon_stroke">#9900742F</color>
+    <color name="neon_stroke_strong">#FF00742F</color>
+    <color name="neon_call_icon">#FF00742F</color>
 </resources>

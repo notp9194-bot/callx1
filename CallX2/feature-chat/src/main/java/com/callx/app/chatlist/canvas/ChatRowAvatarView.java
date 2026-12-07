@@ -138,7 +138,7 @@ public class ChatRowAvatarView extends View {
 
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(borderPx);
-        borderPaint.setColor(0xFF1BF25E);
+        borderPaint.setColor(ctx.getColor(com.callx.app.core.R.color.neon_accent));
 
         scrimPaint.setColor(COLOR_SCRIM);
         checkPaint.setStyle(Paint.Style.FILL);
@@ -263,7 +263,7 @@ public class ChatRowAvatarView extends View {
         // soft green halo
         glowPaint.setStyle(Paint.Style.STROKE);
         glowPaint.setStrokeWidth(3f * density);
-        glowPaint.setColor(0x401BF25E);
+        glowPaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_glow));
         canvas.drawCircle(cx, cy, borderR + 1.5f * density, glowPaint);
 
         // 2 — avatar image / placeholder, 3 — border
@@ -283,7 +283,7 @@ public class ChatRowAvatarView extends View {
             final float dx = cx + imageR * 0.74f, dy = cy + imageR * 0.74f;
             dotPaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_bg));
             canvas.drawCircle(dx, dy, 7.5f * density, dotPaint);
-            dotPaint.setColor(0xFF1BF25E);
+            dotPaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_accent));
             canvas.drawCircle(dx, dy, 6f * density, dotPaint);
         }
 

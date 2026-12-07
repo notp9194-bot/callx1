@@ -902,7 +902,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             lastMsgColor = colorTextPrimary;
             h.nameTimeView.setNameColor(colorTextPrimary);
             // Unread: time picks up the badge's green (WhatsApp-style) …
-            h.nameTimeView.setTimeColor(COLOR_UNREAD_ACCENT);
+            h.nameTimeView.setTimeColor(ctx.getColor(com.callx.app.core.R.color.neon_accent));
         } else {
             h.metaView.setBadgeCount(0);
             lastMsgColor = colorTextSecondary;

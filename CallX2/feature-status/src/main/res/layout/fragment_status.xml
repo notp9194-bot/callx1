@@ -115,7 +115,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             app:srcCompat="@drawable/ic_status_camera"
-            app:backgroundTint="#10D955"
+            app:backgroundTint="@color/neon_fab"
             app:tint="@android:color/white"
             app:elevation="4dp"
             android:contentDescription="@string/status_fab_camera_cd"/>

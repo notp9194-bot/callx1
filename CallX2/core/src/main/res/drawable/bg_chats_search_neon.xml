@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item><shape><corners android:radius="24dp"/><stroke android:width="3dp" android:color="#331BF25E"/></shape></item>
+    <item><shape><corners android:radius="24dp"/><stroke android:width="3dp" android:color="@color/neon_glow"/></shape></item>
     <item android:top="1dp" android:bottom="1dp" android:left="1dp" android:right="1dp">
-        <shape><corners android:radius="23dp"/><solid android:color="@color/neon_surface"/><stroke android:width="1.2dp" android:color="#CC1BF25E"/></shape>
+        <shape><corners android:radius="23dp"/><solid android:color="@color/neon_surface"/><stroke android:width="1.2dp" android:color="@color/neon_stroke_strong"/></shape>
     </item>
 </layer-list>

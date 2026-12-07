@@ -110,7 +110,7 @@ public class ChatRowMetaView extends View {
         callsMarginPx = CALLS_TOP_MARGIN_DP * density;
 
         badgePaint.setStyle(Paint.Style.FILL);
-        badgePaint.setColor(COLOR_BADGE);
+        badgePaint.setColor(ctx.getColor(com.callx.app.core.R.color.neon_badge));
 
         textPaint.setTextSize(TEXT_SIZE_SP * sp);
         textPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
@@ -122,7 +122,7 @@ public class ChatRowMetaView extends View {
 
         iconPx = Math.round(ICON_DP * density);
         videoBmp = ChatRowIconCache.get(ctx, R.drawable.ic_video_call, iconPx, COLOR_VIDEO);
-        phoneBmp = ChatRowIconCache.get(ctx, R.drawable.ic_phone, iconPx, COLOR_VOICE);
+        phoneBmp = ChatRowIconCache.get(ctx, R.drawable.ic_phone, iconPx, ctx.getColor(com.callx.app.core.R.color.neon_call_icon));
         fixedH = Math.round(58f * density);
         badgeHMax = Math.max(badgeMinPx, textHalfH * 2f + badgePadVPx * 2f);
         chevronPaint.setStyle(Paint.Style.STROKE);
@@ -166,7 +166,7 @@ public class ChatRowMetaView extends View {
     public void setMutedStyle(boolean m) {
         if (m == muted) return;
         muted = m;
-        badgePaint.setColor(m ? COLOR_BADGE_MUTED : COLOR_BADGE);
+        badgePaint.setColor(m ? COLOR_BADGE_MUTED : getContext().getColor(com.callx.app.core.R.color.neon_badge));
         if (count > 0) invalidate();
     }
 
