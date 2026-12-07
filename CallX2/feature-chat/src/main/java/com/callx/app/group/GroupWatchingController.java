@@ -176,10 +176,17 @@ public class GroupWatchingController {
     private boolean viewingFlushQueued;
     private final Runnable viewingFlush = () -> {
         viewingFlushQueued = false;
-        final com.callx.app.conversation.MessagePagingAdapter ad = delegate.getPagingAdapter();
+        final com.callx.app.conversation.MessagePagingAdapter ad = currentPagingAdapter();
         if (ad == null) return;
         ad.setViewingMessageIds(new java.util.HashSet<>(lastViewingByUid.values()));
     };
+
+    // v1138: field-initializer lambdas run before the constructor assigns the blank-final `delegate`, so javac
+    // rejected the direct read ("variable delegate might not have been initialized"). Going through a method defers
+    // the read to run-time (when delegate is always set).
+    private com.callx.app.conversation.MessagePagingAdapter currentPagingAdapter() {
+        return delegate.getPagingAdapter();
+    }
 
     private void scheduleViewingFlush() {
         if (viewingFlushQueued) return;
