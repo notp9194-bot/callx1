@@ -219,7 +219,14 @@ public class GroupChatActivity extends AppCompatActivity
     private DatabaseReference  typingReplyRef;
     private ValueEventListener typingReplyListener;
     private DatabaseReference  membersRef;
-    private ValueEventListener membersListener;
+    private ChildEventListener membersListener;   // v1129: per-child (was ValueEventListener: whole members node per change)
+    /** v1129: uids whose name and/or role changed since the last flushMemberChanges() (drives the bubble name rows). */
+    private final Set<String> pendingMemberLabelUids = new HashSet<>();
+    private boolean pendingMemberNamesChanged;
+    private boolean pendingMemberPruned;
+    private boolean membersFlushQueued;
+    /** v1130: members came from GroupMemberSnapshot -> only then can stale (left-while-closed) uids exist. */
+    private boolean membersRestoredFromSnap;
     // PERF FIX: replaced the per-member Firebase presence fan-out (one
     // ValueEventListener per group member, subscribed on group open — see
     // mirrorUserPresence() Cloud Function doc in functions/index.js for the
@@ -551,6 +558,9 @@ public class GroupChatActivity extends AppCompatActivity
                 memberRoles.putAll(snap.roles);
                 totalMembers = snap.names.size();
                 memberSnapDirty = false;
+                membersRestoredFromSnap = true;
+                // v1129: warm the bubble name-row width cache off-thread -> first bind of every run-head = 0 measureText.
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeGroupSenderNames(snap.names.values());
             }
         } catch (Throwable ignored) { }
 
@@ -1005,6 +1015,7 @@ public class GroupChatActivity extends AppCompatActivity
             typingReplyRef.removeEventListener(typingReplyListener);
         if (membersRef != null && membersListener != null)
             membersRef.removeEventListener(membersListener);
+        profileFlushHandler.removeCallbacks(membersFlushRunnable);
         if (memberPresenceRef != null && memberPresenceListener != null)
             memberPresenceRef.removeEventListener(memberPresenceListener);
         if (watchingController != null) watchingController.release();
@@ -1511,8 +1522,10 @@ public class GroupChatActivity extends AppCompatActivity
         pagingAdapter.setGroupMemberPhotos(memberPhotos);
         // Admin/creator pill after the sender name: same live-map wiring —
         // memberRoles is mutated in place by setupGroupMembersAndPresence()'s
-        // membersRef listener, which also calls onMemberRolesChanged() on a diff.
+        // membersRef listener, which also calls onMemberLabelsChanged() on a diff (batched, v1129).
         pagingAdapter.setGroupMemberRoles(memberRoles);
+        // v1129: live names too — the bubble name row shows the member's current name (rename = live update).
+        pagingAdapter.setGroupMemberNames(memberNames);
 
         // Batch prefetch on open: the moment the FIRST non-empty page lands,
         // warm every visible member's avatar in one go (see
@@ -4511,6 +4524,76 @@ public class GroupChatActivity extends AppCompatActivity
         subtitleHandler.post(subtitleTick);
     }
 
+    /** v1129: one members child -> diff name/role into the live maps. Untouched member = 2 map lookups. */
+    private void applyMemberChild(@NonNull DataSnapshot c) {
+        final String uid = c.getKey();
+        if (uid == null) return;
+        // v1130: raw getValue() + instanceof — skips the CustomClassMapper conversion path of getValue(Class).
+        final Object nv = c.child("name").getValue();
+        final Object rv = c.child("role").getValue();
+        final String name = nv instanceof String ? (String) nv : null;
+        final String role = rv instanceof String ? (String) rv : null;
+        final boolean nameMissing = name == null || name.isEmpty();
+        final String prevName = memberNames.get(uid);
+        boolean changed = false;
+        if (!nameMissing) {
+            if (!name.equals(prevName)) {
+                memberNames.put(uid, name);
+                pendingMemberNamesChanged = true;
+                pendingMemberLabelUids.add(uid);   // bubble name row shows the live name
+                changed = true;
+            }
+        } else if (prevName == null) {
+            // Placeholder only for a uid we know nothing about — never overwrite a resolved/restored
+            // name with "Member" (that flipped the name twice and rebuilt the mention list twice).
+            memberNames.put(uid, "Member");
+            pendingMemberNamesChanged = true;
+            changed = true;
+        }
+        final String newRole = role != null ? role : "member";
+        final String prevRole = memberRoles.put(uid, newRole);
+        // Admin/creator pill: only a real change refreshes rows (restored roles make the first burst a no-op).
+        if (!newRole.equals(prevRole)) { pendingMemberLabelUids.add(uid); changed = true; }
+        // Profile (photo + missing name) checked once per uid per screen, not on every callback.
+        if (profileCheckedUids.add(uid)) resolveMemberProfileIfNeeded(uid, nameMissing);
+        if (changed) scheduleMembersFlush();
+    }
+
+    private final Runnable membersFlushRunnable = this::flushMemberChanges;
+
+    private void scheduleMembersFlush() {
+        if (membersFlushQueued) return;
+        membersFlushQueued = true;
+        profileFlushHandler.post(membersFlushRunnable);
+    }
+
+    /** v1129: everything the old per-snapshot callback did after its loop — once per burst. */
+    private void flushMemberChanges() {
+        membersFlushQueued = false;
+        if (isDestroyed()) { pendingMemberLabelUids.clear(); return; }
+        final boolean namesChanged = pendingMemberNamesChanged;
+        final boolean pruned = pendingMemberPruned;
+        pendingMemberNamesChanged = false;
+        pendingMemberPruned = false;
+        if (!pendingMemberLabelUids.isEmpty()) {
+            final HashSet<String> changed = new HashSet<>(pendingMemberLabelUids);
+            pendingMemberLabelUids.clear();
+            if (namesChanged) {
+                final ArrayList<String> names = new ArrayList<>(changed.size());
+                for (String uid : changed) { final String n = memberNames.get(uid); if (n != null) names.add(n); }
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeGroupSenderNames(names);
+            }
+            if (pagingAdapter != null) pagingAdapter.onMemberLabelsChanged(changed);
+            memberSnapDirty = true;
+        }
+        if (namesChanged || pruned) memberSnapDirty = true;
+        final int newTotal = memberNames.size();
+        if (newTotal != totalMembers) { totalMembers = newTotal; refreshSubtitle(); }
+        // Keep @mention suggestion list in sync with live membership — only on a real change.
+        if ((namesChanged || pruned) && groupMentionController != null)
+            groupMentionController.updateMembers(memberNames, memberPhotos);
+    }
+
     /**
      * PERF FIX: split out of the old setupRealtimeHeader() and deferred
      * (see onCreate()'s 600ms block). This is the expensive half — a
@@ -4530,66 +4613,52 @@ public class GroupChatActivity extends AppCompatActivity
         refreshSubtitle();
         membersRef = FirebaseUtils.getGroupMembersRef(groupId);
 
-        membersListener = new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                // v1127: diff-only. Re-fires for any change under groups/{id}/members; untouched members cost a
-                // map lookup, nothing else (no put, no profile re-check, no mention/subtitle work).
-                final Set<String> latest = membersLatestScratch;
-                latest.clear();
-                boolean namesChanged = false;
-                java.util.List<String> roleChangedUids = null;
-                for (DataSnapshot c : snap.getChildren()) {
-                    String uid = c.getKey();
-                    if (uid == null) continue;
-                    latest.add(uid);
-                    String name = c.child("name").getValue(String.class);
-                    String role = c.child("role").getValue(String.class);
-                    final boolean nameMissing = name == null || name.isEmpty();
-                    final String prevName = memberNames.get(uid);
-                    if (!nameMissing) {
-                        if (!name.equals(prevName)) { memberNames.put(uid, name); namesChanged = true; }
-                    } else if (prevName == null) {
-                        // Placeholder only for a uid we know nothing about — never overwrite a resolved/restored
-                        // name with "Member" (that flipped the name twice and rebuilt the mention list twice).
-                        memberNames.put(uid, "Member");
-                        namesChanged = true;
+        // v1129: ChildEventListener — a single member's change (rename / promote / join / leave) delivers ONLY that
+        // child, instead of re-downloading + walking the whole members node. The initial burst (one onChildAdded
+        // per member) and any later bursts are coalesced into ONE flushMemberChanges() on the next main-loop turn.
+        membersListener = new ChildEventListener() {
+            @Override public void onChildAdded(@NonNull DataSnapshot c, @Nullable String prev) { applyMemberChild(c); }
+            @Override public void onChildChanged(@NonNull DataSnapshot c, @Nullable String prev) { applyMemberChild(c); }
+            @Override public void onChildRemoved(@NonNull DataSnapshot c) {
+                final String uid = c.getKey();
+                if (uid == null) return;
+                // GROUP TICK FIX v62: members who left are pruned (memberNames feeds markRead()'s `others` set,
+                // mentions and Message Info).
+                final boolean had = memberNames.remove(uid) != null;
+                memberRoles.remove(uid);
+                profileCheckedUids.remove(uid);
+                if (had) { pendingMemberPruned = true; pendingMemberLabelUids.add(uid); scheduleMembersFlush(); }
+            }
+            @Override public void onChildMoved(@NonNull DataSnapshot c, @Nullable String prev) {}
+            @Override public void onCancelled(@NonNull DatabaseError e) {}
+        };
+        membersRef.addChildEventListener(membersListener);
+        // Restored-snapshot members who left while this screen was closed never get an onChildRemoved. One
+        // value read on the SAME ref is served from the listener's already-synced data (no second download) and
+        // fires after the initial child events. v1130: only attached when a snapshot was restored (nothing else
+        // can be stale), and the key walk is skipped when the counts match: every server child was already
+        // added, so memberNames is a superset — equal size means equal sets.
+        if (membersRestoredFromSnap) {
+            membersRef.addListenerForSingleValueEvent(new ValueEventListener() {
+                @Override public void onDataChange(@NonNull DataSnapshot snap) {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!snap.exists() || snap.getChildrenCount() == memberNames.size()) return;
+                    final Set<String> latest = membersLatestScratch;
+                    latest.clear();
+                    for (DataSnapshot c : snap.getChildren()) {
+                        final String uid = c.getKey();
+                        if (uid != null) latest.add(uid);
                     }
-                    String newRole = role != null ? role : "member";
-                    String prevRole = memberRoles.put(uid, newRole);
-                    // Admin/creator pill in the bubble's name row: only a real
-                    // change refreshes rows (v1127: restored roles make the first callback a no-op).
-                    if (!newRole.equals(prevRole)) {
-                        if (roleChangedUids == null) roleChangedUids = new java.util.ArrayList<>();
-                        roleChangedUids.add(uid);
-                    }
-                    // Profile (photo + missing name) checked once per uid per screen, not on every callback.
-                    if (profileCheckedUids.add(uid)) resolveMemberProfileIfNeeded(uid, nameMissing);
-                }
-                // GROUP TICK FIX v62: prune members who left (memberNames feeds
-                // markRead()'s `others` set, mentions and Message Info).
-                final int before = memberNames.size();
-                if (!latest.isEmpty() || snap.exists()) {
+                    final int before = memberNames.size();
                     memberNames.keySet().retainAll(latest);
                     memberRoles.keySet().retainAll(latest);
                     profileCheckedUids.retainAll(latest);
+                    if (memberNames.size() != before) { pendingMemberPruned = true; scheduleMembersFlush(); }
+                    latest.clear();   // scratch must not keep uid strings alive
                 }
-                final boolean pruned = memberNames.size() != before;
-                latest.clear();   // scratch must not keep uid strings alive
-                final int newTotal = memberNames.size();
-                final boolean totalChanged = newTotal != totalMembers;
-                totalMembers = newTotal;
-                if (roleChangedUids != null && pagingAdapter != null) {
-                    pagingAdapter.onMemberRolesChanged(roleChangedUids);
-                }
-                if (namesChanged || pruned || roleChangedUids != null) memberSnapDirty = true;
-                if (totalChanged) refreshSubtitle();
-                // Keep @mention suggestion list in sync with live membership — only on a real change.
-                if ((namesChanged || pruned) && groupMentionController != null)
-                    groupMentionController.updateMembers(memberNames, memberPhotos);
-            }
-            @Override public void onCancelled(@NonNull DatabaseError e) {}
-        };
-        membersRef.addValueEventListener(membersListener);
+                @Override public void onCancelled(@NonNull DatabaseError e) {}
+            });
+        }
 
         // Single presence listener for the WHOLE group (see class field doc
         // + mirrorUserPresence() in functions/index.js). One snapshot here
@@ -4740,6 +4809,10 @@ public class GroupChatActivity extends AppCompatActivity
             memberNames.put(uid, name);
             memberSnapDirty = true;
             changed = true;
+            // v1129: the bubble name row reads the live name -> refresh that member's visible rows (batched).
+            pendingMemberLabelUids.add(uid);
+            pendingMemberNamesChanged = true;
+            scheduleMembersFlush();
         }
         if (changed && !profileFlushQueued) {
             profileFlushQueued = true;
@@ -5182,6 +5255,10 @@ public class GroupChatActivity extends AppCompatActivity
         String newRole = wasAdmin ? "member" : "admin";
         FirebaseUtils.getGroupMembersRef(groupId).child(uid).child("role").setValue(newRole);
         memberRoles.put(uid, newRole);
+        // v1129: this local put makes the listener's echo a no-op diff, so refresh the visible name-row pills here.
+        pendingMemberLabelUids.add(uid);
+        memberSnapDirty = true;
+        scheduleMembersFlush();
         Toast.makeText(this, name + (wasAdmin ? ": admin revoked" : ": now admin 👑"),
                 Toast.LENGTH_SHORT).show();
     }

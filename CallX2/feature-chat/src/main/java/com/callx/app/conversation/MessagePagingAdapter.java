@@ -597,6 +597,8 @@ public class MessagePagingAdapter
     // other content. Fired by onMemberPhotosChanged() (photo arrived /
     // changed) and by the AdapterDataObserver (neighbor inserted/removed).
     static final String PAYLOAD_GROUP_SENDER = "group_sender";
+    /** v1130: a member's NAME or ROLE changed — re-sets only the name row (no avatar / tail / spacing work). */
+    static final String PAYLOAD_GROUP_LABEL = "group_label";
     /** Neighbor above changed -> re-evaluate only this row's bubble tail (no re-measure). */
     static final String PAYLOAD_BUBBLE_TAIL = "bubble_tail";
 
@@ -2536,15 +2538,36 @@ public class MessagePagingAdapter
         this.groupMemberRoles = roles != null ? roles : java.util.Collections.emptyMap();
     }
 
-    /** Pill text for {@code uid}'s role, or null for a plain member / unknown / broadcast. */
-    @Nullable
-    private String groupBadgeFor(@Nullable String uid) {
-        if (uid == null) return null;
-        String role = groupMemberRoles.get(uid);
-        if ("creator".equals(role)) return "Creator";
-        if ("admin".equals(role)) return "Admin";
-        return null;
+    // v1129: same values as canvas.GroupSenderTextMetrics.ROLE_* (package-private there).
+    private static final byte ROLE_NONE = 0, ROLE_ADMIN = 1, ROLE_CREATOR = 2;
+
+    /** v1129: role as a byte for MessageBubbleCanvasView.setGroupSenderRole() — one map get + a String switch
+     *  (cached hashCode + one equals), no pill String handed around, no measureText in the view. */
+    private byte groupRoleFor(@Nullable String uid) {
+        if (uid == null) return ROLE_NONE;
+        final String role = groupMemberRoles.get(uid);
+        if (role == null) return ROLE_NONE;
+        switch (role) {
+            case "creator": return ROLE_CREATOR;
+            case "admin":   return ROLE_ADMIN;
+            default:        return ROLE_NONE;
+        }
     }
+
+    /**
+     * v1129: uid -> current display name — the SAME live map GroupChatActivity's members listener mutates
+     * in place (memberNames), wired once like roles/photos. The name row now shows the member's CURRENT name
+     * (a rename updates on-screen rows via onMemberLabelsChanged) and falls back to the name stored on the
+     * message when the member is unknown / left / still the "Member" placeholder.
+     */
+    private java.util.Map<String, String> groupMemberNames = java.util.Collections.emptyMap();
+
+    public void setGroupMemberNames(java.util.Map<String, String> names) {
+        this.groupMemberNames = names != null ? names : java.util.Collections.emptyMap();
+    }
+
+    /** v1129: "📢 " + name, built once per distinct name instead of a concat on every broadcast bind. */
+    private final java.util.HashMap<String, String> broadcastLabelCache = new java.util.HashMap<>();
 
     /** Set by the Activity right after construction (setChatId). Threaded
      *  through to MediaViewerActivity (video) so it can publish playback
@@ -3459,11 +3482,22 @@ public class MessagePagingAdapter
      * Callers must diff before calling (see GroupChatActivity's members listener).
      */
     public void onMemberRolesChanged(@Nullable java.util.Collection<String> changedUids) {
+        onMemberLabelsChanged(changedUids);
+    }
+
+    /**
+     * v1129: a member's NAME or ROLE changed (both live in the name row). Same window/payload path as before,
+     * plus: O(1) uid lookups (HashSet instead of List.contains per row) and broadcast rows included (their
+     * 📢 label carries the live name too).
+     */
+    public void onMemberLabelsChanged(@Nullable java.util.Collection<String> changedUids) {
         if (!isGroup || changedUids == null || changedUids.isEmpty()) return;
         RecyclerView rv = attachedRecyclerView;
-        if (rv == null) return; // not attached yet — first bind reads the fresh map
+        if (rv == null) return; // not attached yet — first bind reads the fresh maps
         int count = getItemCount();
         if (count == 0) return;
+        final java.util.Set<String> uids = changedUids instanceof java.util.Set
+                ? (java.util.Set<String>) changedUids : new java.util.HashSet<>(changedUids);
         int start = 0;
         int end = count - 1;
         RecyclerView.LayoutManager lm = rv.getLayoutManager();
@@ -3478,9 +3512,10 @@ public class MessagePagingAdapter
         }
         for (int i = start; i <= end; i++) {
             Message m = peek(i);
-            if (m == null || m.senderId == null || !changedUids.contains(m.senderId)) continue;
-            if (Boolean.TRUE.equals(m.broadcast)) continue;
-            if (isGroupNameRunHead(i, m)) notifyItemChanged(i, PAYLOAD_GROUP_SENDER);
+            if (m == null || m.senderId == null || !uids.contains(m.senderId)) continue;
+            if (Boolean.TRUE.equals(m.broadcast) || isGroupNameRunHead(i, m)) {
+                notifyItemChanged(i, PAYLOAD_GROUP_LABEL);   // v1130: label-only path
+            }
         }
     }
 
@@ -3500,6 +3535,21 @@ public class MessagePagingAdapter
      * reel thumbs); it just snapshots the current token so a recycle/rebind
      * that happens before the async load finishes still drops the result.
      */
+    /**
+     * v1130: PAYLOAD_GROUP_LABEL — a member was renamed / promoted / demoted. Only the name row changes:
+     * no avatar resolve, no tail re-check, no spacing pass. Same gate as the full bind's name block; a row
+     * that isn't a run head (or a broadcast) has no name row, so nothing to do.
+     */
+    private void bindGroupLabelOnly(@NonNull VH h, int position, @NonNull Message m) {
+        final com.callx.app.conversation.canvas.MessageBubbleCanvasView cv = h.canvasView;
+        if (cv == null || !isGroup || (currentUid != null && currentUid.equals(m.senderId))) return; // same gate as bindCanvasMessage
+        if (m.senderName == null || m.senderName.isEmpty()) return;
+        final boolean bc = Boolean.TRUE.equals(m.broadcast);
+        if (!bc && !isGroupNameRunHead(position, m)) return;
+        cv.setGroupSender(groupSenderLabel(m), m.senderId);
+        cv.setGroupSenderRole(bc ? ROLE_NONE : groupRoleFor(m.senderId));
+    }
+
     private void bindGroupSenderOnly(@NonNull VH h, int position, @NonNull Message m) {
         final com.callx.app.conversation.canvas.MessageBubbleCanvasView cv = h.canvasView;
         // Not a canvas row / no avatar column reserved on this row — nothing to swap.
@@ -3515,7 +3565,7 @@ public class MessagePagingAdapter
         if (isGroup && !sent) {
             if (Boolean.TRUE.equals(m.broadcast) || isGroupNameRunHead(position, m)) {
                 cv.setGroupSender(groupSenderLabel(m), m.senderId);
-                cv.setGroupSenderBadge(Boolean.TRUE.equals(m.broadcast) ? null : groupBadgeFor(m.senderId));
+                cv.setGroupSenderRole(Boolean.TRUE.equals(m.broadcast) ? ROLE_NONE : groupRoleFor(m.senderId));
             } else {
                 cv.clearGroupSender();
             }
@@ -3687,13 +3737,22 @@ public class MessagePagingAdapter
         // the row right after an insert/remove point needs re-evaluating (cheap payload,
         // no re-measure). Needed for every chat type, hence outside the isGroup block.
         registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
+            // v1129: every dispatched change invalidates the isGroupNameRunHead memo.
+            @Override public void onChanged() { runHeadEpoch++; }
+            @Override public void onItemRangeChanged(int positionStart, int itemCount) { runHeadEpoch++; }
+            @Override public void onItemRangeChanged(int positionStart, int itemCount, @Nullable Object payload) {
+                runHeadEpoch++;
+            }
             @Override public void onItemRangeInserted(int positionStart, int itemCount) {
+                runHeadEpoch++;
                 refreshBubbleTailRow(positionStart + itemCount);
             }
             @Override public void onItemRangeRemoved(int positionStart, int itemCount) {
+                runHeadEpoch++;
                 refreshBubbleTailRow(positionStart);
             }
             @Override public void onItemRangeMoved(int fromPosition, int toPosition, int itemCount) {
+                runHeadEpoch++;
                 int lo = Math.min(fromPosition, toPosition);
                 int hi = Math.max(fromPosition, toPosition) + itemCount;
                 for (int p = Math.max(0, lo); p <= hi && p - lo < 30; p++) refreshBubbleTailRow(p);
@@ -3728,6 +3787,7 @@ public class MessagePagingAdapter
                     // paths (applyRealtimeUpdate / notifyReadByChanged / onMemberPhotosChanged); the read_by payload and any
                     // unknown payload still bump here as a safety net.
                     if (isGroup && !(payload instanceof Integer) && !PAYLOAD_GROUP_SENDER.equals(payload)
+                            && !PAYLOAD_GROUP_LABEL.equals(payload)
                             && !PAYLOAD_SEARCH.equals(payload)) bumpSeenByEpoch();
                 }
                 @Override public void onItemRangeInserted(int positionStart, int itemCount) {
@@ -5233,6 +5293,7 @@ public class MessagePagingAdapter
                                  @NonNull java.util.List<Object> payloads) {
         boolean hasReadByPayload = false;
         boolean hasMemberAvatarPayload = false;
+        boolean hasLabelPayload = false;
         boolean hasTailPayload = false;
         int handledPayloadCount = 0;
         int intPayloadCount = 0; // bit-flag payloads (FLAG_*) — handled by the Integer branch below
@@ -5245,12 +5306,15 @@ public class MessagePagingAdapter
             } else if (PAYLOAD_GROUP_SENDER.equals(payload)) {
                 hasMemberAvatarPayload = true;
                 handledPayloadCount++;
+            } else if (PAYLOAD_GROUP_LABEL.equals(payload)) {
+                hasLabelPayload = true;
+                handledPayloadCount++;
             } else if (PAYLOAD_BUBBLE_TAIL.equals(payload)) {
                 hasTailPayload = true;
                 handledPayloadCount++;
             }
         }
-        if (hasReadByPayload || hasMemberAvatarPayload || hasTailPayload) {
+        if (hasReadByPayload || hasMemberAvatarPayload || hasLabelPayload || hasTailPayload) {
             // The same Firebase snapshot can change a receipt map and a
             // delivery tick. Handle both payloads when RecyclerView merges
             // them instead of letting the first one hide the second.
@@ -5261,6 +5325,8 @@ public class MessagePagingAdapter
                 // bitmap (invalidate, no re-measure) — see
                 // bindGroupSenderOnly().
                 if (hasMemberAvatarPayload) bindGroupSenderOnly(h, position, m);
+                // v1130: name/role only. The full sender path above already re-sets the label, so skip if merged.
+                else if (hasLabelPayload) bindGroupLabelOnly(h, position, m);
                 // Tail payload: just flip the tail on this canvas bubble (redraw only).
                 if (hasTailPayload && h.canvasView != null) {
                     h.canvasView.setBubbleTailShown(isBubbleRunHead(position, m));
@@ -6339,16 +6405,23 @@ public class MessagePagingAdapter
      * since grouping depends on the neighboring item, and recycled views
      * are rebound to a different position on every reuse.
      */
+    private int spacingTightPx = -1, spacingFullPx = -1;
+
     private void applyGroupedSpacing(@NonNull VH h, int position, @NonNull Message m) {
         View v = h.canvasView;
         ViewGroup.LayoutParams raw = v.getLayoutParams();
         if (!(raw instanceof RecyclerView.LayoutParams)) return;
         RecyclerView.LayoutParams lp = (RecyclerView.LayoutParams) raw;
 
-        float density = v.getContext().getResources().getDisplayMetrics().density;
-        int tightGap = Math.round(1.5f * density); // within a group
-        int fullGap  = Math.round(6f * density);   // between groups/turns
-        int bottomGap = Math.round(1.5f * density); // small fixed trailer; next item's topMargin does the real work
+        // v1129: px values resolved once (was a Resources/DisplayMetrics lookup + 3 Math.round per bind).
+        if (spacingTightPx < 0) {
+            final float density = v.getContext().getResources().getDisplayMetrics().density;
+            spacingTightPx = Math.round(1.5f * density); // within a group
+            spacingFullPx  = Math.round(6f * density);   // between groups/turns
+        }
+        final int tightGap = spacingTightPx;
+        final int fullGap  = spacingFullPx;
+        final int bottomGap = spacingTightPx; // small fixed trailer (1.5dp); next item's topMargin does the real work
 
         boolean grouped = isGroupedWithPrevious(position, m);
         int newTop = grouped ? tightGap : fullGap;
@@ -6421,9 +6494,27 @@ public class MessagePagingAdapter
      * (null) counts as "head" — showing a name too often is harmless, and
      * when the older page later loads the observer re-evaluates this row.
      */
+    // v1129: 1-entry memo — one bind asks this 2-3x for the same row (full bind, spacing, payload path).
+    // Keyed by row identity AND the identity of the row above, plus an epoch bumped on every structural /
+    // content change the adapter dispatches, so it can never return a stale neighbour answer.
+    private int runHeadEpoch = 0;
+    private int runHeadMemoEpoch = -1;
+    private int runHeadMemoPos = -1;
+    @Nullable private Message runHeadMemoMsg, runHeadMemoPrev;
+    private boolean runHeadMemoResult;
+
     private boolean isGroupNameRunHead(int position, @NonNull Message m) {
         if (position <= 0) return true;
         Message prev = peek(position - 1);
+        if (runHeadMemoEpoch == runHeadEpoch && runHeadMemoPos == position
+                && runHeadMemoMsg == m && runHeadMemoPrev == prev) return runHeadMemoResult;
+        final boolean r = computeGroupNameRunHead(m, prev);
+        runHeadMemoEpoch = runHeadEpoch; runHeadMemoPos = position;
+        runHeadMemoMsg = m; runHeadMemoPrev = prev; runHeadMemoResult = r;
+        return r;
+    }
+
+    private static boolean computeGroupNameRunHead(@NonNull Message m, @Nullable Message prev) {
         if (prev == null || prev.senderId == null || m.senderId == null) return true;
         if (!prev.senderId.equals(m.senderId)) return true;
         if (isNonGroupingRow(prev)) return true;
@@ -6552,9 +6643,22 @@ public class MessagePagingAdapter
         notifyItemChanged(pos, PAYLOAD_BUBBLE_TAIL);
     }
 
-    /** The sender-name string for a received group row — 📢 prefix for a broadcast. */
-    private static String groupSenderLabel(@NonNull Message m) {
-        return Boolean.TRUE.equals(m.broadcast) ? "\uD83D\uDCE2 " + m.senderName : m.senderName;
+    /** The sender-name string for a received group row — 📢 prefix for a broadcast. v1129: live member name
+     *  (falls back to the message's stored name), broadcast prefix cached per name (no per-bind concat). */
+    private String groupSenderLabel(@NonNull Message m) {
+        String name = m.senderName;
+        if (m.senderId != null) {
+            final String live = groupMemberNames.get(m.senderId);
+            if (live != null && !live.isEmpty() && !"Member".equals(live)) name = live;
+        }
+        if (!Boolean.TRUE.equals(m.broadcast)) return name;
+        String b = broadcastLabelCache.get(name);
+        if (b == null) {
+            if (broadcastLabelCache.size() >= 256) broadcastLabelCache.clear();
+            b = "\uD83D\uDCE2 " + name;
+            broadcastLabelCache.put(name, b);
+        }
+        return b;
     }
 
     /** Re-evaluate one row's sender name + avatar run state (payload path, no full bind). */
@@ -9266,7 +9370,7 @@ public class MessagePagingAdapter
                 // Admin/creator pill lives in the name row, so it follows the
                 // name's run-head gate. A broadcast row is a system-style
                 // announcement, not the member speaking — no pill.
-                cv.setGroupSenderBadge(isBroadcastMsg ? null : groupBadgeFor(m.senderId));
+                cv.setGroupSenderRole(isBroadcastMsg ? ROLE_NONE : groupRoleFor(m.senderId));
             } else {
                 cv.clearGroupSender(); // also drops any stale badge
             }

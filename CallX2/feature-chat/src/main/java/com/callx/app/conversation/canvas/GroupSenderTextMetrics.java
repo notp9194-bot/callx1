@@ -1,0 +1,135 @@
+package com.callx.app.conversation.canvas;
+
+import android.graphics.Paint;
+import android.text.TextPaint;
+
+import androidx.annotation.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+
+/**
+ * v1129: process-wide cache for the group sender-name row (name + Admin/Creator pill).
+ *
+ * Before: every measure of a run-head bubble did 2x getFontMetrics (JNI) + measureText(name), and every
+ * recycled view whose sender changed re-measured the "Admin"/"Creator" pill text. All of it is identical
+ * across bubbles: one font size, one typeface, a handful of member names.
+ *
+ * - Font metrics: computed once per text size (font-scale change = new size = recompute).
+ * - Badge widths: two fixed labels, measured once per badge text size.
+ * - Name widths: name -> width map, stamped with the text size it was measured at. Filled lazily on the
+ *   main thread and warmed off-thread (precomputeNames) from the member list on group open, so the first
+ *   bind of a run-head row normally does zero measureText.
+ *
+ * All values are plain statics; the name-width map is guarded by its own lock (warm runs on a bg thread).
+ */
+final class GroupSenderTextMetrics {
+
+    static final byte ROLE_NONE = 0;
+    static final byte ROLE_ADMIN = 1;
+    static final byte ROLE_CREATOR = 2;
+    /** Pill text by role; index 0 = no pill. Shared constants -> setter compares by identity. */
+    static final String[] ROLE_LABEL = {null, "Admin", "Creator"};
+
+    private GroupSenderTextMetrics() {}
+
+    // ── name row font metrics (main thread) ──────────────────────────────────
+    private static float sNameSize = -1f;
+    static int sNameTextH;
+    static float sNameDescent;
+    static float sNameCenterOff;
+
+    static void ensureName(TextPaint p, Paint.FontMetrics scratch) {
+        final float s = p.getTextSize();
+        if (s == sNameSize) return;
+        p.getFontMetrics(scratch);
+        sNameTextH = Math.round(scratch.descent - scratch.ascent);
+        sNameDescent = scratch.descent;
+        sNameCenterOff = (scratch.ascent + scratch.descent) / 2f;
+        sNameSize = s;
+    }
+
+    // ── badge widths (main thread) ───────────────────────────────────────────
+    private static float sBadgeSize = -1f;
+    private static final float[] BADGE_W = new float[3];
+
+    static float badgeWidth(TextPaint p, byte role) {
+        if (role <= ROLE_NONE || role >= ROLE_LABEL.length) return 0f;
+        final float s = p.getTextSize();
+        if (s != sBadgeSize) {
+            BADGE_W[0] = 0f;
+            BADGE_W[ROLE_ADMIN] = p.measureText(ROLE_LABEL[ROLE_ADMIN]);
+            BADGE_W[ROLE_CREATOR] = p.measureText(ROLE_LABEL[ROLE_CREATOR]);
+            sBadgeSize = s;
+        }
+        return BADGE_W[role];
+    }
+
+    static byte roleFromLabel(@Nullable String label) {
+        if (label == null || label.isEmpty()) return ROLE_NONE;
+        if (ROLE_LABEL[ROLE_CREATOR].equals(label)) return ROLE_CREATOR;
+        if (ROLE_LABEL[ROLE_ADMIN].equals(label)) return ROLE_ADMIN;
+        return ROLE_NONE;
+    }
+
+    // ── name widths (any thread) ─────────────────────────────────────────────
+    private static final Object LOCK = new Object();
+    private static final int MAX_NAMES = 2048;
+    private static final HashMap<String, Float> WIDTHS = new HashMap<>(256);
+    private static float sWidthSize = -1f;
+
+    /** Main thread. Cache hit = one uncontended lock + one map lookup, no allocation. */
+    static float nameWidth(TextPaint p, String name) {
+        final float s = p.getTextSize();
+        synchronized (LOCK) {
+            if (s != sWidthSize) { WIDTHS.clear(); sWidthSize = s; }
+            final Float w = WIDTHS.get(name);
+            if (w != null) return w;
+        }
+        final float v = p.measureText(name);
+        synchronized (LOCK) {
+            if (s == sWidthSize) {
+                if (WIDTHS.size() >= MAX_NAMES) WIDTHS.clear();
+                WIDTHS.put(name, v);
+            }
+        }
+        return v;
+    }
+
+    private static TextPaint sWarmPaint; // bg thread only, guarded by WARM_LOCK
+    private static final Object WARM_LOCK = new Object();
+
+    /** Any thread (normally the bg executor). {@code textSizePx} = the name paint's size. */
+    static void warm(Collection<String> names, float textSizePx) {
+        if (names == null || names.isEmpty() || textSizePx <= 0f) return;
+        final List<String> todo = new ArrayList<>(names.size());
+        synchronized (LOCK) {
+            if (sWidthSize < 0f) sWidthSize = textSizePx;      // first open of the process: claim the stamp
+            if (sWidthSize != textSizePx) return;               // views use another size -> their lazy path wins
+            for (String n : names) {
+                if (n != null && !n.isEmpty() && !WIDTHS.containsKey(n)) todo.add(n);
+            }
+        }
+        if (todo.isEmpty()) return;
+        final float[] out = new float[todo.size()];
+        synchronized (WARM_LOCK) {
+            TextPaint p = sWarmPaint;
+            if (p == null || p.getTextSize() != textSizePx) {
+                p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+                p.setTextSize(textSizePx);
+                p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); // mirror groupSenderPaint exactly (v1130)
+                sWarmPaint = p;
+            }
+            for (int i = 0; i < out.length; i++) out[i] = p.measureText(todo.get(i));
+        }
+        synchronized (LOCK) {
+            if (sWidthSize != textSizePx) return;
+            for (int i = 0; i < out.length; i++) {
+                if (WIDTHS.size() >= MAX_NAMES) break;
+                WIDTHS.put(todo.get(i), out[i]);
+            }
+        }
+    }
+}
