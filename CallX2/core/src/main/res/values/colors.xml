@@ -80,8 +80,8 @@
     <color name="bubble_sent">#E7F0EA</color>
     <color name="bubble_sent_end">#D8E8DE</color>
     <color name="bubble_sent_text">#111B21</color>
-    <color name="bubble_time_sent">#99000000</color>
-    <color name="bubble_time_received">#99000000</color>
+    <color name="bubble_time_sent">#99111B21</color>
+    <color name="bubble_time_received">#99111B21</color>
     <color name="bubble_received">#F0F0F0</color>
     <color name="bubble_received_end">#E8E8E8</color>
     <color name="bubble_received_text">#111B21</color>

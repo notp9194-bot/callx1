@@ -67,8 +67,8 @@
     <color name="bubble_sent">#123D30</color>
     <color name="bubble_sent_end">#0C2E24</color>
     <color name="bubble_sent_text">#E9EDEF</color>
-    <color name="bubble_time_sent">#CCFFFFFF</color>
-    <color name="bubble_time_received">#AAFFFFFF</color>
+    <color name="bubble_time_sent">#99E9EDEF</color>
+    <color name="bubble_time_received">#99E9EDEF</color>
     <color name="bubble_received">#181C20</color>
     <color name="bubble_received_end">#121518</color>
     <color name="bubble_received_text">#E9EDEF</color>

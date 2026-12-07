@@ -1735,6 +1735,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (dateChangeReceiver != null) return;
         dateChangeReceiver = new android.content.BroadcastReceiver() {
             @Override public void onReceive(android.content.Context c, android.content.Intent i) {
+                MessagePagingAdapter.invalidateTimeCache();
                 refreshDateRowsIfDayChanged(true);
             }
         };

@@ -280,6 +280,10 @@ public class MessageBubbleCanvasView extends View {
     static final float READ_MORE_TEXT_SP        = 13f;
     static final float FOOTER_GAP_DP     = 4f;
     static final float FOOTER_TEXT_SP    = 12f;
+    /** Inline footer (time+tick) drops this far below the last text baseline. Draw-only: bubble measure/size untouched.
+     *  Max safe ~6dp (text descent + vPad below the baseline). */
+    static final float FOOTER_INLINE_DROP_DP = 3f;
+    static final int   FOOTER_TIME_ALPHA = 153; // 0.60 * 255 — WhatsApp-like muted time
     static final float TICK_GAP_DP       = 3f;
     static final float TICK_SIZE_DP      = 14f;
     static final float MAX_BUBBLE_WIDTH_FRACTION = 0.75f;
@@ -1854,13 +1858,36 @@ public class MessageBubbleCanvasView extends View {
     float footerTimeTextWidth() {
         final String ref = footerTimeTextWidthCacheRef;
         if (ref == null || !footerTimeText.equals(ref)) {   // equals() short-circuits on identity
-            footerTimeTextWidthCache = footerPaint.measureText(footerTimeText);
+            footerTimeTextWidthCache = sharedFooterWidth(footerTimeText);
             footerTimeTextWidthCacheRef = footerTimeText;
         }
         return footerTimeTextWidthCache;
     }
+
+    // PERF: process-wide (string -> measured width) cache so a recycled holder
+    // that gets a new minute string doesn't re-run measureText() for a string
+    // another bubble already measured. Keyed on text; invalidated when the
+    // footer text size changes (font scale / density), so never stale.
+    private static final java.util.HashMap<String, Float> sFooterWidthCache = new java.util.HashMap<>(64);
+    private static float sFooterWidthCacheSize = -1f;
+    private float sharedFooterWidth(String text) {
+        final float size = footerPaint.getTextSize();
+        synchronized (sFooterWidthCache) {
+            if (size != sFooterWidthCacheSize) {
+                sFooterWidthCache.clear();
+                sFooterWidthCacheSize = size;
+            }
+            Float w = sFooterWidthCache.get(text);
+            if (w != null) return w;
+            float m = footerPaint.measureText(text);
+            if (sFooterWidthCache.size() >= 256) sFooterWidthCache.clear();
+            sFooterWidthCache.put(text, m);
+            return m;
+        }
+    }
     // Reused across every drawFooter() call — see its PERF comment.
-    final Paint.FontMetrics footerFmScratch = new Paint.FontMetrics();
+    final Paint.FontMetrics footerFmScratch = new Paint.FontMetrics();   // filled once in init (footer size never changes)
+    private float footerDropPx;
     // PERF: same zero-alloc pattern as footerFmScratch above, applied to the
     // 3 remaining onDraw() call sites that were still using the no-arg
     // getFontMetrics() (each allocates a fresh FontMetrics object every
@@ -3516,8 +3543,8 @@ public class MessageBubbleCanvasView extends View {
         // v891: the node holds the "Read more" glyphs, but the tap rect is per-view live state -> set it without drawing.
         if (hasLongText) layoutReadMoreRect(bubbleLeft + hPad, textBlockTop + textLayout.getHeight());
         if (footerInlineWithText) {
-            drawFooter(null, textBlockTop + textLayout.getLineBaseline(textLayout.getLineCount() - 1),
-                    bubbleRect.right - hPad);
+            drawFooter(null, textBlockTop + textLayout.getLineBaseline(textLayout.getLineCount() - 1)
+                    + footerDropPx, bubbleRect.right - hPad);
         } else {
             drawFooter(null, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
         }
@@ -4367,7 +4394,8 @@ public class MessageBubbleCanvasView extends View {
         tickPaint.setStrokeCap(Paint.Cap.ROUND);
         textPaint.setTextSize(spToPx(TEXT_SIZE_SP));
         footerPaint.setTextSize(spToPx(FOOTER_TEXT_SP));
-        footerPaint.setAlpha(180);
+        footerPaint.getFontMetrics(footerFmScratch);   // PERF: size is fixed -> metrics computed once, not per draw/anchor
+        footerDropPx = FOOTER_INLINE_DROP_DP * density;
         replySenderPaint.setTextSize(spToPx(REPLY_SENDER_SIZE_SP));
         replySenderPaint.setFakeBoldText(true);
         replyTextPaint.setTextSize(spToPx(REPLY_TEXT_SIZE_SP));
@@ -4807,7 +4835,6 @@ public class MessageBubbleCanvasView extends View {
         }
         if (needAnchor) {
             if (!footerLiveValid) return false;
-            footerPaint.getFontMetrics(footerFmScratch);
             final float tick = TICK_SIZE_DP * d;
             float right = footerLiveRightX + 4f * d;
             float left = footerLiveRightX - footerTimeTextWidth() - (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * d : 0f)
@@ -4878,7 +4905,7 @@ public class MessageBubbleCanvasView extends View {
 
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
-        footerPaint.setColor(textPaint.getColor());
+        applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
         if (isDeletedStyle) textPaint.setAlpha(DELETED_TEXT_ALPHA);   // v971: setColor() above reset it to opaque
 
@@ -5024,7 +5051,7 @@ public class MessageBubbleCanvasView extends View {
 
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
-        footerPaint.setColor(textPaint.getColor());
+        applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
         // v35: dark/light-aware placeholder + hairline border — see
         // MEDIA_PLACEHOLDER_COLOR_LIGHT/DARK and MEDIA_BORDER_COLOR_LIGHT/
@@ -5379,7 +5406,7 @@ public class MessageBubbleCanvasView extends View {
 
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
-        footerPaint.setColor(textPaint.getColor());
+        applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
         // Waveform idle bars derive from the bubble's own text color so they
         // stay readable on both a colored sent bubble and a light received
@@ -6215,7 +6242,7 @@ public class MessageBubbleCanvasView extends View {
 
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
-        footerPaint.setColor(textPaint.getColor());
+        applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
 
         // v39: same fix as bindMedia() — group-grid cells used to get a
@@ -7090,7 +7117,7 @@ public class MessageBubbleCanvasView extends View {
 
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
-        footerPaint.setColor(textPaint.getColor());
+        applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
 
         // Bubble drawable — shared process-wide instance (poll uses normal bubble bg)
@@ -7658,7 +7685,7 @@ public class MessageBubbleCanvasView extends View {
     public void refreshThemeColors() {
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
-        footerPaint.setColor(textPaint.getColor());
+        applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
 
         boolean darkMode = ChatThemeManager.isDarkMode(ctx);
@@ -9592,10 +9619,10 @@ public class MessageBubbleCanvasView extends View {
             // the "Read more / Read less" strip sits between the text and the
             // footer, so there's no room for an inline footer there.
             footerInlineWithText = !hasLinkPreview && !hasLongText
-                    && (lastLineWidth + FOOTER_GAP_DP * density + footerReserveWidth) <= maxTextWidth;
+                    && (lastLineWidth + footerReserveWidth) <= maxTextWidth; // WhatsApp-level: single 4dp gap (already inside footerReserveWidth)
 
             int neededWidth = footerInlineWithText
-                    ? Math.max(textWidth, (int) Math.ceil(lastLineWidth + FOOTER_GAP_DP * density + footerReserveWidth))
+                    ? Math.max(textWidth, (int) Math.ceil(lastLineWidth + footerReserveWidth))
                     : textWidth;
 
             // ── Link-preview card — stacks below the text, above the
@@ -10622,7 +10649,8 @@ public class MessageBubbleCanvasView extends View {
                 // Same row as the last text line — no separate footer strip,
                 // so the bubble stays as tight as the text itself.
                 float lastLineBaselineY = textBlockTop
-                        + textLayout.getLineBaseline(textLayout.getLineCount() - 1);
+                        + textLayout.getLineBaseline(textLayout.getLineCount() - 1)
+                        + footerDropPx;   // WhatsApp: time/tick sit slightly below the text baseline
                 drawFooter(canvas, lastLineBaselineY, bubbleRect.right - hPad);
             } else {
                 drawFooter(canvas, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
@@ -11145,7 +11173,7 @@ public class MessageBubbleCanvasView extends View {
     // add it unconditionally without an extra hasExpiry check.
     float expiryReserveWidth() {
         if (!hasExpiry || expiryText == null || expiryText.isEmpty()) return 0f;
-        return expiryPaint.measureText(expiryText) + EXPIRY_GAP_DP * density;
+        return expiryWidthCache.get(expiryPaint, expiryText) + EXPIRY_GAP_DP * density;   // PERF: measured once per countdown string, not per call/frame
     }
 
     /**
@@ -11320,6 +11348,13 @@ public class MessageBubbleCanvasView extends View {
         return changed;
     }
 
+    /** WhatsApp-style dull timestamp: message text color at ~60% alpha so the time
+     *  stays readable but never competes with the text (works for light, dark and custom themes). */
+    private void applyFooterColor() {
+        final int c = (textPaint.getColor() & 0x00FFFFFF) | (FOOTER_TIME_ALPHA << 24);
+        if (footerPaint.getColor() != c) footerPaint.setColor(c);
+    }
+
     /**
      * v853: does NOT paint. Records where the footer row goes (and its tap rect); the actual time /
      * expiry / tick are painted by drawFooterLive() from the overlay layer, so the cached bubble node
@@ -11332,7 +11367,6 @@ public class MessageBubbleCanvasView extends View {
         // Tap rect of the "edited" tag — same value the old drawFooter() computed.
         float timeX = footerRightX - footerTimeTextWidth()
                 - (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0);
-        footerPaint.getFontMetrics(footerFmScratch);
         footerTextRect.set(timeX, footerBaselineY + footerFmScratch.ascent,
                 timeX + footerTimeTextWidth(), footerBaselineY + footerFmScratch.descent);
     }

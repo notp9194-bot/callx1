@@ -2576,7 +2576,7 @@ public class MessagePagingAdapter
      *  but video opens a separate full-screen Activity. */
     private String chatId;
     private final SimpleDateFormat timeFmt =
-            new SimpleDateFormat("hh:mm a", Locale.getDefault());
+            new SimpleDateFormat("h:mm a", Locale.getDefault());
     private final SimpleDateFormat dateLabelFmt =
             new SimpleDateFormat("d MMM yyyy", Locale.getDefault());
 
@@ -2596,7 +2596,36 @@ public class MessagePagingAdapter
             new android.util.LongSparseArray<>(256);
     private final java.util.Date reuseDate = new java.util.Date();
 
+    // Bumped by ChatActivity on timezone/time change so the static minute cache + formatter never serve stale text.
+    private static int sTimeEpoch = 0;
+    private int timeEpochSeen = 0;
+    public static void invalidateTimeCache() { sTimeEpoch++; }
+
+    // PERF: "time + edited suffix" cache. Edited rows used to build this string
+    // with a fresh concat (StringBuilder + String) on every bind/payload; now it
+    // is built once per minute-bucket and reused.
+    private static final String EDITED_SUFFIX = "  \u270F\uFE0F edited";
+    private static final android.util.LongSparseArray<String> timeEditedCache =
+            new android.util.LongSparseArray<>(64);
+
+    private String formatTimeEdited(long ts) {
+        formatTime(ts);   // runs the epoch/timezone check and warms the base cache
+        long key = (ts / 60_000L) * 60_000L;
+        String s = timeEditedCache.get(key);
+        if (s != null) return s;
+        s = formatTime(ts) + EDITED_SUFFIX;
+        if (timeEditedCache.size() >= 64) timeEditedCache.clear();
+        timeEditedCache.put(key, s);
+        return s;
+    }
+
     private String formatTime(long ts) {
+        if (timeEpochSeen != sTimeEpoch) {   // one int compare per bind; main-thread only
+            timeEpochSeen = sTimeEpoch;
+            timeStringCache.clear();
+            timeEditedCache.clear();
+            timeFmt.setTimeZone(java.util.TimeZone.getDefault());
+        }
         long key = (ts / 60_000L) * 60_000L;
         String s = timeStringCache.get(key);
         if (s != null) return s;
@@ -7733,8 +7762,9 @@ public class MessagePagingAdapter
         // Same "  ✏️ edited" suffix bindMessage() appends to tv_time — flows
         // through into whichever bind*() call below via this one string, so
         // it shows up for text/image/multi_media/deleted-placeholder alike.
-        String timeStr = (m.timestamp != null && m.timestamp > 0) ? formatTime(m.timestamp) : "";
-        if (Boolean.TRUE.equals(m.edited)) timeStr = timeStr + "  \u270F\uFE0F edited";
+        String timeStr = (m.timestamp != null && m.timestamp > 0)
+                ? (Boolean.TRUE.equals(m.edited) ? formatTimeEdited(m.timestamp) : formatTime(m.timestamp)) : "";
+        if (Boolean.TRUE.equals(m.edited) && timeStr.isEmpty()) timeStr = EDITED_SUFFIX;
         // FIX: tell the canvas view whether the "✏️ edited" suffix above is
         // actually present, so its onTouchEvent knows to treat the footer's
         // hit-rect as tappable (see setEdited() doc) — without this the
@@ -9748,9 +9778,8 @@ public class MessagePagingAdapter
 
         // Timestamp — append "(edited)" when applicable
         if (h.tvTime != null && m.timestamp > 0) {
-            String timeStr = formatTime(m.timestamp);
             boolean isEdited = Boolean.TRUE.equals(m.edited);
-            if (isEdited) timeStr = timeStr + "  \u270F\uFE0F edited";
+            String timeStr = isEdited ? formatTimeEdited(m.timestamp) : formatTime(m.timestamp);
             h.tvTime.setText(timeStr);
             // Tap the "✏️ edited" tag to view every prior version of the text.
             if (isEdited) {
@@ -12615,8 +12644,10 @@ public class MessagePagingAdapter
                     }
                 }
             }
-            String timeStr = (m.timestamp != null && m.timestamp > 0) ? formatTime(m.timestamp) : "";
-            if (Boolean.TRUE.equals(m.edited)) timeStr = timeStr + "  \u270F\uFE0F edited";
+            final boolean editedRow = Boolean.TRUE.equals(m.edited);
+            String timeStr = (m.timestamp != null && m.timestamp > 0)
+                    ? (editedRow ? formatTimeEdited(m.timestamp) : formatTime(m.timestamp)) : "";
+            if (editedRow && timeStr.isEmpty()) timeStr = EDITED_SUFFIX;
             boolean isRead      = "read".equals(m.status);
             boolean isDelivered = isRead || "delivered".equals(m.status);
             h.canvasView.bindPoll(
@@ -12687,8 +12718,9 @@ public class MessagePagingAdapter
         final boolean isRead = "read".equals(m.status);
         final boolean isDelivered = isRead || "delivered".equals(m.status);
         final boolean edited = Boolean.TRUE.equals(m.edited);
-        String timeStr = (m.timestamp != null && m.timestamp > 0) ? formatTime(m.timestamp) : "";
-        if (edited) timeStr = timeStr + "  \u270F\uFE0F edited";
+        String timeStr = (m.timestamp != null && m.timestamp > 0)
+                ? (edited ? formatTimeEdited(m.timestamp) : formatTime(m.timestamp)) : "";
+        if (edited && timeStr.isEmpty()) timeStr = EDITED_SUFFIX;
         String canvasText = m.text != null ? m.text : "";
         if (com.callx.app.utils.SpoilerTextHelper.hasSpoiler(canvasText)) {
             canvasText = com.callx.app.utils.SpoilerTextHelper.stripMarkers(canvasText);
@@ -12715,7 +12747,7 @@ public class MessagePagingAdapter
         if (h.tvTime == null) return;
         long ts = m.timestamp != null ? m.timestamp : 0;
         String base = ts > 0 ? formatTime(ts) : "";
-        h.tvTime.setText(isEdited ? base + "  \u270F\uFE0F edited" : base);
+        h.tvTime.setText(isEdited ? (ts > 0 ? formatTimeEdited(ts) : EDITED_SUFFIX) : base);
     }
 
     /**
