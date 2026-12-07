@@ -201,9 +201,26 @@ exports.mirrorPresenceOnOnlineChange = functions.database
   .ref("/users/{uid}/online")
   .onWrite((change, context) => mirrorUserPresence(context.params.uid));
 
+/**
+ * v1128: lastSeen is written on every presence heartbeat. While the user is ONLINE their lastSeen is not shown
+ * anywhere (clients show "online"), so mirroring every tick fanned a memberPresence write — and one ChildEvent on
+ * every viewer's phone — out to every group the user is in, many times a minute. Now, while online, a lastSeen write
+ * is mirrored only when it crosses a minute boundary (<= 1/min). When the user is offline the write is ALWAYS
+ * mirrored (that value is the "last seen" other people read), and online true/false flips are mirrored by
+ * mirrorPresenceOnOnlineChange as before.
+ */
 exports.mirrorPresenceOnLastSeenChange = functions.database
   .ref("/users/{uid}/lastSeen")
-  .onWrite((change, context) => mirrorUserPresence(context.params.uid));
+  .onWrite(async (change, context) => {
+    const uid = context.params.uid;
+    const after = Number(change.after.val()) || 0;
+    const before = Number(change.before.val()) || 0;
+    if (after > 0 && before > 0 && Math.floor(after / 60000) === Math.floor(before / 60000)) {
+      const onlineSnap = await getDatabase().ref(`users/${uid}/online`).once("value");
+      if (onlineSnap.val() === true) return null;   // same minute, still online: nothing anyone can see changed
+    }
+    return mirrorUserPresence(uid);
+  });
 
 /**
  * Legacy trigger (kept so an existing deployment doesn't have to delete/recreate it):

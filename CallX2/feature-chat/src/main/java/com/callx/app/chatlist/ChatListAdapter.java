@@ -1302,6 +1302,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
 
     private void openGroupChat(Context ctx, User u) {
         if (u.groupId == null) return;
+        // v1128: disk restores of the group open (member names/roles + inline avatars) start NOW, on a
+        // background thread, while the Activity launches — GroupChatActivity.onCreate no longer does them on main.
+        com.callx.app.group.GroupOpenPrefetch.start(ctx, u.groupId);
         Intent i = new Intent(ctx, com.callx.app.group.GroupChatActivity.class);
         i.putExtra("groupId", u.groupId);
         i.putExtra("groupName", u.name);

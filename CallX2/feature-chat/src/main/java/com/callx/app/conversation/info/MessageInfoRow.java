@@ -98,6 +98,7 @@ public class MessageInfoRow {
     /** Field-level equality used by MessageInfoAdapter's DiffUtil callback
      *  to decide whether a row actually needs rebinding. */
     public boolean contentEquals(MessageInfoRow o) {
+        if (o == this) return true;   // v1128: RowCache hands the same instance to unchanged members
         if (o == null || type != o.type) return false;
         return java.util.Objects.equals(previewLabel, o.previewLabel)
                 && java.util.Objects.equals(sentTimeLabel, o.sentTimeLabel)

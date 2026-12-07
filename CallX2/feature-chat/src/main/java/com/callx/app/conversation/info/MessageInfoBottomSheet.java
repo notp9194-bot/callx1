@@ -81,24 +81,152 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
 
     private static final ExecutorService ROW_BUILD_EXECUTOR = Executors.newSingleThreadExecutor();
 
+    /** v1128: content view that belongs to the prebuilt dialog (null when the sheet builds its own). */
+    @Nullable private View prebuiltContent;
+
+    @NonNull
+    @Override
+    public android.app.Dialog onCreateDialog(@Nullable Bundle savedInstanceState) {
+        if (getActivity() instanceof SheetPoolHost) {
+            final Shell shell = ((SheetPoolHost) getActivity()).takePrebuiltInfoShell();
+            if (shell != null) {
+                prebuiltContent = shell.content;
+                return shell.dialog;
+            }
+        }
+        return super.onCreateDialog(savedInstanceState);
+    }
+
     /**
-     * Shared across every MessageInfoBottomSheet instance (any chat, any
-     * open) — NOT with ChatActivity/GroupChatActivity's own message-list
-     * RecyclerView. That list renders bubbles as Canvas views
-     * (MessageBubbleCanvasView) with completely different view-holder
-     * shapes than this sheet's avatar+name+tick member rows, and its
-     * viewType ints (1,2,3,4,5,11,12 — see ChatActivity's pool setup)
-     * directly collide with this adapter's (VT_STATUS=1, VT_HEADER=2,
-     * VT_MEMBER=3, VT_EMPTY=4). Sharing that pool would let it hand back a
-     * canvas bubble ViewHolder for a member-row viewType — a ClassCastException
-     * waiting to happen, not a perf win. What genuinely repeats here is
-     * MEMBER rows themselves — a large group's "Read by" list opened once,
-     * then reopened for another message (or another chat) — so the pool is
-     * scoped to this adapter's own view types and reused across sheet opens.
+     * v1126: implemented by GroupChatActivity. The sheet's member/header/preview rows come from a pool the HOST
+     * owns and pre-inflates at idle on chat open (prewarmPool), so the first Info tap no longer inflates ~14 rows
+     * during the sheet's expand animation.
+     *
+     * Replaces the v1124 process-wide static pool, which (a) held views inflated with an old Activity's context
+     * after that chat closed, and (b) never actually kept anything: RecyclerView.setAdapter() on a fresh sheet
+     * with no other adapter attached calls RecycledViewPool.clear() (onAdapterChanged, attachCount == 0), and so
+     * did onDestroyView's setAdapter(null). The sheet now uses swapAdapter(), which does not clear the pool.
+     * The pool is NOT shared with the chat's message list (viewType ints collide, different holder classes).
      */
-    private static final RecyclerView.RecycledViewPool SHEET_VIEW_POOL = new RecyclerView.RecycledViewPool();
-    static {
-        SHEET_VIEW_POOL.setMaxRecycledViews(MessageInfoAdapter.VT_MEMBER, 20);
+    public interface SheetPoolHost {
+        @NonNull RecyclerView.RecycledViewPool getMessageInfoViewPool();
+
+        /**
+         * v1128: hands over (and forgets) the dialog + content view the host pre-built at idle (see
+         * {@link #prewarmShell}). null = none ready -> the sheet builds its own, exactly as before. One-shot: a
+         * Dialog can be shown once, so the host re-runs prewarmShell() after the sheet closes.
+         */
+        @Nullable default Shell takePrebuiltInfoShell() { return null; }
+    }
+
+    /** v1128: a never-shown BottomSheetDialog (Window + decor + bottom-sheet container already installed) and the
+     *  sheet's content layout, both inflated with the dialog's own themed context. */
+    public static final class Shell {
+        final BottomSheetDialog dialog;
+        final View content;
+        Shell(BottomSheetDialog dialog, View content) { this.dialog = dialog; this.content = content; }
+    }
+
+    /** Receives the finished shell on the main thread. */
+    public interface ShellReady { void onShell(@NonNull Shell shell); }
+
+    /**
+     * v1128: builds the sheet's own shell at idle time (like prewarmPool does for the rows). Before this every Info
+     * tap paid, inside the sheet's open animation: BottomSheetDialog + PhoneWindow creation, the
+     * design_bottom_sheet_dialog inflate (CoordinatorLayout + behavior) and the bottom_sheet_message_info inflate.
+     * Two idle passes (window shell, then content) so no single slice is long. {@code ready} is invoked at most once;
+     * nothing is delivered when the host is finishing.
+     */
+    public static void prewarmShell(@NonNull final android.app.Activity host, @NonNull final ShellReady ready) {
+        Looper.myQueue().addIdleHandler(new android.os.MessageQueue.IdleHandler() {
+            private BottomSheetDialog dialog;
+            @Override public boolean queueIdle() {
+                if (host.isFinishing() || host.isDestroyed()) return false;
+                android.os.Trace.beginSection("MessageInfo#prewarmShell");
+                try {
+                    if (dialog == null) {
+                        // Same constructor BottomSheetDialogFragment.onCreateDialog() uses (theme 0 -> the
+                        // bottomSheetDialogTheme of the host context).
+                        dialog = new BottomSheetDialog(host, 0);
+                        // Installs decor + CoordinatorLayout + bottom-sheet container now. The placeholder is
+                        // replaced (removeAllViews + addView) when DialogFragment calls setContentView(content).
+                        dialog.setContentView(new FrameLayout(host));
+                        return true;   // content inflate in the next idle pass
+                    }
+                    final View content = LayoutInflater.from(dialog.getContext())
+                            .inflate(R.layout.bottom_sheet_message_info, null, false);
+                    ready.onShell(new Shell(dialog, content));
+                    dialog = null;
+                    return false;
+                } catch (Throwable t) {
+                    dialog = null;
+                    return false;   // best effort: the sheet falls back to building its own
+                } finally {
+                    android.os.Trace.endSection();
+                }
+            }
+        });
+    }
+
+    /** Member rows kept warm: one sheet screen (60% height) is ~10 rows; 20 leaves room for a scroll. */
+    private static final int POOL_MEMBER_MAX = 20;
+    /** What prewarmPool() inflates: preview + status + 3 section headers + one screen of member rows. */
+    private static final int[] PREWARM_PLAN = {
+            MessageInfoAdapter.VT_PREVIEW, MessageInfoAdapter.VT_HEADER, MessageInfoAdapter.VT_HEADER,
+            MessageInfoAdapter.VT_HEADER, MessageInfoAdapter.VT_STATUS,
+            MessageInfoAdapter.VT_MEMBER, MessageInfoAdapter.VT_MEMBER, MessageInfoAdapter.VT_MEMBER,
+            MessageInfoAdapter.VT_MEMBER, MessageInfoAdapter.VT_MEMBER, MessageInfoAdapter.VT_MEMBER,
+            MessageInfoAdapter.VT_MEMBER, MessageInfoAdapter.VT_MEMBER, MessageInfoAdapter.VT_MEMBER,
+            MessageInfoAdapter.VT_MEMBER };
+    /** Holders inflated per idle pass — keeps each idle slice well under a frame. */
+    private static final int PREWARM_PER_IDLE = 2;
+
+    @NonNull
+    public static RecyclerView.RecycledViewPool newSheetPool() {
+        RecyclerView.RecycledViewPool pool = new RecyclerView.RecycledViewPool();
+        pool.setMaxRecycledViews(MessageInfoAdapter.VT_MEMBER, POOL_MEMBER_MAX);
+        return pool;
+    }
+
+    /**
+     * Idle-time pre-inflate of the sheet's rows into {@code pool} (like the attach-sheet prewarm). Runs a couple
+     * of holders per main-thread idle pass and stops on its own once done or when {@code host} is finishing.
+     * Types already present in the pool are not inflated again, so calling it twice is harmless.
+     */
+    public static void prewarmPool(@NonNull final android.app.Activity host,
+                                   @NonNull final RecyclerView.RecycledViewPool pool) {
+        final int[] need = new int[MessageInfoAdapter.VT_EMPTY + 1];
+        for (int vt : PREWARM_PLAN) need[vt]++;
+        for (int vt = 0; vt < need.length; vt++) need[vt] = Math.max(0, need[vt] - pool.getRecycledViewCount(vt));
+        Looper.myQueue().addIdleHandler(new android.os.MessageQueue.IdleHandler() {
+            private MessageInfoAdapter factory;
+            private RecyclerView parent;   // only supplies RecyclerView.LayoutParams to inflate(); never shown
+            private int i;
+            @Override public boolean queueIdle() {
+                if (host.isFinishing() || host.isDestroyed()) return false;
+                if (factory == null) {
+                    factory = new MessageInfoAdapter();
+                    parent = new RecyclerView(host);
+                    parent.setLayoutManager(new LinearLayoutManager(host)); // generateLayoutParams needs one
+                }
+                int done = 0;
+                android.os.Trace.beginSection("MessageInfo#prewarm");
+                try {
+                    while (i < PREWARM_PLAN.length && done < PREWARM_PER_IDLE) {
+                        final int vt = PREWARM_PLAN[i++];
+                        if (need[vt] <= 0) continue;
+                        need[vt]--;
+                        pool.putRecycledView(factory.createViewHolder(parent, vt)); // sets the holder's viewType
+                        done++;
+                    }
+                } finally {
+                    android.os.Trace.endSection();
+                }
+                if (i < PREWARM_PLAN.length) return true;
+                factory = null; parent = null;
+                return false;
+            }
+        });
     }
 
     public static MessageInfoBottomSheet newInstance() {
@@ -110,6 +238,10 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
     private MaxHeightRecyclerView rv;
     private ProgressBar progressBar;
     private MessageInfoAdapter adapter;
+    /** v1128: previous member rows, reused on live updates. Touched only on ROW_BUILD_EXECUTOR's single thread. */
+    private final MessageInfoRowBuilder.RowCache rowCache = new MessageInfoRowBuilder.RowCache();
+    /** v1128: the list the adapter shows, published for the background diff (written on main, read on the executor). */
+    private volatile List<MessageInfoRow> shownRows = java.util.Collections.emptyList();
     /** Last complete render state. Live group receipt callbacks often send
      * only the three receipt buckets; retaining the base metadata prevents
      * those updates from collapsing the sheet back to a blank "Sent" row. */
@@ -141,6 +273,11 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
                               @Nullable Bundle savedInstanceState) {
+        final View pre = prebuiltContent;
+        if (pre != null) {
+            prebuiltContent = null;
+            if (pre.getParent() == null) return pre;
+        }
         return inflater.inflate(R.layout.bottom_sheet_message_info, container, false);
     }
 
@@ -167,15 +304,19 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
         rv.setLayoutManager(new LinearLayoutManager(requireContext()));
         rv.setItemViewCacheSize(8);
         rv.setItemAnimator(null);
-        rv.setRecycledViewPool(SHEET_VIEW_POOL);
+        if (getActivity() instanceof SheetPoolHost) {
+            rv.setRecycledViewPool(((SheetPoolHost) getActivity()).getMessageInfoViewPool());
+        }
         adapter = new MessageInfoAdapter();
-        rv.setAdapter(adapter);
+        // v1126: swapAdapter, not setAdapter — setAdapter() clears a shared pool that has no other adapter
+        // attached (RecycledViewPool.onAdapterChanged), which threw the prewarmed/reused rows away every open.
+        rv.swapAdapter(adapter, false);
 
         v.findViewById(R.id.iv_sheet_close).setOnClickListener(x -> dismiss());
 
         final android.content.Context appCtx = requireContext().getApplicationContext();
         ROW_BUILD_EXECUTOR.execute(() -> {
-            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(appCtx, initialRenderData);
+            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(appCtx, initialRenderData, rowCache);
             mainHandler.post(() -> {
                 // Fragment may have been dismissed while rows were building
                 // on the background thread — view's gone, nothing to bind.
@@ -190,7 +331,7 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
                 // updateGroupData()'s own callback never touches those views.
                 // Skipping it left the spinner spinning forever even though rows
                 // had already been submitted underneath it.
-                if (initialVersion == renderVersion) adapter.submitList(rows);
+                if (initialVersion == renderVersion) { adapter.submitList(rows); shownRows = adapter.currentRows(); }
                 progressBar.setVisibility(View.GONE);
                 rv.setVisibility(View.VISIBLE);
             });
@@ -246,11 +387,17 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
         final long version = ++renderVersion;
         final android.content.Context appCtx = requireContext().getApplicationContext();
         ROW_BUILD_EXECUTOR.execute(() -> {
-            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(appCtx, renderData);
+            List<MessageInfoRow> rows = MessageInfoRowBuilder.build(appCtx, renderData, rowCache);
+            // v1128: the DiffUtil pass (O(members)) used to run inside submitList() on the main thread, on every
+            // receipt tick. It now runs here, against the snapshot the adapter is showing; main only dispatches.
+            final List<MessageInfoRow> base = shownRows;
+            final androidx.recyclerview.widget.DiffUtil.DiffResult diff =
+                    base.isEmpty() ? null : MessageInfoAdapter.diff(base, rows);
             mainHandler.post(() -> {
                 if (!isAdded() || getView() == null || adapter == null
                         || version != renderVersion) return;
-                adapter.submitList(rows);
+                if (diff == null) adapter.submitList(rows); else adapter.applyDiff(base, rows, diff);
+                shownRows = adapter.currentRows();
                 // Same spinner-stuck fix as the initial build: if a live
                 // receipt correction resolves before this sheet's own
                 // first build finished, that first build's post gets
@@ -277,10 +424,13 @@ public class MessageInfoBottomSheet extends BottomSheetDialogFragment {
     @Override
     public void onDestroyView() {
         mainHandler.removeCallbacksAndMessages(null);
-        if (rv != null) rv.setAdapter(null);
+        // v1126: swapAdapter(null, true) recycles the rows into the host's pool WITHOUT the clear() that
+        // setAdapter(null) triggers — so the next Info / Seen-by open binds them instead of inflating.
+        if (rv != null) rv.swapAdapter(null, true);
         rv = null;
         progressBar = null;
         adapter = null;
+        shownRows = java.util.Collections.emptyList();
         currentData = null;
         super.onDestroyView();
     }

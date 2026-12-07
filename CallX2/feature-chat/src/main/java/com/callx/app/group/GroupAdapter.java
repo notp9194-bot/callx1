@@ -375,6 +375,7 @@ public class GroupAdapter extends RecyclerView.Adapter<GroupAdapter.VH> {
                 if (selecting) {
                     toggleSelection(getBindingAdapterPosition());
                 } else {
+                    GroupOpenPrefetch.start(x.getContext(), boundGroup.id);   // v1128: restores off the main thread
                     Intent i = new Intent(x.getContext(), GroupChatActivity.class);
                     i.putExtra("groupId", boundGroup.id);
                     i.putExtra("groupName", boundGroup.name);

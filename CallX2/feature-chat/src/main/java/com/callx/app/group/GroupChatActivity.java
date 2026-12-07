@@ -104,7 +104,8 @@ import com.callx.app.payments.ui.ChatPaymentBottomSheet;
 public class GroupChatActivity extends AppCompatActivity
         implements com.callx.app.chat.ui.ChatDisplayModeBottomSheet.OnModeSelectedListener,
         GroupWatchingController.Delegate, GroupStarredController.Delegate,
-        com.callx.app.conversation.info.MessageInfoBottomSheet.HostRecyclerPauseListener {
+        com.callx.app.conversation.info.MessageInfoBottomSheet.HostRecyclerPauseListener,
+        com.callx.app.conversation.info.MessageInfoBottomSheet.SheetPoolHost {
 
     private static final String TAG           = "GroupChatActivity";
     // PERF FIX: these had drifted out of sync with 1:1 ChatActivity's later
@@ -226,7 +227,7 @@ public class GroupChatActivity extends AppCompatActivity
     // groups/{groupId}/memberPresence node. presenceListeners/subscribePresence
     // are gone; memberPresenceRef/memberPresenceListener replace them.
     private DatabaseReference  memberPresenceRef;
-    private ValueEventListener memberPresenceListener;
+    private ChildEventListener memberPresenceListener;   // v1127: per-child (was ValueEventListener: whole group per tick)
 
     // ── State ──────────────────────────────────────────────────────────────
     private boolean isAdmin    = false;
@@ -250,6 +251,15 @@ public class GroupChatActivity extends AppCompatActivity
     // member is resolved once from the authoritative source regardless of
     // presence state; memberPresence can still refresh it later.
     private final Set<String> photoResolvedUids = new HashSet<>();
+    // ── v1127: member open-path state ──────────────────────────────────────
+    /** uids whose users/{uid} profile was checked once on this screen (members callback no longer re-checks all). */
+    private final Set<String> profileCheckedUids = new HashSet<>();
+    /** Reused by membersListener instead of a new HashSet per callback. */
+    private final Set<String> membersLatestScratch = new HashSet<>();
+    /** names/roles changed since the last GroupMemberSnapshot.persist (or nothing restored yet). */
+    private boolean memberSnapDirty = true;
+    /** member photo urls changed since the last persistInlineAvatars (or nothing restored yet). */
+    private boolean memberPhotosPersistDirty = true;
     private final Map<String, String> typingNames    = new HashMap<>();
     private int   totalMembers = 0;
     private boolean amTyping   = false;
@@ -312,6 +322,38 @@ public class GroupChatActivity extends AppCompatActivity
     // the open sheet keeps showing its stale opening-snapshot forever. See
     // showGroupMessageInfoDialog()'s doc for the full explanation.
     private com.callx.app.conversation.info.MessageInfoBottomSheet activeInfoSheet;
+    /** v1126: Message-info / Seen-by sheet rows, owned by this screen and pre-inflated at idle (see onCreate). */
+    private androidx.recyclerview.widget.RecyclerView.RecycledViewPool infoSheetPool;
+
+    /** v1128: pre-built Info sheet dialog + content (see MessageInfoBottomSheet#prewarmShell). One-shot. */
+    private com.callx.app.conversation.info.MessageInfoBottomSheet.Shell infoSheetShell;
+    private boolean infoShellPending;
+
+    @androidx.annotation.Nullable @Override
+    public com.callx.app.conversation.info.MessageInfoBottomSheet.Shell takePrebuiltInfoShell() {
+        final com.callx.app.conversation.info.MessageInfoBottomSheet.Shell s = infoSheetShell;
+        infoSheetShell = null;
+        return s;
+    }
+
+    /** Idle-time build of the next Info sheet shell; no-op while one is ready / being built. */
+    private void prewarmInfoShell() {
+        if (infoSheetShell != null || infoShellPending || isFinishing() || isDestroyed()) return;
+        infoShellPending = true;
+        com.callx.app.conversation.info.MessageInfoBottomSheet.prewarmShell(this, shell -> {
+            infoShellPending = false;
+            if (isFinishing() || isDestroyed()) return;
+            infoSheetShell = shell;
+        });
+    }
+
+    @NonNull @Override
+    public androidx.recyclerview.widget.RecyclerView.RecycledViewPool getMessageInfoViewPool() {
+        if (infoSheetPool == null) {
+            infoSheetPool = com.callx.app.conversation.info.MessageInfoBottomSheet.newSheetPool();
+        }
+        return infoSheetPool;
+    }
 
     // ── Bot Commands ──────────────────────────────────────────────────────
     private BotManager botManager;
@@ -411,6 +453,9 @@ public class GroupChatActivity extends AppCompatActivity
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prewarmAttachSheet();
+        // v1126: idle-time, 2 rows per idle pass — the first Info / Seen-by tap binds instead of inflating.
+        com.callx.app.conversation.info.MessageInfoBottomSheet.prewarmPool(this, getMessageInfoViewPool());
+        prewarmInfoShell();   // v1128: dialog window + sheet layout, built at idle too
 
         // PERF FIX (disk-persisted link preview cache): see ChatActivity's
         // onCreate for the same call — no-ops after the first call per
@@ -475,9 +520,13 @@ public class GroupChatActivity extends AppCompatActivity
         // first frame's sender avatars are synchronous L2/hot hits instead of waiting for Firebase presence + CDN.
         // The presence/profile listeners still diff over it (putMemberPhoto) and swap any photo that changed.
         GroupMemberProfiles.init(getApplicationContext());   // v1125: persisted member profiles -> no users/{uid} read per member per open
+        GroupOpenPrefetch.Result openPrefetch = null;
         try {
-            final Map<String, String> savedPhotos =
-                    com.callx.app.cache.ChatAvatarBinder.restoreInlineAvatars(getApplicationContext(), groupId);
+            // v1128: normally already restored on a background thread since the row tap (GroupOpenPrefetch);
+            // null = launched without a tap (notification / deep link) or the pool was slow -> sync, as in v1127.
+            openPrefetch = GroupOpenPrefetch.take(groupId, 24L);
+            final Map<String, String> savedPhotos = openPrefetch != null ? openPrefetch.photos
+                    : com.callx.app.cache.ChatAvatarBinder.restoreInlineAvatars(getApplicationContext(), groupId);
             String sampleUrl = null;
             for (Map.Entry<String, String> savedEntry : savedPhotos.entrySet()) {
                 memberPhotos.put(savedEntry.getKey(), savedEntry.getValue());
@@ -486,6 +535,22 @@ public class GroupChatActivity extends AppCompatActivity
             if (sampleUrl != null) {
                 cdnWarmed = true;
                 com.callx.app.cache.AvatarHttpCache.warmConnection(getApplicationContext(), sampleUrl);
+            }
+            // v1127: nothing to re-persist unless a url actually changes this session.
+            memberPhotosPersistDirty = savedPhotos.isEmpty();
+        } catch (Throwable ignored) { }
+        // v1127: last-known names + roles, so the first members callback is a no-op diff (no role "change" for
+        // every member -> no PAYLOAD_GROUP_SENDER rebind of the visible bubbles) and Info / mentions have members
+        // from the first frame instead of after ~600ms.
+        try {
+            final GroupMemberSnapshot.Data snap = openPrefetch != null ? openPrefetch.snap
+                    : GroupMemberSnapshot.restore(getApplicationContext(), groupId);
+            openPrefetch = null;
+            if (snap != null) {
+                memberNames.putAll(snap.names);
+                memberRoles.putAll(snap.roles);
+                totalMembers = snap.names.size();
+                memberSnapDirty = false;
             }
         } catch (Throwable ignored) { }
 
@@ -887,6 +952,7 @@ public class GroupChatActivity extends AppCompatActivity
         if (groupMoreMenu != null) groupMoreMenu.dismiss();   // v942: never leak the popup window
         chatUiEventBatcher.cancel();
         profileFlushHandler.removeCallbacks(profileFlushRunnable);   // v1125
+        profileFlushHandler.removeCallbacks(presenceFlushRunnable);  // v1127
         flushGroupDraftSave();
         // PERF FIX: matching leak-safety half of switching to the shared
         // static Canvas ViewHolder pool above — same trim ChatActivity does.
@@ -904,6 +970,7 @@ public class GroupChatActivity extends AppCompatActivity
             groupIconListener = null;
         }
         if (activeReadByObserver != null) { activeReadByObserver.detach(); activeReadByObserver = null; }
+        infoSheetShell = null;   // v1128: never keep a never-shown Dialog (holds this Activity) past its screen
         subtitleHandler.removeCallbacks(subtitleTick);
         deferredTaskHandler.removeCallbacksAndMessages(null);
         typingHandler.removeCallbacks(stopTyping);
@@ -984,6 +1051,11 @@ public class GroupChatActivity extends AppCompatActivity
         int newNightMode = newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
         if (newNightMode == lastUiNightMode) return;
         lastUiNightMode = newNightMode;
+        // v1128: pre-inflated Info shell / rows carry the OLD day/night resources — drop and rebuild at idle.
+        infoSheetShell = null;
+        infoSheetPool = null;
+        com.callx.app.conversation.info.MessageInfoBottomSheet.prewarmPool(this, getMessageInfoViewPool());
+        prewarmInfoShell();
         // applyMode() is idempotent now (skips when the bars are already in that state) — day/night recolours the
         // bars, so force the re-apply here.
         com.callx.app.utils.ImmersiveModeUtils.applyMode(this,
@@ -1052,9 +1124,15 @@ public class GroupChatActivity extends AppCompatActivity
 
     private void runPauseWork() {
         // v1120: remember which members' 24dp avatars are decoded, for the next cold open of this group.
-        if (groupId != null && !memberPhotos.isEmpty()) {
+        // v1127: only when a url changed (was: map copy + bitmap file writes on EVERY pause).
+        if (groupId != null && memberPhotosPersistDirty && !memberPhotos.isEmpty()) {
+            memberPhotosPersistDirty = false;
             com.callx.app.cache.ChatAvatarBinder.persistInlineAvatars(
                     getApplicationContext(), groupId, new HashMap<>(memberPhotos));
+        }
+        if (groupId != null && memberSnapDirty && !memberNames.isEmpty()) {
+            memberSnapDirty = false;
+            GroupMemberSnapshot.persist(getApplicationContext(), groupId, memberNames, memberRoles);
         }
         persistLastMessagesSnapshotFromRoom();
         // BUG FIX: same reel-share mini-preview leak as 1:1 ChatActivity —
@@ -1498,8 +1576,10 @@ public class GroupChatActivity extends AppCompatActivity
         pagingAdapter.setMultiSelectListener(count -> {
             if (count > 0) {
                 showMultiSelectBar(count);
+                if (count == 1) prepareInfoForSelection(); else cancelInfoPrep();
             } else {
                 hideMultiSelectBar();
+                cancelInfoPrep();
             }
         });
 
@@ -2783,33 +2863,23 @@ public class GroupChatActivity extends AppCompatActivity
         prewarmRecordingBar();   // idle: first mic press no longer inflates the recording bar
 
         // ── @Mention suggest (group) ───────────────────────────────────────
-        // Wire "Seen by" strip → GroupReadByActivity
+        // Wire "Seen by" strip → Message info sheet.
+        // v1126: was a full GroupReadByActivity (new Window + theme + toolbar inflate + setSupportActionBar,
+        // a cold RecyclerView with no shared pool, its own groups/{id}/members read and its own receipt
+        // listener) on EVERY tap. It now opens the same MessageInfoBottomSheet as "Info": same pre-inflated
+        // pool, same flat rows, same single live GroupMessageReadObserver, and members/photos straight from
+        // this screen's live maps — no extra Firebase read for members at all.
         if (pagingAdapter != null) {
             pagingAdapter.setOnSeenByClickListener(m -> {
                 // Tapped from the reader-avatar strip under a sent bubble
                 // (MessageBubbleCanvasView#onSeenByClick). Paged rows can
                 // carry the Firebase key in either field.
-                String readByMsgId = m == null ? null : (m.id != null ? m.id : m.messageId);
-                if (readByMsgId == null) return;
-                android.content.Intent readByIntent =
-                        new android.content.Intent(this, GroupReadByActivity.class);
-                readByIntent.putExtra(GroupReadByActivity.EXTRA_GROUP_ID, groupId);
-                readByIntent.putExtra(GroupReadByActivity.EXTRA_MSG_ID, readByMsgId);
-                readByIntent.putExtra(GroupReadByActivity.EXTRA_MSG_TEXT,
-                        m.text != null ? m.text : "[" + (m.type != null ? m.type : "message") + "]");
-                readByIntent.putExtra(GroupReadByActivity.EXTRA_TOTAL_OTHERS,
-                        (int)(memberNames != null ? Math.max(0, memberNames.size() - 1) : 0));
-                // v1124: hand over the live member maps so the Seen-by screen paints names + avatars on its first
-                // frame; it only reads users/{uid} for the members these maps could not fully cover.
-                GroupMemberProfiles.seed(memberNames, memberPhotos);
-                final String[] rbUids = new String[memberNames.size()], rbNames = new String[memberNames.size()];
-                int rbIdx = 0;
-                for (Map.Entry<String, String> rbE : memberNames.entrySet()) {
-                    rbUids[rbIdx] = rbE.getKey(); rbNames[rbIdx] = rbE.getValue(); rbIdx++;
-                }
-                readByIntent.putExtra(GroupReadByActivity.EXTRA_MEMBER_UIDS, rbUids);
-                readByIntent.putExtra(GroupReadByActivity.EXTRA_MEMBER_NAMES, rbNames);
-                startActivity(readByIntent);
+                if (m == null || (m.id == null && m.messageId == null)) return;
+                // Double tap guard: one sheet, one observer.
+                if (getSupportFragmentManager().findFragmentByTag(
+                        com.callx.app.conversation.info.MessageInfoBottomSheet.TAG) != null) return;
+                if (getSupportFragmentManager().isStateSaved()) return;
+                showGroupMessageInfoDialog(m);
             });
         }
 
@@ -4076,47 +4146,63 @@ public class GroupChatActivity extends AppCompatActivity
         sheet.show(getSupportFragmentManager(), com.callx.app.conversation.info.MessageInfoBottomSheet.TAG);
         activeInfoSheet = sheet;
 
-        // WHATSAPP-LEVEL MESSAGE INFO FIX: the sheet just opened with
-        // whatever m.readBy/m.deliveredBy happened to hold locally — that
-        // local copy can be stale (a member may have already opened the
-        // chat and been acked on Firebase well before this device's own
-        // onChildChanged for that ack round-tripped back down). Rather than
-        // trust the local cache, do one fresh read of the real receipt maps
-        // straight from groupMessages/{groupId}/{msgId} right now and push
-        // the corrected buckets into the sheet the moment it resolves — this
-        // is the fix for "message was actually seen but Message Info still
-        // shows everyone Pending".
-        groupMessagesRef.child(m.id).addListenerForSingleValueEvent(
-                new com.google.firebase.database.ValueEventListener() {
-                    @Override public void onDataChange(@NonNull com.google.firebase.database.DataSnapshot snap) {
-                        java.util.Map<String, Long> freshRead = readReceiptChild(snap, "readBy");
-                        java.util.Map<String, Long> freshDelivered = readReceiptChild(snap, "deliveredBy");
-                        m.readBy = freshRead;
-                        if (pagingAdapter != null) pagingAdapter.invalidateSeenByCache(); // v443
-                        m.deliveredBy = freshDelivered;
-                        pushGroupInfoUpdate(m.id, otherUids, freshRead, freshDelivered);
-                    }
-                    @Override public void onCancelled(@NonNull com.google.firebase.database.DatabaseError error) { /* keep showing local snapshot */ }
-                });
-
+        // v1126: the separate addListenerForSingleValueEvent() "fresh read" is gone. The observer below is a
+        // persistent ValueEventListener on the same groupMessages/{groupId}/{msgId} node: its FIRST callback is
+        // that same fresh snapshot (then server-confirmed updates), so the old read was a second listener + a
+        // second bucket rebuild + a full seen-by memo wipe (invalidateSeenByCache) for identical data.
         // Attach live observer so info sheet stays fresh as more people read
+        // v1128: when the message was selected first, its observer is already attached and has delivered its
+        // first (fresh) snapshot into m.readBy / the bubble — reuse it instead of detach + attach + wait again.
+        if (!(infoObserverPreattached && activeReadByObserver != null && m.id.equals(infoObserverMsgId)
+                && infoObserverUidCount == otherUids.size())) {
+            attachInfoReadByObserver(m, otherUids);
+        }
+        infoObserverPreattached = false;
+    }
+
+    /** v1128: msg id + member count of the live receipt observer, and whether it was attached at selection time. */
+    private String infoObserverMsgId;
+    private int infoObserverUidCount;
+    private boolean infoObserverPreattached;
+
+    /** Attaches (replacing any previous) the single live receipt observer for the Info sheet of {@code m}. */
+    private void attachInfoReadByObserver(final Message m, final java.util.List<String> otherUids) {
         if (activeReadByObserver != null) activeReadByObserver.detach();
+        infoObserverMsgId = m.id;
+        infoObserverUidCount = otherUids.size();
+        final int[] infoRowHint = { -1 };
         activeReadByObserver = new GroupMessageReadObserver(groupId, m.id, (rb, db) -> {
             // Update the live message's readBy so the "Seen by" strip also refreshes
             if (rb != null) m.readBy = rb;
             if (db != null) m.deliveredBy = db;
             // Notify adapter to refresh the bubble (PAYLOAD_READ_BY)
             if (pagingAdapter != null) {
-                // Find position of this message and notify it
-                for (int i = 0; i < pagingAdapter.getItemCount(); i++) {
+                // v1126: remembered row index checked first — ticks for the same message no longer re-scan
+                // the whole paged list; falls back to the scan if the list shifted.
+                int pos = -1;
+                final int count = pagingAdapter.getItemCount();
+                final int hint = infoRowHint[0];
+                if (hint >= 0 && hint < count) {
+                    com.callx.app.models.Message hm = pagingAdapter.peek(hint);
+                    if (hm != null && m.id.equals(hm.id)) pos = hint;
+                }
+                for (int i = 0; pos < 0 && i < count; i++) {
                     com.callx.app.models.Message item = pagingAdapter.peek(i);
-                    if (item != null && m.id.equals(item.id)) {
+                    if (item != null && m.id.equals(item.id)) pos = i;
+                }
+                if (pos >= 0) {
+                    infoRowHint[0] = pos;
+                    com.callx.app.models.Message item = pagingAdapter.peek(pos);
+                    // Skip the bubble rebind when this tick carries the receipts the row already has
+                    // (the observer's first callback usually does).
+                    final boolean same = item != null && java.util.Objects.equals(item.readBy, rb)
+                            && java.util.Objects.equals(item.deliveredBy, db);
+                    if (item != null && !same) {
                         item.readBy      = rb;
                         item.deliveredBy = db;
                         // Also refreshes the own row above (its reader-avatar
-                        // strip depends on this row's readers).
-                        pagingAdapter.notifyReadByChanged(i);
-                        break;
+                        // strip depends on this row's readers). v1126: per-row memo invalidation.
+                        pagingAdapter.notifyReadByChanged(pos);
                     }
                 }
             }
@@ -4163,6 +4249,51 @@ public class GroupChatActivity extends AppCompatActivity
         fresh.totalOthers = otherUids != null ? otherUids.size() : 0;
         fillGroupReceiptBuckets(fresh, otherUids, readByMap, deliveredByMap);
         activeInfoSheet.updateGroupData(fresh);
+    }
+
+    // ── v1128: Info work starts when the message is SELECTED, not when Info is tapped ─────────────────────────────
+    /** Msg id the selection-time prep ran for (so a repeated 1-selected callback is a no-op). */
+    private String infoPrepMsgId;
+
+    /**
+     * One own group message selected -> the user may tap Info next (a second or two later). Use that time:
+     * warm the avatars of the Info rows' first screen (same warmRow() the sheet binds with) and attach the live
+     * receipt observer, so by the tap the bubble/readBy are already fresh and the sheet's rows decode from cache.
+     * Received messages show a single status row (no receipts) -> nothing to prepare.
+     */
+    private void prepareInfoForSelection() {
+        if (pagingAdapter == null || currentUid == null || groupId == null) return;
+        final java.util.List<Message> sel = pagingAdapter.getSelectedMessages();
+        if (sel.size() != 1) { cancelInfoPrep(); return; }
+        final Message sp = sel.get(0);
+        if (sp == null || sp.senderId == null || !currentUid.equals(sp.senderId)) { cancelInfoPrep(); return; }
+        final String id = sp.messageId != null ? sp.messageId : sp.id;
+        if (id == null || id.isEmpty()) return;
+        if (id.equals(infoPrepMsgId) && activeReadByObserver != null) return;
+        if (activeInfoSheet != null) return;   // a sheet is already live: it owns the observer
+        Message resolved = pagingAdapter.findMessageById(id);
+        if (resolved == null) resolved = sp;
+        final Message m = resolved;
+        if (m.id == null || m.id.isEmpty()) m.id = id;
+        final java.util.List<String> otherUids = new java.util.ArrayList<>(memberNames.keySet());
+        otherUids.remove(currentUid);
+        if (otherUids.isEmpty()) return;
+        final com.callx.app.conversation.info.MessageInfoData warm = new com.callx.app.conversation.info.MessageInfoData();
+        fillGroupReceiptBuckets(warm, otherUids, m.readBy, m.deliveredBy);
+        warmInfoSheetRows(warm);
+        attachInfoReadByObserver(m, otherUids);
+        infoObserverPreattached = true;
+        infoPrepMsgId = id;
+    }
+
+    /** Selection ended / changed to something that cannot open Info: drop an observer nobody adopted. */
+    private void cancelInfoPrep() {
+        infoPrepMsgId = null;
+        if (infoObserverPreattached && activeInfoSheet == null && activeReadByObserver != null) {
+            activeReadByObserver.detach();
+            activeReadByObserver = null;
+        }
+        infoObserverPreattached = false;
     }
 
     /** Rows warmed ahead of the Message-info sheet: roughly its first screen. */
@@ -4236,6 +4367,9 @@ public class GroupChatActivity extends AppCompatActivity
         binding.rvMessages.suppressLayout(false);
         activeInfoSheet = null;
         if (activeReadByObserver != null) { activeReadByObserver.detach(); activeReadByObserver = null; }
+        infoObserverPreattached = false;
+        infoPrepMsgId = null;
+        binding.getRoot().post(this::prewarmInfoShell);   // the shown Dialog is spent: build the next one at idle
     }
 
     private void showMultiSelectBar(int count) {
@@ -4390,11 +4524,19 @@ public class GroupChatActivity extends AppCompatActivity
      * for network+IO on open.
      */
     private void setupGroupMembersAndPresence() {
+        // v1127: listeners now refresh the subtitle only on a real diff (restored member count, per-child
+        // presence), so paint it once here from the restored state.
+        subtitleDirty = true;
+        refreshSubtitle();
         membersRef = FirebaseUtils.getGroupMembersRef(groupId);
 
         membersListener = new ValueEventListener() {
             @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                Set<String> latest = new HashSet<>();
+                // v1127: diff-only. Re-fires for any change under groups/{id}/members; untouched members cost a
+                // map lookup, nothing else (no put, no profile re-check, no mention/subtitle work).
+                final Set<String> latest = membersLatestScratch;
+                latest.clear();
+                boolean namesChanged = false;
                 java.util.List<String> roleChangedUids = null;
                 for (DataSnapshot c : snap.getChildren()) {
                     String uid = c.getKey();
@@ -4402,34 +4544,47 @@ public class GroupChatActivity extends AppCompatActivity
                     latest.add(uid);
                     String name = c.child("name").getValue(String.class);
                     String role = c.child("role").getValue(String.class);
-                    memberNames.put(uid, name != null ? name : "Member");
+                    final boolean nameMissing = name == null || name.isEmpty();
+                    final String prevName = memberNames.get(uid);
+                    if (!nameMissing) {
+                        if (!name.equals(prevName)) { memberNames.put(uid, name); namesChanged = true; }
+                    } else if (prevName == null) {
+                        // Placeholder only for a uid we know nothing about — never overwrite a resolved/restored
+                        // name with "Member" (that flipped the name twice and rebuilt the mention list twice).
+                        memberNames.put(uid, "Member");
+                        namesChanged = true;
+                    }
                     String newRole = role != null ? role : "member";
                     String prevRole = memberRoles.put(uid, newRole);
                     // Admin/creator pill in the bubble's name row: only a real
-                    // change (first arrival included) refreshes rows.
+                    // change refreshes rows (v1127: restored roles make the first callback a no-op).
                     if (!newRole.equals(prevRole)) {
                         if (roleChangedUids == null) roleChangedUids = new java.util.ArrayList<>();
                         roleChangedUids.add(uid);
                     }
-                    resolveMemberProfileIfNeeded(uid, name == null || name.isEmpty());
+                    // Profile (photo + missing name) checked once per uid per screen, not on every callback.
+                    if (profileCheckedUids.add(uid)) resolveMemberProfileIfNeeded(uid, nameMissing);
                 }
-                // GROUP TICK FIX v62: memberNames/memberRoles were only ever
-                // ADDED to above, never pruned — a member who leaves the
-                // group stayed in these maps forever. Besides showing left
-                // members in @mentions, this fed markRead()'s `others` set
-                // (memberNames.keySet()), which is exactly the stale-member
-                // list checkAggregate() now separately guards against — but
-                // pruning here is the actual source fix, keeping memberNames
-                // an honest reflection of who's currently in the group.
-                memberNames.keySet().retainAll(latest);
-                memberRoles.keySet().retainAll(latest);
-                totalMembers = latest.size();
+                // GROUP TICK FIX v62: prune members who left (memberNames feeds
+                // markRead()'s `others` set, mentions and Message Info).
+                final int before = memberNames.size();
+                if (!latest.isEmpty() || snap.exists()) {
+                    memberNames.keySet().retainAll(latest);
+                    memberRoles.keySet().retainAll(latest);
+                    profileCheckedUids.retainAll(latest);
+                }
+                final boolean pruned = memberNames.size() != before;
+                latest.clear();   // scratch must not keep uid strings alive
+                final int newTotal = memberNames.size();
+                final boolean totalChanged = newTotal != totalMembers;
+                totalMembers = newTotal;
                 if (roleChangedUids != null && pagingAdapter != null) {
                     pagingAdapter.onMemberRolesChanged(roleChangedUids);
                 }
-                refreshSubtitle();
-                // Keep @mention suggestion list in sync with live membership
-                if (groupMentionController != null)
+                if (namesChanged || pruned || roleChangedUids != null) memberSnapDirty = true;
+                if (totalChanged) refreshSubtitle();
+                // Keep @mention suggestion list in sync with live membership — only on a real change.
+                if ((namesChanged || pruned) && groupMentionController != null)
                     groupMentionController.updateMembers(memberNames, memberPhotos);
             }
             @Override public void onCancelled(@NonNull DatabaseError e) {}
@@ -4441,42 +4596,62 @@ public class GroupChatActivity extends AppCompatActivity
         // contains every member's online/lastSeen/photoUrl — replaces what
         // used to be one live Firebase listener PER MEMBER.
         memberPresenceRef = FirebaseUtils.getGroupsRef().child(groupId).child("memberPresence");
-        memberPresenceListener = new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                // PERF: this snapshot re-fires for ANY member's lastSeen/online
-                // tick, so photos are diffed — only uids whose photo URL
-                // actually changed (first arrival or replaced) get a
-                // targeted avatar-only payload refresh below.
-                java.util.List<String> photoChangedUids = null;
-                for (DataSnapshot c : snap.getChildren()) {
-                    String uid = c.getKey();
-                    if (uid == null || uid.equals(currentUid)) continue;
-                    Long ls = c.child("lastSeen").getValue(Long.class);
-                    final Long newLs = ls != null ? ls : 0L;
-                    final Long oldLs = memberLastSeen.put(uid, newLs);
-                    if (!newLs.equals(oldLs)) subtitleDirty = true;   // only a real lastSeen change invalidates the count
-                    String photo = c.child("photoUrl").getValue(String.class);
-                    if (!cdnWarmed && photo != null && !photo.isEmpty()) {   // v1120: open the CDN connection early
-                        cdnWarmed = true;
-                        com.callx.app.cache.AvatarHttpCache.warmConnection(getApplicationContext(), photo);
-                    }
-                    if (photo != null && putMemberPhoto(uid, photo)) {
-                        if (photoChangedUids == null) photoChangedUids = new java.util.ArrayList<>(4);
-                        photoChangedUids.add(uid);
-                    }
-                }
-                refreshSubtitle();
-                // v1125: this snapshot re-fires on every member's lastSeen tick — only touch the mention list /
-                // adapter when a photo really changed.
-                if (photoChangedUids != null) {
-                    if (groupMentionController != null)
-                        groupMentionController.updateMembers(memberNames, memberPhotos);
-                    if (pagingAdapter != null) pagingAdapter.onMemberPhotosChanged(photoChangedUids);
-                }
+        // v1127: ChildEventListener — a member's lastSeen tick delivers ONLY that member (was: the whole
+        // memberPresence snapshot, N children x getValue() + boxing, on every tick of any member). The initial
+        // load arrives as N onChildAdded calls in one burst; flushPresence() coalesces them into one subtitle
+        // refresh + one batched avatar update per frame.
+        memberPresenceListener = new ChildEventListener() {
+            @Override public void onChildAdded(@NonNull DataSnapshot c, @Nullable String prev) { onPresenceChild(c); }
+            @Override public void onChildChanged(@NonNull DataSnapshot c, @Nullable String prev) { onPresenceChild(c); }
+            @Override public void onChildRemoved(@NonNull DataSnapshot c) {
+                final String uid = c.getKey();
+                if (uid != null && memberLastSeen.remove(uid) != null) { subtitleDirty = true; schedulePresenceFlush(); }
             }
+            @Override public void onChildMoved(@NonNull DataSnapshot c, @Nullable String prev) {}
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         };
-        memberPresenceRef.addValueEventListener(memberPresenceListener);
+        memberPresenceRef.addChildEventListener(memberPresenceListener);
+    }
+
+    // ── v1127: per-child presence + one flush per frame ──────────────────
+    private final java.util.LinkedHashSet<String> pendingPresencePhotoUids = new java.util.LinkedHashSet<>();
+    private boolean presenceFlushQueued;
+    private final Runnable presenceFlushRunnable = this::flushPresence;
+
+    private void onPresenceChild(@NonNull DataSnapshot c) {
+        final String uid = c.getKey();
+        if (uid == null || uid.equals(currentUid)) return;
+        final Object lsRaw = c.child("lastSeen").getValue();
+        final long newLs = lsRaw instanceof Number ? ((Number) lsRaw).longValue() : 0L;
+        final Long oldLs = memberLastSeen.get(uid);
+        if (oldLs == null || oldLs != newLs) {
+            memberLastSeen.put(uid, newLs);
+            subtitleDirty = true;   // only a real lastSeen change invalidates the count
+        }
+        final String photo = c.child("photoUrl").getValue(String.class);
+        if (!cdnWarmed && photo != null && !photo.isEmpty()) {   // v1120: open the CDN connection early
+            cdnWarmed = true;
+            com.callx.app.cache.AvatarHttpCache.warmConnection(getApplicationContext(), photo);
+        }
+        if (photo != null && putMemberPhoto(uid, photo)) pendingPresencePhotoUids.add(uid);
+        if (subtitleDirty || !pendingPresencePhotoUids.isEmpty()) schedulePresenceFlush();
+    }
+
+    private void schedulePresenceFlush() {
+        if (presenceFlushQueued) return;
+        presenceFlushQueued = true;
+        profileFlushHandler.post(presenceFlushRunnable);
+    }
+
+    private void flushPresence() {
+        presenceFlushQueued = false;
+        if (isDestroyed()) { pendingPresencePhotoUids.clear(); return; }
+        if (subtitleDirty) refreshSubtitle();
+        if (pendingPresencePhotoUids.isEmpty()) return;
+        final java.util.ArrayList<String> changed = new java.util.ArrayList<>(pendingPresencePhotoUids);
+        pendingPresencePhotoUids.clear();
+        if (groupMentionController != null) groupMentionController.updateMembers(memberNames, memberPhotos);
+        if (pagingAdapter != null) pagingAdapter.onMemberPhotosChanged(changed);
     }
 
     /**
@@ -4554,13 +4729,16 @@ public class GroupChatActivity extends AppCompatActivity
     };
 
     private void applyResolvedProfile(String uid, @Nullable String photo, @Nullable String name, boolean nameMissing) {
+        // v1127: "changed" means changed — a cached profile with the same photo/name no longer schedules a
+        // flush (updateMembers O(N) signature + setMemberPhotos) on every open.
         boolean changed = false;
-        if (photo != null && !photo.isEmpty()) {
-            if (putMemberPhoto(uid, photo)) pendingProfilePhotoUids.add(uid);
+        if (photo != null && !photo.isEmpty() && putMemberPhoto(uid, photo)) {
+            pendingProfilePhotoUids.add(uid);
             changed = true;
         }
-        if (nameMissing && name != null && !name.isEmpty()) {
+        if (nameMissing && name != null && !name.isEmpty() && !name.equals(memberNames.get(uid))) {
             memberNames.put(uid, name);
+            memberSnapDirty = true;
             changed = true;
         }
         if (changed && !profileFlushQueued) {
@@ -4578,8 +4756,9 @@ public class GroupChatActivity extends AppCompatActivity
      */
     private boolean putMemberPhoto(String uid, String photo) {
         String prev = memberPhotos.put(uid, photo);
-        if (prev == null) return photo != null && !photo.isEmpty();
-        return !prev.equals(photo);
+        final boolean changed = prev == null ? (photo != null && !photo.isEmpty()) : !prev.equals(photo);
+        if (changed) memberPhotosPersistDirty = true;   // v1127: drives the dirty-only persist in runPauseWork
+        return changed;
     }
 
     // ─────────────────────────────────────────────────────────────────────

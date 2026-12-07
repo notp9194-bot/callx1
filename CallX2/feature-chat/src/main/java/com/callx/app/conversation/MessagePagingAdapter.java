@@ -3216,8 +3216,10 @@ public class MessagePagingAdapter
      */
     public void onMemberPhotosChanged(@Nullable java.util.Collection<String> changedUids) {
         if (!isGroup || changedUids == null || changedUids.isEmpty()) return;
-        bumpSeenByEpoch(); // photo map changed → every cached strip (key embeds photo hashes) is stale
-        bumpPhotosEpoch(); // v444: same for cached reactor / poll-voter strips
+        // v1128: was bumpSeenByEpoch() + bumpPhotosEpoch() — ONE member's new photo made EVERY seen-by, reactor and
+        // poll-voter memo stale (all re-selected, re-keyed, re-resolved and re-recorded on their next bind/prefetch).
+        // Now only the memos that actually contain a changed uid are rebuilt (checked lazily at bind time).
+        notePhotosChanged(changedUids);
         // Batch-warm the visible members' avatars (coalesced — a burst of
         // per-member photo arrivals becomes one preload batch).
         prefetchSenderAvatars();
@@ -5622,9 +5624,12 @@ public class MessagePagingAdapter
         current.reactions = incoming.reactions;
         current.readBy = incoming.readBy;
         current.deliveredBy = incoming.deliveredBy;
-        bumpSeenByEpoch(); // v443: readBy replaced in place → cached seen-by selections are stale
         // FIX: type/deleted may have flipped Canvas <-> legacy. A payload bind would keep the stale holder.
         final boolean viewTypeChanged = viewTypeOf(current) != oldViewType;
+        // v443 → v1126: a view-type flip can change WHICH rows carry a strip (chain shifts) → global bump.
+        // A readBy-only change stales just this row + the strip row above it. Nothing else → memos stay.
+        if (viewTypeChanged) bumpSeenByEpoch();
+        else if (readByChanged && isGroup) invalidateSeenByRows(position);
 
         if ((contentChanged && !textOnlyChange) || viewTypeChanged) {
             notifyItemChanged(position);
@@ -13323,7 +13328,11 @@ public class MessagePagingAdapter
     private SeenByBound seenByBoundFor(int position, @NonNull Message m, @NonNull android.content.Context ctx) {
         final Object cached = m.cachedSeenBy;
         if (m.cachedSeenByEpoch == seenByEpoch && cached != null) {
-            return (cached == SEEN_BY_NONE) ? null : (SeenByBound) cached;
+            if (cached == SEEN_BY_NONE) return null;
+            final SeenByBound sb = (SeenByBound) cached;
+            if (sb.photoSeq == photoChangeSeq) return sb;
+            // v1128: some member photo changed since this memo was verified — rebuild only if it is one of OURS.
+            if (!photosStaleSince(sb.uids, sb.uids.length, sb.photoSeq)) { sb.photoSeq = photoChangeSeq; return sb; }
         }
         final SeenByBound b = computeSeenByBound(position, m, ctx);
         m.cachedSeenBy = (b != null) ? b : SEEN_BY_NONE;
@@ -13335,8 +13344,12 @@ public class MessagePagingAdapter
     /** Frozen result of one strip computation (immutable once built). */
     private static final class SeenByBound {
         final String key; final String[] urls; final String[] resolved; final int shown; final int overflow;
-        SeenByBound(String key, String[] urls, String[] resolved, int shown, int overflow) {
+        /** v1128: the uids this strip shows + the photoChangeSeq it was last verified against (mutable, main thread). */
+        final String[] uids; int photoSeq;
+        SeenByBound(String key, String[] urls, String[] resolved, int shown, int overflow,
+                    String[] uids, int photoSeq) {
             this.key = key; this.urls = urls; this.resolved = resolved; this.shown = shown; this.overflow = overflow;
+            this.uids = uids; this.photoSeq = photoSeq;
         }
     }
     /** Cached "nothing to show" marker (distinct from "not computed yet" = null). */
@@ -13347,6 +13360,27 @@ public class MessagePagingAdapter
     private int seenByEpoch = ++seenByEpochSeq;
     /** Main thread only (same as every notify*()). Invalidates every cached strip. */
     private void bumpSeenByEpoch() { seenByEpoch = ++seenByEpochSeq; }
+    /**
+     * v1126: per-row seen-by invalidation for a readBy-only change at {@code position}. A strip is a pure function
+     * of its own row's readBy and the readBy of the NEXT strip-capable row below it, and canShowSeenBy() does not
+     * read readBy — so a receipt tick can only stale (a) this row's memo and (b) the memo of the nearest
+     * strip-capable row above it (within SEEN_BY_SCAN_ROWS, the forward scan's reach). Everything else keeps its
+     * memo: no re-select, no key StringBuilder, no URL re-resolve, no re-record on the next bind/prefetch.
+     * An unloaded row in the way means "can't tell" → falls back to the global bump.
+     */
+    private void invalidateSeenByRows(int position) {
+        final Message self = peek(position);
+        if (self == null) { bumpSeenByEpoch(); return; }
+        self.cachedSeenBy = null;
+        if (!isGroup) return;
+        final int lowest = Math.max(0, position - 1 - SEEN_BY_SCAN_ROWS);
+        for (int i = position - 1; i >= lowest; i--) {
+            final Message pm = peek(i);
+            if (pm == null) { bumpSeenByEpoch(); return; }
+            if (canShowSeenBy(pm)) { pm.cachedSeenBy = null; return; }
+        }
+    }
+
     /** For callers that mutate a bound Message's readBy without going through the adapter. */
     public void invalidateSeenByCache() { bumpSeenByEpoch(); }
 
@@ -13368,7 +13402,7 @@ public class MessagePagingAdapter
             kb.append(sel.uids[i]).append('@').append(url != null ? url.hashCode() : 0).append(',');
         }
         final String key = kb.append('+').append(sel.total - shown).toString();
-        return new SeenByBound(key, urls, resolved, shown, sel.total - shown);
+        return new SeenByBound(key, urls, resolved, shown, sel.total - shown, sel.uids, photoChangeSeq);
     }
 
     /**
@@ -13377,8 +13411,8 @@ public class MessagePagingAdapter
      * row above it, whose strip depends on this row's readers.
      */
     public void notifyReadByChanged(int position) {
-        bumpSeenByEpoch();
-        if (position < 0 || position >= getItemCount()) return;
+        if (position < 0 || position >= getItemCount()) { bumpSeenByEpoch(); return; }
+        invalidateSeenByRows(position); // v1126: was bumpSeenByEpoch() — every strip re-resolved for one row's tick
         notifyItemChanged(position, PAYLOAD_READ_BY);
         if (isGroup) refreshSeenByOwnRowAbove(position - 1);
     }
@@ -13457,10 +13491,13 @@ public class MessagePagingAdapter
         final String text;          // badge text ("😍2 👍"), null → nothing to show
         final String key;           // reactor-strip key (null when not group / no reactors)
         final String[] urls; final int n;
+        /** v1128: reactor uids shown (first n valid) + photoChangeSeq this memo was last verified at. */
+        final String[] uids; int photoSeq;
         ReactionBound(java.util.Map<String, String> src, int size, int photosEpoch,
-                      String text, String key, String[] urls, int n) {
+                      String text, String key, String[] urls, int n, String[] uids, int photoSeq) {
             this.src = src; this.size = size; this.photosEpoch = photosEpoch;
             this.text = text; this.key = key; this.urls = urls; this.n = n;
+            this.uids = uids; this.photoSeq = photoSeq;
         }
     }
 
@@ -13497,15 +13534,45 @@ public class MessagePagingAdapter
     private static final class PollVoterBound {
         final java.util.Map<String, java.util.List<Integer>> src; final int size; final int photosEpoch;
         final String key; final String[] urls; final int n; final int overflow;
+        /** v1128: voter uids shown (first n valid) + photoChangeSeq this memo was last verified at. */
+        final String[] uids; int photoSeq;
         PollVoterBound(java.util.Map<String, java.util.List<Integer>> src, int size, int photosEpoch,
-                       String key, String[] urls, int n, int overflow) {
+                       String key, String[] urls, int n, int overflow, String[] uids, int photoSeq) {
             this.src = src; this.size = size; this.photosEpoch = photosEpoch;
             this.key = key; this.urls = urls; this.n = n; this.overflow = overflow;
+            this.uids = uids; this.photoSeq = photoSeq;
         }
     }
 
     private int photosEpoch = ++seenByEpochSeq;
     private void bumpPhotosEpoch() { photosEpoch = ++seenByEpochSeq; }
+
+    // ── v1128: per-uid photo invalidation ────────────────────────────────────────────────────────────────────
+    // A memo (seen-by strip / reactor strip / poll-voter strip) depends on groupMemberPhotos only through the
+    // uids it shows. notePhotosChanged() stamps those uids with a fresh sequence number; a memo remembers the
+    // sequence it was last verified at (photoSeq) and is rebuilt only if one of ITS uids was stamped after that.
+    // Common case (photoSeq == photoChangeSeq) is a single int compare; after a change each memo pays at most
+    // <= SEEN_BY_MAX_CIRCLES HashMap lookups ONCE, then is marked verified again. Main thread only.
+    private int photoChangeSeq = ++seenByEpochSeq;
+    private final java.util.HashMap<String, Integer> uidPhotoSeq = new java.util.HashMap<>();
+
+    private void notePhotosChanged(@NonNull java.util.Collection<String> uids) {
+        final int seq = ++seenByEpochSeq;
+        photoChangeSeq = seq;
+        for (String u : uids) if (u != null) uidPhotoSeq.put(u, seq);
+    }
+
+    /** True when any of uids[0..n) had its photo changed after the memo was last verified at {@code verifiedSeq}. */
+    private boolean photosStaleSince(@Nullable String[] uids, int n, int verifiedSeq) {
+        if (uids == null || uidPhotoSeq.isEmpty()) return false;
+        for (int i = 0; i < n; i++) {
+            final String u = uids[i];
+            if (u == null) continue;
+            final Integer s = uidPhotoSeq.get(u);
+            if (s != null && s > verifiedSeq) return true;
+        }
+        return false;
+    }
 
     /** Builds the strip key (who + which photo) and fills {@code urlsOut}. */
     private String buildMiniKey(@NonNull String[] uids, int n, int overflow, @NonNull String[] urlsOut) {
@@ -13526,12 +13593,16 @@ public class MessagePagingAdapter
         final Object c = m.cachedReactionBound;
         if (c != null) {
             final ReactionBound cb = (ReactionBound) c;
-            if (cb.src == rx && cb.size == rx.size() && cb.photosEpoch == photosEpoch) return cb;
+            if (cb.src == rx && cb.size == rx.size() && cb.photosEpoch == photosEpoch) {
+                if (cb.photoSeq == photoChangeSeq) return cb;
+                if (!photosStaleSince(cb.uids, cb.n, cb.photoSeq)) { cb.photoSeq = photoChangeSeq; return cb; }
+            }
         }
         final String text = formatReactions(rx);
         String key = null; String[] urls = null; int n = 0;
+        String[] uids = null;
         if (isGroup) {
-            final String[] uids = new String[MINI_STRIP_REACTORS];
+            uids = new String[MINI_STRIP_REACTORS];
             for (java.util.Map.Entry<String, String> e : rx.entrySet()) {
                 if (e.getKey() == null || e.getValue() == null) continue;
                 uids[n++] = e.getKey();
@@ -13539,7 +13610,7 @@ public class MessagePagingAdapter
             }
             if (n > 0) { urls = new String[n]; key = buildMiniKey(uids, n, 0, urls); }
         }
-        final ReactionBound nb = new ReactionBound(rx, rx.size(), photosEpoch, text, key, urls, n);
+        final ReactionBound nb = new ReactionBound(rx, rx.size(), photosEpoch, text, key, urls, n, uids, photoChangeSeq);
         m.cachedReactionBound = nb;
         return nb;
     }
@@ -13598,17 +13669,18 @@ public class MessagePagingAdapter
         }
         PollVoterBound b;
         final Object c = m.cachedPollVoterBound;
-        if (!force && c != null && ((PollVoterBound) c).src == votes
-                && ((PollVoterBound) c).size == votes.size()
-                && ((PollVoterBound) c).photosEpoch == photosEpoch) {
-            b = (PollVoterBound) c;
+        final PollVoterBound cb = (c != null) ? (PollVoterBound) c : null;
+        if (!force && cb != null && cb.src == votes && cb.size == votes.size() && cb.photosEpoch == photosEpoch
+                && (cb.photoSeq == photoChangeSeq || !photosStaleSince(cb.uids, cb.n, cb.photoSeq))) {
+            cb.photoSeq = photoChangeSeq;   // v1128: verified against every photo change so far
+            b = cb;
         } else {
             int total = 0;
             for (java.util.Map.Entry<String, java.util.List<Integer>> e : votes.entrySet()) {
                 if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) total++;
             }
             if (total == 0) {
-                b = new PollVoterBound(votes, votes.size(), photosEpoch, "", null, 0, 0);
+                b = new PollVoterBound(votes, votes.size(), photosEpoch, "", null, 0, 0, null, photoChangeSeq);
             } else {
                 final int k = total <= SEEN_BY_MAX_CIRCLES ? total : SEEN_BY_MAX_CIRCLES - 1;
                 final String[] uids = new String[k];
@@ -13620,7 +13692,7 @@ public class MessagePagingAdapter
                 }
                 final String[] urls = new String[n];
                 final String key = buildMiniKey(uids, n, total - n, urls);
-                b = new PollVoterBound(votes, votes.size(), photosEpoch, key, urls, n, total - n);
+                b = new PollVoterBound(votes, votes.size(), photosEpoch, key, urls, n, total - n, uids, photoChangeSeq);
             }
             m.cachedPollVoterBound = b;
         }

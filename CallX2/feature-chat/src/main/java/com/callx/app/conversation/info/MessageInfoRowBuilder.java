@@ -29,13 +29,37 @@ public final class MessageInfoRowBuilder {
 
     private MessageInfoRowBuilder() {}
 
+    /**
+     * v1128: per-sheet memo of the member rows from the previous build, keyed by uid. A live receipt tick changes
+     * ONE member (Pending -> Delivered -> Read); the other N-1 rows are identical, so their MessageInfoRow objects
+     * (already formatted time label + row-tier avatar URL) are reused as-is: no SimpleDateFormat.format(), no CDN URL
+     * string building and no new row allocation per unchanged member — only the member that moved is rebuilt, and
+     * it lands in its new section because the list is still assembled section by section. Reused instances also let
+     * the adapter's DiffUtil short-circuit on identity.
+     *
+     * Not thread-safe: owned by one sheet and used only from MessageInfoBottomSheet's single-thread row executor.
+     */
+    public static final class RowCache {
+        private static final class Entry {
+            MessageInfoRow row; String name; Long ts; String photo; long av; int icon; boolean showTime; int gen;
+        }
+        private final java.util.HashMap<String, Entry> map = new java.util.HashMap<>();
+        private int gen;
+    }
+
     public static List<MessageInfoRow> build(MessageInfoData data) {
         return build(null, data);
     }
 
     /** v1124: with a Context the member rows also carry their row-tier avatar URL, built here (off-main). */
     public static List<MessageInfoRow> build(Context ctx, MessageInfoData data) {
-        List<MessageInfoRow> rows = new ArrayList<>();
+        return build(ctx, data, null);
+    }
+
+    public static List<MessageInfoRow> build(Context ctx, MessageInfoData data, RowCache cache) {
+        if (cache != null) cache.gen++;
+        List<MessageInfoRow> rows = new ArrayList<>(data.readBy.size() + data.deliveredOnly.size()
+                + data.pending.size() + 6);
         final Date date = new Date();   // one Date reused for every row's time label
 
         rows.add(MessageInfoRow.preview(data.previewLabel, "Sent  •  " + formatTime(date, data.sentAt)));
@@ -69,9 +93,7 @@ public final class MessageInfoRowBuilder {
             rows.add(MessageInfoRow.empty("No one yet"));
         } else {
             for (MessageInfoData.MemberReceipt r : data.readBy) {
-                rows.add(MessageInfoRow.member(r.uid, r.name,
-                        r.timestamp != null ? formatTime(date, r.timestamp) : "",
-                        R.drawable.ic_double_tick_blue, r.photoUrl, rowUrl(ctx, r)));
+                rows.add(memberRow(ctx, date, r, R.drawable.ic_double_tick_blue, true, cache));
             }
         }
 
@@ -80,20 +102,48 @@ public final class MessageInfoRowBuilder {
             rows.add(MessageInfoRow.empty("—"));
         } else {
             for (MessageInfoData.MemberReceipt r : data.deliveredOnly) {
-                rows.add(MessageInfoRow.member(r.uid, r.name,
-                        r.timestamp != null ? formatTime(date, r.timestamp) : "",
-                        R.drawable.ic_double_tick, r.photoUrl, rowUrl(ctx, r)));
+                rows.add(memberRow(ctx, date, r, R.drawable.ic_double_tick, true, cache));
             }
         }
 
         if (!data.pending.isEmpty()) {
             rows.add(MessageInfoRow.header("PENDING (" + data.pending.size() + ")"));
             for (MessageInfoData.MemberReceipt r : data.pending) {
-                rows.add(MessageInfoRow.member(r.uid, r.name, "", 0, r.photoUrl, rowUrl(ctx, r)));
+                rows.add(memberRow(ctx, date, r, 0, false, cache));
             }
         }
 
+        if (cache != null && !cache.map.isEmpty()) {   // members that left / are no longer listed
+            final java.util.Iterator<RowCache.Entry> it = cache.map.values().iterator();
+            while (it.hasNext()) if (it.next().gen != cache.gen) it.remove();
+        }
         return rows;
+    }
+
+    /** One member row; reuses the previous build's row when nothing that is shown has changed. */
+    private static MessageInfoRow memberRow(Context ctx, Date date, MessageInfoData.MemberReceipt r,
+                                            int iconRes, boolean showTime, RowCache cache) {
+        final boolean cacheable = cache != null && r.uid != null;
+        RowCache.Entry e = null;
+        if (cacheable) {
+            e = cache.map.get(r.uid);
+            if (e != null && e.icon == iconRes && e.showTime == showTime && e.av == r.avatarVersion
+                    && java.util.Objects.equals(e.ts, r.timestamp)
+                    && java.util.Objects.equals(e.name, r.name)
+                    && java.util.Objects.equals(e.photo, r.photoUrl)) {
+                e.gen = cache.gen;
+                return e.row;
+            }
+        }
+        final MessageInfoRow row = MessageInfoRow.member(r.uid, r.name,
+                showTime && r.timestamp != null ? formatTime(date, r.timestamp) : "",
+                iconRes, r.photoUrl, rowUrl(ctx, r));
+        if (cacheable) {
+            if (e == null) { e = new RowCache.Entry(); cache.map.put(r.uid, e); }
+            e.row = row; e.name = r.name; e.ts = r.timestamp; e.photo = r.photoUrl; e.av = r.avatarVersion;
+            e.icon = iconRes; e.showTime = showTime; e.gen = cache.gen;
+        }
+        return row;
     }
 
     private static String rowUrl(Context ctx, MessageInfoData.MemberReceipt r) {
