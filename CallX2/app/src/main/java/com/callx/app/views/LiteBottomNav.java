@@ -222,9 +222,9 @@ public class LiteBottomNav extends LinearLayout {
         if (on) {
             plainBackground = getBackground();
             GradientDrawable bar = new GradientDrawable();
-            bar.setColor(0xF20E1114);
+            bar.setColor(getContext().getColor(com.callx.app.core.R.color.neon_surface));
             bar.setCornerRadius(32 * dp);
-            bar.setStroke(dp, 0x33FFFFFF);
+            bar.setStroke(dp, getContext().getColor(com.callx.app.core.R.color.neon_line));
             setBackground(new android.graphics.drawable.InsetDrawable(bar, 9 * dp, 0, 9 * dp, 4 * dp));
             setPadding(9 * dp, 0, 9 * dp, 4 * dp);
         } else {
@@ -240,7 +240,7 @@ public class LiteBottomNav extends LinearLayout {
     private void renderNeonRoot(Item it, boolean selected) {
         if (neon && selected) {
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x3300E652, 0x8000A83A});
+                    new int[]{0x1A00E652, 0x4D00C845});
             g.setCornerRadius(30 * dp);
             g.setStroke(dp, 0xAA1BF25E);
             it.root.setBackground(g);
@@ -253,7 +253,7 @@ public class LiteBottomNav extends LinearLayout {
 
     private void render(Item it, boolean selected) {
         renderNeonRoot(it, selected);
-        final int color = neon ? (selected ? 0xFF1BF25E : 0xFFFFFFFF) : (selected ? colActive : colInactive);
+        final int color = neon ? getContext().getColor(selected ? com.callx.app.core.R.color.neon_accent : com.callx.app.core.R.color.neon_text) : (selected ? colActive : colInactive);
         it.pill.setBackground(selected && !neon ? pillState.newDrawable() : null);
         it.label.setTextColor(color);
         it.root.setSelected(selected);

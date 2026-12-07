@@ -1,17 +1,23 @@
-package com.callx.app.chatlist;
+package com.callx.app.ui;
 
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 
 /** Black Chats-tab backdrop with soft green waves (top and bottom). Paths are rebuilt only on size change. */
-final class ChatsNeonBackground extends Drawable {
+public final class NeonBackground extends Drawable {
     private final Paint[] fill = new Paint[3];
     private final Paint[] edge = new Paint[3];
     private final Path[] wave = new Path[3];
     private final float d;
 
-    ChatsNeonBackground(float density) {
-        d = density;
+    private final int base, waveA, waveB, accent;
+
+    public NeonBackground(android.content.Context c) {
+        d = c.getResources().getDisplayMetrics().density;
+        base = c.getColor(com.callx.app.core.R.color.neon_bg);
+        waveA = c.getColor(com.callx.app.core.R.color.neon_wave_a);
+        waveB = c.getColor(com.callx.app.core.R.color.neon_wave_b);
+        accent = c.getColor(com.callx.app.core.R.color.neon_accent);
         for (int i = 0; i < 3; i++) {
             fill[i] = new Paint(Paint.ANTI_ALIAS_FLAG);
             edge[i] = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -48,12 +54,12 @@ final class ChatsNeonBackground extends Drawable {
     }
 
     private void paint(int i, float x0, float y0, float x1, float y1) {
-        fill[i].setShader(new LinearGradient(x0, y0, x1, y1, 0x6600C845, 0x0500C845, Shader.TileMode.CLAMP));
-        edge[i].setShader(new LinearGradient(x0, y0, x1, y1, 0xAA1BF25E, 0x001BF25E, Shader.TileMode.CLAMP));
+        fill[i].setShader(new LinearGradient(x0, y0, x1, y1, waveA, waveB, Shader.TileMode.CLAMP));
+        edge[i].setShader(new LinearGradient(x0, y0, x1, y1, (accent & 0x00FFFFFF) | 0xAA000000, accent & 0x00FFFFFF, Shader.TileMode.CLAMP));
     }
 
     @Override public void draw(Canvas c) {
-        c.drawColor(0xFF000000);
+        c.drawColor(base);
         for (int i = 0; i < 3; i++) {
             c.drawPath(wave[i], fill[i]);
             c.drawPath(wave[i], edge[i]);

@@ -281,7 +281,7 @@ public class ChatRowAvatarView extends View {
 
         if (online) {
             final float dx = cx + imageR * 0.74f, dy = cy + imageR * 0.74f;
-            dotPaint.setColor(0xFF000000);
+            dotPaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_bg));
             canvas.drawCircle(dx, dy, 7.5f * density, dotPaint);
             dotPaint.setColor(0xFF1BF25E);
             canvas.drawCircle(dx, dy, 6f * density, dotPaint);

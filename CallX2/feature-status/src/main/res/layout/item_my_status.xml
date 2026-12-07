@@ -6,7 +6,7 @@
     android:paddingHorizontal="16dp"
     android:paddingVertical="12dp"
     android:gravity="center_vertical"
-    android:background="?attr/selectableItemBackground">
+    android:background="@drawable/bg_neon_row">
 
     <!-- Avatar + ring + add icon -->
     <FrameLayout

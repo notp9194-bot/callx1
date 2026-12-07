@@ -51,7 +51,7 @@ public class ChatRowMetaView extends View {
     private static final float ICON_DP = 20f;
 
     private static final int COLOR_VIDEO = 0xFF6478FF;
-    private static final int COLOR_VOICE = 0xFF1BF25E;
+    private static final int COLOR_VOICE = 0xFF00B84A;
     private static final int COLOR_BADGE = 0xFF00D84A;
     private static final int COLOR_BADGE_MUTED = 0xFF9AA5B1;
 
@@ -129,7 +129,7 @@ public class ChatRowMetaView extends View {
         chevronPaint.setStrokeWidth(2f * density);
         chevronPaint.setStrokeCap(Paint.Cap.ROUND);
         chevronPaint.setStrokeJoin(Paint.Join.ROUND);
-        chevronPaint.setColor(0xFFC5CAD3);
+        chevronPaint.setColor(ctx.getColor(com.callx.app.core.R.color.neon_text2));
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -246,13 +246,13 @@ public class ChatRowMetaView extends View {
             final float vx = w - callsWPx + rad;
             final float px = w - rad;
             circlePaint.setStyle(Paint.Style.FILL);
-            circlePaint.setColor(0xFF171A20);
+            circlePaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_circle));
             canvas.drawCircle(vx, cy, rad, circlePaint);
-            circlePaint.setColor(0xFF0B2414);
+            circlePaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_circle_call));
             canvas.drawCircle(px, cy, rad, circlePaint);
             circlePaint.setStyle(Paint.Style.STROKE);
             circlePaint.setStrokeWidth(density);
-            circlePaint.setColor(0x26FFFFFF);
+            circlePaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_line));
             canvas.drawCircle(vx, cy, rad - density / 2f, circlePaint);
             canvas.drawCircle(px, cy, rad - density / 2f, circlePaint);
             if (videoBmp != null) canvas.drawBitmap(videoBmp, videoX, iconY, null);

@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:paddingTop="76dp"
     android:paddingBottom="64dp"
-    android:background="#000000">
+    android:background="@android:color/transparent">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -37,7 +37,7 @@
                 android:layout_gravity="center_vertical|start"
                 android:layout_marginStart="18dp"
                 android:src="@drawable/ic_search"
-                app:tint="#FFFFFF"
+                app:tint="@color/neon_text"
                 android:contentDescription="Search chats and messages"/>
 
             <EditText
@@ -51,8 +51,8 @@
                 android:imeOptions="actionSearch"
                 android:inputType="text"
                 android:textSize="15sp"
-                android:textColorHint="#AEB6C4"
-                android:textColor="#FFFFFF"
+                android:textColorHint="@color/neon_text2"
+                android:textColor="@color/neon_text"
                 android:background="@null"/>
 
             <ImageButton
@@ -62,7 +62,7 @@
                 android:layout_gravity="center_vertical|end"
                 android:layout_marginEnd="48dp"
                 android:src="@drawable/ic_close"
-                android:tint="#AEB6C4"
+                android:tint="@color/neon_text2"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:padding="8dp"
                 android:visibility="gone"
@@ -77,6 +77,7 @@
                 android:padding="8dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_chats_filter_tune"
+                android:tint="@color/neon_text"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Filter chats"/>
         </FrameLayout>

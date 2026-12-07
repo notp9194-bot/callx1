@@ -20,7 +20,7 @@ import com.callx.app.cache.AvatarVersionSyncManager;
 
 import com.callx.app.chatlist.canvas.ChatListLastMessageView;
 import com.callx.app.chatlist.canvas.ChatRowAvatarView;
-import com.callx.app.chatlist.canvas.NeonCardDrawable;
+import com.callx.app.ui.NeonCardDrawable;
 import com.callx.app.chatlist.canvas.ChatRowContentView;
 import com.callx.app.chatlist.canvas.ChatRowMetaView;
 import com.callx.app.conversation.ChatActivity;
@@ -340,9 +340,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
 
     private void ensureColorsResolved(Context ctx) {
         if (colorsResolved) return;
-        colorTextMuted     = 0xFFC5CAD3;   // neon Chats tab is always dark
-        colorTextPrimary   = 0xFFFFFFFF;
-        colorTextSecondary = 0xFFB8BEC9;
+        colorTextMuted     = ctx.getColor(com.callx.app.core.R.color.neon_text2);
+        colorTextPrimary   = ctx.getColor(com.callx.app.core.R.color.neon_text);
+        colorTextSecondary = ctx.getColor(com.callx.app.core.R.color.neon_text2);
         colorTickReadBlue  = ctx.getResources().getColor(R.color.tick_read_blue);
         colorStatusTyping  = ctx.getResources().getColor(R.color.status_typing);
         colorsResolved = true;
@@ -1520,7 +1520,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             avatarView      = v.findViewById(R.id.view_avatar);
             metaView        = v.findViewById(R.id.view_meta);
 
-            card = new NeonCardDrawable(v.getResources().getDisplayMetrics().density);
+            card = new NeonCardDrawable(v.getContext());
             v.setBackground(card);
             verifiedSetter = value -> {
                 rowContent.setVerified(value);

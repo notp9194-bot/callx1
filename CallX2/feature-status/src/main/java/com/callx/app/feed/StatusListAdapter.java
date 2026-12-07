@@ -1065,14 +1065,10 @@ package com.callx.app.feed;
               });
               fadeL = v.findViewById(R.id.fade_left);
               fadeR = v.findViewById(R.id.fade_right);
+              // transparent backdrop: surface-coloured edge fades would show as solid strips
               if (fadeL != null && fadeR != null) {
-                  final int surface = com.google.android.material.color.MaterialColors.getColor(
-                          v, com.google.android.material.R.attr.colorSurface);
-                  final int clear = surface & 0x00FFFFFF; // same RGB, alpha 0 → no grey banding
-                  fadeL.setBackground(new android.graphics.drawable.GradientDrawable(
-                          android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ surface, clear }));
-                  fadeR.setBackground(new android.graphics.drawable.GradientDrawable(
-                          android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ clear, surface }));
+                  fadeL.setBackground(null);
+                  fadeR.setBackground(null);
               }
           }
       }

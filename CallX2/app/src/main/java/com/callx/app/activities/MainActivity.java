@@ -447,7 +447,7 @@ public class MainActivity extends AppCompatActivity
         }));
 
         android.text.SpannableString brand = new android.text.SpannableString("CallX");
-        brand.setSpan(new android.text.style.ForegroundColorSpan(0xFF1BF25E), 4, 5, 0);
+        brand.setSpan(new android.text.style.ForegroundColorSpan(getColor(com.callx.app.core.R.color.neon_accent)), 4, 5, 0);
         binding.tvToolbarTitle.setText(brand);
         binding.ivHeaderAvatar.setOnClickListener(v ->
                 startActivity(new Intent(this, AccountMenuActivity.class)));
@@ -503,7 +503,12 @@ public class MainActivity extends AppCompatActivity
         // only by nav tap). It stays ON while on the Reels tab (nav is hidden there, swipe is the way out) unless
         // a multi-photo reel holds ReelTabSwipeLock.
         applyPagerSwipe(binding.viewPager.getCurrentItem());
-        applyChatsChrome(binding.viewPager.getCurrentItem() == TAB_CHATS);
+        getWindow().setBackgroundDrawable(new com.callx.app.ui.NeonBackground(this));
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            getWindow().setStatusBarContrastEnforced(false);
+            getWindow().setNavigationBarContrastEnforced(false);
+        }
+        applyChatsChrome(true);
         // FIX: multi-photo reel ke left/right swipe se tab switch ho jaata tha —
         // Reels feature (different module) is deterministic backstop ke through
         // is pager ka swipe on/off karta hai jab tak koi multi-photo reel screen
@@ -1890,8 +1895,8 @@ public class MainActivity extends AppCompatActivity
             binding.fabAction.setVisibility(fabVisibility);
             changed = true;
         }
-        if (navVisible) applyChatsChrome(headerVisible);
-        final int dividerVisibility = (navVisible && !headerVisible) ? View.VISIBLE : View.INVISIBLE;
+        if (navVisible) applyChatsChrome(true);
+        final int dividerVisibility = View.INVISIBLE;
         if (navDividerView != null && navDividerView.getVisibility() != dividerVisibility) {
             navDividerView.setVisibility(dividerVisibility);
             changed = true;
@@ -2042,10 +2047,10 @@ public class MainActivity extends AppCompatActivity
 
     /** Chats tab uses black bars (neon theme); other tabs follow colorSurface. Unchanged values are skipped. */
     private void applyTabBarColors() {
-        final boolean chats = chromeHeaderVisible;
-        final int surface = resolveSurfaceColor();
-        final int color = chats ? android.graphics.Color.BLACK : surface;
-        final boolean lightIcons = !chats && barsSurfaceLuminanceLight;
+        // Transparent bars: the window's NeonBackground runs from the status bar to the system navigation bar.
+        final int night = getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        final boolean lightIcons = night != android.content.res.Configuration.UI_MODE_NIGHT_YES;
         if (barsAppliedLight != (lightIcons ? 1 : 0)) {
             barsAppliedLight = lightIcons ? 1 : 0;
             WindowInsetsControllerCompat controller =
@@ -2053,8 +2058,9 @@ public class MainActivity extends AppCompatActivity
             controller.setAppearanceLightStatusBars(lightIcons);
             controller.setAppearanceLightNavigationBars(lightIcons);
         }
-        if (getWindow().getStatusBarColor() != color) getWindow().setStatusBarColor(color);
-        if (getWindow().getNavigationBarColor() != color) getWindow().setNavigationBarColor(color);
+        final int clear = android.graphics.Color.TRANSPARENT;
+        if (getWindow().getStatusBarColor() != clear) getWindow().setStatusBarColor(clear);
+        if (getWindow().getNavigationBarColor() != clear) getWindow().setNavigationBarColor(clear);
     }
 
     private int chatsChromeState = -1;

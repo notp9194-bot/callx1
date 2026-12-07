@@ -41,11 +41,13 @@ final class ChatFilterChipView extends TextView {
         setPadding(sPadPx, 0, sPadPx, 0);
         setGravity(Gravity.CENTER);
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        setTextColor(0xFFFFFFFF);
+        setTextColor(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_selected}, {}},
+                new int[]{0xFFFFFFFF, c.getColor(com.callx.app.core.R.color.neon_text)}));
         final int icon = mode == ChatsFragment.FILTER_UNREAD ? R.drawable.dot_chip_unread
                 : mode == ChatsFragment.FILTER_ARCHIVED ? 0 : R.drawable.ic_chip_people;
         if (icon != 0) {
             setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+            setCompoundDrawableTintList(mode == ChatsFragment.FILTER_UNREAD ? null : getTextColors());
             setCompoundDrawablePadding(Math.round(8f * c.getResources().getDisplayMetrics().density));
         }
         setMaxLines(1);

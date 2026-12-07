@@ -1,0 +1,14 @@
+<resources>
+    <color name="neon_bg">#FF000000</color>
+    <color name="neon_card_top">#F216191D</color>
+    <color name="neon_card_bottom">#F20A0C0F</color>
+    <color name="neon_surface">#F215181C</color>
+    <color name="neon_text">#FFFFFFFF</color>
+    <color name="neon_text2">#FFB8BEC9</color>
+    <color name="neon_line">#26FFFFFF</color>
+    <color name="neon_wave_a">#6600C845</color>
+    <color name="neon_wave_b">#0500C845</color>
+    <color name="neon_accent">#FF1BF25E</color>
+    <color name="neon_circle">#FF171A20</color>
+    <color name="neon_circle_call">#FF0B2414</color>
+</resources>
