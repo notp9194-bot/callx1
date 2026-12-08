@@ -2097,6 +2097,18 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     // tab is actually the one on screen (API 24+; older devices simply won't
     // populate the frame-jank section of the report — never faked).
     @Override
+    public void onStart() {
+        super.onStart();
+        if (adapter != null) adapter.resumePresence();
+    }
+
+    @Override
+    public void onStop() {
+        if (adapter != null) adapter.pausePresence();
+        super.onStop();
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
         ChatSnapshotCache.warmAvatarHost(getContext());   // v1118: CallxApp evicts the connection pool on UI_HIDDEN
@@ -2161,6 +2173,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
 
     @Override
     public void onDestroyView() {
+        if (adapter != null) adapter.destroyPresence();
         // v388: capture the exact scroll position BEFORE the RecyclerView is
         // torn down, so the next onCreateView (see the pendingScrollPosition
         // block there) can restore it. Must happen first, before anything

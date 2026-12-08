@@ -27,34 +27,57 @@ public final class NeonCardDrawable extends Drawable {
 
     public void setState(boolean unread, int overlayColor) {
         if (unread == strong && overlayColor == overlay) return;
+        if (unread != strong) current = null;
         strong = unread;
         overlay = overlayColor;
-        shade();
         invalidateSelf();
     }
 
+    private Bitmap current;
+
     @Override protected void onBoundsChange(Rect b) {
-        r.set(b);
+        current = null;
+        r.set(0, 0, b.width(), b.height());
         r.inset(d / 2f, d / 2f);
-        shade();
     }
 
-    private void shade() {
-        if (r.isEmpty()) return;
+    /** UI thread only. All rows share these; a handful of entries (normal/unread, rotation, day/night). */
+    private static final java.util.HashMap<String, Bitmap> CACHE = new java.util.HashMap<>();
+
+    private Bitmap card(int w, int h) {
+        final String key = w + "x" + h + (strong ? "u" : "n") + top + ":" + line;
+        Bitmap bmp = CACHE.get(key);
+        if (bmp != null) return bmp;
+        if (CACHE.size() >= 4) CACHE.clear();   // not recycled: a display list may still hold one
+        bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(bmp);
+        final float rad = Math.min(30f * d, r.height() / 2f);
         fill.setShader(new LinearGradient(0, r.top, 0, r.bottom, top, bottom, Shader.TileMode.CLAMP));
         glow.setShader(new LinearGradient(r.left, 0, r.left + r.width() * 0.28f, 0,
                 strong ? 0xB000E652 : 0x4000E652, 0x0000E652, Shader.TileMode.CLAMP));
         stroke.setShader(new LinearGradient(r.left, 0, r.right, 0,
                 new int[]{strong ? 0xCC1BF25E : 0x661BF25E, line, line},
                 new float[]{0f, 0.3f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(r, rad, rad, fill);
+        c.drawRoundRect(r, rad, rad, glow);
+        c.drawRoundRect(r, rad, rad, stroke);
+        CACHE.put(key, bmp);
+        return bmp;
     }
 
     @Override public void draw(Canvas c) {
-        final float rad = Math.min(30f * d, r.height() / 2f);
-        c.drawRoundRect(r, rad, rad, fill);
-        c.drawRoundRect(r, rad, rad, glow);
-        if (overlay != 0) { over.setColor(overlay); c.drawRoundRect(r, rad, rad, over); }
-        c.drawRoundRect(r, rad, rad, stroke);
+        final Rect b = getBounds();
+        if (b.isEmpty()) return;
+        if (current == null) current = card(b.width(), b.height());
+        c.drawBitmap(current, b.left, b.top, null);
+        if (overlay != 0) {   // selection / special tint only
+            over.setColor(overlay);
+            final float rad = Math.min(30f * d, r.height() / 2f);
+            c.save();
+            c.translate(b.left, b.top);
+            c.drawRoundRect(r, rad, rad, over);
+            c.restore();
+        }
     }
 
     @Override public void setAlpha(int a) { }

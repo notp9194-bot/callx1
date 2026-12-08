@@ -83,6 +83,7 @@ public class ChatRowMetaView extends View {
     private boolean muted = false;
     private boolean callsVisible = false;
     private boolean chevronVisible = false;
+    private final int neonCircle, neonCircleCall, neonLine;
     private final Paint circlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -125,6 +126,9 @@ public class ChatRowMetaView extends View {
         phoneBmp = ChatRowIconCache.get(ctx, R.drawable.ic_phone, iconPx, COLOR_VOICE);
         fixedH = Math.round(58f * density);
         badgeHMax = Math.max(badgeMinPx, textHalfH * 2f + badgePadVPx * 2f);
+        neonCircle = ctx.getColor(com.callx.app.core.R.color.neon_circle);
+        neonCircleCall = ctx.getColor(com.callx.app.core.R.color.neon_circle_call);
+        neonLine = ctx.getColor(com.callx.app.core.R.color.neon_line);
         chevronPaint.setStyle(Paint.Style.STROKE);
         chevronPaint.setStrokeWidth(2f * density);
         chevronPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -179,6 +183,42 @@ public class ChatRowMetaView extends View {
         invalidate();
     }
 
+    private static Bitmap sCircles;   // UI thread only; shared by every row
+    private static long sCirclesKey;
+
+    private Bitmap circles() {
+        final int w = (int) Math.ceil(callsWPx);
+        final int h = (int) Math.ceil(BTN_W_DP * density);
+        final long key = ((long) neonCircle << 32) ^ (neonLine & 0xFFFFFFFFL) ^ ((long) w << 16) ^ h;
+        if (sCircles != null && sCirclesKey == key) return sCircles;
+        final Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(bmp);
+        final float rad = BTN_W_DP * density / 2f;
+        final float[] xs = {rad, callsWPx - rad};
+        for (int i = 0; i < 2; i++) {
+            circlePaint.setStyle(Paint.Style.FILL);
+            circlePaint.setColor(i == 0 ? neonCircle : neonCircleCall);
+            c.drawCircle(xs[i], rad, rad, circlePaint);
+            circlePaint.setStyle(Paint.Style.STROKE);
+            circlePaint.setStrokeWidth(density);
+            circlePaint.setColor(neonLine);
+            c.drawCircle(xs[i], rad, rad - density / 2f, circlePaint);
+        }
+        sCircles = bmp;
+        sCirclesKey = key;
+        return bmp;
+    }
+
+    /** Calls + chevron in one step: at most one width update and one invalidate. */
+    public void setMode(boolean calls, boolean chevron) {
+        if (calls == callsVisible && chevron == chevronVisible) return;
+        callsVisible = calls;
+        chevronVisible = chevron;
+        updateWidth();
+        relayoutCoords();
+        invalidate();
+    }
+
     /** Chevron for rows without call buttons. */
     public void setChevronVisible(boolean v) {
         if (v == chevronVisible) return;
@@ -200,7 +240,9 @@ public class ChatRowMetaView extends View {
     // ═════════════════════════════════════════════════════════════════════════
 
     private float contentW() {
-        return Math.max(badgeW, callsVisible ? callsWPx : (chevronVisible ? 20f * density : 0f));
+        // Neon reserves the call-strip width for chevron rows too, so a late "verified" never re-measures the row.
+        final boolean reserve = callsVisible || chevronVisible;
+        return Math.max(badgeW, reserve ? callsWPx : 0f);
     }
 
     @Override
@@ -264,18 +306,7 @@ public class ChatRowMetaView extends View {
             if (phoneBmp != null) canvas.drawBitmap(phoneBmp, phoneX, iconY, null);
         } else if (callsVisible) {
             final float rad = BTN_W_DP * density / 2f;
-            final float vx = w - callsWPx + rad;
-            final float px = w - rad;
-            circlePaint.setStyle(Paint.Style.FILL);
-            circlePaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_circle));
-            canvas.drawCircle(vx, cy, rad, circlePaint);
-            circlePaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_circle_call));
-            canvas.drawCircle(px, cy, rad, circlePaint);
-            circlePaint.setStyle(Paint.Style.STROKE);
-            circlePaint.setStrokeWidth(density);
-            circlePaint.setColor(getContext().getColor(com.callx.app.core.R.color.neon_line));
-            canvas.drawCircle(vx, cy, rad - density / 2f, circlePaint);
-            canvas.drawCircle(px, cy, rad - density / 2f, circlePaint);
+            canvas.drawBitmap(circles(), w - callsWPx, cy - rad, null);
             if (videoBmp != null) canvas.drawBitmap(videoBmp, videoX, iconY, null);
             if (phoneBmp != null) canvas.drawBitmap(phoneBmp, phoneX, iconY, null);
         } else if (chevronVisible) {

@@ -319,11 +319,8 @@ public final class ChatListTextPrecompute {
             float textW = sBadgePaint.measureText(label);
             badgeWidthPx = Math.max(BADGE_MIN_DP * density, textW + BADGE_PAD_H_DP * density * 2f);
         }
-        boolean calls = !u.isGroup && u.uid != null && Boolean.TRUE.equals(
-                com.callx.app.cache.VerifiedStatusCache.getInstance().getCached(u.uid));
-        // call circles (36+8+36) for verified contacts, otherwise the 20dp chevron
         float callBtnWidthPx = com.callx.app.ui.NeonTheme.ON
-                ? (isSelecting ? 0f : (calls ? 80f : 20f) * density)
+                ? (isSelecting ? 0f : 80f * density)
                 : ((isSelecting || u.isGroup) ? 0f : CALL_BTN_WIDTH_DP * density);
         int metaWidthPx = (int) Math.ceil(Math.max(badgeWidthPx, callBtnWidthPx));
 

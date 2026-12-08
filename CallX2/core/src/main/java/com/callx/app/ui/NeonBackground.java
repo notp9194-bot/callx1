@@ -27,7 +27,45 @@ public final class NeonBackground extends Drawable {
         }
     }
 
+    private Bitmap cache;
+    private final Paint blit = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+    private static final java.util.concurrent.ExecutorService RENDER =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int generation;
+
+    /** Copies paths/paints on the UI thread, rasterises on RENDER, publishes back if the size is still current. */
+    private void renderAsync(int w, int h) {
+        final int gen = ++generation;
+        final Path[] p = new Path[3];
+        final Paint[] f = new Paint[3], e = new Paint[3];
+        for (int i = 0; i < 3; i++) {
+            p[i] = new Path(wave[i]);
+            f[i] = new Paint(fill[i]);
+            e[i] = new Paint(edge[i]);
+        }
+        RENDER.execute(() -> {
+            final Bitmap bmp = Bitmap.createBitmap(Math.max(1, w / 2), Math.max(1, h / 2), Bitmap.Config.ARGB_8888);
+            final Canvas c = new Canvas(bmp);
+            c.scale(bmp.getWidth() / (float) w, bmp.getHeight() / (float) h);
+            c.drawColor(base);
+            for (int i = 0; i < 3; i++) {
+                c.drawPath(p[i], f[i]);
+                c.drawPath(p[i], e[i]);
+            }
+            bmp.setHasAlpha(false);
+            bmp.prepareToDraw();
+            main.post(() -> {
+                if (gen != generation) return;
+                cache = bmp;
+                invalidateSelf();
+            });
+        });
+    }
+
     @Override protected void onBoundsChange(Rect b) {
+        cache = null;
         final float w = b.width(), h = b.height();
         if (w <= 0 || h <= 0) return;
         // top-centre sweep
@@ -51,6 +89,7 @@ public final class NeonBackground extends Drawable {
         paint(0, w * .6f, 0, w * .5f, h * .09f);
         paint(1, w, h * .14f, w * .65f, h * .30f);
         paint(2, 0, h * .81f, w * .6f, h);
+        renderAsync(b.width(), b.height());
     }
 
     private void paint(int i, float x0, float y0, float x1, float y1) {
@@ -59,11 +98,10 @@ public final class NeonBackground extends Drawable {
     }
 
     @Override public void draw(Canvas c) {
-        c.drawColor(base);
-        for (int i = 0; i < 3; i++) {
-            c.drawPath(wave[i], fill[i]);
-            c.drawPath(wave[i], edge[i]);
-        }
+        final Rect b = getBounds();
+        if (b.isEmpty()) return;
+        if (cache == null) c.drawColor(base);   // first frame(s) only
+        else c.drawBitmap(cache, null, b, blit);
     }
 
     @Override public void setAlpha(int a) { }

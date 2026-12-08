@@ -43,6 +43,7 @@ public class LiteBottomNav extends LinearLayout {
         TextView badge;
         @DrawableRes int iconOn, iconOff;
         Drawable override;      // e.g. Reels avatar: drawn as-is, never tinted
+        Drawable neonSelected, neonIdle;
         Drawable dOn, dOff;     // v1170: pre-resolved vector drawables (idle preload) -> no XML inflate on first tap
         String badgeText;
     }
@@ -239,17 +240,19 @@ public class LiteBottomNav extends LinearLayout {
 
     private void renderNeonRoot(Item it, boolean selected) {
         if (!neon) return;   // default theme keeps its own item backgrounds
-        if (neon && selected) {
+        if (selected && it.neonSelected == null) {
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                     new int[]{0x1A00E652, 0x4D00C845});
             g.setCornerRadius(30 * dp);
             g.setStroke(dp, 0xAA1BF25E);
-            it.root.setBackground(g);
-        } else {
+            it.neonSelected = g;
+        } else if (!selected && it.neonIdle == null) {
             TypedValue tv = new TypedValue();
             if (getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true))
-                it.root.setBackgroundResource(tv.resourceId);
+                it.neonIdle = getContext().getDrawable(tv.resourceId);
         }
+        final Drawable want = selected ? it.neonSelected : it.neonIdle;
+        if (it.root.getBackground() != want) it.root.setBackground(want);
     }
 
     private void render(Item it, boolean selected) {
