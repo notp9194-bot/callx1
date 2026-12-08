@@ -356,13 +356,27 @@ public final class ChatListTextPrecompute {
                 u.lastMessageType, u.lastMessage, "Tap karke chat karo");
     }
 
+    /** PERF: identity-keyed width memo (ChatListTimeCache returns one String instance per minute). */
+    private static final class TW { final String s; final float size; final float w; TW(String s, float size, float w) { this.s = s; this.size = size; this.w = w; } }
+    private static final TW[] sTW = new TW[64];
+    private static float timeWidth(String t) {
+        final TextPaint p = sTimePaint;
+        final float sz = p.getTextSize();
+        final int i = (System.identityHashCode(t) >>> 2) & 63;
+        final TW e = sTW[i];
+        if (e != null && e.s == t && e.size == sz) return e.w;
+        final float w = p.measureText(t);
+        sTW[i] = new TW(t, sz, w);
+        return w;
+    }
+
     private static void precomputeOne(User u, String myUid, DisplayMetrics dm, boolean isSelecting) {
         int rowWidthPx = computeRowContentWidth(u, dm, isSelecting);
         float density = dm.density;
 
         Long when = u.lastMessageAt != null ? u.lastMessageAt : u.lastSeen;
         String timeStr = (when != null && when > 0) ? ChatListTimeCache.getFormatted(when) : "";
-        float timeW = timeStr.isEmpty() ? 0f : sTimePaint.measureText(timeStr);
+        float timeW = timeStr.isEmpty() ? 0f : timeWidth(timeStr);
         float nameGapPx = NAME_TIME_GAP_DP * density;
 
         // v948: verified badge reserves width after the name (view: nameAvail = w - timeW - gap - badge).

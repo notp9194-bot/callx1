@@ -42,8 +42,7 @@ final class ChatFilterChipView extends TextView {
         setGravity(Gravity.CENTER);
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         if (com.callx.app.ui.NeonTheme.ON) {
-        setTextColor(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_selected}, {}},
-                new int[]{0xFFFFFFFF, c.getColor(com.callx.app.core.R.color.neon_text)}));
+        setTextColor(neonText(c.getColor(com.callx.app.core.R.color.neon_text)));
         final int icon = mode == ChatsFragment.FILTER_UNREAD ? R.drawable.dot_chip_unread
                 : mode == ChatsFragment.FILTER_ARCHIVED ? 0 : R.drawable.ic_chip_people;
         if (icon != 0) {
@@ -58,8 +57,22 @@ final class ChatFilterChipView extends TextView {
         setEllipsize(android.text.TextUtils.TruncateAt.END);
         setClickable(true);
         setFocusable(true);
-        setBackgroundResource(com.callx.app.ui.NeonTheme.ON ? R.drawable.bg_chat_chip_neon : R.drawable.bg_chat_chip);
+        if (com.callx.app.ui.NeonTheme.ON) setBackground(com.callx.app.ui.NeonDrawables.chip(c));
+        else setBackgroundResource(R.drawable.bg_chat_chip);
         setText(label);
+    }
+
+    private static android.content.res.ColorStateList sNeonText;
+    private static int sNeonTextColor;
+
+    /** Shared by all chips; rebuilt only when the palette changes. UI thread only. */
+    private static android.content.res.ColorStateList neonText(int idle) {
+        if (sNeonText == null || sNeonTextColor != idle) {
+            sNeonTextColor = idle;
+            sNeonText = new android.content.res.ColorStateList(
+                    new int[][]{{android.R.attr.state_selected}, {}}, new int[]{0xFFFFFFFF, idle});
+        }
+        return sNeonText;
     }
 
     private static synchronized void ensureSizes(Context c) {

@@ -5,8 +5,7 @@
       android:orientation="horizontal"
       android:paddingHorizontal="16dp"
       android:paddingVertical="12dp"
-      android:gravity="center_vertical"
-      android:background="@drawable/bg_neon_row">
+      android:gravity="center_vertical">
 
       <!-- Avatar + ring + badge -->
       <FrameLayout
@@ -37,7 +36,6 @@
               android:paddingEnd="4dp"
               android:includeFontPadding="false"
               android:layout_gravity="top|end"
-              android:background="@drawable/bg_neon_badge"
               android:textColor="@android:color/white"
               android:textSize="10sp"
               android:gravity="center"

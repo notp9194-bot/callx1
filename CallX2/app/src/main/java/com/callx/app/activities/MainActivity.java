@@ -873,10 +873,26 @@ public class MainActivity extends AppCompatActivity
     // paused-but-still-active), which happens once the user leaves the
     // ChatActivity screen it was started from. See MessagePagingAdapter's
     // onDetachedFromRecyclerView for the hand-off that keeps it alive.
+    private static void setNeonBg(View root, int id, android.graphics.drawable.Drawable d) {
+        final View t = root.findViewById(id);
+        if (t != null) t.setBackground(d);
+    }
+
     private void cacheHeaderViews() {
         headerView = binding.appBarLayout;
         navContainerView = binding.bottomNav;   // v1156: wrapper removed — nav is the container itself
         notificationBadgeView = binding.tvNotifBadge;
+        if (com.callx.app.ui.NeonTheme.ON) {
+            final View root = binding.getRoot();
+            final android.content.Context nc = root.getContext();
+            setNeonBg(root, R.id.iv_header_avatar, com.callx.app.ui.NeonDrawables.headerAvatar(nc));
+            setNeonBg(root, R.id.v_header_online, com.callx.app.ui.NeonDrawables.onlineDot(nc));
+            setNeonBg(root, R.id.btn_search_toolbar, com.callx.app.ui.NeonDrawables.headerButton(nc));
+            setNeonBg(root, R.id.btn_notifications_toolbar, com.callx.app.ui.NeonDrawables.headerButton(nc));
+            setNeonBg(root, R.id.btn_more_toolbar, com.callx.app.ui.NeonDrawables.headerButton(nc));
+            setNeonBg(root, R.id.tv_header_fav_badge, com.callx.app.ui.NeonDrawables.badge(nc));
+            setNeonBg(root, R.id.tv_notif_badge, com.callx.app.ui.NeonDrawables.badge(nc));
+        }
         // v949: return-to-call banner + voice mini player are ViewStubs, resolved lazily (ensureReturnBanner /
         // ensureMiniPlayer) — not even inflated unless a call / voice note is active.
         returnToCallBannerView = null;

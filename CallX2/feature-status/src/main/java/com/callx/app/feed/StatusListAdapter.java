@@ -785,22 +785,41 @@ package com.callx.app.feed;
       // to add a second update — only the first one's viewer ever opened.
       private void bindMyStatus(MyStatusVH h, Context ctx) {
           h.ivAdd.setVisibility(View.VISIBLE);
-          h.ivAdd.setOnClickListener(v -> { if (onAddStatusClick != null) onAddStatusClick.run(); });
+          if (!h.listenersSet) {   // once per holder; state is read at click time
+              h.listenersSet = true;
+              h.ivAdd.setOnClickListener(v -> { if (onAddStatusClick != null) onAddStatusClick.run(); });
+              h.itemView.setOnClickListener(v -> {
+                  final Runnable r = myStatuses.isEmpty() ? onAddStatusClick : onMyStatusClick;
+                  if (r != null) r.run();
+              });
+          }
 
           if (myStatuses.isEmpty()) {
               h.ring.setVisibility(View.GONE);
-              h.tvName.setText(R.string.status_card_my_status);
-              h.tvSub.setText(R.string.status_my_tap_to_add);
+              setTextIfChanged(h.tvName, ctx.getText(R.string.status_card_my_status));
+              setTextIfChanged(h.tvSub, ctx.getText(R.string.status_my_tap_to_add));
               h.ivAvatar.setImageResource(R.drawable.ic_person);
               if (h.ivThumb != null) h.ivThumb.setVisibility(View.GONE);
-              h.itemView.setOnClickListener(v -> { if (onAddStatusClick != null) onAddStatusClick.run(); });
           } else {
               StatusItem latest = myStatuses.get(myStatuses.size() - 1);
               h.ring.setVisibility(View.VISIBLE);
-              applyRingStyle(h.ring, latest, ctx, false);
-              h.tvName.setText(R.string.status_card_my_status);
+              final String color = latest.ringColor;
+              if (color == null || color.isEmpty()) {
+                  h.customRing = null;
+                  h.ringColor = null;
+                  h.ring.setImageResource(R.drawable.circle_status_unseen);
+              } else if (h.customRing == null || !color.equals(h.ringColor)
+                      || !java.util.Objects.equals(latest.ringMode, h.ringMode)
+                      || h.ring.getDrawable() != h.customRing) {
+                  h.ring.setImageResource(R.drawable.circle_status_unseen);   // fallback for bad hex
+                  applyRingStyle(h.ring, latest, ctx, false);
+                  h.customRing = h.ring.getDrawable();
+                  h.ringColor = color;
+                  h.ringMode = latest.ringMode;
+              }
+              setTextIfChanged(h.tvName, ctx.getText(R.string.status_card_my_status));
               String timeSub = timeFmt.format(new java.util.Date(latest.timestamp != null ? latest.timestamp : 0));
-              h.tvSub.setText(timeSub + " \u00B7 "
+              setTextIfChanged(h.tvSub, timeSub + " \u00B7 "
                       + ctx.getResources().getQuantityString(R.plurals.status_my_updates, myStatuses.size(), myStatuses.size())
                       + " \u00B7 " + latest.getExpiryLabel());
               // FIX (deep avatar pipeline): shared AvatarSizeTier + density/
@@ -815,10 +834,10 @@ package com.callx.app.feed;
                   String thumbUrl = cardThumb(latest);
                   if (thumbUrl != null && !thumbUrl.isEmpty()) {
                       h.ivThumb.setVisibility(View.VISIBLE);
-                      Glide.with(ctx).load(thumbUrl).centerCrop().override(480, 853).into(h.ivThumb);
+                      Glide.with(ctx).load(thumbUrl).centerCrop()
+                          .override(thumbW(ctx), thumbH(ctx)).into(h.ivThumb);
                   } else h.ivThumb.setVisibility(View.GONE);
               }
-              h.itemView.setOnClickListener(v -> { if (onMyStatusClick != null) onMyStatusClick.run(); });
           }
       }
 
@@ -851,12 +870,41 @@ package com.callx.app.feed;
       }
 
       // ── Contact row ───────────────────────────────────────────────────────
+      private static final android.view.ViewOutlineProvider MUTED_THUMB_OUTLINE =
+              new android.view.ViewOutlineProvider() {
+          @Override public void getOutline(View view, android.graphics.Outline o) {
+              o.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
+                      8f * view.getResources().getDisplayMetrics().density);
+          }
+      };
+
+      /** Neon rows show a 44dp thumbnail; default theme keeps its previous decode size. */
+      private static int thumbW(Context c) {
+          return com.callx.app.ui.NeonTheme.ON
+                  ? Math.round(44f * c.getResources().getDisplayMetrics().density) : 480;
+      }
+
+      private static int thumbH(Context c) {
+          return com.callx.app.ui.NeonTheme.ON ? thumbW(c) : 853;
+      }
+
+      /** setText() relayouts even for identical text; skip it. */
+      private static void setTextIfChanged(android.widget.TextView tv, CharSequence text) {
+          if (!android.text.TextUtils.equals(tv.getText(), text)) tv.setText(text);
+      }
+
       private void bindContact(ContactVH h, Entry e, Context ctx, boolean isMuted) {
           if (e == null) return;
-          h.tvName.setText(e.ownerName != null ? e.ownerName : "");
+          setTextIfChanged(h.tvName, e.ownerName != null ? e.ownerName : "");
           com.callx.app.utils.VerifiedBadgeUtils.bindForUid(h.ivVerified, e.ownerUid);
-          h.tvTime.setText(e.latestTimestamp != null
-                  ? timeFmt.format(new java.util.Date(e.latestTimestamp)) : "");
+          final long ts = e.latestTimestamp != null ? e.latestTimestamp : Long.MIN_VALUE;
+          final int ep = com.callx.app.utils.FastTime.epoch();
+          if (ts != h.boundTs || ep != h.boundEpoch) {
+              h.boundTs = ts;
+              h.boundEpoch = ep;
+              h.tvTime.setText(e.latestTimestamp != null
+                      ? timeFmt.format(new java.util.Date(ts)) : "");
+          }
           // FIX (deep avatar pipeline + isVisible gate): bindGated() only
           // fires a real network-capable request while this row is actually
           // attached to the window — a RecyclerView layout-prefetch bind
@@ -874,16 +922,35 @@ package com.callx.app.feed;
           // actually visible; also clear any leftover custom-color background
           // from a previous bind so it doesn't peek out from behind.
           h.ring.setBackground(null);
-          h.ring.setImageResource(isMuted ? R.drawable.circle_status_seen
-                  : e.unseenCount > 0 ? R.drawable.circle_status_unseen : R.drawable.circle_status_seen);
+          final String ringColor = e.latestItem != null ? e.latestItem.ringColor : null;
+          android.graphics.drawable.Drawable custom = null;
+          if (ringColor != null && !ringColor.isEmpty()) {
+              final Object mode = e.latestItem.ringMode;
+              if (!ringColor.equals(h.ringColor) || !java.util.Objects.equals(mode, h.ringMode)) {
+                  h.ringColor = ringColor;
+                  h.ringMode = mode;
+                  try {
+                      h.customRing = HighlightRingDrawable.withStrokeDp(android.graphics.Color.parseColor(ringColor),
+                              e.latestItem.ringMode, 1.5f, ctx.getResources().getDisplayMetrics().density);
+                  } catch (IllegalArgumentException bad) {
+                      h.customRing = null;   // invalid hex: default ring
+                  }
+              }
+              custom = h.customRing;
+          }
+          if (custom == null) {
+              h.ring.setImageResource(isMuted ? R.drawable.circle_status_seen
+                      : e.unseenCount > 0 ? R.drawable.circle_status_unseen : R.drawable.circle_status_seen);
+          } else if (h.ring.getDrawable() != custom) {
+              h.ring.setImageDrawable(custom);
+          }
           h.ring.setAlpha(isMuted ? 0.4f : 1f);
-          applyRingStyle(h.ring, e.latestItem, ctx, isMuted);
 
           // FIX: unseen badge properly shown
           if (h.tvBadge != null) {
               if (!isMuted && e.unseenCount > 1) {
                   h.tvBadge.setVisibility(View.VISIBLE);
-                  h.tvBadge.setText(com.callx.app.ui.BadgeLabels.of(e.unseenCount));
+                  setTextIfChanged(h.tvBadge, com.callx.app.ui.BadgeLabels.of(e.unseenCount));
               } else {
                   h.tvBadge.setVisibility(View.GONE);
               }
@@ -904,37 +971,36 @@ package com.callx.app.feed;
                   else if ("gif".equals(latest.type))   sub = "GIF";
                   else if (latest.text != null)         sub = latest.text;
                   if (latest.caption != null && !latest.caption.isEmpty()) sub = latest.caption;
-                  if (isMuted) sub = "\uD83D\uDD07 " + sub;
+                  if (isMuted) {
+                      if (!sub.equals(h.mutedBase)) {
+                          h.mutedBase = sub;
+                          h.mutedSub = "\uD83D\uDD07 " + sub;
+                      }
+                      sub = h.mutedSub;
+                  }
               }
-              h.tvSub.setText(sub);
+              setTextIfChanged(h.tvSub, sub);
           }
 
           if (h.ivThumb != null) {
               StatusItem latest = e.latestItem;
               String url = latest != null ? (latest.thumbnailUrl != null ? latest.thumbnailUrl : latest.mediaUrl) : null;
               // Muted rows: 8dp rounded thumbnail (clip via outline; reset for recycled non-muted rows).
-              if (isMuted) {
-                  final float r8 = 8f * ctx.getResources().getDisplayMetrics().density;
-                  h.ivThumb.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                      @Override public void getOutline(View view, android.graphics.Outline o) {
-                          o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r8);
-                      }
-                  });
-                  h.ivThumb.setClipToOutline(true);
-              } else {
-                  h.ivThumb.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
-                  h.ivThumb.setClipToOutline(false);
-              }
+              final android.view.ViewOutlineProvider outline = isMuted
+                      ? MUTED_THUMB_OUTLINE : android.view.ViewOutlineProvider.BACKGROUND;
+              if (h.ivThumb.getOutlineProvider() != outline) h.ivThumb.setOutlineProvider(outline);
+              h.ivThumb.setClipToOutline(isMuted);
               if (url != null && !url.isEmpty()) {
                   h.ivThumb.setVisibility(View.VISIBLE);
-                  Glide.with(ctx).load(url).centerCrop().override(480, 853).into(h.ivThumb);
+                  Glide.with(ctx).load(url).centerCrop()
+                          .override(thumbW(ctx), thumbH(ctx)).into(h.ivThumb);
               } else h.ivThumb.setVisibility(View.GONE);
           }
 
           if (h.tvReaction != null) {
               if (e.latestReaction != null) {
                   h.tvReaction.setVisibility(View.VISIBLE);
-                  h.tvReaction.setText(e.latestReaction);
+                  setTextIfChanged(h.tvReaction, e.latestReaction);
               } else h.tvReaction.setVisibility(View.GONE);
           }
 
@@ -1086,6 +1152,9 @@ package com.callx.app.feed;
       }
 
       static class MyStatusVH extends RecyclerView.ViewHolder {
+          boolean listenersSet;
+          String ringColor, ringMode;
+          android.graphics.drawable.Drawable customRing;
           CircleImageView ivAvatar;
           ImageView ivAdd, ring, ivThumb;
           TextView tvName, tvSub;
@@ -1097,6 +1166,7 @@ package com.callx.app.feed;
               tvName   = v.findViewById(R.id.tv_name);
               tvSub    = v.findViewById(R.id.tv_sub);
               ivThumb  = v.findViewById(R.id.iv_thumb);
+              if (com.callx.app.ui.NeonTheme.ON) v.setBackground(com.callx.app.ui.NeonDrawables.row(v.getContext()));
           }
       }
 
@@ -1106,6 +1176,12 @@ package com.callx.app.feed;
       }
 
       static class ContactVH extends RecyclerView.ViewHolder {
+          long boundTs;
+          String mutedBase, mutedSub;
+          int boundEpoch = Integer.MIN_VALUE;
+          String ringColor;
+          Object ringMode;
+          android.graphics.drawable.Drawable customRing;
           CircleImageView ivAvatar;
           ImageView ring, ivThumb;
           TextView tvName, tvTime, tvSub, tvBadge, tvReaction, tvCfBadge; // FIX: tvCfBadge added
@@ -1124,6 +1200,11 @@ package com.callx.app.feed;
               ivThumb    = v.findViewById(R.id.iv_thumb);
               tvReaction = v.findViewById(R.id.tv_reaction);
               tvCfBadge  = v.findViewById(R.id.tv_cf_badge); // FIX: new
+              if (com.callx.app.ui.NeonTheme.ON) {
+                  final android.content.Context nc = v.getContext();
+                  v.setBackground(com.callx.app.ui.NeonDrawables.row(nc));
+                  if (tvBadge != null) tvBadge.setBackground(com.callx.app.ui.NeonDrawables.badge(nc));
+              }
           }
       }
 

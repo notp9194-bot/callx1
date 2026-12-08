@@ -354,7 +354,7 @@ public class ChatRowContentView extends View {
     }
 
     private float getTimeWidth() {
-        if (!rawTime.equals(cachedTimeStr)) {
+        if (rawTime != cachedTimeStr && !rawTime.equals(cachedTimeStr)) {
             cachedTimeStr = rawTime;
             cachedTimeWidth = rawTime.isEmpty() ? 0f : timePaint.measureText(rawTime);
         }

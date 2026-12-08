@@ -99,6 +99,15 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup parent, Bundle s) {
         View v = inflater.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.fragment_calls_neon : R.layout.fragment_calls, parent, false);
         rootView = v;
+        if (com.callx.app.ui.NeonTheme.ON) {
+            final android.content.Context nc = v.getContext();
+            v.findViewById(R.id.calls_search_container).setBackground(com.callx.app.ui.NeonDrawables.search(nc));
+            v.findViewById(R.id.chip_all).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
+            v.findViewById(R.id.chip_missed).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
+            v.findViewById(R.id.chip_contacts).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
+            v.findViewById(R.id.chip_nonspam).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
+            v.findViewById(R.id.chip_spam).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
+        }
 
         RecyclerView rv = v.findViewById(R.id.rv_calls);
         stubEmpty     = v.findViewById(R.id.stub_empty_calls);

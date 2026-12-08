@@ -72,7 +72,7 @@ public class ContactCallHistoryAdapter extends RecyclerView.Adapter<ContactCallH
         h.ivIcon.setColorFilter(iconColor);
 
         // Time
-        String when = l.timestamp != null ? fmt.format(new Date(l.timestamp)) : "—";
+        String when = l.timestamp != null ? CallTimeFormat.format(l.timestamp) : "—";
         h.tvTime.setText(when);
 
         // Duration

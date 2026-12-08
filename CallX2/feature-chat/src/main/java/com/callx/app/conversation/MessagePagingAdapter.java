@@ -2599,7 +2599,7 @@ public class MessagePagingAdapter
     // Bumped by ChatActivity on timezone/time change so the static minute cache + formatter never serve stale text.
     private static int sTimeEpoch = 0;
     private int timeEpochSeen = 0;
-    public static void invalidateTimeCache() { sTimeEpoch++; }
+    public static void invalidateTimeCache() { com.callx.app.chatlist.ChatListTimeCache.invalidate(); }
 
     // PERF: "time + edited suffix" cache. Edited rows used to build this string
     // with a fresh concat (StringBuilder + String) on every bind/payload; now it
@@ -2609,31 +2609,11 @@ public class MessagePagingAdapter
             new android.util.LongSparseArray<>(64);
 
     private String formatTimeEdited(long ts) {
-        formatTime(ts);   // runs the epoch/timezone check and warms the base cache
-        long key = (ts / 60_000L) * 60_000L;
-        String s = timeEditedCache.get(key);
-        if (s != null) return s;
-        s = formatTime(ts) + EDITED_SUFFIX;
-        if (timeEditedCache.size() >= 64) timeEditedCache.clear();
-        timeEditedCache.put(key, s);
-        return s;
+        return com.callx.app.chatlist.ChatListTimeCache.getFormattedEdited(ts);
     }
 
     private String formatTime(long ts) {
-        if (timeEpochSeen != sTimeEpoch) {   // one int compare per bind; main-thread only
-            timeEpochSeen = sTimeEpoch;
-            timeStringCache.clear();
-            timeEditedCache.clear();
-            timeFmt.setTimeZone(java.util.TimeZone.getDefault());
-        }
-        long key = (ts / 60_000L) * 60_000L;
-        String s = timeStringCache.get(key);
-        if (s != null) return s;
-        reuseDate.setTime(ts);
-        s = timeFmt.format(reuseDate);
-        if (timeStringCache.size() >= 256) timeStringCache.clear();
-        timeStringCache.put(key, s);
-        return s;
+        return com.callx.app.chatlist.ChatListTimeCache.getFormatted(ts);
     }
 
     // ── PERF: view-once timestamp cache ("h:mm a" — no leading zero) ─────────
@@ -2658,14 +2638,7 @@ public class MessagePagingAdapter
     private final java.util.Date reuseDateViewOnce = new java.util.Date();
 
     private String formatViewOnceTime(long ts) {
-        long key = (ts / 60_000L) * 60_000L;
-        String s = viewOnceTimeCache.get(key);
-        if (s != null) return s;
-        reuseDateViewOnce.setTime(ts);
-        s = viewOnceTimeFmt.format(reuseDateViewOnce);
-        if (viewOnceTimeCache.size() >= 64) viewOnceTimeCache.clear();
-        viewOnceTimeCache.put(key, s);
-        return s;
+        return com.callx.app.chatlist.ChatListTimeCache.getFormatted(ts);
     }
 
     // ── PERF: date-label cache — "Today"/"Yesterday"/"3 Jan" per day ─────────

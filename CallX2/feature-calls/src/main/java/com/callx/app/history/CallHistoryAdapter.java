@@ -68,9 +68,6 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
     private final SelectionListener selectionListener;
     private OnContactClickListener contactClickListener;
 
-    // 12-hour format with AM/PM
-    private final SimpleDateFormat fmt = new SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault());
-    private final Date tmpDate = new Date();
     /** CallLog → "label  •  when  •  dur". Weak identity keys: entries die with the CallLog objects. */
     private final Map<CallLog, String> metaCache = new WeakHashMap<>();
 
@@ -185,12 +182,16 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         return false;
     }
 
+    private int metaEpoch = com.callx.app.utils.FastTime.epoch();
+
     private String metaFor(CallLog l, int kind, boolean isVideo) {
+        final int ep = com.callx.app.utils.FastTime.epoch();
+        if (ep != metaEpoch) { metaEpoch = ep; metaCache.clear(); }   // tz/locale change → rebuild text
         String cached = metaCache.get(l);
         if (cached != null) return cached;
         StringBuilder sb = new StringBuilder(64);
         sb.append(isVideo ? LABEL_VIDEO[kind] : LABEL_AUDIO[kind]).append("  •  ");
-        if (l.timestamp != null) { tmpDate.setTime(l.timestamp); sb.append(fmt.format(tmpDate)); }
+        if (l.timestamp != null) sb.append(CallTimeFormat.format(l.timestamp));
         if (l.duration != null && l.duration > 0) {
             long total = l.duration / 1000, m = total / 60, s = total % 60;   // same as "%d:%02d"
             sb.append("  •  ").append(m).append(':');
@@ -406,6 +407,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         VH(View v) {
             super(v);
             final Context ctx = v.getContext();
+            if (com.callx.app.ui.NeonTheme.ON) v.setBackground(com.callx.app.ui.NeonDrawables.row(ctx));
             tvName      = v.findViewById(R.id.tv_name);
             tvMeta      = v.findViewById(R.id.tv_meta);
             btnCallBack = v.findViewById(R.id.btn_call_back);

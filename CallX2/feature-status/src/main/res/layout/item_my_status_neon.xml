@@ -5,8 +5,7 @@
     android:orientation="horizontal"
     android:paddingHorizontal="16dp"
     android:paddingVertical="12dp"
-    android:gravity="center_vertical"
-    android:background="@drawable/bg_neon_row">
+    android:gravity="center_vertical">
 
     <!-- Avatar + ring + add icon -->
     <FrameLayout

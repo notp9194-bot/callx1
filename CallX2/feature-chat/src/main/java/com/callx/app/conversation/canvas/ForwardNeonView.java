@@ -19,7 +19,10 @@ import com.callx.app.utils.ChatThemeManager;
  */
 public class ForwardNeonView extends ImageButton {
 
-    private final ForwardNeonButton neon = new ForwardNeonButton();
+    private ForwardNeonButton neon;          // v1193: lazy — only built when the animation actually plays
+    private android.graphics.Bitmap idleBmp; // v1193: shared static idle bitmap, re-resolved only on size/theme change
+    private float idleSize = -1f;
+    private boolean idleDark;
     private long animStart = -1L;
     private boolean darkCached = true;   // refreshed on attach / config change
     private Runnable pendingAction;
@@ -34,6 +37,34 @@ public class ForwardNeonView extends ImageButton {
     public ForwardNeonView(Context c) { super(c); init(); }
     public ForwardNeonView(Context c, AttributeSet a) { super(c, a); init(); }
     public ForwardNeonView(Context c, AttributeSet a, int d) { super(c, a, d); init(); }
+
+    private static final String PREF = "fwd_neon_size";
+    private static float sPersisted = -1f;
+
+    /** v1194: call from Application.onCreate. Bakes the idle bitmaps (dark + light) for the size the button had on the
+     *  last run, on a background thread, so the first chat open draws it with zero raster work. */
+    public static void prewarm(final Context app) {
+        new Thread(() -> {
+            try {
+                final float size = app.getSharedPreferences(PREF, 0).getFloat("s", -1f);
+                if (size <= 0f) return;
+                sPersisted = size;
+                ForwardNeonButton.staticBitmap(size, true);
+                ForwardNeonButton.staticBitmap(size, false);
+            } catch (Throwable ignored) { }
+        }, "fwd-neon-prewarm").start();
+    }
+
+    private void persistSize(float size) {
+        if (size == sPersisted) return;
+        sPersisted = size;
+        final Context app = getContext().getApplicationContext();
+        if (app == null) return;
+        new Thread(() -> {
+            try { app.getSharedPreferences(PREF, 0).edit().putFloat("s", size).apply(); }
+            catch (Throwable ignored) { }
+        }, "fwd-neon-size").start();
+    }
 
     private void init() {
         setBackground(null);
@@ -88,7 +119,18 @@ public class ForwardNeonView extends ImageButton {
             canvas.save();
             canvas.scale(0.88f, 0.88f, getWidth() / 2f, getHeight() / 2f);
         }
-        neon.draw(canvas, left, top, size, el, dark);
+        if (el < 0) {
+            // idle / pressed: one drawBitmap of the shared cached raster (no path, no paint work)
+            if (idleBmp == null || idleSize != size || idleDark != dark) {
+                idleBmp = ForwardNeonButton.staticBitmap(size, dark);
+                idleSize = size; idleDark = dark;
+                persistSize(size);
+            }
+            canvas.drawBitmap(idleBmp, left, top, null);
+        } else {
+            if (neon == null) neon = new ForwardNeonButton();
+            neon.draw(canvas, left, top, size, el, dark);
+        }
         if (pressedLook) canvas.restore();
         if (el >= 0) postInvalidateOnAnimation();
     }

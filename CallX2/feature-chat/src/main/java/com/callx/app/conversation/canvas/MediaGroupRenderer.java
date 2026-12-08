@@ -432,7 +432,7 @@ final class MediaGroupRenderer {
                     - (host.mediaPillTextPaint.descent() - host.mediaPillTextPaint.ascent())) / 2f
                     - host.mediaPillTextPaint.descent();
             float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0;
-            float timeX = host.mediaPillRect.right - pillPadH - tickReserve - host.mediaPillTextPaint.measureText(host.footerTimeText);
+            float timeX = host.mediaPillRect.right - pillPadH - tickReserve - host.pillTimeWidth();
             canvas.drawText(host.footerTimeText, timeX, textBaselineY, host.mediaPillTextPaint);
             if (host.hasExpiry) {
                 canvas.drawText(host.expiryText, timeX - host.expiryReserveWidth(), textBaselineY, host.expiryPaint);

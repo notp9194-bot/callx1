@@ -46,6 +46,11 @@ public class LiteBottomNav extends LinearLayout {
         Drawable neonSelected, neonIdle;
         Drawable dOn, dOff;     // v1170: pre-resolved vector drawables (idle preload) -> no XML inflate on first tap
         String badgeText;
+        // v1194: last-applied state, so render() only touches a View property when it really changes
+        Drawable pillBg;                 // this tab's own pill (built once, reused on every select)
+        int lastColor; boolean colorSet;
+        ColorStateList lastTint; boolean tintSet;
+        int shownRes;                    // res id currently inflated into the icon when no cached drawable exists yet
     }
 
     private final SparseArray<Item> items = new SparseArray<>(4);
@@ -57,7 +62,11 @@ public class LiteBottomNav extends LinearLayout {
 
     private final int colActive, colInactive;
     private boolean neon;
+    private int neonOn, neonOff;
+    private ColorStateList neonTintOn, neonTintOff;
     private Drawable plainBackground;
+    private Drawable neonBar;      // v1193: built once, reused on every Chats<->other switch
+    private boolean neonReady;     // v1193: colours/tints + per-item drawables built once
     private final Drawable.ConstantState pillState;
     private final ColorStateList tintActive, tintInactive;
     private final int dp;
@@ -221,12 +230,9 @@ public class LiteBottomNav extends LinearLayout {
         if (on == neon) return;
         neon = on;
         if (on) {
+            ensureNeon();
             plainBackground = getBackground();
-            GradientDrawable bar = new GradientDrawable();
-            bar.setColor(getContext().getColor(com.callx.app.core.R.color.neon_surface));
-            bar.setCornerRadius(32 * dp);
-            bar.setStroke(dp, getContext().getColor(com.callx.app.core.R.color.neon_line));
-            setBackground(new android.graphics.drawable.InsetDrawable(bar, 9 * dp, 0, 9 * dp, 4 * dp));
+            setBackground(neonBar);
             setPadding(9 * dp, 0, 9 * dp, 4 * dp);
         } else {
             setBackground(plainBackground);
@@ -238,37 +244,78 @@ public class LiteBottomNav extends LinearLayout {
         }
     }
 
-    private void renderNeonRoot(Item it, boolean selected) {
-        if (!neon) return;   // default theme keeps its own item backgrounds
-        if (selected && it.neonSelected == null) {
-            GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x1A00E652, 0x4D00C845});
-            g.setCornerRadius(30 * dp);
-            g.setStroke(dp, 0xAA1BF25E);
-            it.neonSelected = g;
-        } else if (!selected && it.neonIdle == null) {
+    /** v1193: one-time build of the neon bar, tints and every item's selected/idle background. */
+    private void ensureNeon() {
+        if (!neonReady) {
+            final Context c = getContext();
+            neonOn = c.getColor(com.callx.app.core.R.color.neon_accent);
+            neonOff = c.getColor(com.callx.app.core.R.color.neon_text);
+            neonTintOn = ColorStateList.valueOf(neonOn);
+            neonTintOff = ColorStateList.valueOf(neonOff);
+            // v1195: baked once per size (shared bitmap) instead of a stroked rounded GradientDrawable
+            neonBar = new android.graphics.drawable.InsetDrawable(com.callx.app.ui.NeonDrawables.navBar(c), 9 * dp, 0, 9 * dp, 4 * dp);
+            neonReady = true;
+        }
+        for (int i = 0; i < count; i++) buildNeonItem(items.get(order[i]));
+    }
+
+    private void buildNeonItem(Item it) {
+        if (it == null) return;
+        if (it.neonSelected == null) {
+            it.neonSelected = com.callx.app.ui.NeonDrawables.navSelected(getContext());
+        }
+        if (it.neonIdle == null) {
             TypedValue tv = new TypedValue();
             if (getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true))
                 it.neonIdle = getContext().getDrawable(tv.resourceId);
         }
+    }
+
+    private void renderNeonRoot(Item it, boolean selected) {
+        if (!neon) return;   // default theme keeps its own item backgrounds
+        if (it.neonSelected == null || it.neonIdle == null) buildNeonItem(it);
         final Drawable want = selected ? it.neonSelected : it.neonIdle;
         if (it.root.getBackground() != want) it.root.setBackground(want);
     }
 
     private void render(Item it, boolean selected) {
         renderNeonRoot(it, selected);
-        final int color = neon ? getContext().getColor(selected ? com.callx.app.core.R.color.neon_accent : com.callx.app.core.R.color.neon_text) : (selected ? colActive : colInactive);
-        it.pill.setBackground(selected && !neon ? pillState.newDrawable() : null);
-        it.label.setTextColor(color);
-        it.root.setSelected(selected);
+        final int color = neon ? (selected ? neonOn : neonOff) : (selected ? colActive : colInactive);
+        final Drawable wantPill;
+        if (selected && !neon) {
+            if (it.pillBg == null) it.pillBg = pillState.newDrawable();
+            wantPill = it.pillBg;
+        } else {
+            wantPill = null;
+        }
+        if (it.pill.getBackground() != wantPill) it.pill.setBackground(wantPill);
+        if (!it.colorSet || it.lastColor != color) {
+            it.lastColor = color; it.colorSet = true;
+            it.label.setTextColor(color);
+        }
+        if (it.root.isSelected() != selected) it.root.setSelected(selected);
+        final ColorStateList wantTint;
         if (it.override != null) {
-            it.icon.setImageDrawable(it.override);
-            ImageViewCompat.setImageTintList(it.icon, null);
+            if (it.icon.getDrawable() != it.override) it.icon.setImageDrawable(it.override);
+            it.shownRes = 0;
+            wantTint = null;
         } else {
             final Drawable cached = selected ? it.dOn : it.dOff;
-            if (cached != null) it.icon.setImageDrawable(cached);
-            else it.icon.setImageResource(selected ? it.iconOn : it.iconOff);
-            ImageViewCompat.setImageTintList(it.icon, neon ? ColorStateList.valueOf(color) : selected ? tintActive : tintInactive);
+            if (cached != null) {
+                if (it.icon.getDrawable() != cached) it.icon.setImageDrawable(cached);
+                it.shownRes = 0;
+            } else {
+                final int res = selected ? it.iconOn : it.iconOff;
+                if (it.shownRes != res || it.icon.getDrawable() == null) {
+                    it.icon.setImageResource(res);
+                    it.shownRes = res;
+                }
+            }
+            wantTint = neon ? (selected ? neonTintOn : neonTintOff) : selected ? tintActive : tintInactive;
+        }
+        if (!it.tintSet || it.lastTint != wantTint) {
+            it.lastTint = wantTint; it.tintSet = true;
+            ImageViewCompat.setImageTintList(it.icon, wantTint);
         }
     }
 }

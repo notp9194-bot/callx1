@@ -588,8 +588,8 @@ public class ChatPresenceController {
     // MessagePagingAdapter#formatTime() — turns a repeat call with the same
     // lastSeen value into a single LongSparseArray lookup: no formatter
     // work, no Date allocation.
-    private static final SimpleDateFormat TIME_FMT     = new SimpleDateFormat("hh:mm a", Locale.getDefault());
-    private static final SimpleDateFormat DAY_TIME_FMT = new SimpleDateFormat("EEE, hh:mm a", Locale.getDefault());
+    private static final SimpleDateFormat TIME_FMT     = new SimpleDateFormat("h:mm a", Locale.getDefault());
+    private static final SimpleDateFormat DAY_TIME_FMT = new SimpleDateFormat("EEE, h:mm a", Locale.getDefault());
     private static final SimpleDateFormat DATE_FMT     = new SimpleDateFormat("dd MMM", Locale.getDefault());
     private static final Date REUSE_DATE = new Date();
     // Composite key packs which of the 3 patterns above was used together

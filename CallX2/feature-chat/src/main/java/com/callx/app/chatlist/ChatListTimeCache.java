@@ -1,10 +1,6 @@
 package com.callx.app.chatlist;
 
-import android.util.LruCache;
-
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
+import com.callx.app.utils.FastTime;
 
 /**
  * ChatListTimeCache — v85 ultra-perf timestamp formatting cache.
@@ -25,8 +21,11 @@ import java.util.Locale;
  *
  * HOW IT WORKS
  * ────────────
- * Key = epochMs / 60_000L  (round down to the current minute).
- * Value = formatted time string, e.g. "07:30 AM".
+ * Key = epochMs / 60_000L  (round down to the current minute), direct-mapped into a 512-slot array
+ * of immutable entries: lock-free, allocation-free, no Long boxing on hits.
+ *
+ * v1185: pattern is "h:mm a" (no leading zero: "7:30 PM") — identical to the chat-screen bubble time.
+ * Value = formatted time string, e.g. "7:30 AM".
  *
  * Because the key is minute-granular, two contacts whose last message landed in
  * the same minute share one cache entry. Cache size of 500 entries covers the
@@ -43,44 +42,16 @@ import java.util.Locale;
  */
 public final class ChatListTimeCache {
 
-    private static final int CACHE_SIZE = 500;
-
-    // LruCache is thread-safe for get/put
-    private static final LruCache<Long, String> sCache = new LruCache<>(CACHE_SIZE);
-
-    // Single shared fmt — only locked inside compute(), not on cache hits
-    private static final SimpleDateFormat sFmt =
-            new SimpleDateFormat("hh:mm a", Locale.getDefault());
-
     private ChatListTimeCache() {}
 
-    /**
-     * Returns a formatted time string for the given epoch milliseconds.
-     * Results are cached by minute — O(1) on a cache hit, no allocation.
-     *
-     * Thread-safe. Call from any thread.
-     *
-     * @param epochMs  lastMessageAt value from the User/Group model
-     * @return         formatted string like "07:30 AM", never null
-     */
-    public static String getFormatted(long epochMs) {
-        long minuteKey = epochMs / 60_000L;
-        String cached = sCache.get(minuteKey);
-        if (cached != null) return cached;
+    /** "7:30 PM" — delegates to the shared lock-free {@link FastTime} cache. */
+    public static String getFormatted(long epochMs) { return FastTime.time(epochMs); }
 
-        // Cache miss — format once and store. Synchronize only this rare path.
-        String result;
-        synchronized (sFmt) {
-            result = sFmt.format(new Date(epochMs));
-        }
-        sCache.put(minuteKey, result);
-        return result;
-    }
+    /** "7:30 PM  ✏️ edited" */
+    public static String getFormattedEdited(long epochMs) { return FastTime.timeEdited(epochMs); }
 
-    /** Clears the cache (call on locale/timezone change if you handle that). */
-    public static void invalidate() {
-        sCache.evictAll();
-    }
+    /** Call on timezone / time / locale change. */
+    public static void invalidate() { FastTime.invalidate(); }
 
     // ── ULTRA DIAGNOSTICS: live cache efficiency stats ────────────────────────
     public static final class CacheStats {
@@ -95,6 +66,7 @@ public final class ChatListTimeCache {
     }
 
     public static CacheStats getCacheStats() {
-        return new CacheStats(sCache.hitCount(), sCache.missCount(), sCache.size(), sCache.maxSize());
+        int[] s = FastTime.timeStats();
+        return new CacheStats(s[0], s[1], s[2], s[3]);
     }
 }

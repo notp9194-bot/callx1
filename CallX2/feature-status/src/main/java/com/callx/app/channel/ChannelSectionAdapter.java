@@ -299,7 +299,7 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
             tvLastPost = v.findViewById(R.id.tv_channel_last_post);
             tvTime     = v.findViewById(R.id.tv_channel_time);
             tvUnread   = v.findViewById(R.id.tv_channel_unread_badge);
-            if (tvUnread != null && com.callx.app.ui.NeonTheme.ON) tvUnread.setBackgroundResource(com.callx.app.core.R.drawable.bg_neon_badge);
+            if (tvUnread != null && com.callx.app.ui.NeonTheme.ON) tvUnread.setBackground(com.callx.app.ui.NeonDrawables.badge(v.getContext()));
             ivMuted    = v.findViewById(R.id.iv_channel_muted);
         }
     }

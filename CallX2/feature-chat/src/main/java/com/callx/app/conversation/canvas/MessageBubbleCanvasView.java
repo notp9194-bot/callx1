@@ -1845,6 +1845,17 @@ public class MessageBubbleCanvasView extends View {
     // Recomputed alongside messageText every time it's assigned below.
     CharSequence messageTextSpanned = "";
     String footerTimeText = "";
+    // PERF: pill time width memo — footerTimeText is the shared cached String instance, so identity compare is enough.
+    private String pillTimeWStr; private float pillTimeWVal, pillTimeWSize;
+    float pillTimeWidth() {
+        final String t = footerTimeText;
+        final float sz = mediaPillTextPaint.getTextSize();
+        if (t != pillTimeWStr || sz != pillTimeWSize) {
+            pillTimeWStr = t; pillTimeWSize = sz;
+            pillTimeWVal = t.isEmpty() ? 0f : mediaPillTextPaint.measureText(t);
+        }
+        return pillTimeWVal;
+    }
     // PERF: footerTimeText gets measured with footerPaint up to 3-4 times
     // in a single bind/measure/draw cycle (computeSizeSignature's footer
     // reserve, the branch's own footerReserveWidth/captionFooterReserve,
@@ -9838,7 +9849,7 @@ public class MessageBubbleCanvasView extends View {
             float pillPadH = MEDIA_PILL_PADDING_H_DP * density;
             float pillPadV = MEDIA_PILL_PADDING_V_DP * density;
             float pillMargin = MEDIA_PILL_MARGIN_DP * density;
-            float pillTextW = mediaPillTextPaint.measureText(footerTimeText)
+            float pillTextW = pillTimeWidth()
                     + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
                     + expiryReserveWidth();
             float pillH = spToPx(FOOTER_TEXT_SP) + pillPadV * 2;

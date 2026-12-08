@@ -58,7 +58,6 @@
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:padding="3dp"
-                    android:background="@drawable/bg_header_avatar_neon"
                     android:src="@drawable/ic_person"
                     android:contentDescription="My account"/>
 
@@ -66,8 +65,7 @@
                     android:id="@+id/v_header_online"
                     android:layout_width="14dp"
                     android:layout_height="14dp"
-                    android:layout_gravity="bottom|end"
-                    android:background="@drawable/dot_header_online"/>
+                    android:layout_gravity="bottom|end"/>
 
                 <!-- Heart-ed contact ka new-message badge (INVISIBLE by default = no relayout when it toggles).
                      Fed by MainActivity's existing contacts/{me} child listener — no extra call. -->
@@ -86,7 +84,6 @@
                     android:textSize="10sp"
                     android:textStyle="bold"
                     android:gravity="center"
-                    android:background="@drawable/bg_neon_badge"
                     android:visibility="invisible"/>
             </FrameLayout>
 
@@ -131,7 +128,6 @@
                     android:layout_height="38dp"
                     android:src="@drawable/ic_search"
                     app:tint="@color/neon_text"
-                    android:background="@drawable/bg_header_btn_neon"
                     android:layout_marginEnd="4dp"
                     android:contentDescription="Search"/>
 
@@ -148,7 +144,6 @@
                         android:layout_gravity="center"
                         android:src="@drawable/ic_notifications"
                         app:tint="@color/neon_text"
-                        android:background="@drawable/bg_header_btn_neon"
                         android:contentDescription="Notifications"/>
 
                     <TextView
@@ -165,7 +160,6 @@
                         android:textColor="#FFFFFF"
                         android:textSize="9sp"
                         android:gravity="center"
-                        android:background="@drawable/bg_neon_badge"
                         android:visibility="invisible"/>
                 </FrameLayout>
 
@@ -179,7 +173,6 @@
                     android:layout_height="38dp"
                     android:src="@drawable/ic_more_vert_toolbar"
                     app:tint="@color/neon_text"
-                    android:background="@drawable/bg_header_btn_neon"
                     android:contentDescription="More options"/>
 
                 <!-- v244: avatar removed — tap-to-open-Settings moved to the

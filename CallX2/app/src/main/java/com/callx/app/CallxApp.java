@@ -79,7 +79,21 @@ public class CallxApp extends Application implements Configuration.Provider {
     @Override
     public void onCreate() {
         super.onCreate();
+        try {
+            android.content.IntentFilter tf = new android.content.IntentFilter();
+            tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            tf.addAction(Intent.ACTION_TIME_CHANGED);
+            tf.addAction(Intent.ACTION_LOCALE_CHANGED);
+            registerReceiver(new android.content.BroadcastReceiver() {
+                @Override public void onReceive(android.content.Context c, Intent i) {
+                    com.callx.app.utils.FastTime.invalidate();
+                }
+            }, tf);
+        } catch (Throwable ignored) {}
+        // Pay SimpleDateFormat/locale class-init off the main thread so the first list bind never hitches.
+        new Thread(com.callx.app.utils.FastTime::prewarm, "FastTime-prewarm").start();
         com.callx.app.ui.NeonTheme.init(this);
+        if (com.callx.app.ui.NeonTheme.ON) { com.callx.app.ui.NeonBackground.prewarm(this); com.callx.app.ui.NeonDrawables.prewarm(this); com.callx.app.ui.NeonCardDrawable.prewarm(this); com.callx.app.conversation.canvas.ForwardNeonView.prewarm(this); }   // v1193/v1194/v1195
         com.callx.app.debug.TabOpenPerfLog.mark("CallxApp.onCreate start");
         // v803: cheap static assign so deferred video-cache init can be triggered lazily by any caller.
         UnifiedVideoCacheManager.registerAppContext(this);

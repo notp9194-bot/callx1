@@ -345,7 +345,10 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup parent, Bundle s) {
         com.callx.app.debug.TabOpenPerfLog.mark("ChatsFragment.onCreateView start");
         View v = inflater.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.fragment_chats_neon : R.layout.fragment_chats, parent, false);
-        if (com.callx.app.ui.NeonTheme.ON) v.findViewById(R.id.btn_chat_filter).setOnClickListener(this::showFilterMenu);
+        if (com.callx.app.ui.NeonTheme.ON) {
+            v.findViewById(R.id.btn_chat_filter).setOnClickListener(this::showFilterMenu);
+            v.findViewById(R.id.chat_search_container).setBackground(com.callx.app.ui.NeonDrawables.search(v.getContext()));
+        }
         com.callx.app.debug.TabOpenPerfLog.mark("fragment_chats inflated");
         RecyclerView rv  = v.findViewById(R.id.rv_chats);
         rvChats = rv;
@@ -1216,7 +1219,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         chip.setTag(folderId);
         if (com.callx.app.ui.NeonTheme.ON) {
             View fb = chip.findViewById(R.id.tv_folder_unread);
-            if (fb != null) fb.setBackgroundResource(com.callx.app.core.R.drawable.bg_neon_badge);
+            if (fb != null) fb.setBackground(com.callx.app.ui.NeonDrawables.badge(fb.getContext()));
         }
         chip.setOnClickListener(v -> onFolderChipTapped(folderId));
         // Long-press on an existing folder → open edit activity
