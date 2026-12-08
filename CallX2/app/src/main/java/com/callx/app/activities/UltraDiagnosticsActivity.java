@@ -1,6 +1,11 @@
 package com.callx.app.activities;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
+import android.os.Build;
+import android.os.Debug;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
@@ -23,9 +28,14 @@ import com.callx.app.chatlist.ChatListAdapter;
 import com.callx.app.chatlist.ChatListLayoutManager;
 import com.callx.app.chatlist.ChatListTextPrecompute;
 import com.callx.app.chatlist.ChatListTimeCache;
+import com.callx.app.perf.MainThreadWatch;
 import com.callx.app.perf.PerformanceMonitor;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.List;
 import java.util.Locale;
 
@@ -62,7 +72,7 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
 
     // Same class of budgets as PerformanceReportActivity — kept local so this
     // screen can evolve its own thresholds independently.
-    private static final long PROBE_GOOD_MS = 2, PROBE_OK_MS = 8;
+    private static final long PROBE_GOOD_MS = 16, PROBE_OK_MS = 50;
     private static final long LOAD_GOOD_MS = 150, LOAD_OK_MS = 400;
     private static final double JANK_GOOD_PCT = 2.0, JANK_OK_PCT = 5.0;
     private static final long BIND_GOOD_US = 2000, BIND_OK_US = 8000;
@@ -100,6 +110,14 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
         title.setTypeface(null, Typeface.BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        TextView copy = new TextView(this);
+        copy.setText("📋 COPY");
+        copy.setTextColor(Color.WHITE);
+        copy.setTextSize(14);
+        copy.setPadding(dp(12), dp(6), dp(12), dp(6));
+        copy.setOnClickListener(v -> copyReport());
+        header.addView(copy);
+
         TextView close = new TextView(this);
         close.setText("✕");
         close.setTextColor(Color.WHITE);
@@ -118,6 +136,7 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
         outer.addView(root);
 
         scroll.addView(outer);
+        scroll.setBackgroundColor(Color.WHITE);
         setContentView(scroll);
 
         renderAll();
@@ -126,9 +145,8 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
-        // Safety net: never leave a StrictMode scan armed after this screen
-        // is backgrounded — restores the app's normal thread policy.
-        PerformanceMonitor.get().stopStrictModeScan();
+        // A running StrictMode scan stays armed so the Chats tab can be
+        // scrolled; its own 15s timer restores the normal policy.
     }
 
     private void renderAll() {
@@ -147,6 +165,8 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
                 + "Jo section abhi data nahi de sakta, wo bata dega kyun (jaise Chat List band hai).");
 
         renderMainThreadProbe(pm);
+        renderStalls();
+        renderThreads();
         renderRecyclerViewLiveState(pm);
         renderTypingListenerLeakCheck();
         renderCacheEfficiency();
@@ -163,6 +183,7 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
         rerun.setText("Reset Counters & Re-run Full Scan");
         rerun.setOnClickListener(v -> {
             pm.reset();
+            MainThreadWatch.clear();
             Toast.makeText(this, "Counters reset. Scroll the Chats tab a bit, then reopen this screen.", Toast.LENGTH_LONG).show();
             renderAll();
         });
@@ -179,16 +200,94 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
         TextView result = addMetricLine("Running probe…", "…", null);
         addInfoLine("Posts 10 Handler messages to the real main looper and measures actual "
                 + "delivery lag — a genuine ANR-risk signal, not an estimate.");
-        pm.probeMainThreadResponsiveness(10, (avgMs, maxMs, samples) -> {
-            int rating = rate(maxMs, PROBE_GOOD_MS, PROBE_OK_MS);
-            result.setText("Avg lag " + avgMs + "ms / Worst " + maxMs + "ms (" + samples + " pings)");
-            result.setTextColor(colorFor(rating));
-            if (rating >= 1) {
-                rootCauseNotes.add("Main thread lag peaked at " + maxMs + "ms during the probe — something is "
-                        + "blocking the UI thread (heavy Firebase callback, synchronous DB call, or GC pause). "
-                        + "This directly causes dropped chat-list frames.");
+        // Wait for this screen's own first frame to finish, then ping one at a time.
+        final Handler h = new Handler(Looper.getMainLooper());
+        final List<Long> lags = new ArrayList<>();
+        h.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                final long at = System.nanoTime();
+                final Runnable next = this;
+                h.post(() -> {
+                    lags.add((System.nanoTime() - at) / 1_000_000L);
+                    if (lags.size() < 20) { h.postDelayed(next, 100); return; }
+                    long sum = 0, max = 0;
+                    for (long v : lags) { sum += v; max = Math.max(max, v); }
+                    result.setText("Avg " + (sum / lags.size()) + "ms / Worst " + max + "ms (20 pings)");
+                    result.setTextColor(colorFor(rate(max, PROBE_GOOD_MS, PROBE_OK_MS)));
+                });
             }
-        });
+        }, 1000);
+    }
+
+    // Where the main thread was actually busy, app-wide, since launch.
+    private void renderStalls() {
+        addSectionHeader("🐢 Main-Thread Stalls (kahan atka)");
+        List<MainThreadWatch.Stall> list = MainThreadWatch.snapshot();
+        addMetricLine("Stalls over 32ms (since launch/reset)", String.valueOf(MainThreadWatch.totalCount()), null);
+        if (list.isEmpty()) { addInfoLine("Koi stall record nahi hua."); return; }
+        Collections.sort(list, (x, y) -> Long.compare(y.durationMs, x.durationMs));
+
+        Map<String, long[]> spots = new LinkedHashMap<>();
+        for (MainThreadWatch.Stall s : list) {
+            long[] v = spots.get(s.appFrame);
+            if (v == null) spots.put(s.appFrame, v = new long[2]);
+            v[0]++;
+            v[1] += s.durationMs;
+        }
+        List<Map.Entry<String, long[]>> hot = new ArrayList<>(spots.entrySet());
+        Collections.sort(hot, (x, y) -> Long.compare(y.getValue()[1], x.getValue()[1]));
+        addInfoLine("TOP HOTSPOTS (longest 40 stalls me se):");
+        for (int i = 0; i < hot.size() && i < 8; i++) {
+            addInfoLine((i + 1) + ") " + hot.get(i).getValue()[1] + "ms total, "
+                    + hot.get(i).getValue()[0] + "x → " + hot.get(i).getKey());
+        }
+        addInfoLine("\nWORST 10 STALLS:");
+        for (int i = 0; i < list.size() && i < 10; i++) {
+            MainThreadWatch.Stall s = list.get(i);
+            addInfoLine("#" + (i + 1) + "  " + s.durationMs + "ms  " + s.screen + "  +" + s.atSec + "s\n" + s.stack);
+        }
+    }
+
+    private void renderThreads() {
+        addSectionHeader("🧵 Threads by name");
+        Map<String, Integer> groups = new TreeMap<>();
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            String k = t.getName().replaceAll("\\d+", "#");
+            Integer n = groups.get(k);
+            groups.put(k, n == null ? 1 : n + 1);
+        }
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, Integer> e : groups.entrySet())
+            b.append(e.getKey()).append(" ×").append(e.getValue()).append('\n');
+        addInfoLine(b.toString());
+    }
+
+    private void copyReport() {
+        StringBuilder b = new StringBuilder("CallX Ultra Diagnostics\n");
+        boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        b.append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(", API ")
+                .append(Build.VERSION.SDK_INT).append(debug ? ", DEBUG build\n" : ", RELEASE build\n");
+        appendText(root, b);
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("diagnostics", b.toString()));
+        Toast.makeText(this, "Report copied", Toast.LENGTH_SHORT).show();
+    }
+
+    private void appendText(View v, StringBuilder b) {
+        if (v instanceof Button) return;
+        if (v instanceof TextView) {
+            b.append(((TextView) v).getText()).append('\n');
+        } else if (v instanceof LinearLayout) {
+            LinearLayout g = (LinearLayout) v;
+            if (g != root && g.getChildCount() == 2 && g.getChildAt(0) instanceof TextView
+                    && g.getChildAt(1) instanceof TextView) {
+                b.append(((TextView) g.getChildAt(0)).getText()).append(": ")
+                        .append(((TextView) g.getChildAt(1)).getText()).append('\n');
+                return;
+            }
+            for (int i = 0; i < g.getChildCount(); i++) appendText(g.getChildAt(i), b);
+        }
     }
 
     // ── 2. Live RecyclerView introspection ───────────────────────────────────
@@ -287,7 +386,9 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
         PerformanceMonitor.GcStats gc = pm.getGcStats();
         if (gc.available) {
             addMetricLine("ART GC count (process lifetime)", String.valueOf(gc.gcCount), null);
-            addMetricLine("ART GC total pause time", gc.gcTimeMs + " ms", null);
+            addMetricLine("ART GC total time (mostly background)", gc.gcTimeMs + " ms", null);
+            addMetricLine("Blocking GC count / time", Debug.getRuntimeStat("art.gc.blocking-gc-count")
+                    + " / " + Debug.getRuntimeStat("art.gc.blocking-gc-time") + " ms", null);
             addInfoLine("High GC count/time usually traces back to per-row allocations in onBindViewHolder "
                     + "or onDraw() — canvas rows here are meant to be allocation-free once cached.");
         } else {
@@ -304,17 +405,21 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
     // ── 6. Optional StrictMode live scan ─────────────────────────────────────
     private TextView strictModeResult;
     private void renderStrictModeScan(PerformanceMonitor pm) {
-        addSectionHeader("🚨 StrictMode Live Scan (optional, 5 seconds)");
+        addSectionHeader("🚨 StrictMode Live Scan (optional, 15 seconds)");
         if (!pm.isStrictModeScanSupported()) {
             addInfoLine("Needs Android 9.0+ (API 28) for violation counting.");
             return;
         }
-        strictModeResult = addInfoLine("Not run yet.");
+        StringBuilder last = new StringBuilder();
+        for (Map.Entry<String, Integer> e : pm.getStrictModeSites().entrySet())
+            last.append(e.getValue()).append("x ").append(e.getKey()).append('\n');
+        strictModeResult = addInfoLine(pm.isStrictModeScanActive() ? "Scan chal raha hai…"
+                : last.length() == 0 ? "No violations recorded." : "Last scan:\n" + last);
         Button scanBtn = new Button(this);
-        scanBtn.setText("Start 5s Scan (then go scroll the Chats tab)");
+        scanBtn.setText("Start 15s Scan (then go scroll the Chats tab)");
         scanBtn.setOnClickListener(v -> {
             pm.startStrictModeScan();
-            strictModeResult.setText("Scanning… switch to the Chats tab and scroll for 5 seconds.");
+            strictModeResult.setText("Scanning… switch to the Chats tab and scroll. 15 sec baad ye screen dobara kholo.");
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 pm.stopStrictModeScan();
                 int violations = pm.getStrictModeViolationCount();
@@ -328,7 +433,7 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
                             + "thread during a live scroll — this is a direct jank cause and should be moved "
                             + "to a background thread.");
                 }
-            }, 5000);
+            }, 15000);
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

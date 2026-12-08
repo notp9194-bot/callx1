@@ -79,6 +79,7 @@ public class CallxApp extends Application implements Configuration.Provider {
     @Override
     public void onCreate() {
         super.onCreate();
+        com.callx.app.perf.MainThreadWatch.install(this);
         try {
             android.content.IntentFilter tf = new android.content.IntentFilter();
             tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);

@@ -252,6 +252,10 @@ public final class PerformanceMonitor {
     // ends or the screen closes. This never changes normal app behaviour.
     private final AtomicInteger strictModeViolations = new AtomicInteger(0);
     private StrictMode.ThreadPolicy previousThreadPolicy;
+    private final java.util.Map<String, Integer> strictModeSites = new java.util.LinkedHashMap<>();
+    public java.util.Map<String, Integer> getStrictModeSites() {
+        synchronized (strictModeSites) { return new java.util.LinkedHashMap<>(strictModeSites); }
+    }
     private volatile boolean strictModeScanActive = false;
 
     @RequiresApi(28)
@@ -259,13 +263,21 @@ public final class PerformanceMonitor {
         if (Build.VERSION.SDK_INT < 28 || strictModeScanActive) return;
         strictModeScanActive = true;
         strictModeViolations.set(0);
+        synchronized (strictModeSites) { strictModeSites.clear(); }
         previousThreadPolicy = StrictMode.getThreadPolicy();
         StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder()
                 .detectDiskReads()
                 .detectDiskWrites()
                 .detectNetwork()
                 .detectCustomSlowCalls()
-                .penaltyListener(AppBgExecutor.get(), v -> strictModeViolations.incrementAndGet())
+                .penaltyListener(AppBgExecutor.get(), v -> {
+                    strictModeViolations.incrementAndGet();
+                    String key = v.getClass().getSimpleName() + " @ " + MainThreadWatch.appFrame(v.getStackTrace());
+                    synchronized (strictModeSites) {
+                        Integer n = strictModeSites.get(key);
+                        strictModeSites.put(key, n == null ? 1 : n + 1);
+                    }
+                })
                 .build());
     }
 
