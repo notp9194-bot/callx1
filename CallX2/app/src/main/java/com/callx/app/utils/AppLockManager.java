@@ -70,7 +70,7 @@ public class AppLockManager {
         return sInstance;
     }
 
-    public AppLockManager(@NonNull Context ctx) {
+    private AppLockManager(@NonNull Context ctx) {
         SharedPreferences sp;
         try {
             MasterKey masterKey = new MasterKey.Builder(ctx)
@@ -84,12 +84,26 @@ public class AppLockManager {
             sp = ctx.getSharedPreferences(PREFS_NAME + "_plain", Context.MODE_PRIVATE);
         }
         this.prefs = sp;
+        prefs.registerOnSharedPreferenceChangeListener(cacheInvalidator);
+    }
+
+    // Decrypting on every activity resume cost main-thread time; keep the flag in memory.
+    private volatile Boolean enabledCache;
+    private final SharedPreferences.OnSharedPreferenceChangeListener cacheInvalidator =
+            (p, key) -> enabledCache = null;
+
+    /** Builds the keystore-backed prefs off the main thread, ahead of the first resume. */
+    public static void warmUp(@NonNull Context ctx) {
+        final Context app = ctx.getApplicationContext();
+        new Thread(() -> getInstance(app).isLockEnabled(), "applock-warm").start();
     }
 
     // ── State ─────────────────────────────────────────────────────────────
 
     public boolean isLockEnabled() {
-        return prefs.getBoolean(KEY_ENABLED, false);
+        Boolean c = enabledCache;
+        if (c == null) enabledCache = c = prefs.getBoolean(KEY_ENABLED, false);
+        return c;
     }
 
     public @NonNull String getLockType() {

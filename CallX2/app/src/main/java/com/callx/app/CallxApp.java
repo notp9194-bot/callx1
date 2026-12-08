@@ -80,6 +80,7 @@ public class CallxApp extends Application implements Configuration.Provider {
     public void onCreate() {
         super.onCreate();
         com.callx.app.perf.MainThreadWatch.install(this);
+        com.callx.app.utils.AppLockManager.warmUp(this);
         try {
             android.content.IntentFilter tf = new android.content.IntentFilter();
             tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -260,7 +261,8 @@ public class CallxApp extends Application implements Configuration.Provider {
                     new android.os.StrictMode.VmPolicy.Builder()
                             .detectLeakedSqlLiteObjects()
                             .detectLeakedClosableObjects()
-                            .detectActivityLeaks()             // v243: Activity context outliving its lifecycle
+                            // detectActivityLeaks() removed: it forces a 260-325ms GC on
+                            // the main thread at every activity destroy.
                             .detectLeakedRegistrationObjects() // v243: unregistered BroadcastReceiver/ServiceConnection
                             .penaltyLog()
                             .build());

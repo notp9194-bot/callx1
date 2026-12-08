@@ -192,11 +192,14 @@ public class ChatRepository {
             return;
         }
         String accountUid = com.callx.app.utils.FirebaseUtils.getCurrentUid();
-        if (LastMessagesDiskCache.loadIntoMemory(mAppContext, accountUid, chatId)) {
-            if (callback != null) callback.run();
-            return;
-        }
         mExecutor.execute(() -> {
+            // Disk read + decrypt must stay off the main thread.
+            if (LastMessagesDiskCache.loadIntoMemory(mAppContext, accountUid, chatId)) {
+                if (callback != null) {
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(callback);
+                }
+                return;
+            }
             java.util.List<MessageEntity> entities = mDb.messageDao().getLastMessagesAsc(chatId, 20);
             java.util.List<Message> models = new ArrayList<>(entities.size());
             for (MessageEntity e : entities) {

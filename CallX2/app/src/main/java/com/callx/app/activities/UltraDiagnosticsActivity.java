@@ -465,6 +465,8 @@ public class UltraDiagnosticsActivity extends AppCompatActivity {
             double pct = 100.0 * janky / total;
             addMetricLine("Janky frames", janky + "/" + total + " (" + String.format(Locale.US, "%.1f", pct) + "%)",
                     rate((long) (pct * 10), (long) (JANK_GOOD_PCT * 10), (long) (JANK_OK_PCT * 10)));
+            if (pct > JANK_OK_PCT) rootCauseNotes.add("Janky frames " + String.format(Locale.US, "%.1f", pct)
+                    + "% (budget " + JANK_OK_PCT + "%) — upar Main-Thread Stalls ke hotspots dekho.");
         }
 
         PerformanceMonitor.Stat bind = pm.getBindTimeStatsUs();

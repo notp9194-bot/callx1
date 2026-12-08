@@ -47,7 +47,7 @@ public class PrivacySecurityActivity extends AppCompatActivity {
         setContentView(binding.getRoot());
         binding.toolbar.setNavigationOnClickListener(v -> finish());
 
-        lockMgr = new AppLockManager(this);
+        lockMgr = AppLockManager.getInstance(this);
         bioLoginMgr = BiometricLoginManager.getInstance(this);
         secMgr  = SecurityManager.get(this);   // v942: singleton (was a fresh EncryptedSharedPreferences build per open)
 
