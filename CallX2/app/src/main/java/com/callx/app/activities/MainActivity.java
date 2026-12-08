@@ -315,8 +315,8 @@ public class MainActivity extends AppCompatActivity
             }
         }
         if (count > 0) {
-            String text = count > 99 ? "99+" : String.valueOf(count);
-            if (!text.equals(lastFavBadgeText)) { b.setText(text); lastFavBadgeText = text; }
+            String text = com.callx.app.ui.BadgeLabels.of(count);
+            if (text != lastFavBadgeText) { b.setText(text); lastFavBadgeText = text; }
             if (b.getVisibility() != View.VISIBLE) b.setVisibility(View.VISIBLE);
             favBadgeShown = true;
         } else {
@@ -1956,8 +1956,8 @@ public class MainActivity extends AppCompatActivity
         TextView badge = notificationBadgeView;
         if (badge == null) return;
         if (totalNotifUnread > 0) {
-            String text = totalNotifUnread > 99 ? "99+" : String.valueOf(totalNotifUnread);
-            if (!text.equals(lastNotificationBadgeText)) {
+            String text = com.callx.app.ui.BadgeLabels.of(totalNotifUnread);
+            if (text != lastNotificationBadgeText) {
                 badge.setText(text);
                 lastNotificationBadgeText = text;
             }

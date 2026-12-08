@@ -11,4 +11,5 @@
     <color name="neon_accent">#FF00A844</color>
     <color name="neon_circle">#FFEEF1F6</color>
     <color name="neon_circle_call">#FFE2F6E9</color>
+    <color name="neon_badge">#FFFF1F1F</color>
 </resources>

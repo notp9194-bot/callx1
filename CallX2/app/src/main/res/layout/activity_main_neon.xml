@@ -86,7 +86,7 @@
                     android:textSize="10sp"
                     android:textStyle="bold"
                     android:gravity="center"
-                    android:background="@drawable/bg_unread_badge"
+                    android:background="@drawable/bg_neon_badge"
                     android:visibility="invisible"/>
             </FrameLayout>
 
@@ -165,7 +165,7 @@
                         android:textColor="#FFFFFF"
                         android:textSize="9sp"
                         android:gravity="center"
-                        android:background="@drawable/bg_unread_badge"
+                        android:background="@drawable/bg_neon_badge"
                         android:visibility="invisible"/>
                 </FrameLayout>
 

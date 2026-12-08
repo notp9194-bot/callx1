@@ -52,7 +52,7 @@ public class ChatRowMetaView extends View {
 
     private static final int COLOR_VIDEO = com.callx.app.ui.NeonTheme.ON ? 0xFF6478FF : 0xFF5B5BF6;
     private static final int COLOR_VOICE = com.callx.app.ui.NeonTheme.ON ? 0xFF00B84A : 0xFF22C55E;
-    private static final int COLOR_BADGE = com.callx.app.ui.NeonTheme.ON ? 0xFF00D84A : 0xFF4CAF50;
+    private static final int COLOR_BADGE = com.callx.app.ui.NeonTheme.ON ? com.callx.app.ui.NeonTheme.BADGE_COLOR : 0xFF4CAF50;
     private static final int COLOR_BADGE_MUTED = 0xFF9AA5B1;
 
     // Constant states shared by every row's icon copies (loaded once per process, not once per inflated row).
@@ -144,12 +144,13 @@ public class ChatRowMetaView extends View {
     public void setBadgeCount(long c) {
         if (c == count) return;
         count = c;
+        final String next = com.callx.app.ui.BadgeLabels.of(c);
+        if (next == label) return;   // same visible label (e.g. 100 -> 101 = "99+"): nothing to relayout or redraw
+        label = next;
         if (c <= 0) {
-            label = "";
             badgeW = badgeH = 0f;
         } else {
-            label = c > 99 ? "99+" : String.valueOf(c);
-            badgeW = Math.max(badgeMinPx, textPaint.measureText(label) + badgePadHPx * 2f);
+            badgeW = Math.max(badgeMinPx, com.callx.app.ui.BadgeLabels.width(textPaint, c) + badgePadHPx * 2f);
             badgeH = badgeHMax;
         }
         // v948: height is constant (fixedH) — only a WIDTH change (group rows: pill width / appears) needs a layout.

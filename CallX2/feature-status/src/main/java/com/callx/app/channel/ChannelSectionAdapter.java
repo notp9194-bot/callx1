@@ -159,7 +159,7 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
             if (h.tvUnread != null) {
                 if (ch.unreadCount > 0) {
                     h.tvUnread.setVisibility(View.VISIBLE);
-                    h.tvUnread.setText(ch.unreadCount > 99 ? "99+" : String.valueOf(ch.unreadCount));
+                    h.tvUnread.setText(com.callx.app.ui.BadgeLabels.of(ch.unreadCount));
                 } else {
                     h.tvUnread.setVisibility(View.GONE);
                 }
@@ -299,6 +299,7 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
             tvLastPost = v.findViewById(R.id.tv_channel_last_post);
             tvTime     = v.findViewById(R.id.tv_channel_time);
             tvUnread   = v.findViewById(R.id.tv_channel_unread_badge);
+            if (tvUnread != null && com.callx.app.ui.NeonTheme.ON) tvUnread.setBackgroundResource(com.callx.app.core.R.drawable.bg_neon_badge);
             ivMuted    = v.findViewById(R.id.iv_channel_muted);
         }
     }

@@ -26,6 +26,8 @@ import android.view.View;
  *   canvas.drawRoundRect(pillRect, ...) + canvas.drawText(label, ...)
  */
 public class ChatListUnreadBadgeView extends View {
+    private static final int COLOR_ACTIVE = com.callx.app.ui.NeonTheme.ON ? com.callx.app.ui.NeonTheme.BADGE_COLOR : 0xFF4CAF50;
+
 
     private static final float TEXT_SIZE_SP = 11f;
     private static final float MIN_SIZE_DP  = 20f;
@@ -70,7 +72,7 @@ public class ChatListUnreadBadgeView extends View {
         padVPx    = PAD_V_DP   * density;
 
         bgPaint.setStyle(Paint.Style.FILL);
-        bgPaint.setColor(0xFF4CAF50);
+        bgPaint.setColor(COLOR_ACTIVE);
 
         textPaint.setTextSize(TEXT_SIZE_SP * sp);
         textPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
@@ -97,17 +99,13 @@ public class ChatListUnreadBadgeView extends View {
      */
     public void setBadgeCount(long count) {
         if (count == lastCount) return;
+        lastCount = count;
+        final String next = com.callx.app.ui.BadgeLabels.of(count);
+        if (next == label) return;   // same visible label: no layout, no redraw
         boolean wasVisible = visible;
         String  prevLabel  = label;
-        lastCount = count;
-
-        if (count <= 0) {
-            visible = false;
-            label   = "";
-        } else {
-            visible = true;
-            label   = count > 99 ? "99+" : String.valueOf(count);
-        }
+        visible = count > 0;
+        label   = next;
 
         boolean sizeChanged = (visible != wasVisible)
                 || (label.length() != prevLabel.length());
@@ -120,7 +118,7 @@ public class ChatListUnreadBadgeView extends View {
      * as "quiet"; unmuted uses the normal green. Only invalidates on a state flip.
      */
     public void setMutedStyle(boolean muted) {
-        int c = muted ? 0xFF9AA5B1 : 0xFF4CAF50;
+        int c = muted ? 0xFF9AA5B1 : COLOR_ACTIVE;
         if (bgPaint.getColor() == c) return;
         bgPaint.setColor(c);
         invalidate();
@@ -135,7 +133,7 @@ public class ChatListUnreadBadgeView extends View {
             setMeasuredDimension(0, 0);
             return;
         }
-        float textW = textPaint.measureText(label);
+        float textW = com.callx.app.ui.BadgeLabels.width(textPaint, lastCount);
         // v83: use cached textHeightHalf — no getFontMetrics() call
         float textH = textHeightHalf * 2f;
 

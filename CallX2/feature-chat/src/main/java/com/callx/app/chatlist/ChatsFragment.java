@@ -1214,6 +1214,10 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         ((TextView) chip.findViewById(R.id.tv_folder_emoji)).setText(emoji);
         ((TextView) chip.findViewById(R.id.tv_folder_name)).setText(name);
         chip.setTag(folderId);
+        if (com.callx.app.ui.NeonTheme.ON) {
+            View fb = chip.findViewById(R.id.tv_folder_unread);
+            if (fb != null) fb.setBackgroundResource(com.callx.app.core.R.drawable.bg_neon_badge);
+        }
         chip.setOnClickListener(v -> onFolderChipTapped(folderId));
         // Long-press on an existing folder → open edit activity
         if (folderId >= 0) {

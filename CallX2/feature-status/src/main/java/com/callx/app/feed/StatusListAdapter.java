@@ -883,7 +883,7 @@ package com.callx.app.feed;
           if (h.tvBadge != null) {
               if (!isMuted && e.unseenCount > 1) {
                   h.tvBadge.setVisibility(View.VISIBLE);
-                  h.tvBadge.setText(String.valueOf(e.unseenCount));
+                  h.tvBadge.setText(com.callx.app.ui.BadgeLabels.of(e.unseenCount));
               } else {
                   h.tvBadge.setVisibility(View.GONE);
               }

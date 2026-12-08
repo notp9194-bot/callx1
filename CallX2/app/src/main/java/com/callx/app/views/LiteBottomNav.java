@@ -114,7 +114,7 @@ public class LiteBottomNav extends LinearLayout {
         badge.setMinHeight(16 * dp);
         badge.setPadding(4 * dp, 0, 4 * dp, 0);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ContextCompat.getColor(c, R.color.nav_badge));
+        bg.setColor(com.callx.app.ui.NeonTheme.ON ? com.callx.app.ui.NeonTheme.BADGE_COLOR : ContextCompat.getColor(c, R.color.nav_badge));
         bg.setCornerRadius(999 * dp);
         badge.setBackground(bg);
         badge.setVisibility(INVISIBLE);   // INVISIBLE: toggling never relayouts
@@ -211,8 +211,8 @@ public class LiteBottomNav extends LinearLayout {
             it.badgeText = null;
             return;
         }
-        String t = n > 99 ? "99+" : String.valueOf(n);
-        if (!t.equals(it.badgeText)) { it.badgeText = t; it.badge.setText(t); }
+        String t = com.callx.app.ui.BadgeLabels.of(n);
+        if (t != it.badgeText) { it.badgeText = t; it.badge.setText(t); }
         if (it.badge.getVisibility() != VISIBLE) it.badge.setVisibility(VISIBLE);
     }
 
