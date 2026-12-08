@@ -623,7 +623,8 @@ public class MainActivity extends AppCompatActivity
         // a multi-photo reel holds ReelTabSwipeLock.
         applyPagerSwipe(binding.viewPager.getCurrentItem());
         if (com.callx.app.ui.NeonTheme.ON) {
-        getWindow().setBackgroundDrawable(new com.callx.app.ui.NeonBackground(this));
+        neonBg = new com.callx.app.ui.NeonBackground(this);
+        getWindow().setBackgroundDrawable(neonBg);
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             getWindow().setStatusBarContrastEnforced(false);
             getWindow().setNavigationBarContrastEnforced(false);
@@ -670,10 +671,15 @@ public class MainActivity extends AppCompatActivity
                 // (setDecorFitsSystemWindows) and the Reels player hand-off run right after that frame is drawn,
                 // so the nav indicator / ripple / new page appear first.
                 applyPagerSwipe(position);
+                updateNeonBgCover();
                 applyReelsNavChrome(position == TAB_REELS);
                 scheduleTabHeavyWork();
                 prevTabPosition = position;
             }
+
+            // v1204: backdrop comes back the moment a swipe starts (neighbour page shows through), and is dropped
+            // again once the pager settles on Reels.
+            @Override public void onPageScrollStateChanged(int state) { updateNeonBgCover(); }
         });
 
         binding.bottomNav.setOnItemSelectedListener(id -> {
@@ -2279,6 +2285,16 @@ public class MainActivity extends AppCompatActivity
         final int clear = android.graphics.Color.TRANSPARENT;
         if (getWindow().getStatusBarColor() != clear) getWindow().setStatusBarColor(clear);
         if (getWindow().getNavigationBarColor() != clear) getWindow().setNavigationBarColor(clear);
+    }
+
+    /** v1204: window backdrop (neon theme only, else null). */
+    private com.callx.app.ui.NeonBackground neonBg;
+
+    /** v1204: Reels (opaque black, full window) settled on screen → backdrop draws a plain clear, not the bitmap. */
+    private void updateNeonBgCover() {
+        if (neonBg == null || binding == null) return;
+        neonBg.setCovered(binding.viewPager.getCurrentItem() == TAB_REELS
+                && binding.viewPager.getScrollState() == ViewPager2.SCROLL_STATE_IDLE);
     }
 
     private int chatsChromeState = -1;

@@ -187,7 +187,16 @@ public class ChatRowMetaView extends View {
     private static Bitmap sCircles;   // UI thread only; shared by every row
     private static long sCirclesKey;
 
+    /** v1205: per-instance reference — colors/size are final per view, so the key is computed once, not per draw. */
+    private Bitmap circlesRef;
+
     private Bitmap circles() {
+        final Bitmap r = circlesRef;
+        if (r != null) return r;
+        return circlesRef = buildCircles();
+    }
+
+    private Bitmap buildCircles() {
         final int w = (int) Math.ceil(callsWPx);
         final int h = (int) Math.ceil(BTN_W_DP * density);
         final long key = ((long) neonCircle << 32) ^ (neonLine & 0xFFFFFFFFL) ^ ((long) w << 16) ^ h;

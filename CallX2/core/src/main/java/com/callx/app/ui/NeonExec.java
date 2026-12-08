@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** v1198: ONE shared bake pool (2 daemon threads), ONE main Handler and ONE prefs file for every neon drawable.
  *  v1202: bake threads run slightly below the main thread (no cold-start CPU contention); persisted bake sizes
  *         are an ordered LRU tagged with the screen width (real eviction, no other-orientation bakes). */
-final class NeonExec {
+public final class NeonExec {
     private NeonExec() { }
 
     static final String PREFS = "neon_bake";
@@ -22,7 +22,7 @@ final class NeonExec {
     private static ExecutorService sPool;
     private static Handler sMain;
 
-    static synchronized ExecutorService io() {
+    public static synchronized ExecutorService io() {
         if (sPool == null) {
             final AtomicInteger n = new AtomicInteger();
             sPool = Executors.newFixedThreadPool(2, r -> {

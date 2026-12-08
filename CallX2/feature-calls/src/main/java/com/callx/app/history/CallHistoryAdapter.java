@@ -6,7 +6,9 @@ import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.*;
+import android.graphics.Bitmap;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
@@ -276,8 +278,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         if (state == 0) {
             h.avatarHost.setBackground(null);
         } else {
-            h.avatarHost.setBackgroundResource(
-                state == 1 ? R.drawable.circle_status_unseen : R.drawable.circle_status_seen);
+            com.callx.app.ui.NeonRing.setBackground(h.avatarHost, state == 1);
         }
         h.avatarHost.setClickable(state != 0);   // ring covers the avatar → ring tap (same as the old overlay)
         h.ivAvatar.setClickable(state == 0);
@@ -391,7 +392,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         final TextView tvName, tvMeta;
         final ImageButton btnCallBack;
         final FrameLayout avatarHost;
-        final CircleImageView ivAvatar;
+        final ImageView ivAvatar;   // v1205: NeonCircleImageView (neon) or CircleImageView (classic)
 
         // last-bound values (guards for every setter)
         String name, meta, avatarPhoto, uid;
@@ -413,6 +414,14 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
             btnCallBack = v.findViewById(R.id.btn_call_back);
             avatarHost  = v.findViewById(R.id.avatar_host);
             ivAvatar    = v.findViewById(R.id.iv_avatar);
+            if (com.callx.app.ui.NeonTheme.ON) {
+                // v1205: shared pre-tinted bitmap (was ic_phone + android:tint -> per-row VectorDrawable mutate + raster cache)
+                final Bitmap phone = com.callx.app.ui.NeonIconCache.get(ctx, com.callx.app.core.R.drawable.ic_phone,
+                        Math.round(24f * ctx.getResources().getDisplayMetrics().density),
+                        ctx.getColor(com.callx.app.core.R.color.text_secondary));
+                if (phone != null) btnCallBack.setImageBitmap(phone);
+                else btnCallBack.setImageResource(R.drawable.ic_phone);
+            }
             iconPx = (int) (13 * ctx.getResources().getDisplayMetrics().density + 0.5f);
 
             verifiedSetter = isVerified -> {

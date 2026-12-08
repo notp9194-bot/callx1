@@ -6,7 +6,7 @@ import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.widget.ImageButton;
 
-import com.callx.app.utils.ChatThemeManager;
+import com.callx.app.ui.NeonExec;
 
 /**
  * Legacy (View-based bubble) quick-forward button. Draws the exact same neon
@@ -41,10 +41,24 @@ public class ForwardNeonView extends ImageButton {
     private static final String PREF = "fwd_neon_size";
     private static float sPersisted = -1f;
 
+    // v1206: uiMode -> dark flag cached process-wide (attach / config change only compare one int).
+    private static int sUiMode = -1;
+    private static boolean sDark;
+
+    private static boolean isDark(Context c) {
+        final int ui = c.getResources().getConfiguration().uiMode;
+        if (ui != sUiMode) {
+            sDark = (ui & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            sUiMode = ui;
+        }
+        return sDark;
+    }
+
     /** v1194: call from Application.onCreate. Bakes the idle bitmaps (dark + light) for the size the button had on the
      *  last run, on a background thread, so the first chat open draws it with zero raster work. */
     public static void prewarm(final Context app) {
-        new Thread(() -> {
+        NeonExec.io().execute(() -> {
             try {
                 final float size = app.getSharedPreferences(PREF, 0).getFloat("s", -1f);
                 if (size <= 0f) return;
@@ -52,7 +66,7 @@ public class ForwardNeonView extends ImageButton {
                 ForwardNeonButton.staticBitmap(size, true);
                 ForwardNeonButton.staticBitmap(size, false);
             } catch (Throwable ignored) { }
-        }, "fwd-neon-prewarm").start();
+        });
     }
 
     private void persistSize(float size) {
@@ -60,10 +74,10 @@ public class ForwardNeonView extends ImageButton {
         sPersisted = size;
         final Context app = getContext().getApplicationContext();
         if (app == null) return;
-        new Thread(() -> {
+        NeonExec.io().execute(() -> {
             try { app.getSharedPreferences(PREF, 0).edit().putFloat("s", size).apply(); }
             catch (Throwable ignored) { }
-        }, "fwd-neon-size").start();
+        });
     }
 
     private void init() {
@@ -138,13 +152,13 @@ public class ForwardNeonView extends ImageButton {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        darkCached = ChatThemeManager.isDarkMode(getContext());
+        darkCached = isDark(getContext());
     }
 
     @Override
     protected void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        darkCached = ChatThemeManager.isDarkMode(getContext());
+        darkCached = isDark(getContext());
         invalidate();
     }
 

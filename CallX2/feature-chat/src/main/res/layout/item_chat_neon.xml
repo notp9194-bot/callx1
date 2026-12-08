@@ -12,7 +12,7 @@
       • No android:background on the root: the old bg_chat_row drawable was replaced by a ColorDrawable on the first
         bind of EVERY row anyway (a wasted drawable + invalidate). The row tint (selected / special request) is now
         a single per-ViewHolder ColorDrawable attached only while a tint is active (ChatListAdapter.applyRowBg).
-      • Foreground ripple unchanged (independent of the tint).
+      • Foreground ripple is set in code (ChatListAdapter.VH -> NeonDrawables.chatRowRipple, v1203), independent of the tint.
 
     Geometry is identical to v946 (padding 14dp, avatar box 58dp, content marginStart 14dp, meta marginStart 8dp),
     so ChatListTextPrecompute's width math is unchanged.
@@ -29,11 +29,10 @@
     android:paddingTop="4dp"
     android:paddingBottom="4dp"
     android:gravity="center_vertical"
-    android:clipChildren="false"
-    android:foreground="@drawable/fg_chat_row_ripple_neon">
+    android:clipChildren="false">
 
     <!-- v948: the old FrameLayout root only carried marginBottom + the ripple foreground; both now live on this
-         LinearLayout (View.setForeground, API 23 = minSdk). clipChildren=false: ChatRowMetaView is a fixed 58dp
+         LinearLayout (View.setForeground, API 23 = minSdk; v1203: the ripple is built in code, no XML parse per row). clipChildren=false: ChatRowMetaView is a fixed 58dp
          view whose badge/call block can overshoot by 1dp (same placement as the old wrap_content centring). -->
 
     <com.callx.app.chatlist.canvas.ChatRowAvatarView

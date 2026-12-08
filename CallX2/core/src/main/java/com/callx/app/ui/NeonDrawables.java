@@ -43,7 +43,7 @@ public final class NeonDrawables {
 
     private static final int ROW = 0, SEARCH = 1, CHIP_ON = 2, CHIP_OFF = 3,
             BADGE = 4, AVATAR = 5, BTN = 6, DOT = 7,
-            NAV_SEL = 8, NAV_BAR = 9;
+            NAV_SEL = 8, NAV_BAR = 9, MASK = 10;
 
     /** Kinds drawn as one shared baked bitmap. */
     private static boolean isBaked(int kind) { return kind <= CHIP_OFF || kind == NAV_SEL || kind == NAV_BAR; }
@@ -57,7 +57,7 @@ public final class NeonDrawables {
         final Paint badgeFill = new Paint(Paint.ANTI_ALIAS_FLAG), avFill = new Paint(Paint.ANTI_ALIAS_FLAG),
                 avStroke = new Paint(Paint.ANTI_ALIAS_FLAG), btnFill = new Paint(Paint.ANTI_ALIAS_FLAG),
                 btnStroke = new Paint(Paint.ANTI_ALIAS_FLAG), dotFill = new Paint(Paint.ANTI_ALIAS_FLAG),
-                dotStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+                dotStroke = new Paint(Paint.ANTI_ALIAS_FLAG), maskFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         Pal(Context c) {
             d = c.getResources().getDisplayMetrics().density;
             surface = c.getColor(com.callx.app.core.R.color.neon_surface);
@@ -73,6 +73,7 @@ public final class NeonDrawables {
             h = h * 31 + cardBottom;
             sig = h;
             badgeFill.setColor(badge);
+            maskFill.setColor(0xFFFFFFFF);   // v1203: ripple mask (chat row), only its alpha matters
             avFill.setColor(surface);
             avStroke.setStyle(Paint.Style.STROKE); avStroke.setColor(0xFF1BF25E); avStroke.setStrokeWidth(2f * d);
             btnFill.setColor(surface);
@@ -137,8 +138,8 @@ public final class NeonDrawables {
     /** Solid pill (neon notification badge). */
     public static Drawable badge(Context c) { return proto(c, BADGE); }
 
-    private static final Drawable.ConstantState[] sProto = new Drawable.ConstantState[10];
-    private static final Pal[] sProtoPal = new Pal[10];
+    private static final Drawable.ConstantState[] sProto = new Drawable.ConstantState[11];
+    private static final Pal[] sProtoPal = new Pal[11];
 
     /** One ConstantState per kind (per palette); every call is a cheap newDrawable(). */
     private static Drawable proto(Context c, int kind) {
@@ -190,6 +191,21 @@ public final class NeonDrawables {
     private static Drawable sBtnProto;
     private static Pal sBtnPal;
 
+    /** v1203: chat-row press feedback (replaces fg_chat_row_ripple_neon.xml, which was parsed per ViewHolder):
+     *  ripple with a 30dp rounded mask, one shared ConstantState, every call is a cheap newDrawable(). */
+    public static Drawable chatRowRipple(Context c) {
+        final Pal p = pal(c);
+        if (sRowRippleProto == null || sRowRipplePal != p) {
+            sRowRippleProto = new RippleDrawable(highlight(c), null, new Shape(c, MASK));
+            sRowRipplePal = p;
+        }
+        final Drawable.ConstantState cs = sRowRippleProto.getConstantState();
+        return cs != null ? cs.newDrawable() : new RippleDrawable(highlight(c), null, new Shape(c, MASK));
+    }
+
+    private static Drawable sRowRippleProto;
+    private static Pal sRowRipplePal;
+
     /** Bottom-nav selected pill (green gradient + hairline), baked per size. */
     public static Drawable navSelected(Context c) { return proto(c, NAV_SEL); }
 
@@ -219,6 +235,10 @@ public final class NeonDrawables {
 
     /** v1196: ROW is a vertical 3-slice (gradient is horizontal only) → one bitmap per width, whatever the row height. */
     private static int rowCapH(float d) { return Math.round(61f * d); }
+
+    /** v1204: rows up to 120dp tall are baked at their exact height → ONE drawBitmap per row per frame (was 3 blits
+     *  for every status / call row taller than 61dp). Only very tall rows fall back to the capped 3-slice. */
+    private static int rowBakeH(int h, float d) { return h <= Math.round(120f * d) ? h : rowCapH(d); }
 
     /** v1202: SEARCH / CHIP_* / NAV_* are horizontally 3-sliced (max radius 32dp < half of 72dp) → width-independent. */
     private static int capW(float d) { return Math.round(72f * d); }
@@ -375,11 +395,19 @@ public final class NeonDrawables {
                 case AVATAR: fill = pal.avFill; stroke = pal.avStroke; break;
                 case BTN:    fill = pal.btnFill; stroke = pal.btnStroke; break;
                 case DOT:    fill = pal.dotFill; stroke = pal.dotStroke; break;
+                case MASK:   fill = pal.maskFill; stroke = null; break;
                 default:     fill = pal.badgeFill; stroke = null; break;   // BADGE: solid pill, no stroke
             }
         }
 
         @Override protected void onBoundsChange(Rect b) {
+            if (baked != null && isBaked(kind)) {   // v1203: same baked size after a re-layout -> keep it, skip the LRU lookup
+                final int w = b.width(), h = b.height();
+                final int tw, th;
+                if (kind == ROW) { tw = w; th = rowBakeH(h, pal.d); }
+                else { tw = Math.min(w, capW(pal.d)); th = h; }
+                if (tw == bakedW && th == bakedH && tw > 0 && th > 0) return;
+            }
             baked = null;
         }
 
@@ -389,7 +417,7 @@ public final class NeonDrawables {
             if (isBaked(kind)) {
                 final int w = b.width(), h = b.height();
                 if (baked == null) {
-                    if (kind == ROW) { bakedW = w; bakedH = Math.min(h, rowCapH(pal.d)); }
+                    if (kind == ROW) { bakedW = w; bakedH = rowBakeH(h, pal.d); }
                     else { bakedW = Math.min(w, capW(pal.d)); bakedH = h; }   // v1202: one bitmap per height, any width
                     baked = bake(bakedW, bakedH);
                 }
@@ -427,6 +455,9 @@ public final class NeonDrawables {
             if (kind == BADGE) {
                 final float rad = Math.min(r.width(), r.height()) / 2f;
                 c.drawRoundRect(r, rad, rad, fill);
+            } else if (kind == MASK) {   // v1203: 30dp corners, clamped to half the short side (same as the XML shape)
+                final float rad = Math.min(30f * pal.d, Math.min(r.width(), r.height()) / 2f);
+                c.drawRoundRect(r, rad, rad, fill);
             } else {   // AVATAR / BTN / DOT: oval, stroke centred on the edge inset by half its width
                 final float in = stroke.getStrokeWidth() / 2f;
                 r.inset(in, in);
@@ -455,11 +486,35 @@ public final class NeonDrawables {
             if (ctx == null && isBaked(kind)) return null;
             final Context cc = ctx != null ? ctx : appForUnbaked;
             if (cc == null) return null;
-            final int k = kind;
-            return new ConstantState() {
-                @Override public Drawable newDrawable() { return new Shape(cc, k); }
-                @Override public int getChangingConfigurations() { return 0; }
-            };
+            return shapeState(cc, kind);
         }
+    }
+
+    // v1205: one immutable ConstantState per kind. Shape.getConstantState() used to allocate a fresh anonymous
+    // object per call, and RippleDrawable / InsetDrawable / LayerState copy their children through it on every
+    // newDrawable() — i.e. once per ViewHolder for row(), chip(), headerButton(), chatRowRipple().
+    // The state only holds (app context, kind); the palette is re-read in the Shape constructor, so sharing is safe.
+    private static final Drawable.ConstantState[] sShapeStates = new Drawable.ConstantState[11];
+    private static Context sShapeStatesCtx;
+
+    private static Drawable.ConstantState shapeState(Context cc, int kind) {
+        if (sShapeStatesCtx != cc) {
+            java.util.Arrays.fill(sShapeStates, null);
+            sShapeStatesCtx = cc;
+        }
+        Drawable.ConstantState cs = sShapeStates[kind];
+        if (cs == null) {
+            cs = new ShapeState(cc, kind);
+            sShapeStates[kind] = cs;
+        }
+        return cs;
+    }
+
+    private static final class ShapeState extends Drawable.ConstantState {
+        private final Context cc;
+        private final int k;
+        ShapeState(Context cc, int k) { this.cc = cc; this.k = k; }
+        @Override public Drawable newDrawable() { return new Shape(cc, k); }
+        @Override public int getChangingConfigurations() { return 0; }
     }
 }

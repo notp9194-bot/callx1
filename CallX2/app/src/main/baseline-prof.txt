@@ -3086,3 +3086,19 @@ Lcom/callx/app/feed/StatusCardViewPool;
 HSPLcom/callx/app/feed/StatusCardViewPool;->*(**)**
 HSPLcom/callx/app/feed/StatusFragment;->warmStatusRowPool(**)V
 HSPLcom/callx/app/feed/StatusFragment;->startStatusRowWarm(**)V
+# v1207: neon classes added after v1197 (circle avatar, ring, icon cache, shared bake pool) + lambdas
+Lcom/callx/app/ui/NeonCircleImageView;
+Lcom/callx/app/ui/NeonCircleImageView$*;
+HSPLcom/callx/app/ui/NeonCircleImageView;->*(**)**
+HSPLcom/callx/app/ui/NeonCircleImageView$*;->*(**)**
+Lcom/callx/app/ui/NeonRing;
+Lcom/callx/app/ui/NeonRing$*;
+HSPLcom/callx/app/ui/NeonRing;->*(**)**
+HSPLcom/callx/app/ui/NeonRing$*;->*(**)**
+Lcom/callx/app/ui/NeonIconCache;
+HSPLcom/callx/app/ui/NeonIconCache;->*(**)**
+Lcom/callx/app/ui/NeonExec;
+Lcom/callx/app/ui/NeonExec$*;
+HSPLcom/callx/app/ui/NeonExec;->*(**)**
+HSPLcom/callx/app/ui/NeonExec$*;->*(**)**
+Lcom/callx/app/conversation/canvas/ForwardNeonView$*;

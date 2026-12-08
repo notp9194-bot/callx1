@@ -94,8 +94,10 @@ public class ChatRowAvatarView extends View {
     private int phKind = PH_PERSON;
 
     private boolean online;
+    // v1205: two pre-colored paints — no per-frame setColor() (was 2 calls every draw while online).
+    private final Paint dotRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final int dotRingColor, onlineColor;
+    private final float dotOffset, dotRingR, dotR;
     private boolean overlayOn;
     private boolean overlayChecked;
 
@@ -159,8 +161,13 @@ public class ChatRowAvatarView extends View {
         borderPaint.setStrokeWidth(borderPx);
         ensureColors(ctx);   // resolved once per uiMode, not per row
         borderPaint.setColor(sBorderColor);
-        dotRingColor = sDotRing;
-        onlineColor = sOnline;
+        dotRingPaint.setStyle(Paint.Style.FILL);
+        dotRingPaint.setColor(sDotRing);
+        dotPaint.setStyle(Paint.Style.FILL);
+        dotPaint.setColor(sOnline);
+        dotOffset = imageR * 0.74f;
+        dotRingR = 7.5f * density;
+        dotR = 6f * density;
 
         scrimPaint.setColor(COLOR_SCRIM);
         checkPaint.setStyle(Paint.Style.FILL);
@@ -297,11 +304,9 @@ public class ChatRowAvatarView extends View {
         }
 
         if (online) {
-            final float dx = cx + imageR * 0.74f, dy = cy + imageR * 0.74f;
-            dotPaint.setColor(dotRingColor);
-            canvas.drawCircle(dx, dy, 7.5f * density, dotPaint);
-            dotPaint.setColor(onlineColor);
-            canvas.drawCircle(dx, dy, 6f * density, dotPaint);
+            final float dx = cx + dotOffset, dy = cy + dotOffset;
+            canvas.drawCircle(dx, dy, dotRingR, dotRingPaint);
+            canvas.drawCircle(dx, dy, dotR, dotPaint);
         }
 
         // 4 — selection overlay

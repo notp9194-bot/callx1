@@ -20,6 +20,11 @@ public final class NeonBackground extends Drawable {
         waveA = c.getColor(com.callx.app.core.R.color.neon_wave_a);
         waveB = c.getColor(com.callx.app.core.R.color.neon_wave_b);
         accent = c.getColor(com.callx.app.core.R.color.neon_accent);
+        // v1203: Paints/Paths are built lazily (ensureGfx) - an Activity re-create that finds sBmp never needs them.
+    }
+
+    private void ensureGfx() {
+        if (wave[0] != null) return;
         for (int i = 0; i < 3; i++) {
             fill[i] = new Paint(Paint.ANTI_ALIAS_FLAG);
             edge[i] = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -53,7 +58,7 @@ public final class NeonBackground extends Drawable {
     }
 
     private Bitmap cache;
-    private final Paint blit = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private static final Paint blit = new Paint(Paint.FILTER_BITMAP_FLAG);   // v1203: read-only, shared by every instance
 
     private final android.os.Handler main = NeonExec.main();
     private int generation;
@@ -113,6 +118,7 @@ public final class NeonBackground extends Drawable {
             cache = sBmp;   // same size + palette: no paths, shaders or raster
             return;
         }
+        ensureGfx();
         // top-centre sweep
         Path p = wave[0]; p.reset();
         p.moveTo(w * .30f, 0);
@@ -142,7 +148,18 @@ public final class NeonBackground extends Drawable {
         edge[i].setShader(new LinearGradient(x0, y0, x1, y1, (accent & 0x00FFFFFF) | 0xAA000000, accent & 0x00FFFFFF, Shader.TileMode.CLAMP));
     }
 
+    /** v1204: true while an opaque full-screen page (Reels, black) covers the whole window. The backdrop then costs one
+     *  solid clear instead of a full-screen filtered bitmap sample every frame. Reels' own bars are black too. */
+    private boolean covered;
+
+    public void setCovered(boolean on) {
+        if (covered == on) return;
+        covered = on;
+        invalidateSelf();
+    }
+
     @Override public void draw(Canvas c) {
+        if (covered) { c.drawColor(Color.BLACK); return; }
         final Rect b = getBounds();
         if (b.isEmpty()) return;
         if (cache == null) c.drawColor(base);   // first frame(s) only

@@ -807,11 +807,11 @@ package com.callx.app.feed;
               if (color == null || color.isEmpty()) {
                   h.customRing = null;
                   h.ringColor = null;
-                  h.ring.setImageResource(R.drawable.circle_status_unseen);
+                  com.callx.app.ui.NeonRing.set(h.ring, true);
               } else if (h.customRing == null || !color.equals(h.ringColor)
                       || !java.util.Objects.equals(latest.ringMode, h.ringMode)
                       || h.ring.getDrawable() != h.customRing) {
-                  h.ring.setImageResource(R.drawable.circle_status_unseen);   // fallback for bad hex
+                  com.callx.app.ui.NeonRing.set(h.ring, true);   // fallback for bad hex
                   applyRingStyle(h.ring, latest, ctx, false);
                   h.customRing = h.ring.getDrawable();
                   h.ringColor = color;
@@ -954,7 +954,7 @@ package com.callx.app.feed;
           if (custom == null) {
               final int res = isMuted ? R.drawable.circle_status_seen
                       : e.unseenCount > 0 ? R.drawable.circle_status_unseen : R.drawable.circle_status_seen;
-              if (res != h.ringRes) { h.ringRes = res; h.ring.setImageResource(res); }   // v1200: skip when unchanged
+              if (res != h.ringRes) { h.ringRes = res; com.callx.app.ui.NeonRing.set(h.ring, res == R.drawable.circle_status_unseen); }   // v1200: skip when unchanged
           } else if (h.ring.getDrawable() != custom) {
               h.ringRes = 0;
               h.ring.setImageDrawable(custom);
@@ -1176,7 +1176,7 @@ package com.callx.app.feed;
           String subText, subExp;                       // v1199: cached my-status sub line + its key
           long subTs; int subCount; int subEpoch = Integer.MIN_VALUE;
           android.graphics.drawable.Drawable customRing;
-          CircleImageView ivAvatar;
+          ImageView ivAvatar;   // v1205: NeonCircleImageView (neon) or CircleImageView (classic) — both are ImageViews
           ImageView ivAdd, ring, ivThumb;
           TextView tvName, tvSub;
           MyStatusVH(View v) {
@@ -1187,7 +1187,19 @@ package com.callx.app.feed;
               tvName   = v.findViewById(R.id.tv_name);
               tvSub    = v.findViewById(R.id.tv_sub);
               ivThumb  = v.findViewById(R.id.iv_thumb);
-              if (com.callx.app.ui.NeonTheme.ON) v.setBackground(com.callx.app.ui.NeonDrawables.row(v.getContext()));
+              if (com.callx.app.ui.NeonTheme.ON) {
+                  v.setBackground(com.callx.app.ui.NeonDrawables.row(v.getContext()));
+                  // v1207: shared pre-tinted bitmap instead of android:tint (no per-row mutate()/raster cache);
+                  // 20dp view - 2*2dp padding = 16dp
+                  final android.content.Context nc = v.getContext();
+                  final int px = Math.round(16f * nc.getResources().getDisplayMetrics().density);
+                  final android.graphics.Bitmap b = com.callx.app.ui.NeonIconCache.get(
+                          nc, android.R.drawable.ic_input_add, px, 0xFFFFFFFF);
+                  if (ivAdd != null) {
+                      if (b != null) ivAdd.setImageBitmap(b);
+                      else { ivAdd.setImageResource(android.R.drawable.ic_input_add); ivAdd.setColorFilter(0xFFFFFFFF); }
+                  }
+              }
           }
       }
 
@@ -1205,7 +1217,7 @@ package com.callx.app.feed;
           String ringColor;
           Object ringMode;
           android.graphics.drawable.Drawable customRing;
-          CircleImageView ivAvatar;
+          ImageView ivAvatar;   // v1205: NeonCircleImageView (neon) or CircleImageView (classic) — both are ImageViews
           ImageView ring, ivThumb;
           TextView tvName, tvTime, tvSub, tvBadge, tvReaction, tvCfBadge; // FIX: tvCfBadge added
           android.widget.ImageView ivVerified;
