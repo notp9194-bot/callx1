@@ -63,10 +63,31 @@
                     android:contentDescription="My account"/>
 
                 <View
+                    android:id="@+id/v_header_online"
                     android:layout_width="14dp"
                     android:layout_height="14dp"
                     android:layout_gravity="bottom|end"
                     android:background="@drawable/dot_header_online"/>
+
+                <!-- Heart-ed contact ka new-message badge (INVISIBLE by default = no relayout when it toggles).
+                     Fed by MainActivity's existing contacts/{me} child listener — no extra call. -->
+                <TextView
+                    android:id="@+id/tv_header_fav_badge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|end"
+                    android:minWidth="18dp"
+                    android:minHeight="18dp"
+                    android:paddingStart="5dp"
+                    android:paddingEnd="5dp"
+                    android:paddingTop="1dp"
+                    android:paddingBottom="1dp"
+                    android:textColor="#FFFFFF"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:gravity="center"
+                    android:background="@drawable/bg_unread_badge"
+                    android:visibility="invisible"/>
             </FrameLayout>
 
             <LinearLayout

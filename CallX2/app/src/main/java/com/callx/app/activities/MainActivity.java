@@ -213,6 +213,8 @@ public class MainActivity extends AppCompatActivity
             refreshChatsNavBadge();
             notifChatUnread = contactUnreadThreads;
             updateNotifBadge();
+            favBadgeLive = true;
+            updateFavBadge();   // heart-ed contact's badge rides on the same 40ms-debounced delta
             if (contactKeysDirty) {
                 contactKeysDirty = false;
                 lastContactKeys = new java.util.HashSet<>(contactKeySet);
@@ -235,6 +237,105 @@ public class MainActivity extends AppCompatActivity
         badgeDeltaHandler.removeCallbacks(r);
         badgeDeltaHandler.postDelayed(r, 40L);
     }
+    // ── Header heart avatar (neon) ─────────────────────────────────────────
+    // favUid != null  => header shows that contact's avatar + its unread badge instead of my avatar.
+    // Unread comes from contactUnread (already maintained by the contacts/{me} child listener above),
+    // so the badge costs zero extra network calls / listeners.
+    private String favUid, favName, favPhoto;
+    private View headerOnlineDot;
+    private TextView headerFavBadge;
+    private String lastFavBadgeText, lastHeaderAvatarUrl, favAvatar;
+    private boolean favBadgeShown, favApplied;
+    private boolean favBadgeLive;          // true after the first live contacts/{me} delta
+    private int favCachedBadge;            // last known badge for favUid (cold start, before Firebase answers)
+    private int favPersistedCount = -1;
+    private static final String FAV_BADGE_KEY = "fav_badge";   // "uid|count" in nav_badge_cache (single entry)
+    private android.content.SharedPreferences.OnSharedPreferenceChangeListener favPrefListener;
+
+    private void applyHeaderFavorite() {
+        com.callx.app.utils.HeaderFavStore.Fav f = com.callx.app.utils.HeaderFavStore.get(this, currentUid());
+        final String nUid = f == null ? null : f.uid, nAvatar = f == null ? null : f.avatar;
+        // The prefs listener fires once per changed key; skip repeats when nothing we show actually changed.
+        if (favApplied && java.util.Objects.equals(nUid, favUid) && java.util.Objects.equals(nAvatar, favAvatar)
+                && java.util.Objects.equals(f == null ? null : f.name, favName)) return;
+        favApplied = true;
+        final boolean uidChanged = !java.util.Objects.equals(nUid, favUid);
+        favUid    = nUid;
+        favName   = f == null ? null : f.name;
+        favPhoto  = f == null ? null : f.photo;
+        favAvatar = nAvatar;
+        if (uidChanged) loadCachedFavBadge();
+        if (uidChanged && favUid == null) {   // heart removed: drop the cached circle file(s), off the main thread
+            final java.io.File dir = getCacheDir();
+            new Thread(() -> {
+                java.io.File[] old = dir.listFiles((d, n) -> n.startsWith("header_fav_avatar_v1_"));
+                if (old != null) for (java.io.File o : old) o.delete();
+            }, "header-fav-avatar-clean").start();
+        }
+        // My own "online" dot makes no sense on a contact's avatar.
+        if (headerOnlineDot != null) headerOnlineDot.setVisibility(favUid == null ? View.VISIBLE : View.GONE);
+        showHeaderAvatar();
+        updateFavBadge();
+    }
+
+    /** Cold start: last badge count for the hearted contact, so it shows in the first frame (like v1170 nav badges). */
+    private void loadCachedFavBadge() {
+        favCachedBadge = 0;
+        favPersistedCount = -1;
+        if (favUid == null) return;
+        try {
+            String v = getSharedPreferences("nav_badge_cache", MODE_PRIVATE).getString(FAV_BADGE_KEY, null);
+            if (v == null) return;
+            int bar = v.indexOf('|');
+            if (bar > 0 && favUid.equals(v.substring(0, bar))) {
+                favCachedBadge = Integer.parseInt(v.substring(bar + 1));
+                favPersistedCount = favCachedBadge;
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** Cheap + idempotent: only touches the view when the text actually changes (same idiom as updateNotifBadge). */
+    private void updateFavBadge() {
+        final TextView b = headerFavBadge;
+        if (b == null) return;
+        // Early out: no heart and badge already hidden -> nothing to do (runs on every contacts delta).
+        if (favUid == null && !favBadgeShown) return;
+        int count = 0;
+        if (favUid != null) {
+            if (favBadgeLive) {
+                Long n = contactUnread.get(favUid);
+                count = n == null ? 0 : (int) Math.min(n, Integer.MAX_VALUE);
+                if (count != favPersistedCount) {   // persist only on change, async apply()
+                    favPersistedCount = count;
+                    getSharedPreferences("nav_badge_cache", MODE_PRIVATE).edit()
+                            .putString(FAV_BADGE_KEY, favUid + "|" + count).apply();
+                }
+            } else {
+                count = favCachedBadge;
+            }
+        }
+        if (count > 0) {
+            String text = count > 99 ? "99+" : String.valueOf(count);
+            if (!text.equals(lastFavBadgeText)) { b.setText(text); lastFavBadgeText = text; }
+            if (b.getVisibility() != View.VISIBLE) b.setVisibility(View.VISIBLE);
+            favBadgeShown = true;
+        } else {
+            lastFavBadgeText = null;
+            if (b.getVisibility() != View.INVISIBLE) b.setVisibility(View.INVISIBLE);   // INVISIBLE = no relayout
+            favBadgeShown = false;
+        }
+    }
+
+    private void openFavChat() {
+        if (favUid == null) return;
+        Intent i = new Intent(this, ChatActivity.class);
+        i.putExtra("partnerUid", favUid);
+        if (favName != null && !favName.isEmpty()) i.putExtra("partnerName", favName);
+        if (favPhoto != null && !favPhoto.isEmpty()) i.putExtra("partnerPhoto", favPhoto);
+        startActivity(i);
+        overridePendingTransition(0, 0);
+    }
+
     private void applyContactUnread(DataSnapshot c) {
         String k = c.getKey();
         if (k == null) return;
@@ -287,6 +388,10 @@ public class MainActivity extends AppCompatActivity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         com.callx.app.debug.TabOpenPerfLog.mark("MainActivity.onCreate start");
+        // Kick off the async disk load of the tiny prefs files now; by the time the header reads them
+        // (after inflate) they are already in memory, so no main-thread disk wait.
+        com.callx.app.utils.HeaderFavStore.prefs(this);
+        getSharedPreferences("nav_badge_cache", MODE_PRIVATE);
         // ── FASTEST-OPEN FIX: install the system splash screen FIRST ──────
         // Must be called before super.onCreate(). This makes the OS keep
         // showing the Theme.CallX.Splash icon/background (already on
@@ -452,8 +557,18 @@ public class MainActivity extends AppCompatActivity
         android.text.SpannableString brand = new android.text.SpannableString("CallX");
         brand.setSpan(new android.text.style.ForegroundColorSpan(getColor(com.callx.app.core.R.color.neon_accent)), 4, 5, 0);
         binding.tvToolbarTitle.setText(brand);
-        ((android.widget.ImageView) findViewById(R.id.iv_header_avatar)).setOnClickListener(v ->
-                startActivity(new Intent(this, AccountMenuActivity.class)));
+        final android.widget.ImageView headerAvatar = findViewById(R.id.iv_header_avatar);
+        headerOnlineDot = findViewById(R.id.v_header_online);
+        headerFavBadge  = findViewById(R.id.tv_header_fav_badge);
+        // Normal: avatar -> My account. When a contact is hearted: tap -> that chat.
+        headerAvatar.setOnClickListener(v -> {
+            if (favUid != null) openFavChat(); else startActivity(new Intent(this, AccountMenuActivity.class));
+        });
+        // ChatsFragment (feature-chat) writes the heart into HeaderFavStore prefs; this listener applies it
+        // instantly. Pure local prefs -> no Firebase read/write, no new listener on the database.
+        favPrefListener = (favPrefs, favKey) -> applyHeaderFavorite();
+        com.callx.app.utils.HeaderFavStore.prefs(this).registerOnSharedPreferenceChangeListener(favPrefListener);
+        applyHeaderFavorite();
         }
 
         binding.btnSearchToolbar.setOnClickListener(v -> {
@@ -1034,6 +1149,10 @@ public class MainActivity extends AppCompatActivity
         com.callx.app.feed.StatusCardViewPool.release(); // v952: drop pooled card views (they hold this Activity)
         CallForegroundService.removeStateListener(callStateListener);
         detachBadgeListeners();
+        if (favPrefListener != null) {
+            com.callx.app.utils.HeaderFavStore.prefs(this).unregisterOnSharedPreferenceChangeListener(favPrefListener);
+            favPrefListener = null;
+        }
         GlobalVoicePlaybackManager.getInstance().removeListener(voiceMiniPlayerListener);
         com.callx.app.utils.StatusFeedHub.stopOwnStatusWatch(); // v757 (kept alive across onStop so posts made in NewStatusActivity sync)
         // Clean up any active docked reel player to release the ExoPlayer surface
@@ -1268,11 +1387,72 @@ public class MainActivity extends AppCompatActivity
         });
     }
 
+    private CustomTarget<Bitmap> headerFavTarget;
+
+    private java.io.File headerFavAvatarFile(String url) {
+        return new java.io.File(getCacheDir(), "header_fav_avatar_v1_" + com.callx.app.cache.AvatarRawStore.name(url));
+    }
+
     private void showHeaderAvatar() {
         final View header = findViewById(R.id.iv_header_avatar);   // Neon header only
-        if (header == null || isFinishing() || isDestroyed() || myPhotoUrl == null || myPhotoUrl.isEmpty()) return;
-        com.bumptech.glide.Glide.with(this).load(myPhotoUrl).circleCrop()
-                .placeholder(R.drawable.ic_person).into((android.widget.ImageView) header);
+        if (header == null || isFinishing() || isDestroyed()) return;
+        // Hearted contact's photo wins; otherwise my own avatar (original behaviour).
+        final String url = favUid != null ? favAvatar : myPhotoUrl;
+        final android.widget.ImageView iv = (android.widget.ImageView) header;
+        final String key = url == null ? "" : url;
+        if (key.equals(lastHeaderAvatarUrl)) return;   // same image already shown -> skip a redundant request
+        lastHeaderAvatarUrl = key;
+        // Whatever was in flight (Glide into the view, or the heart bitmap target) must not land after this.
+        if (headerFavTarget != null) { com.bumptech.glide.Glide.with(this).clear(headerFavTarget); headerFavTarget = null; }
+        if (key.isEmpty()) {
+            com.bumptech.glide.Glide.with(this).clear(iv);
+            iv.setImageResource(R.drawable.ic_person);
+            return;
+        }
+        // Header image area is 56dp - 2*3dp padding = 50dp: decode at exactly that size (not the full photo).
+        final int px = Math.max(1, Math.round(50f * getResources().getDisplayMetrics().density));
+        if (favUid == null) {
+            com.bumptech.glide.Glide.with(this).load(key).override(px, px).circleCrop().dontAnimate()
+                    .placeholder(R.drawable.ic_person).into(iv);
+            return;
+        }
+        // Heart avatar: the final circle bitmap is kept as a tiny RAW file (same AvatarRawStore as the v1169 Reels
+        // nav avatar). Warm path = one ~90 KB read + copyPixelsFromBuffer on the main thread, no Glide, no thread,
+        // and it runs inside onCreate -> the avatar is in the very first frame. Glide only on the first-ever load.
+        final java.io.File cacheFile = headerFavAvatarFile(key);
+        if (cacheFile.isFile()) {
+            final Bitmap bmp = com.callx.app.cache.AvatarRawStore.read(cacheFile);
+            if (bmp != null) {
+                com.bumptech.glide.Glide.with(this).clear(iv);   // cancel a possible earlier request on the view
+                iv.setImageBitmap(bmp);
+                return;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            cacheFile.delete();   // corrupt -> fall through to Glide
+        }
+        com.bumptech.glide.Glide.with(this).clear(iv);
+        iv.setImageResource(R.drawable.ic_person);
+        headerFavTarget = new CustomTarget<Bitmap>(px, px) {
+            @Override public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> t) {
+                if (!key.equals(lastHeaderAvatarUrl) || isDestroyed()) return;   // heart changed meanwhile
+                iv.setImageBitmap(resource);
+                final Bitmap copy = resource.copy(Bitmap.Config.ARGB_8888, false);
+                if (copy == null) return;
+                new Thread(() -> {
+                    try {
+                        java.io.File dir = cacheFile.getParentFile();
+                        java.io.File[] old = dir == null ? null : dir.listFiles(
+                                (d, n) -> n.startsWith("header_fav_avatar_v1_") && !n.equals(cacheFile.getName()));
+                        if (old != null) for (java.io.File o : old) o.delete();
+                        java.io.File tmp = new java.io.File(dir, cacheFile.getName() + ".tmp");
+                        if (!com.callx.app.cache.AvatarRawStore.write(copy, tmp) || !tmp.renameTo(cacheFile)) tmp.delete();
+                    } catch (Exception ignored) {}
+                }, "header-fav-avatar-save").start();
+            }
+            @Override public void onLoadCleared(@Nullable android.graphics.drawable.Drawable p) {}
+        };
+        com.bumptech.glide.Glide.with(this).asBitmap().load(key).apply(new RequestOptions().circleCrop().override(px, px))
+                .into(headerFavTarget);
     }
 
     private void openMyReelsProfile() {

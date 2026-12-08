@@ -99,6 +99,21 @@
         android:clickable="true"
         android:focusable="true"/>
 
+    <!-- Heart: selected 1:1 contact ko Chats header ke avatar slot me lagata hai (dobara dabane par hata deta hai).
+         Neon theme only — ChatsFragment.ensureSelectionBar() hides it otherwise. -->
+    <ImageView
+        android:id="@+id/btn_heart_selected_chats"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:src="@drawable/ic_heart_filled"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="4dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="Heart: show in header"/>
+
     <!-- Delete selected -->
     <ImageView
         android:id="@+id/btn_delete_selected_chats"

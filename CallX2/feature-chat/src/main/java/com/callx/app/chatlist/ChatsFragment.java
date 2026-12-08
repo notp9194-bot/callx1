@@ -1877,6 +1877,10 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             adapter.selectAll();
             updateSelectionCount();
         });
+        // Heart (header avatar) only exists in the neon header, so it is hidden in the default theme.
+        final View heart = bar.findViewById(R.id.btn_heart_selected_chats);
+        if (com.callx.app.ui.NeonTheme.ON) heart.setOnClickListener(x -> heartSelected());
+        else heart.setVisibility(View.GONE);
         bar.findViewById(R.id.btn_delete_selected_chats).setOnClickListener(x -> confirmDeleteSelected());
         bar.findViewById(R.id.btn_pin_selected_chats).setOnClickListener(x -> togglePinnedSelected());
         bar.findViewById(R.id.btn_mute_selected_chats).setOnClickListener(x -> muteSelectedGroups());
@@ -2296,6 +2300,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         contacts.clear();
         contacts.addAll(newList);
         chatSearchDataVersion++;
+        syncHeartedPhoto(newList);
 
         Long oldest = null;
         for (User u : contacts) {
@@ -2402,6 +2407,60 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         diffUpdateContacts(new ArrayList<>(contacts));
     }
 
+    // ── HEART → header avatar ───────────────────────────────────────────────
+    // Exactly ONE 1:1 contact must be selected. Tapping heart stores it in HeaderFavStore (local prefs);
+    // MainActivity listens to that prefs file and swaps the header avatar instantly. Tapping heart on the
+    // already-hearted contact removes it (header goes back to my own avatar). No network / DB work here.
+    private void heartSelected() {
+        if (adapter == null || getContext() == null) return;
+        List<User> selected = adapter.getSelectedItems();
+        User target = selected.size() == 1 ? selected.get(0) : null;
+        if (target == null || target.isGroup || target.uid == null) {
+            Toast.makeText(getContext(), "Heart ke liye sirf ek contact select karo", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final android.content.Context ctx = requireContext().getApplicationContext();
+        final String myUid = FirebaseUtils.getCurrentUid();
+        if (com.callx.app.utils.HeaderFavStore.isFavorite(ctx, myUid, target.uid)) {
+            com.callx.app.utils.HeaderFavStore.clear(ctx);
+            Toast.makeText(getContext(), "Header se heart hata diya", Toast.LENGTH_SHORT).show();
+        } else {
+            // photo = full URL (only handed to ChatActivity); avatar = the row-tier URL the list already loaded,
+            // so the header gets a small decode + disk-cache hit instead of a full-size download.
+            String photo = (target.photoUrl != null && !target.photoUrl.isEmpty()) ? target.photoUrl : target.thumbUrl;
+            com.callx.app.utils.HeaderFavStore.set(ctx, myUid, target.uid, target.name, photo, heartAvatarUrl(ctx, target));
+            Toast.makeText(getContext(), "Header avatar me lag gaya", Toast.LENGTH_SHORT).show();
+        }
+        adapter.clearSelection();
+        if (llSelectionBar != null) llSelectionBar.setVisibility(View.GONE);
+    }
+
+    /** Same URL the chat-list row binds (thumb + resolved version), so the header reuses the cached image. */
+    private static String heartAvatarUrl(android.content.Context ctx, User u) {
+        String src = (u.thumbUrl != null && !u.thumbUrl.isEmpty()) ? u.thumbUrl : u.photoUrl;
+        if (src == null || src.isEmpty()) return "";
+        long ver = u.avatarVersion > 0 ? u.avatarVersion
+                : (u.uid == null ? 0L : AvatarVersionSyncManager.getInstance(ctx).getCachedVersion(u.uid));
+        String url = ChatAvatarBinder.rowUrl(ctx, src, ver);
+        return url == null ? "" : url;
+    }
+
+    /** Stale-photo fix: if the hearted contact is in this refresh and its photo changed, update the store. */
+    private void syncHeartedPhoto(List<User> list) {
+        final android.content.Context c = getContext();
+        if (c == null) return;
+        final android.content.Context app = c.getApplicationContext();
+        final String myUid = FirebaseUtils.getCurrentUid();
+        com.callx.app.utils.HeaderFavStore.Fav f = com.callx.app.utils.HeaderFavStore.get(app, myUid);
+        if (f == null) return;   // no heart -> nothing to do (single in-memory prefs read)
+        for (User u : list) {
+            if (u == null || u.isGroup || !f.uid.equals(u.uid)) continue;
+            String photo = (u.photoUrl != null && !u.photoUrl.isEmpty()) ? u.photoUrl : u.thumbUrl;
+            com.callx.app.utils.HeaderFavStore.refreshIfChanged(app, myUid, u.uid, photo, heartAvatarUrl(app, u));
+            return;
+        }
+    }
+
     // ── v21 DELETE SELECTED ────────────────────────────────────────────────
 
     private void confirmDeleteSelected() {
@@ -2439,6 +2498,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         for (User u : selected) {
             if (u.uid != null && !u.isGroup) {
                 FirebaseUtils.getContactsRef(myUid).child(u.uid).removeValue();
+                // Deleted chat can't stay as the header heart (local prefs only, no call).
+                if (getContext() != null) com.callx.app.utils.HeaderFavStore.clearIfUid(getContext(), u.uid);
             }
         }
 
