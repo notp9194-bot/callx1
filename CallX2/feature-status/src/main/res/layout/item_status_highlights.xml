@@ -12,7 +12,7 @@
           android:text="@string/status_section_highlights"
           android:textSize="13sp"
           android:textStyle="bold"
-          android:textColor="?attr/colorOnSurface"
+          android:textColor="@color/text_primary"
           android:paddingStart="16dp"
           android:paddingBottom="6dp"/>
 

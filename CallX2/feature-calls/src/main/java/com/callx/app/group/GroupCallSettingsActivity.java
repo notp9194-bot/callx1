@@ -83,6 +83,8 @@ public class GroupCallSettingsActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_group_call_settings);
+        final android.view.View backBtn = findViewById(R.id.btnGroupCallSettingsBack);
+        if (backBtn != null) backBtn.setBackground(com.callx.app.ui.DefaultDrawables.borderless(this));
 
         callActive = getIntent().getBooleanExtra(EXTRA_CALL_ACTIVE, false);
         prefs = getSharedPreferences(Constants.GROUP_CALL_SETTINGS_PREFS, MODE_PRIVATE);

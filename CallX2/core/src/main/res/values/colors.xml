@@ -221,4 +221,5 @@
     <color name="sheet_option_fill">#0F000000</color>
     <color name="sheet_card_lavender">#F5F0FF</color>
     <color name="sheet_row_lilac">#F2F0F8</color>
+    <color name="default_surface">@color/white</color>
 </resources>

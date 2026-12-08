@@ -14,7 +14,7 @@
         android:layout_marginStart="14dp"
         android:src="@drawable/ic_search"
         android:alpha="0.6"
-        app:tint="?attr/colorOnSurfaceVariant"
+        app:tint="@color/text_secondary"
         android:importantForAccessibility="no"/>
 
     <EditText
@@ -28,8 +28,8 @@
         android:imeOptions="actionSearch"
         android:inputType="text"
         android:textSize="15sp"
-        android:textColorHint="?attr/colorOnSurfaceVariant"
-        android:textColor="?attr/colorOnSurface"
+        android:textColorHint="@color/text_secondary"
+        android:textColor="@color/text_primary"
         android:background="@null"/>
 
     <ImageButton
@@ -39,8 +39,8 @@
         android:layout_gravity="center_vertical|end"
         android:layout_marginEnd="4dp"
         android:src="@drawable/ic_close"
-        android:tint="?attr/colorOnSurfaceVariant"
-        android:background="?attr/selectableItemBackgroundBorderless"
+        android:tint="@color/text_secondary"
+        android:background="@null"
         android:padding="8dp"
         android:contentDescription="@string/status_search_close"/>
 </FrameLayout>

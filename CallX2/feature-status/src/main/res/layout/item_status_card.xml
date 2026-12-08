@@ -9,8 +9,7 @@
     android:layout_marginTop="4dp"
     android:layout_marginBottom="4dp"
     android:background="@drawable/bg_status_card_body"
-    android:clipToOutline="true"
-    android:foreground="?attr/selectableItemBackground">
+    android:clipToOutline="true">
 
     <!-- v952: iv_card_bg no longer has its own solid background — the card body (same colour) is the only layer under the image. -->
     <!-- v1216: outer + body FrameLayout merged (root now carries the rounded bg + clipToOutline + ripple), 3 sticker stubs removed. -->
@@ -52,7 +51,6 @@
                 android:layout_marginTop="8dp"
                 android:layout_marginEnd="8dp"
                 android:padding="3dp"
-                android:src="@drawable/ic_status_card_play"
                 android:background="@drawable/bg_status_card_type_badge"
                 android:visibility="gone"/>
 
@@ -65,7 +63,6 @@
                 android:layout_marginTop="8dp"
                 android:layout_marginEnd="8dp"
                 android:padding="3dp"
-                android:src="@drawable/ic_status_card_muted"
                 android:background="@drawable/bg_status_card_type_badge"
                 android:visibility="gone"/>
 
@@ -77,8 +74,6 @@
                 android:layout_gravity="center_horizontal|bottom"
                 android:layout_marginBottom="44dp"
                 android:padding="8dp"
-                android:src="@android:drawable/ic_input_add"
-                android:tint="@android:color/white"
                 android:background="@drawable/bg_status_card_add_badge"
                 android:visibility="gone"/>
 
@@ -134,8 +129,7 @@
             android:id="@+id/iv_card_avatar"
             android:layout_width="@dimen/status_card_avatar"
             android:layout_height="@dimen/status_card_avatar"
-            android:layout_gravity="center"
-            android:src="@drawable/ic_person"/>
+            android:layout_gravity="center"/>
 
         <!-- Add (+) badge, shown only on own "add status" tile.
              Its own tap target is small (17dp), but fl_avatar (48dp, below)
@@ -146,8 +140,6 @@
             android:layout_width="16dp"
             android:layout_height="16dp"
             android:layout_gravity="bottom|end"
-            android:src="@android:drawable/ic_input_add"
-            android:tint="@android:color/white"
             android:padding="2dp"
             android:background="@drawable/bg_status_card_add_badge"
             android:visibility="gone"/>
@@ -159,7 +151,6 @@
             android:layout_height="16dp"
             android:layout_gravity="bottom|end"
             android:padding="3dp"
-            android:src="@drawable/ic_status_card_cf_star"
             android:background="@drawable/bg_status_card_cf_badge"
             android:visibility="gone"/>
 

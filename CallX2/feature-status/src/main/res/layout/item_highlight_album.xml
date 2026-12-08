@@ -5,8 +5,7 @@
       android:layout_height="wrap_content"
       android:orientation="vertical"
       android:gravity="center_horizontal"
-      android:layout_marginEnd="8dp"
-      android:background="?attr/selectableItemBackgroundBorderless">
+      android:layout_marginEnd="8dp">
 
       <FrameLayout
           android:layout_width="56dp"
@@ -25,7 +24,6 @@
               android:layout_width="48dp"
               android:layout_height="48dp"
               android:layout_gravity="center"
-              android:src="@drawable/ic_person"
               app:civ_border_width="2dp"
               app:civ_border_color="@android:color/white"/>
 
@@ -40,6 +38,6 @@
           android:gravity="center"
           android:textSize="11sp"
           android:paddingTop="3dp"
-          android:textColor="?attr/colorOnSurface"/>
+          android:textColor="@color/text_primary"/>
 
   </LinearLayout>

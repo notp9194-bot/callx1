@@ -30,7 +30,7 @@ public final class DefaultDrawables {
         if (key == sKey) return;
         sKey = key;
         sHl = null;
-        sSelectable = sCallRow = sChatRowRipple = sHeaderBtn = null;
+        sSelectable = sCallRow = sChatRowRipple = sHeaderBtn = sBorderless = null;
         sPill.clear();
         sSolid.clear();
         sRes.clear();
@@ -118,6 +118,19 @@ public final class DefaultDrawables {
             if (sHeaderBtn == null) return d;
         }
         return fresh(sHeaderBtn, c);
+    }
+
+    private static Drawable.ConstantState sBorderless;
+
+    /** Replaces android:background="?attr/selectableItemBackgroundBorderless": unbounded ripple, shared state. */
+    public static Drawable borderless(Context c) {
+        check(c);
+        if (sBorderless == null) {
+            final Drawable d = new RippleDrawable(highlight(c), null, null);
+            sBorderless = d.getConstantState();
+            if (sBorderless == null) return d;
+        }
+        return fresh(sBorderless, c);
     }
 
     private static final SparseArray<Drawable.ConstantState> sPill = new SparseArray<>();

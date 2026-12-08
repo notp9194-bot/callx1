@@ -10,8 +10,7 @@
     android:paddingStart="4dp"
     android:paddingEnd="4dp"
     android:clickable="true"
-    android:focusable="true"
-    android:foreground="?attr/selectableItemBackground">
+    android:focusable="true">
 
     <ImageButton
         android:id="@+id/btn_mini_player_play"
@@ -20,7 +19,7 @@
         android:padding="9dp"
         android:src="@drawable/ic_play"
         android:tint="#FFFFFF"
-        android:background="?attr/selectableItemBackgroundBorderless"
+        android:background="@null"
         android:contentDescription="Play/Pause"/>
 
     <FrameLayout
@@ -67,7 +66,7 @@
         android:padding="8dp"
         android:src="@drawable/ic_close"
         android:tint="#FFFFFF"
-        android:background="?attr/selectableItemBackgroundBorderless"
+        android:background="@null"
         android:contentDescription="Stop"/>
 
 </LinearLayout>

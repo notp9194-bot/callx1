@@ -24,7 +24,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:background="?attr/colorSurface">
+        android:background="@color/default_surface">
 
         <!-- ══ Voice-note mini player ═════════════════════════════════════
              WhatsApp-style green strip that appears above the toolbar the
@@ -77,8 +77,6 @@
                     android:id="@+id/btn_search_toolbar"
                     android:layout_width="38dp"
                     android:layout_height="38dp"
-                    android:src="@drawable/ic_search"
-                    app:tint="?attr/colorOnSurface"
                     android:layout_marginEnd="4dp"
                     android:contentDescription="Search"/>
 
@@ -93,8 +91,6 @@
                         android:layout_width="38dp"
                         android:layout_height="38dp"
                         android:layout_gravity="center"
-                        android:src="@drawable/ic_notifications"
-                        app:tint="?attr/colorOnSurface"
                             android:contentDescription="Notifications"/>
 
                     <TextView
@@ -122,8 +118,6 @@
                     android:id="@+id/btn_more_toolbar"
                     android:layout_width="38dp"
                     android:layout_height="38dp"
-                    android:src="@drawable/ic_more_vert_toolbar"
-                    app:tint="?attr/colorOnSurface"
                     android:contentDescription="More options"/>
 
                 <!-- v244: avatar removed — tap-to-open-Settings moved to the
@@ -166,7 +160,7 @@
         android:layout_width="match_parent"
         android:layout_height="64dp"
         android:layout_gravity="bottom"
-        android:background="?attr/colorSurface"/>
+        android:background="@color/default_surface"/>
 
     <!-- v1161: 1px divider as its own solid view (replaces the 2-shape layer-list bg_bottom_nav). -->
     <View
@@ -191,7 +185,6 @@
         android:layout_gravity="bottom|end"
         android:layout_marginEnd="16dp"
         android:layout_marginBottom="78dp"
-        android:src="@drawable/ic_status_add"
         android:contentDescription="Action"
         app:backgroundTint="@color/brand_primary"
         app:tint="@color/white"/>

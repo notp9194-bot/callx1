@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="?attr/colorSurface">
+    android:background="@color/default_surface">
 
     <!-- Toolbar -->
     <LinearLayout
@@ -12,7 +12,7 @@
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:paddingHorizontal="8dp"
-        android:background="?attr/colorPrimary"
+        android:background="@color/brand_primary"
         android:elevation="4dp">
 
         <ImageButton
@@ -20,7 +20,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:src="@drawable/ic_arrow_back"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:background="@null"
             android:contentDescription="Back"
             android:tint="#FFFFFF"/>
 
@@ -65,7 +65,7 @@
                 android:paddingHorizontal="16dp"
                 android:paddingTop="20dp"
                 android:paddingBottom="8dp"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@color/brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:text="AUDIO QUALITY"/>
@@ -82,7 +82,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Noise Suppression"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Reduce background noise"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCNoiseSuppression"
@@ -104,7 +104,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Echo Cancellation"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Remove echo from calls"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCEchoCancellation"
@@ -126,7 +126,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Auto Gain Control"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Normalize microphone volume"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCAutoGainControl"
@@ -140,7 +140,7 @@
                 android:paddingHorizontal="16dp"
                 android:paddingTop="20dp"
                 android:paddingBottom="8dp"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@color/brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:text="VIDEO QUALITY"/>
@@ -191,7 +191,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Default Front Camera"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Start calls with front-facing camera"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCFrontCamera"
@@ -205,7 +205,7 @@
                 android:paddingHorizontal="16dp"
                 android:paddingTop="20dp"
                 android:paddingBottom="8dp"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@color/brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:text="AUDIO ROUTING"/>
@@ -239,7 +239,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Auto-Speaker on Video Call"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Automatically switch to speaker when video is on"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCAutoSpeakerVideo"
@@ -253,7 +253,7 @@
                 android:paddingHorizontal="16dp"
                 android:paddingTop="20dp"
                 android:paddingBottom="8dp"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@color/brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:text="NOTIFICATIONS"/>
@@ -270,7 +270,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Missed Call Notifications"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Alert when you miss a group call"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCMissedCallNotif"
@@ -292,7 +292,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Show Caller Name on Lock Screen"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Display group name on incoming call notification"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCLockScreenName"
@@ -314,7 +314,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Silent Ringtone"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Vibrate only, no ringtone sound"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCSilentRingtone"
@@ -328,7 +328,7 @@
                 android:paddingHorizontal="16dp"
                 android:paddingTop="20dp"
                 android:paddingBottom="8dp"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@color/brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:text="PRIVACY AND SECURITY"/>
@@ -362,7 +362,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Show In-Call Status"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Let others see when you're in a group call"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCShowCallStatus"
@@ -384,7 +384,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Block Unknown Callers"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Block group calls from non-contacts"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCBlockUnknown"
@@ -398,7 +398,7 @@
                 android:paddingHorizontal="16dp"
                 android:paddingTop="20dp"
                 android:paddingBottom="8dp"
-                android:textColor="?attr/colorPrimary"
+                android:textColor="@color/brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:text="ADVANCED"/>
@@ -435,7 +435,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Data Saver Mode"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Limit video bitrate to save mobile data"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCDataSaver"
@@ -457,7 +457,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:textSize="15sp" android:text="Keep Screen On"/>
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                        android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"
+                        android:textSize="12sp" android:textColor="@color/text_secondary"
                         android:text="Prevent screen from dimming during calls"/>
                 </LinearLayout>
                 <Switch android:id="@+id/switchGCKeepScreenOn"

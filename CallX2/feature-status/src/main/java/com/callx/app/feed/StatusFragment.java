@@ -444,6 +444,20 @@ public class StatusFragment extends BaseFragment {
                 startActivity(new Intent(requireContext(),
                     com.callx.app.compose.TemplateBrowserActivity.class)));
 
+        // Ripples were ?attr/selectableItemBackgroundBorderless in XML (resolved + inflated per open): shared state now.
+        {
+            final android.content.Context rc = v.getContext();
+            for (int id : new int[]{R.id.btn_status_search_open, R.id.btn_status_privacy, R.id.btn_status_archive,
+                                    R.id.btn_status_scheduled, R.id.btn_status_templates}) {
+                final View b = v.findViewById(id);
+                if (b != null) b.setBackground(com.callx.app.ui.DefaultDrawables.borderless(rc));
+            }
+            for (int id : new int[]{R.id.fab_edit_status, R.id.fab_camera_status}) {
+                final View b = v.findViewById(id);
+                if (b != null) b.setForeground(com.callx.app.ui.DefaultDrawables.borderless(rc));
+            }
+        }
+
         return v;
     }
 
@@ -452,12 +466,13 @@ public class StatusFragment extends BaseFragment {
         final View searchBox = stub.inflate();
         etSearch = root.findViewById(R.id.et_status_search);
         final View btnSearchClear = root.findViewById(R.id.btn_status_search_clear);
+        if (btnSearchClear != null) btnSearchClear.setBackground(com.callx.app.ui.DefaultDrawables.borderless(root.getContext()));
         if (etSearch != null) {
             etSearch.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
                 @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
                     searchQuery = s.toString().trim().toLowerCase();
-                    rebuildStatusAdapterNow();
+                    scheduleSearchRebuild();   // v1222: 120ms debounce, was a full map loop + sort + diff per keystroke
                 }
                 @Override public void afterTextChanged(Editable s) {}
             });
@@ -1079,6 +1094,15 @@ public class StatusFragment extends BaseFragment {
         rebuildDirty = true;
         rebuildHandler.removeCallbacks(rebuildRunnable);
         rebuildHandler.postDelayed(rebuildRunnable, REBUILD_DEBOUNCE_MS);
+    }
+
+    private static final long SEARCH_REBUILD_DEBOUNCE_MS = 120L;
+
+    /** Search typing: coalesce keystrokes into one rebuild. */
+    private void scheduleSearchRebuild() {
+        rebuildDirty = true;
+        rebuildHandler.removeCallbacks(rebuildRunnable);
+        rebuildHandler.postDelayed(rebuildRunnable, SEARCH_REBUILD_DEBOUNCE_MS);
     }
 
     /** Immediate rebuild — first paint (cache/Room seed), search typing and direct user actions (hide/mute/close-friend). */

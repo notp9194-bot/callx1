@@ -420,6 +420,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
             tvName      = v.findViewById(R.id.tv_name);
             tvMeta      = v.findViewById(R.id.tv_meta);
             btnCallBack = v.findViewById(R.id.btn_call_back);
+            btnCallBack.setBackground(com.callx.app.ui.DefaultDrawables.borderless(ctx));   // shared ripple state (XML had ?attr/selectableItemBackgroundBorderless per row)
             avatarHost  = v.findViewById(R.id.avatar_host);
             ivAvatar    = v.findViewById(R.id.iv_avatar);
             {

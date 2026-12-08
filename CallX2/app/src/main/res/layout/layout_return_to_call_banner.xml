@@ -10,8 +10,7 @@
     android:paddingEnd="16dp"
     android:background="#FF1FA855"
     android:clickable="true"
-    android:focusable="true"
-    android:foreground="?attr/selectableItemBackground">
+    android:focusable="true">
 
     <ImageView
         android:layout_width="18dp"

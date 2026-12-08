@@ -52,6 +52,7 @@ public final class HighlightRingDrawable extends Drawable {
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF fallbackOval = new RectF(); // reused, no per-draw alloc
     private final float strokePx;
     private final int color;
     private final boolean dominant;
@@ -106,9 +107,9 @@ public final class HighlightRingDrawable extends Drawable {
             // (drawing it would throw), or bitmap cache OOM'd — draw a flat
             // stroke so the ring never silently disappears or crashes.
             float half = strokePx / 2f;
-            RectF oval = new RectF(bounds.left + half, bounds.top + half,
-                                    bounds.right - half, bounds.bottom - half);
-            canvas.drawOval(oval, fallbackPaint);
+            fallbackOval.set(bounds.left + half, bounds.top + half,
+                             bounds.right - half, bounds.bottom - half);
+            canvas.drawOval(fallbackOval, fallbackPaint);
         }
     }
 

@@ -33,7 +33,7 @@
                 android:textStyle="bold"
                 android:fontFamily="sans-serif-medium"
                 android:letterSpacing="0.01"
-                android:textColor="?attr/colorOnSurface"/>
+                android:textColor="@color/text_primary"/>
 
             <!-- v952: inline search field = ViewStub (layout_status_search_field.xml), inflated on first tap of the search icon. -->
             <ViewStub
@@ -50,9 +50,9 @@
                 android:layout_width="44dp"
                 android:layout_height="44dp"
                 android:src="@drawable/ic_search"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:background="@null"
                 android:padding="10dp"
-                android:tint="?attr/colorOnSurfaceVariant"
+                android:tint="@color/text_secondary"
                 android:contentDescription="@string/status_search_open"/>
 
             <!-- Status privacy shortcut (v51) -->
@@ -63,9 +63,9 @@
                 android:layout_marginStart="4dp"
                 android:layout_marginEnd="12dp"
                 android:src="@drawable/ic_shield"
-                android:background="?attr/selectableItemBackgroundBorderless"
+                android:background="@null"
                 android:padding="10dp"
-                android:tint="?attr/colorOnSurfaceVariant"
+                android:tint="@color/text_secondary"
                 android:contentDescription="@string/status_privacy_shortcut_cd"/>
 
         </LinearLayout>
@@ -106,7 +106,6 @@
             android:padding="8dp"
             android:src="@drawable/ic_status_edit_pencil"
             android:background="@drawable/bg_status_fab_edit"
-            android:foreground="?attr/selectableItemBackgroundBorderless"
             android:elevation="3dp"
             android:tint="#4A4A4A"
             android:clickable="true"
@@ -120,7 +119,6 @@
             android:padding="16dp"
             android:src="@drawable/ic_status_camera"
             android:background="@drawable/bg_status_fab_camera"
-            android:foreground="?attr/selectableItemBackgroundBorderless"
             android:elevation="4dp"
             android:tint="@android:color/white"
             android:clickable="true"
@@ -137,9 +135,9 @@
         android:layout_gravity="bottom|start"
         android:layout_margin="16dp"
         android:src="@drawable/ic_status_archive"
-        android:background="?attr/selectableItemBackgroundBorderless"
+        android:background="@null"
         android:padding="8dp"
-        android:tint="?attr/colorOnSurfaceVariant"
+        android:tint="@color/text_secondary"
         android:contentDescription="@string/status_archive_cd"
         android:visibility="visible"/>
 
@@ -152,9 +150,9 @@
         android:layout_marginStart="64dp"
         android:layout_margin="16dp"
         android:src="@drawable/ic_schedule"
-        android:background="?attr/selectableItemBackgroundBorderless"
+        android:background="@null"
         android:padding="8dp"
-        android:tint="?attr/colorOnSurfaceVariant"
+        android:tint="@color/text_secondary"
         android:contentDescription="@string/status_scheduled_cd"
         android:visibility="visible"/>
 
@@ -167,9 +165,9 @@
         android:layout_marginStart="112dp"
         android:layout_margin="16dp"
         android:src="@drawable/ic_layer_plus"
-        android:background="?attr/selectableItemBackgroundBorderless"
+        android:background="@null"
         android:padding="8dp"
-        android:tint="?attr/colorOnSurfaceVariant"
+        android:tint="@color/text_secondary"
         android:contentDescription="Templates"
         android:visibility="visible"/>
 

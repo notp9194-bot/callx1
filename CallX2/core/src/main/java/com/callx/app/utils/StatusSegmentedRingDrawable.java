@@ -27,6 +27,7 @@ public final class StatusSegmentedRingDrawable extends Drawable {
     private final Paint unseenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
     private final boolean solidUnseen;
+    private final int seenColor, unseenColor;
 
     public StatusSegmentedRingDrawable(int total, int unseen, float strokePx, float gapPx, int seenColor) {
         this(total, unseen, strokePx, gapPx, seenColor, 0);
@@ -35,6 +36,8 @@ public final class StatusSegmentedRingDrawable extends Drawable {
     /** unseenColor != 0 draws unseen arcs in that flat colour (e.g. close-friends green) instead of the story gradient. */
     public StatusSegmentedRingDrawable(int total, int unseen, float strokePx, float gapPx, int seenColor, int unseenColor) {
         this.solidUnseen = unseenColor != 0;
+        this.seenColor = seenColor;
+        this.unseenColor = unseenColor;
         this.total    = Math.max(1, total);
         this.unseen   = Math.max(0, Math.min(unseen, this.total));
         this.strokePx = strokePx;
@@ -81,4 +84,22 @@ public final class StatusSegmentedRingDrawable extends Drawable {
     @Override public void setAlpha(int a) { seenPaint.setAlpha(a); unseenPaint.setAlpha(a); }
     @Override public void setColorFilter(@Nullable ColorFilter cf) { seenPaint.setColorFilter(cf); unseenPaint.setColorFilter(cf); }
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+
+    /** Shared immutable recipe: callers keep ONE state per ring shape and stamp out cheap per-view drawables. */
+    private static final class State extends ConstantState {
+        final int total, unseen, seenColor, unseenColor;
+        final float strokePx, gapPx;
+        State(int total, int unseen, float strokePx, float gapPx, int seenColor, int unseenColor) {
+            this.total = total; this.unseen = unseen; this.strokePx = strokePx; this.gapPx = gapPx;
+            this.seenColor = seenColor; this.unseenColor = unseenColor;
+        }
+        @NonNull @Override public Drawable newDrawable() {
+            return new StatusSegmentedRingDrawable(total, unseen, strokePx, gapPx, seenColor, unseenColor);
+        }
+        @Override public int getChangingConfigurations() { return 0; }
+    }
+
+    @Nullable @Override public ConstantState getConstantState() {
+        return new State(total, unseen, strokePx, gapPx, seenColor, unseenColor);
+    }
 }

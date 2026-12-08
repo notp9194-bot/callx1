@@ -160,6 +160,10 @@ public class StatusHiddenUpdatesActivity extends AppCompatActivity {
             VH(View v) {
                 super(v);
                 ivAvatar = v.findViewById(R.id.iv_hidden_avatar);
+                final android.content.Context vc = v.getContext();   // v1226: shared drawable states instead of per-inflate XML parse / ?attr resolve
+                v.setBackground(com.callx.app.ui.DefaultDrawables.selectable(vc));
+                ivAvatar.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(vc, R.drawable.ic_person));
+                ((android.widget.ImageView) v.findViewById(R.id.iv_hidden_ring)).setImageDrawable(com.callx.app.ui.DefaultDrawables.res(vc, R.drawable.circle_status_seen));
                 tvName   = v.findViewById(R.id.tv_hidden_name);
                 tvTime   = v.findViewById(R.id.tv_hidden_time);
             }

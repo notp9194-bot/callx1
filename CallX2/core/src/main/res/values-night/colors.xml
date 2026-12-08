@@ -150,4 +150,5 @@
     <color name="sheet_option_fill">#14FFFFFF</color>
     <color name="sheet_card_lavender">#241B33</color>
     <color name="sheet_row_lilac">#221F30</color>
+    <color name="default_surface">@color/surface_bg</color>
 </resources>

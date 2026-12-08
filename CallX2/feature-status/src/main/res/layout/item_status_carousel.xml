@@ -57,7 +57,7 @@
         android:paddingTop="4dp"
         android:paddingBottom="12dp"
         android:textSize="14sp"
-        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textColor="@color/text_secondary"
         android:visibility="gone"/>
 
 </LinearLayout>

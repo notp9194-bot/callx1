@@ -5,8 +5,7 @@
     android:orientation="horizontal"
     android:paddingHorizontal="16dp"
     android:paddingVertical="12dp"
-    android:gravity="center_vertical"
-    android:background="?attr/selectableItemBackground">
+    android:gravity="center_vertical">
 
     <FrameLayout
         android:layout_width="54dp"
@@ -15,15 +14,13 @@
         <ImageView
             android:id="@+id/iv_hidden_ring"
             android:layout_width="54dp"
-            android:layout_height="54dp"
-            android:src="@drawable/circle_status_seen"/>
+            android:layout_height="54dp"/>
 
         <de.hdodenhof.circleimageview.CircleImageView
             android:id="@+id/iv_hidden_avatar"
             android:layout_width="47dp"
             android:layout_height="47dp"
-            android:layout_gravity="center"
-            android:src="@drawable/ic_person"/>
+            android:layout_gravity="center"/>
 
     </FrameLayout>
 

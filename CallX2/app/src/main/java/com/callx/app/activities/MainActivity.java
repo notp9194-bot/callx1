@@ -884,6 +884,13 @@ public class MainActivity extends AppCompatActivity
         if (t != null) t.setBackground(d);
     }
 
+    private static void setToolbarIcon(android.widget.ImageButton b, android.content.Context c, int res, int px, int tint) {
+        if (b == null) return;
+        final android.graphics.Bitmap bmp = com.callx.app.ui.NeonIconCache.get(c, res, px, tint);
+        if (bmp != null) b.setImageBitmap(bmp);
+        else b.setImageResource(res);
+    }
+
     private void cacheHeaderViews() {
         headerView = binding.appBarLayout;
         navContainerView = binding.bottomNav;   // v1156: wrapper removed — nav is the container itself
@@ -908,6 +915,13 @@ public class MainActivity extends AppCompatActivity
             setNeonBg(root, R.id.btn_search_toolbar, com.callx.app.ui.DefaultDrawables.headerButton(dc));
             setNeonBg(root, R.id.btn_notifications_toolbar, com.callx.app.ui.DefaultDrawables.headerButton(dc));
             setNeonBg(root, R.id.btn_more_toolbar, com.callx.app.ui.DefaultDrawables.headerButton(dc));
+            // toolbar icons: shared pre-tinted bitmaps (was 3x vector inflate + ?attr tint resolve + per-view mutate in activity_main.xml)
+            final int ipx = Math.round(24f * dc.getResources().getDisplayMetrics().density);
+            final int itint = androidx.core.content.ContextCompat.getColor(dc, R.color.text_primary);
+            setToolbarIcon(binding.btnSearchToolbar, dc, com.callx.app.core.R.drawable.ic_search, ipx, itint);
+            setToolbarIcon(binding.btnNotificationsToolbar, dc, R.drawable.ic_notifications, ipx, itint);
+            setToolbarIcon(binding.btnMoreToolbar, dc, R.drawable.ic_more_vert_toolbar, ipx, itint);
+            updateFab(binding.viewPager.getCurrentItem());   // FAB icon is no longer in XML: first frame must already have it
             root.post(() -> setNeonBg(root, R.id.tv_notif_badge, com.callx.app.ui.DefaultDrawables.pill(dc,
                     androidx.core.content.ContextCompat.getColor(dc, R.color.action_call_accept))));
         }
@@ -929,6 +943,7 @@ public class MainActivity extends AppCompatActivity
         if (returnToCallBannerView != null) return true;
         if (binding.stubReturnToCall.getParent() == null) return false;
         returnToCallBannerView = binding.stubReturnToCall.inflate();
+        returnToCallBannerView.setForeground(com.callx.app.ui.DefaultDrawables.selectable(returnToCallBannerView.getContext()));   // shared ripple state
         returnToCallNameView = returnToCallBannerView.findViewById(R.id.tv_return_to_call_name);
         returnToCallTimerView = returnToCallBannerView.findViewById(R.id.tv_return_to_call_timer);
         // ●/○ have different advances: pin the timer width once so the 500ms tick never re-layouts the AppBar.
@@ -964,6 +979,7 @@ public class MainActivity extends AppCompatActivity
         if (binding.stubVoiceMiniPlayer.getParent() == null) return false;
         View banner = binding.stubVoiceMiniPlayer.inflate();
         banner.setVisibility(View.GONE);
+        banner.setForeground(com.callx.app.ui.DefaultDrawables.selectable(banner.getContext()));   // shared ripple state (was ?attr in XML)
         // PERF: resolve every child view once here; updateVoiceMiniPlayer()
         // (the hot path — runs on every play/pause/start/stop and every
         // onResume) then just reads these fields instead of walking the
@@ -972,6 +988,9 @@ public class MainActivity extends AppCompatActivity
         miniPlayerBtnPlay = banner.findViewById(R.id.btn_mini_player_play);
         miniPlayerTvName = banner.findViewById(R.id.tv_mini_player_name);
         miniPlayerIvAvatar = banner.findViewById(R.id.iv_mini_player_avatar);
+        miniPlayerBtnPlay.setBackground(com.callx.app.ui.DefaultDrawables.borderless(banner.getContext()));
+        final View miniClose = banner.findViewById(R.id.btn_mini_player_close);
+        if (miniClose != null) miniClose.setBackground(com.callx.app.ui.DefaultDrawables.borderless(banner.getContext()));
 
         miniPlayerBtnPlay.setOnClickListener(v ->
                 GlobalVoicePlaybackManager.getInstance().togglePlayPause());
@@ -1016,7 +1035,7 @@ public class MainActivity extends AppCompatActivity
         final boolean playingNow = mgr.isPlaying();
         if (miniPlayerShowsPause != (playingNow ? 1 : 0)) {
             miniPlayerShowsPause = playingNow ? 1 : 0;
-            miniPlayerBtnPlay.setImageResource(playingNow ? R.drawable.ic_pause : R.drawable.ic_play);
+            miniPlayerBtnPlay.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(this, playingNow ? R.drawable.ic_pause : R.drawable.ic_play));
         }
 
         String name = mgr.getDisplayName();
@@ -1045,7 +1064,7 @@ public class MainActivity extends AppCompatActivity
                 ChatAvatarBinder.bind(this, miniPlayerIvAvatar, avatarUrl, version, R.drawable.ic_person,
                         com.callx.app.utils.AvatarSizeTier.forViewSizeDp(34));
             } else {
-                miniPlayerIvAvatar.setImageResource(R.drawable.ic_person);
+                miniPlayerIvAvatar.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(this, R.drawable.ic_person));
             }
         }
     }
@@ -1377,7 +1396,12 @@ public class MainActivity extends AppCompatActivity
         if (position < 0 || position >= fabIcons.length) return;
         android.graphics.drawable.Drawable d = fabIcons[position];
         if (d == null) {
-            d = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, res);
+            // v1219: white pre-tinted shared bitmap (24dp) -> no VectorDrawable inflate / FAB tint pass on first use of a tab
+            final int fpx = Math.round(24f * getResources().getDisplayMetrics().density);
+            final android.graphics.Bitmap fb = com.callx.app.ui.NeonTheme.ON ? null
+                    : com.callx.app.ui.NeonIconCache.get(this, res, fpx, 0xFFFFFFFF);
+            d = fb != null ? new android.graphics.drawable.BitmapDrawable(getResources(), fb)
+                           : androidx.appcompat.content.res.AppCompatResources.getDrawable(this, res);
             fabIcons[position] = d;
         }
         binding.fabAction.setImageDrawable(d);
@@ -1440,7 +1464,7 @@ public class MainActivity extends AppCompatActivity
         if (headerFavTarget != null) { com.bumptech.glide.Glide.with(this).clear(headerFavTarget); headerFavTarget = null; }
         if (key.isEmpty()) {
             com.bumptech.glide.Glide.with(this).clear(iv);
-            iv.setImageResource(R.drawable.ic_person);
+            iv.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(this, R.drawable.ic_person));
             return;
         }
         // Header image area is 56dp - 2*3dp padding = 50dp: decode at exactly that size (not the full photo).
@@ -1465,7 +1489,7 @@ public class MainActivity extends AppCompatActivity
             cacheFile.delete();   // corrupt -> fall through to Glide
         }
         com.bumptech.glide.Glide.with(this).clear(iv);
-        iv.setImageResource(R.drawable.ic_person);
+        iv.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(this, R.drawable.ic_person));
         headerFavTarget = new CustomTarget<Bitmap>(px, px) {
             @Override public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> t) {
                 if (!key.equals(lastHeaderAvatarUrl) || isDestroyed()) return;   // heart changed meanwhile

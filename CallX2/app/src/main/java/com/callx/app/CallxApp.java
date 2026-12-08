@@ -101,7 +101,41 @@ public class CallxApp extends Application implements Configuration.Provider {
                     com.callx.app.R.drawable.chip_unselected, com.callx.app.R.drawable.chip_selected,
                     com.callx.app.R.drawable.bg_chat_chip, com.callx.app.R.drawable.bg_folder_tab_unselected,
                     com.callx.app.R.drawable.bg_unread_badge, com.callx.app.R.drawable.ic_person,
-                    com.callx.app.R.drawable.ic_phone, com.callx.app.R.drawable.ic_video_call);
+                    com.callx.app.R.drawable.ic_phone, com.callx.app.R.drawable.ic_video_call,
+                    // v1219: status ring / hidden tile / search field / FAB add icon (no ?attr inside, safe on the app context)
+                    com.callx.app.core.R.drawable.bg_search_field, com.callx.app.core.R.drawable.circle_status_seen_thin,
+                    com.callx.app.core.R.drawable.ic_eye_off, com.callx.app.R.drawable.ic_status_add);
+            // v1223: rasterize the first-paint icons (toolbar, FAB per tab, chat search, call-row phone, status add) into the shared
+            // NeonIconCache off the main thread, so MainActivity/ChatsFragment/rows just pick up ready bitmaps.
+            final android.content.Context iconCtx = this;
+            final Thread iconWarm = new Thread(() -> {
+                try {
+                    final android.content.res.Resources r = iconCtx.getResources();
+                    final float d = r.getDisplayMetrics().density;
+                    final int p24 = Math.round(24f * d), p20 = Math.round(20f * d), p16 = Math.round(16f * d);
+                    final int primary = androidx.core.content.ContextCompat.getColor(iconCtx, com.callx.app.R.color.text_primary);
+                    final int secondary = androidx.core.content.ContextCompat.getColor(iconCtx, com.callx.app.R.color.text_secondary);
+                    final int white = 0xFFFFFFFF;
+                    final int[][] jobs = {
+                        {com.callx.app.core.R.drawable.ic_search, p24, primary},
+                        {com.callx.app.R.drawable.ic_notifications, p24, primary},
+                        {com.callx.app.R.drawable.ic_more_vert_toolbar, p24, primary},
+                        {com.callx.app.R.drawable.ic_status_add, p24, white},
+                        {com.callx.app.R.drawable.ic_camera, p24, white},
+                        {com.callx.app.R.drawable.ic_add_reels, p24, white},
+                        {com.callx.app.R.drawable.ic_phone, p24, white},
+                        {com.callx.app.core.R.drawable.ic_search, p20, secondary},
+                        {com.callx.app.core.R.drawable.ic_close, p20, secondary},
+                        {com.callx.app.core.R.drawable.ic_phone, p24, secondary},
+                        {android.R.drawable.ic_input_add, p16, white},
+                    };
+                    for (int[] j : jobs) {
+                        try { com.callx.app.ui.NeonIconCache.get(iconCtx, j[0], j[1], j[2]); } catch (Throwable ignored) { }
+                    }
+                } catch (Throwable ignored) { }
+            }, "DefaultIcons-prewarm");
+            iconWarm.setPriority(Thread.MIN_PRIORITY);
+            iconWarm.start();
         }
         com.callx.app.debug.TabOpenPerfLog.mark("CallxApp.onCreate start");
         // v803: cheap static assign so deferred video-cache init can be triggered lazily by any caller.

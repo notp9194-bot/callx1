@@ -84,6 +84,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     private TextView searchEmptyState;
     private EditText etChatSearch;
     private ImageButton btnChatSearchClear;
+    private android.view.ViewStub vsChatSearchClear;   // default theme: X button inflated on first keystroke
     private String chatSearchQuery = "";
     private static final long CHAT_SEARCH_DEBOUNCE_MS = 120L;
     private Runnable pendingChatSearch;
@@ -121,6 +122,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     private static final int MAX_PINNED = 3;
     private final Set<String> archivedChatUids = ConcurrentHashMap.newKeySet();
     private SharedPreferences chatListPrefs;
+    private boolean listPrefsLoaded;   // v1227
     private final Set<String> pinnedChatUids = ConcurrentHashMap.newKeySet();
 
     // PERF FIX: AppBgExecutor is a 3-thread pool, so if onDataChange() fires
@@ -351,6 +353,15 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         } else {
             v.findViewById(R.id.chat_search_container).setBackground(
                     com.callx.app.ui.DefaultDrawables.res(v.getContext(), com.callx.app.core.R.drawable.bg_search_field));
+            final android.widget.ImageView searchIcon = v.findViewById(R.id.iv_chat_search_icon);
+            if (searchIcon != null) {
+                final android.content.Context sc = v.getContext();
+                final int spx = Math.round(20f * sc.getResources().getDisplayMetrics().density);
+                final android.graphics.Bitmap sb = com.callx.app.ui.NeonIconCache.get(sc, com.callx.app.core.R.drawable.ic_search, spx,
+                        androidx.core.content.ContextCompat.getColor(sc, com.callx.app.core.R.color.text_secondary));
+                if (sb != null) searchIcon.setImageBitmap(sb);
+                else searchIcon.setImageResource(com.callx.app.core.R.drawable.ic_search);
+            }
         }
         com.callx.app.debug.TabOpenPerfLog.mark("fragment_chats inflated");
         RecyclerView rv  = v.findViewById(R.id.rv_chats);
@@ -358,7 +369,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         emptyState       = v.findViewById(R.id.empty_state);
         searchEmptyState = v.findViewById(R.id.tv_chat_search_empty);
         etChatSearch     = v.findViewById(R.id.et_chat_search);
-        btnChatSearchClear = v.findViewById(R.id.btn_chat_search_clear);
+        btnChatSearchClear = v.findViewById(R.id.btn_chat_search_clear);   // null in the default layout until the stub inflates
+        vsChatSearchClear  = v.findViewById(R.id.vs_chat_search_clear);
         // v949: selection bar + "loading more" spinner are ViewStubs now (inflated on first use).
         vsSelectionBar   = v.findViewById(R.id.vs_selection_bar);
         vsLoadingMore    = v.findViewById(R.id.vs_loading_more_chats);
@@ -379,11 +391,16 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         }
         setupChatSearch();
 
-        chatListPrefs = requireContext().getSharedPreferences(CHAT_LIST_PREFS, Context.MODE_PRIVATE);
-        pinnedChatUids.clear();
-        pinnedChatUids.addAll(chatListPrefs.getStringSet(KEY_PINNED_CHATS, Collections.emptySet()));
-        archivedChatUids.clear();
-        archivedChatUids.addAll(chatListPrefs.getStringSet(KEY_ARCHIVED_CHATS, Collections.emptySet()));
+        // v1227: pinned/archived sets live on the Fragment instance and are the only writer of this prefs file
+        // (pin/archive update the sets in place, then persist) — so after the first load a view re-create has nothing to re-read/copy.
+        if (chatListPrefs == null) chatListPrefs = requireContext().getSharedPreferences(CHAT_LIST_PREFS, Context.MODE_PRIVATE);
+        if (!listPrefsLoaded) {
+            pinnedChatUids.clear();
+            pinnedChatUids.addAll(chatListPrefs.getStringSet(KEY_PINNED_CHATS, Collections.emptySet()));
+            archivedChatUids.clear();
+            archivedChatUids.addAll(chatListPrefs.getStringSet(KEY_ARCHIVED_CHATS, Collections.emptySet()));
+            listPrefsLoaded = true;
+        }
 
         com.callx.app.debug.TabOpenPerfLog.mark("pinned/archived prefs read");
         // v949: dead banner_requests layout (never shown) removed from fragment_chats.xml.
@@ -752,6 +769,39 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
      * updates, Room hydration, pagination, and folder switching keep working
      * while a query is active.
      */
+    /** Default theme: inflates the clear (X) button the first time it is needed (it used to be built on every Chats open). */
+    @Nullable
+    private ImageButton ensureChatSearchClear() {
+        if (btnChatSearchClear != null) return btnChatSearchClear;
+        if (vsChatSearchClear == null) return null;
+        final View inflated = vsChatSearchClear.inflate();
+        vsChatSearchClear = null;
+        if (!(inflated instanceof ImageButton)) return null;
+        btnChatSearchClear = (ImageButton) inflated;
+        btnChatSearchClear.setBackground(com.callx.app.ui.DefaultDrawables.borderless(btnChatSearchClear.getContext()));
+        final android.content.Context cc = btnChatSearchClear.getContext();
+        final int px = Math.round(20f * cc.getResources().getDisplayMetrics().density);
+        final android.graphics.Bitmap xb = com.callx.app.ui.NeonIconCache.get(cc, com.callx.app.core.R.drawable.ic_close, px,
+                androidx.core.content.ContextCompat.getColor(cc, com.callx.app.core.R.color.text_secondary));
+        if (xb != null) btnChatSearchClear.setImageBitmap(xb);
+        bindChatSearchClear(btnChatSearchClear);
+        return btnChatSearchClear;
+    }
+
+    private void bindChatSearchClear(ImageButton btn) {
+        btn.setOnClickListener(view -> {
+            etChatSearch.setText("");
+            etChatSearch.requestFocus();
+            etChatSearch.post(() -> {
+                android.view.inputmethod.InputMethodManager imm =
+                        (android.view.inputmethod.InputMethodManager)
+                                requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.showSoftInput(etChatSearch,
+                        android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+        });
+    }
+
     private void setupChatSearch() {
         if (etChatSearch == null) return;
 
@@ -760,9 +810,11 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
 
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 chatSearchQuery = s == null ? "" : s.toString().trim();
-                if (btnChatSearchClear != null) {
-                    btnChatSearchClear.setVisibility(chatSearchQuery.isEmpty()
-                            ? View.GONE : View.VISIBLE);
+                if (chatSearchQuery.isEmpty()) {
+                    if (btnChatSearchClear != null) btnChatSearchClear.setVisibility(View.GONE);
+                } else {
+                    final ImageButton clearBtn = ensureChatSearchClear();
+                    if (clearBtn != null) clearBtn.setVisibility(View.VISIBLE);
                 }
                 if (pendingChatSearch != null) {
                     mainHandler.removeCallbacks(pendingChatSearch);
@@ -782,19 +834,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             @Override public void afterTextChanged(Editable s) {}
         });
 
-        if (btnChatSearchClear != null) {
-            btnChatSearchClear.setOnClickListener(view -> {
-                etChatSearch.setText("");
-                etChatSearch.requestFocus();
-                etChatSearch.post(() -> {
-                    android.view.inputmethod.InputMethodManager imm =
-                            (android.view.inputmethod.InputMethodManager)
-                                    requireContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-                    if (imm != null) imm.showSoftInput(etChatSearch,
-                            android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-                });
-            });
-        }
+        if (btnChatSearchClear != null) bindChatSearchClear(btnChatSearchClear);
     }
 
     /**
@@ -3454,55 +3494,61 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             return new VH(v);
         }
 
+        // v1227: static tables / constants (was parseColor x2-3, toLowerCase and a new listener on EVERY bind).
+        private final int C_MISSED   = 0xFFEF4444;
+        private final int C_INCOMING = 0xFF22C55E;
+        private final int C_OUTGOING = 0xFF5B5BF6;
+        private final String[] LABEL_VOICE = {"Missed Voice", "Incoming Voice", "Outgoing Voice"};
+        private final String[] LABEL_VIDEO = {"Missed Video", "Incoming Video", "Outgoing Video"};
+
+        /** 0 = missed, 1 = incoming, 2 = outgoing — same rules as before (contains "missed" / "incoming" / "in"), no toLowerCase() alloc. */
+        private int kindOf(String dir) {
+            if (dir == null) return 2;
+            if (containsIc(dir, "missed")) return 0;
+            if (containsIc(dir, "incoming") || containsIc(dir, "in")) return 1;
+            return 2;
+        }
+
+        private boolean containsIc(String s, String sub) {
+            final int n = s.length() - sub.length();
+            for (int i = 0; i <= n; i++) if (s.regionMatches(true, i, sub, 0, sub.length())) return true;
+            return false;
+        }
+
         @Override
         public void onBindViewHolder(@androidx.annotation.NonNull VH h, int pos) {
-            com.callx.app.models.CallLog l = logs.get(pos);
-            android.content.Context ctx = h.itemView.getContext();
+            final com.callx.app.models.CallLog l = logs.get(pos);
+            final boolean isVideo = "video".equals(l.mediaType);
+            final int kind = kindOf(l.direction);
+            final int style = kind * 2 + (isVideo ? 1 : 0);
 
-            boolean isVideo = "video".equals(l.mediaType);
-            String dir = l.direction == null ? "" : l.direction.toLowerCase();
-
-            String label; int iconColor; int iconRes;
-            if (dir.contains("missed")) {
-                label = isVideo ? "Missed Video" : "Missed Voice";
-                iconColor = android.graphics.Color.parseColor("#EF4444");
-                iconRes = isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone;
-            } else if (dir.contains("incoming") || dir.contains("in")) {
-                label = isVideo ? "Incoming Video" : "Incoming Voice";
-                iconColor = android.graphics.Color.parseColor("#22C55E");
-                iconRes = isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone;
-            } else {
-                label = isVideo ? "Outgoing Video" : "Outgoing Voice";
-                iconColor = android.graphics.Color.parseColor("#5B5BF6");
-                iconRes = isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone;
+            // label / icon / tint only when the row's style actually changes
+            if (style != h.style) {
+                h.style = style;
+                final int color = kind == 0 ? C_MISSED : kind == 1 ? C_INCOMING : C_OUTGOING;
+                h.tvLabel.setText(isVideo ? LABEL_VIDEO[kind] : LABEL_VOICE[kind]);
+                h.tvLabel.setTextColor(color);
+                h.ivIcon.setImageResource(isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone);
+                h.ivIcon.setColorFilter(color);
+                h.ivQuickCall.setImageResource(isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone);
             }
 
-            h.tvLabel.setText(label);
-            h.tvLabel.setTextColor(iconColor);
-            h.ivIcon.setImageResource(iconRes);
-            h.ivIcon.setColorFilter(iconColor);
-            h.tvTime.setText(l.timestamp != null ? fmt.format(new java.util.Date(l.timestamp)) : "—");
-
-            if (l.duration != null && l.duration > 0) {
-                long d = l.duration;
-                h.tvDuration.setText(d >= 60 ? (d / 60) + "m " + (d % 60) + "s" : d + "s");
-                h.tvDuration.setVisibility(android.view.View.VISIBLE);
-            } else {
-                h.tvDuration.setVisibility(android.view.View.GONE);
+            final Long ts = l.timestamp;
+            if (ts == null || !ts.equals(h.ts)) {
+                h.ts = ts;
+                h.tvTime.setText(ts != null ? fmt.format(new java.util.Date(ts)) : "—");
             }
 
-            h.ivQuickCall.setImageResource(isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone);
-            h.ivQuickCall.setColorFilter(android.graphics.Color.parseColor("#5B5BF6"));
-            h.ivQuickCall.setOnClickListener(v -> {
-                if (l.partnerUid == null) return;
-                android.content.Intent i = new android.content.Intent()
-                    .setClassName(ctx.getPackageName(), "com.callx.app.call.CallActivity");
-                i.putExtra("partnerUid",  l.partnerUid);
-                i.putExtra("partnerName", l.partnerName != null ? l.partnerName : "");
-                i.putExtra("isCaller", true);
-                i.putExtra("video", isVideo);
-                ctx.startActivity(i);
-            });
+            final long dur = (l.duration != null) ? l.duration : 0L;
+            if (dur != h.dur) {
+                h.dur = dur;
+                if (dur > 0) {
+                    h.tvDuration.setText(dur >= 60 ? (dur / 60) + "m " + (dur % 60) + "s" : dur + "s");
+                    h.tvDuration.setVisibility(android.view.View.VISIBLE);
+                } else {
+                    h.tvDuration.setVisibility(android.view.View.GONE);
+                }
+            }
         }
 
         @Override public int getItemCount() { return logs.size(); }
@@ -3510,6 +3556,9 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         class VH extends androidx.recyclerview.widget.RecyclerView.ViewHolder {
             android.widget.ImageView ivIcon, ivQuickCall;
             android.widget.TextView tvLabel, tvTime, tvDuration;
+            int style = -1;
+            Long ts;
+            long dur = -1;
             VH(android.view.View v) {
                 super(v);
                 ivIcon      = v.findViewById(R.id.iv_call_type_icon);
@@ -3517,6 +3566,22 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                 tvTime      = v.findViewById(R.id.tv_call_time);
                 tvDuration  = v.findViewById(R.id.tv_call_duration);
                 ivQuickCall = v.findViewById(R.id.iv_quick_call);
+                ivQuickCall.setColorFilter(C_OUTGOING);   // once per holder
+                // listener ONCE per holder; the row is resolved by position at click time
+                ivQuickCall.setOnClickListener(x -> {
+                    final int p = getAdapterPosition();
+                    if (p == androidx.recyclerview.widget.RecyclerView.NO_POSITION || p >= logs.size()) return;
+                    final com.callx.app.models.CallLog l = logs.get(p);
+                    if (l.partnerUid == null) return;
+                    final android.content.Context ctx = x.getContext();
+                    android.content.Intent i = new android.content.Intent()
+                        .setClassName(ctx.getPackageName(), "com.callx.app.call.CallActivity");
+                    i.putExtra("partnerUid",  l.partnerUid);
+                    i.putExtra("partnerName", l.partnerName != null ? l.partnerName : "");
+                    i.putExtra("isCaller", true);
+                    i.putExtra("video", "video".equals(l.mediaType));
+                    ctx.startActivity(i);
+                });
             }
         }
     }

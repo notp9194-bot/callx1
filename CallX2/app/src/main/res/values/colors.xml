@@ -90,4 +90,6 @@
     <color name="nav_inactive">#1F2937</color>
     <color name="nav_indicator">#D9FDD3</color>
     <color name="nav_badge">#1DAA61</color>
+    <!-- == theme colorSurface of this app (white day / surface_bg night); lets layouts skip the ?attr resolve -->
+    <color name="default_surface">@color/white</color>
 </resources>

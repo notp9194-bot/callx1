@@ -144,7 +144,7 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
         com.callx.app.utils.RecyclerViewFrictionTuner.applyReducedFriction(rv);
         adapter = new CallHistoryAdapter(logs, this);
         rv.setAdapter(adapter);
-        rv.setItemViewCacheSize(4);
+        rv.setItemViewCacheSize(8);   // v1222: 4 -> 8, longer back-scrolls rebind nothing (rows are cheap, Chats uses 10-20)
         warmRowPool(rv);
 
         // PERF (deep avatar pipeline parity — see CallAvatarBinder): velocity-
@@ -1102,7 +1102,8 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
         logs.clear();
         logs.addAll(next);
         if (adapter != null && !(old.isEmpty() && next.isEmpty())) {
-            if (old.isEmpty() || next.isEmpty()) adapter.notifyDataSetChanged();
+            if (old.isEmpty()) adapter.notifyItemRangeInserted(0, next.size());          // v1222: range event instead of full rebind
+            else if (next.isEmpty()) adapter.notifyItemRangeRemoved(0, old.size());
             else DiffUtil.calculateDiff(new LogDiff(old, next), false).dispatchUpdatesTo(adapter);
         }
         setEmptyVisible(next.isEmpty());

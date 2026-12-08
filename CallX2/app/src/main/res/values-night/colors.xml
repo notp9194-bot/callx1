@@ -46,4 +46,6 @@
     <color name="nav_inactive">#DDE3EA</color>
     <color name="nav_indicator">#0F4D2E</color>
     <color name="nav_badge">#25D366</color>
+    <!-- == theme colorSurface of this app (white day / surface_bg night); lets layouts skip the ?attr resolve -->
+    <color name="default_surface">@color/surface_bg</color>
 </resources>

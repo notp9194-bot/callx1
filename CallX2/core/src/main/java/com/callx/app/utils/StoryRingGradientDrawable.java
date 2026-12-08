@@ -68,6 +68,7 @@ public final class StoryRingGradientDrawable extends Drawable {
     private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     // Paint used purely for the bitmap blit (carries alpha/colorFilter).
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final RectF fallbackOval = new RectF(); // reused, no per-draw alloc
     private final float strokePx;
 
     private Bitmap ringBitmap;
@@ -121,9 +122,9 @@ public final class StoryRingGradientDrawable extends Drawable {
             // (would throw), or bitmap cache OOM'd — draw a flat stroke so
             // the ring never silently disappears or crashes.
             float half = strokePx / 2f;
-            RectF oval = new RectF(bounds.left + half, bounds.top + half,
-                                    bounds.right - half, bounds.bottom - half);
-            canvas.drawOval(oval, fallbackPaint);
+            fallbackOval.set(bounds.left + half, bounds.top + half,
+                             bounds.right - half, bounds.bottom - half);
+            canvas.drawOval(fallbackOval, fallbackPaint);
         }
     }
 
@@ -140,4 +141,14 @@ public final class StoryRingGradientDrawable extends Drawable {
     }
 
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+
+    /** Shared recipe (stroke width only; the gradient bitmap is already shared by StoryRingBitmapCache). */
+    private static final class State extends ConstantState {
+        final float strokePx;
+        State(float strokePx) { this.strokePx = strokePx; }
+        @NonNull @Override public Drawable newDrawable() { return new StoryRingGradientDrawable(strokePx); }
+        @Override public int getChangingConfigurations() { return 0; }
+    }
+
+    @Nullable @Override public ConstantState getConstantState() { return new State(strokePx); }
 }

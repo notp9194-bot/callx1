@@ -7,5 +7,5 @@
     android:paddingVertical="10dp"
     android:textSize="13sp"
     android:textStyle="bold"
-    android:textColor="?attr/colorOnSurfaceVariant"
+    android:textColor="@color/text_secondary"
     android:text="@string/status_section_recent"/>

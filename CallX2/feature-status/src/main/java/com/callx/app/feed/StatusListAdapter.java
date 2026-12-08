@@ -1411,7 +1411,9 @@ package com.callx.app.feed;
               HighlightAlbum album;
               VH(View v) {
                   super(v);
+                  v.setBackground(com.callx.app.ui.DefaultDrawables.borderless(v.getContext()));   // shared ripple state (was ?attr in XML)
                   ivCover = v.findViewById(R.id.iv_highlight_cover);
+                  ivCover.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(v.getContext(), R.drawable.ic_person));   // v1226: shared state (was android:src, parsed per inflate)
                   ivRing  = v.findViewById(R.id.iv_highlight_ring);
                   tvTitle = v.findViewById(R.id.tv_highlight_title);
               }
@@ -1436,6 +1438,20 @@ package com.callx.app.feed;
       static class StatusCardAdapter extends RecyclerView.Adapter<StatusCardAdapter.VH> {
           /** Theme-aware (values / values-night) colour lookup for the card tokens. */
           private static int col(Context ctx, int res) { return androidx.core.content.ContextCompat.getColor(ctx, res); }
+          // Process-wide ring recipes (one ConstantState per ring shape); invalidated on day/night or density change.
+          private static final android.util.SparseArray<android.graphics.drawable.Drawable.ConstantState> sRingStates = new android.util.SparseArray<>();
+          private static int sRingStamp = Integer.MIN_VALUE;
+          static android.graphics.drawable.Drawable sharedRing(Context ctx, int key, java.util.function.Supplier<android.graphics.drawable.Drawable> make) {
+              final android.content.res.Resources r = ctx.getResources();
+              final int stamp = r.getConfiguration().uiMode * 31 + Float.floatToIntBits(r.getDisplayMetrics().density);
+              if (stamp != sRingStamp) { sRingStamp = stamp; sRingStates.clear(); }
+              final android.graphics.drawable.Drawable.ConstantState cs = sRingStates.get(key);
+              if (cs != null) return cs.newDrawable(r);
+              final android.graphics.drawable.Drawable d = make.get();
+              final android.graphics.drawable.Drawable.ConstantState ns = d.getConstantState();
+              if (ns != null) sRingStates.put(key, ns);
+              return d;
+          }
           // Card body = status_card_width x status_card_height (112x180dp phone, 140x224dp tablet) — decode at that size, not 480x853.
           /** Card body size (below the avatar overlap) in px, from @dimen so tablets get bigger cards. */
           private static int bodyW(Context c) { return Math.round(c.getResources().getDimension(R.dimen.status_card_width)); }
@@ -1858,7 +1874,7 @@ package com.callx.app.feed;
                   h.tvTime.setVisibility(View.GONE);
                   h.ivCf.setVisibility(View.GONE);
                   h.bgKey = null; h.bgPendingKey = null;
-                  h.ivBg.setImageResource(com.callx.app.core.R.drawable.ic_eye_off);
+                  h.ivBg.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(ctx, com.callx.app.core.R.drawable.ic_eye_off));
                   h.ivBg.setScaleType(ImageView.ScaleType.CENTER);
                   // v1214: shared ConstantState + only on the first hidden bind (was a new ColorDrawable on every bind)
                   if (!h.hiddenStyle) h.ivBg.setBackground(com.callx.app.ui.DefaultDrawables.round(ctx, col(ctx, R.color.status_card_hidden_bg), 0));
@@ -1895,15 +1911,15 @@ package com.callx.app.feed;
               final String timeTxt = applyTime(h, ctx, c.timeKey);
               // Large system font: keep the name to 1 line and drop the time so the card never clips.
               h.tvTime.setVisibility(showTime(c, timeTxt, cachedFont) ? View.VISIBLE : View.GONE);
-              h.ivCf.setVisibility(c.isCloseFriend && !c.isMine ? View.VISIBLE : View.GONE);
+              badge(h.ivCf, R.drawable.ic_status_card_cf_star, c.isCloseFriend && !c.isMine);
 
               // Card background image: latest status media, or the owner's profile photo,
               // or a plain color fallback (already set as the ImageView's default background).
               final float dens = cachedDens;
               final int bw = cachedBw, bh = cachedBh;
               h.tvPreview.setVisibility(View.GONE);
-              h.ivType.setVisibility(c.isVideo() ? View.VISIBLE : View.GONE);
-              h.ivMuted.setVisibility(c.isMuted ? View.VISIBLE : View.GONE);
+              badge(h.ivType, R.drawable.ic_status_card_play, c.isVideo());
+              badge(h.ivMuted, R.drawable.ic_status_card_muted, c.isMuted);
               // Stack under the video badge only when it is shown (20dp badge + 6dp gap); translation = no relayout.
               h.ivMuted.setTranslationY(c.isVideo() ? 26f * dens : 0f);
               final String bgUrl = c.isTextCard() ? null : bgUrlFor(ctx, c);
@@ -1983,6 +1999,7 @@ package com.callx.app.feed;
                   h.ringKey = -1;
                   if (h.flAvatar != null) h.flAvatar.setVisibility(View.GONE);
                   h.ivAddBadge.setVisibility(View.GONE);
+                  whitePlus(h.ivAddBig, 20f);   // 36dp - 2*8dp padding
                   h.ivAddBig.setVisibility(View.VISIBLE);
               } else {
                   // Single ring only — the SAME 3-state story ring StoryRingApplier gives the reel
@@ -2003,9 +2020,9 @@ package com.callx.app.feed;
                           h.ring.setBackground(null);
                           android.graphics.drawable.Drawable rd = h.ringCache.get(key);
                           if (rd == null) {
-                              rd = new com.callx.app.utils.StatusSegmentedRingDrawable(
+                              rd = sharedRing(ctx, key, () -> new com.callx.app.utils.StatusSegmentedRingDrawable(
                                   n, us, 1.5f * dens, 2.5f * dens,
-                                  col(ctx, com.callx.app.core.R.color.text_muted), col(ctx, R.color.status_card_cf_ring));
+                                  col(ctx, com.callx.app.core.R.color.text_muted), col(ctx, R.color.status_card_cf_ring)));
                               h.ringCache.put(key, rd);
                           }
                           h.ring.setImageDrawable(rd);
@@ -2018,9 +2035,9 @@ package com.callx.app.feed;
                           h.ring.setBackground(null);
                           android.graphics.drawable.Drawable rd = h.ringCache.get(key);
                           if (rd == null) {
-                              rd = new com.callx.app.utils.StatusSegmentedRingDrawable(
+                              rd = sharedRing(ctx, key, () -> new com.callx.app.utils.StatusSegmentedRingDrawable(
                                   segN, unseenSegs, 1.5f * dens, 2.5f * dens,
-                                  col(ctx, com.callx.app.core.R.color.text_muted));
+                                  col(ctx, com.callx.app.core.R.color.text_muted)));
                               h.ringCache.put(key, rd);
                           }
                           h.ring.setImageDrawable(rd);
@@ -2031,7 +2048,7 @@ package com.callx.app.feed;
                           h.ring.setImageDrawable(null);
                           android.graphics.drawable.Drawable rd = h.ringCache.get(key);
                           if (rd == null) {
-                              rd = com.callx.app.utils.StoryRingGradientDrawable.withStrokeDp(1.5f, dens);
+                              rd = sharedRing(ctx, key, () -> com.callx.app.utils.StoryRingGradientDrawable.withStrokeDp(1.5f, dens));
                               h.ringCache.put(key, rd);
                           }
                           h.ring.setBackground(rd);
@@ -2040,11 +2057,12 @@ package com.callx.app.feed;
                       key = 4;
                       if (key != h.ringKey) {
                           h.ring.setBackground(null);
-                          h.ring.setImageResource(com.callx.app.core.R.drawable.circle_status_seen_thin);
+                          h.ring.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(ctx, com.callx.app.core.R.drawable.circle_status_seen_thin));   // shared ConstantState, no XML parse in bind
                       }
                   }
                   h.ringKey = key;
                   h.ring.setAlpha(c.isMuted ? 0.4f : 1f);
+                  if (c.isMine) whitePlus(h.ivAddBadge, 12f);   // 16dp - 2*2dp padding
                   h.ivAddBadge.setVisibility(c.isMine ? View.VISIBLE : View.GONE);
               }
 
@@ -2099,6 +2117,24 @@ package com.callx.app.feed;
               try { Glide.with(holder.itemView.getContext()).clear(holder.ivBg); } catch (Exception ignored) {}
           }
 
+          /** v1224: badge icons are no longer android:src in item_status_card.xml (vectors were parsed on EVERY card inflate even
+           *  while GONE). Set once, on the first time the badge is shown, from the shared drawable state. */
+          private static void badge(ImageView iv, int res, boolean show) {
+              if (show && iv.getDrawable() == null)
+                  iv.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(iv.getContext(), res));
+              iv.setVisibility(show ? View.VISIBLE : View.GONE);
+          }
+
+          /** v1224: shared pre-tinted white "+" bitmap (was android:src + android:tint per inflated card). */
+          private static void whitePlus(ImageView iv, float dp) {
+              if (iv.getDrawable() != null) return;
+              final Context c = iv.getContext();
+              final int px = Math.round(dp * c.getResources().getDisplayMetrics().density);
+              final android.graphics.Bitmap b = com.callx.app.ui.NeonIconCache.get(c, android.R.drawable.ic_input_add, px, 0xFFFFFFFF);
+              if (b != null) iv.setImageBitmap(b);
+              else { iv.setImageResource(android.R.drawable.ic_input_add); iv.setColorFilter(0xFFFFFFFF); }
+          }
+
           static class VH extends RecyclerView.ViewHolder {
               ImageView ivBg, ring, ivAddBadge, ivType, ivMuted, ivCf, ivAddBig;
               TextView tvTime;
@@ -2119,9 +2155,11 @@ package com.callx.app.feed;
               boolean hiddenStyle;                             // v557: ivBg currently carries the hidden-tile background colour
               VH(View v) {
                   super(v);
+                  v.setForeground(com.callx.app.ui.DefaultDrawables.selectable(v.getContext()));   // shared ripple state (was ?attr in XML)
                   ivBg       = v.findViewById(R.id.iv_card_bg);
                   ring       = v.findViewById(R.id.ring);
                   ivAvatar   = v.findViewById(R.id.iv_card_avatar);
+                  ivAvatar.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(v.getContext(), R.drawable.ic_person));   // v1226: shared state (was android:src, parsed per inflate)
                   ivAddBadge = v.findViewById(R.id.iv_card_add);
                   flAvatar   = v.findViewById(R.id.fl_avatar);
                   tvName     = v.findViewById(R.id.tv_card_name);

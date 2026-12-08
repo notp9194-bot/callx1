@@ -67,7 +67,6 @@ public class LiteBottomNav extends LinearLayout {
     private Drawable plainBackground;
     private Drawable neonBar;      // v1193: built once, reused on every Chats<->other switch
     private boolean neonReady;     // v1193: colours/tints + per-item drawables built once
-    private final Drawable.ConstantState pillState;
     private final ColorStateList tintActive, tintInactive;
     private final int dp;
 
@@ -81,10 +80,6 @@ public class LiteBottomNav extends LinearLayout {
         colInactive = ContextCompat.getColor(c, R.color.nav_inactive);
         tintActive = ColorStateList.valueOf(colActive);
         tintInactive = ColorStateList.valueOf(colInactive);
-        GradientDrawable pill = new GradientDrawable();
-        pill.setColor(ContextCompat.getColor(c, R.color.nav_indicator));
-        pill.setCornerRadius(16 * dp);
-        pillState = pill.getConstantState();
     }
 
     /** Adds a tab. Call once per tab, in display order, right after inflate. */
@@ -100,9 +95,7 @@ public class LiteBottomNav extends LinearLayout {
         root.setId(id);
         root.setClickable(true);
         root.setFocusable(true);
-        TypedValue tv = new TypedValue();
-        if (c.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true))
-            root.setBackgroundResource(tv.resourceId);
+        root.setBackground(com.callx.app.ui.DefaultDrawables.borderless(c));   // shared state: no resolveAttribute + ripple XML inflate per tab
         root.setContentDescription(c.getString(labelRes));
         root.setOnClickListener(v -> onItemClick(id));
 
@@ -122,10 +115,8 @@ public class LiteBottomNav extends LinearLayout {
         badge.setMinWidth(16 * dp);
         badge.setMinHeight(16 * dp);
         badge.setPadding(4 * dp, 0, 4 * dp, 0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(com.callx.app.ui.NeonTheme.ON ? com.callx.app.ui.NeonTheme.BADGE_COLOR : ContextCompat.getColor(c, R.color.nav_badge));
-        bg.setCornerRadius(999 * dp);
-        badge.setBackground(bg);
+        badge.setBackground(com.callx.app.ui.DefaultDrawables.pill(c,
+                com.callx.app.ui.NeonTheme.ON ? com.callx.app.ui.NeonTheme.BADGE_COLOR : ContextCompat.getColor(c, R.color.nav_badge)));
         badge.setVisibility(INVISIBLE);   // INVISIBLE: toggling never relayouts
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -265,9 +256,7 @@ public class LiteBottomNav extends LinearLayout {
             it.neonSelected = com.callx.app.ui.NeonDrawables.navSelected(getContext());
         }
         if (it.neonIdle == null) {
-            TypedValue tv = new TypedValue();
-            if (getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true))
-                it.neonIdle = getContext().getDrawable(tv.resourceId);
+            it.neonIdle = com.callx.app.ui.DefaultDrawables.borderless(getContext());
         }
     }
 
@@ -283,7 +272,7 @@ public class LiteBottomNav extends LinearLayout {
         final int color = neon ? (selected ? neonOn : neonOff) : (selected ? colActive : colInactive);
         final Drawable wantPill;
         if (selected && !neon) {
-            if (it.pillBg == null) it.pillBg = pillState.newDrawable();
+            if (it.pillBg == null) it.pillBg = com.callx.app.ui.DefaultDrawables.round(getContext(), ContextCompat.getColor(getContext(), R.color.nav_indicator), 16);
             wantPill = it.pillBg;
         } else {
             wantPill = null;
