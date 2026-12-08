@@ -98,13 +98,27 @@ public class ChatLockManager {
     // ── Locked-chat set ──────────────────────────────────────────────────
 
     public boolean isLocked(@NonNull String chatId) {
-        return prefs().getStringSet("locked_chat_ids", Collections.emptySet()).contains(chatId);
+        return lockedIds().contains(chatId);
+    }
+
+    // Decrypted once per account; setLocked() drops it.
+    private Set<String> lockedCache;
+    private String lockedCacheUid;
+
+    private synchronized Set<String> lockedIds() {
+        String uid = currentUid();
+        if (lockedCache == null || !uid.equals(lockedCacheUid)) {
+            lockedCache = new HashSet<>(prefs().getStringSet("locked_chat_ids", Collections.emptySet()));
+            lockedCacheUid = uid;
+        }
+        return lockedCache;
     }
 
     public void setLocked(@NonNull String chatId, boolean locked) {
         Set<String> set = new HashSet<>(prefs().getStringSet("locked_chat_ids", Collections.emptySet()));
         if (locked) set.add(chatId); else set.remove(chatId);
         prefs().edit().putStringSet("locked_chat_ids", set).apply();
+        synchronized (this) { lockedCache = null; }
         if (!locked) sSessionUnlocked.remove(chatId);
     }
 

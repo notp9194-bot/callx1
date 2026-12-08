@@ -1193,6 +1193,8 @@ public class MainActivity extends AppCompatActivity
     }
 
     @Override protected void onDestroy() {
+        if (popupChats != null) popupChats.dismiss();
+        if (popupOther != null) popupOther.dismiss();
         // FIX: detach so a destroyed Activity's binding.viewPager can't be
         // touched by a stray lock()/unlock() call from a Reels fragment
         // still finishing off its own lifecycle.
@@ -2768,19 +2770,56 @@ public class MainActivity extends AppCompatActivity
 
     // v1167: 3-dot popup. Two cached variants (Chats tab / other tabs). Menus are split into
     // chats / debug / common XML so no per-item setVisible is needed; debug items only in DEBUG builds.
-    private androidx.appcompat.widget.PopupMenu popupChats, popupOther;
+    private android.widget.PopupWindow popupChats, popupOther;
 
-    private androidx.appcompat.widget.PopupMenu buildMoreMenu(boolean chatsTab) {
-        androidx.appcompat.widget.PopupMenu pm =
+    // Rows are plain TextViews built once and reused (PopupMenu re-inflated them on every show).
+    private android.widget.PopupWindow buildMoreMenu(boolean chatsTab) {
+        androidx.appcompat.widget.PopupMenu source =
                 new androidx.appcompat.widget.PopupMenu(this, binding.btnMoreToolbar);
-        android.view.MenuInflater mi = pm.getMenuInflater();
+        android.view.MenuInflater mi = source.getMenuInflater();
+        android.view.Menu menu = source.getMenu();
         if (chatsTab) {
-            mi.inflate(R.menu.main_menu_chats, pm.getMenu());
-            if (com.callx.app.BuildConfig.DEBUG) mi.inflate(R.menu.main_menu_debug, pm.getMenu());
+            mi.inflate(R.menu.main_menu_chats, menu);
+            if (com.callx.app.BuildConfig.DEBUG) mi.inflate(R.menu.main_menu_debug, menu);
         }
-        mi.inflate(R.menu.main_menu_common, pm.getMenu());
-        pm.setOnMenuItemClickListener(this::onOptionsItemSelected);
-        return pm;
+        mi.inflate(R.menu.main_menu_common, menu);
+
+        final float d = getResources().getDisplayMetrics().density;
+        final int width = Math.round(240 * d);
+        android.util.TypedValue bg = new android.util.TypedValue();
+        getTheme().resolveAttribute(androidx.appcompat.R.attr.colorBackgroundFloating, bg, true);
+
+        android.widget.LinearLayout list = new android.widget.LinearLayout(this);
+        list.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.widget.ScrollView scroller = new android.widget.ScrollView(this);
+        scroller.addView(list);
+        final android.widget.PopupWindow window = new android.widget.PopupWindow(
+                scroller, width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true);
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bg.data));
+        window.setElevation(8 * d);
+
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        final int textColor = androidx.core.content.ContextCompat.getColor(this, R.color.text_primary);
+        for (int i = 0; i < menu.size(); i++) {
+            final android.view.MenuItem item = menu.getItem(i);
+            android.widget.TextView row = new android.widget.TextView(this);
+            row.setText(item.getTitle());
+            row.setTextSize(16);
+            row.setTextColor(textColor);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(Math.round(16 * d), 0, Math.round(16 * d), 0);
+            row.setBackgroundResource(ripple.resourceId);
+            row.setOnClickListener(v -> {
+                window.dismiss();
+                onOptionsItemSelected(item);
+            });
+            list.addView(row, new android.widget.LinearLayout.LayoutParams(width, Math.round(48 * d)));
+        }
+        // text layout happens now (idle warm-up), not on the first tap
+        scroller.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+        return window;
     }
 
     private void showThemeDialog() {
@@ -2809,12 +2848,13 @@ public class MainActivity extends AppCompatActivity
 
     private void showMoreMenu() {
         final boolean chatsTab = binding.viewPager.getCurrentItem() == TAB_CHATS;
-        androidx.appcompat.widget.PopupMenu pm = chatsTab ? popupChats : popupOther;
+        android.widget.PopupWindow pm = chatsTab ? popupChats : popupOther;
         if (pm == null) {
             pm = buildMoreMenu(chatsTab);
             if (chatsTab) popupChats = pm; else popupOther = pm;
         }
-        pm.show();
+        pm.showAsDropDown(binding.btnMoreToolbar, 0, -binding.btnMoreToolbar.getHeight(),
+                android.view.Gravity.END);
     }
 
     @Override

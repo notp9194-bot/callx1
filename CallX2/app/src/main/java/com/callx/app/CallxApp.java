@@ -81,6 +81,15 @@ public class CallxApp extends Application implements Configuration.Provider {
         super.onCreate();
         com.callx.app.perf.MainThreadWatch.install(this);
         com.callx.app.utils.AppLockManager.warmUp(this);
+        new Thread(() -> {
+            try {
+                com.callx.app.lock.ChatLockManager.getInstance(this).isLocked("");
+                // loads the ICU date patterns that otherwise stall the first channel-list bind
+                android.text.format.DateUtils.getRelativeTimeSpanString(System.currentTimeMillis() - 60_000L,
+                        System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                        android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE);
+            } catch (Exception ignored) { }
+        }, "startup-warm").start();
         try {
             android.content.IntentFilter tf = new android.content.IntentFilter();
             tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);

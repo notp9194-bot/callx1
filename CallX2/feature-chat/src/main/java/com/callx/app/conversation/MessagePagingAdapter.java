@@ -5079,7 +5079,7 @@ public class MessagePagingAdapter
     public static void configureSharedPool(@NonNull android.content.Context ctx,
                                            @NonNull RecyclerView.RecycledViewPool pool) {
         final boolean low = com.callx.app.utils.DeviceTier.isLowRamDevice(ctx);
-        final int hot  = low ? 10 : 18;
+        final int hot  = low ? 10 : 24; // room for mixed fling churn
         final int date = low ? 4 : 6; // chip holders are lean now; ~3-5 chips fit on screen
         final int rare = low ? 3 : 6;
         raisePoolMax(pool, TYPE_SENT,                  hot);

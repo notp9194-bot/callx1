@@ -69,15 +69,14 @@ public final class AdaptiveChatScrollPolicy {
         return meteredOrOffline ? 3 : 4;
     }
 
-    /** Detached holder cache size. Large enough for a settled list, bounded during motion. */
+    /**
+     * Detached holder cache size. Constant across scroll states on purpose: growing it
+     * mid-fling keeps holders out of the pool (new rows get inflated), and shrinking it
+     * on idle dumps a batch into the pool, where overflow is discarded.
+     */
     public int itemViewCacheSize(int scrollState) {
         refreshDeviceSignals(false);
-        if (lowMemoryDevice) {
-            return scrollState == RecyclerView.SCROLL_STATE_SETTLING ? 6 : 5;
-        }
-        int size = scrollState == RecyclerView.SCROLL_STATE_SETTLING ? 16
-                : (scrollState == RecyclerView.SCROLL_STATE_DRAGGING ? 8 : 12);
-        return meteredOrOffline ? Math.max(5, size - 2) : size;
+        return lowMemoryDevice ? 5 : 12;
     }
 
     /** Actual media requests to issue for the current scroll state. */
