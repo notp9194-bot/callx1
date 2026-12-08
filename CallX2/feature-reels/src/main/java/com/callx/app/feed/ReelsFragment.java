@@ -5,6 +5,7 @@ import com.callx.app.profile.UserReelsActivity;
 import com.callx.app.utils.ReelFirebaseUtils;
 
 import android.animation.ObjectAnimator;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
@@ -1003,14 +1004,167 @@ public class ReelsFragment extends Fragment {
 
     // ── FYP feed ──────────────────────────────────────────────────────────
 
+    // PERF (v1236): the FYP feed used to (1) download the WHOLE reels node with a persistent
+    // listener, then (2) read follows, then (3) read the ranking profile, one after the other,
+    // before the first reel could render. Now: bounded query, the three independent reads run
+    // in parallel and are joined, and the last ranked page is rendered instantly from a disk
+    // cache while the fresh feed loads.
+    private static final int    FEED_FETCH_LIMIT   = 150;            // newest N reels are enough for ranking
+    private static final int    FEED_CACHE_SIZE    = 10;
+    private static final long   FEED_CACHE_MAX_AGE = 24L * 60L * 60L * 1000L;
+    private static final String FEED_CACHE_FILE    = "reels_feed_cache_v1.json";
+
+    /** Parsed disk cache, filled by {@link #warmUp(Context)} so the first tab open skips file I/O + parse. */
+    private static volatile java.util.List<ReelModel> sWarmFeed;
+    private static volatile String sWarmFeedUid;
+
+    private static final class FeedCache {
+        String uid;
+        long   savedAtMs;
+        java.util.List<ReelModel> reels;
+    }
+
+    // join state for one FYP load (all touched on the main thread — Firebase callbacks)
+    private List<ReelModel> fypFetched;
+    private RankingProfile  fypProfile;
+    private boolean         fypBlockedReady;
+    private boolean         fypInFlight;
+    private int             fypLoadGen;
+    private boolean         renderedFromCache;
+    private List<ReelModel> shownFromCache;
+
+    /**
+     * Call once at app start (idle). Reads the cached first page off the main thread and builds one
+     * pooled ExoPlayer so the first Reels tab open does not pay either cost.
+     */
+    public static void warmUp(Context ctx) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        new Thread(() -> {
+            try {
+                String uid = FirebaseUtils.getCurrentUid();
+                if (uid == null || uid.isEmpty()) return;
+                java.util.List<ReelModel> r = readFeedCache(app, uid);
+                if (r != null && !r.isEmpty()) { sWarmFeed = r; sWarmFeedUid = uid; }
+            } catch (Throwable ignored) { }
+        }, "reels-feed-warm").start();
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                ExoPlayerPool pool = ExoPlayerPool.get(app);
+                pool.release(pool.acquire());   // builds one instance now, hands it straight back to the pool
+            } catch (Throwable ignored) { }
+        });
+    }
+
+    @Nullable
+    private static java.util.List<ReelModel> readFeedCache(Context app, String uid) {
+        try {
+            java.io.File f = new java.io.File(app.getFilesDir(), FEED_CACHE_FILE);
+            if (!f.exists() || f.length() == 0) return null;
+            byte[] buf = new byte[(int) f.length()];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                int off = 0;
+                while (off < buf.length) { int n = in.read(buf, off, buf.length - off); if (n < 0) break; off += n; }
+            }
+            FeedCache c = new com.google.gson.Gson().fromJson(new String(buf, java.nio.charset.StandardCharsets.UTF_8), FeedCache.class);
+            if (c == null || c.reels == null || c.reels.isEmpty()) return null;
+            if (uid == null || !uid.equals(c.uid)) return null;
+            if (System.currentTimeMillis() - c.savedAtMs > FEED_CACHE_MAX_AGE) return null;
+            return c.reels;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static void writeFeedCacheAsync(Context app, String uid, List<ReelModel> top) {
+        if (app == null || uid == null || top == null || top.isEmpty()) return;
+        final List<ReelModel> copy = new ArrayList<>(top);
+        new Thread(() -> {
+            try {
+                FeedCache c = new FeedCache();
+                c.uid = uid; c.savedAtMs = System.currentTimeMillis(); c.reels = copy;
+                String json = new com.google.gson.Gson().toJson(c);
+                java.io.File tmp = new java.io.File(app.getFilesDir(), FEED_CACHE_FILE + ".tmp");
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                    out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                java.io.File dst = new java.io.File(app.getFilesDir(), FEED_CACHE_FILE);
+                if (!tmp.renameTo(dst)) { dst.delete(); tmp.renameTo(dst); }
+                sWarmFeed = copy; sWarmFeedUid = uid;
+            } catch (Throwable ignored) { }
+        }, "reels-feed-cache-write").start();
+    }
+
     private void loadFypReels() {
         if (loading) return;
         loading = true;
         showLoading(true);
 
+        // Instant first paint from the last ranked page (if any) — see applyCachedFeed().
+        if (allReels.isEmpty() && !renderedFromCache) renderFromWarmCache();
+
+        final String myUid = safeMyUid();
+        final int gen = ++fypLoadGen;
+        fypInFlight = true;
+        fypFetched = null;
+        fypProfile = null;
+        fypBlockedReady = (myUid == null);
+
+        // (a) blocked uids — parallel
+        if (myUid != null) {
+            com.callx.app.utils.FirebaseUtils.getBlocksRef(myUid)
+                .addListenerForSingleValueEvent(new ValueEventListener() {
+                    @Override public void onDataChange(@NonNull DataSnapshot snap) {
+                        blockedUids.clear();
+                        for (DataSnapshot ds : snap.getChildren())
+                            if (ds.getKey() != null) blockedUids.add(ds.getKey());
+                        if (gen != fypLoadGen) return;
+                        fypBlockedReady = true;
+                        tryRankFyp();
+                    }
+                    @Override public void onCancelled(@NonNull DatabaseError e) {
+                        if (gen != fypLoadGen) return;
+                        fypBlockedReady = true;
+                        tryRankFyp();
+                    }
+                });
+        }
+
+        // (b) follows -> ranking profile — parallel with the reels fetch
+        if (myUid == null) {
+            RankingProfile.load(null, new HashSet<>(), profile -> {
+                if (gen != fypLoadGen) return;
+                fypProfile = profile;
+                tryRankFyp();
+            });
+        } else {
+            FirebaseUtils.getReelFollowsRef(myUid).addListenerForSingleValueEvent(new ValueEventListener() {
+                private void next(Set<String> followed) {
+                    RankingProfile.load(myUid, followed, profile -> {
+                        if (gen != fypLoadGen) return;
+                        fypProfile = profile;
+                        tryRankFyp();
+                    });
+                }
+                @Override public void onDataChange(@NonNull DataSnapshot fSnap) {
+                    Set<String> followed = new HashSet<>();
+                    for (DataSnapshot fs : fSnap.getChildren()) followed.add(fs.getKey());
+                    if (gen != fypLoadGen) return;
+                    next(followed);
+                }
+                @Override public void onCancelled(@NonNull DatabaseError e) {
+                    if (gen != fypLoadGen) return;
+                    next(new HashSet<>());
+                }
+            });
+        }
+
+        // (c) newest FEED_FETCH_LIMIT reels — bounded, one-shot (a persistent listener on the whole
+        //     node re-downloaded, re-parsed and re-ranked everything on any reel write anywhere).
         reelsListener = new ValueEventListener() {
             @Override
             public void onDataChange(@NonNull DataSnapshot snap) {
+                if (gen != fypLoadGen) return;
                 // FIX #2: Save current position BEFORE re-rendering so that a Firebase
                 // data change triggered by repost (or any other write) does not reset
                 // the ViewPager back to position 0. We restore to savedPosition after reload.
@@ -1023,69 +1177,136 @@ public class ReelsFragment extends Fragment {
                     if (reel != null) {
                         if (reel.reelId == null) reel.reelId = s.getKey();
                         if (!"close_friends".equals(reel.audienceType) || (safeMyUid() != null && (safeMyUid().equals(reel.uid) || com.callx.reels.utils.ReelCloseFriendsUtil.isCloseFriend(getContext(), reel.uid)))) {
-                        fetched.add(reel);
+                            fetched.add(reel);
                         }
                     }
                 }
-                // Remove blocked users before ranking (no point scoring them).
-                fetched.removeIf(r -> r.uid != null && blockedUids.contains(r.uid));
-
-                String myUid = safeMyUid();
-                Set<String> followedForRanking = new HashSet<>();
-                if (myUid != null) {
-                    FirebaseUtils.getReelFollowsRef(myUid).addListenerForSingleValueEvent(new ValueEventListener() {
-                        @Override public void onDataChange(@NonNull DataSnapshot fSnap) {
-                            for (DataSnapshot fs : fSnap.getChildren()) followedForRanking.add(fs.getKey());
-                            applyFypRanking(fetched, myUid, followedForRanking);
-                        }
-                        @Override public void onCancelled(@NonNull DatabaseError e) {
-                            applyFypRanking(fetched, myUid, followedForRanking);
-                        }
-                    });
-                } else {
-                    applyFypRanking(fetched, null, followedForRanking);
-                }
+                fypFetched = fetched;
+                tryRankFyp();
             }
             @Override
             public void onCancelled(@NonNull DatabaseError e) {
+                if (gen != fypLoadGen) return;
+                fypInFlight = false;
                 showLoading(false);
                 loading = false;
             }
         };
         FirebaseUtils.getReelsRef()
             .orderByChild("timestamp")
-            .addValueEventListener(reelsListener);
+            .limitToLast(FEED_FETCH_LIMIT)
+            .addListenerForSingleValueEvent(reelsListener);
+    }
+
+    /** Joins the three parallel reads; ranks + renders once reels, profile and blocked list are all in. */
+    private void tryRankFyp() {
+        if (fypFetched == null || fypProfile == null || !fypBlockedReady) return;
+        final List<ReelModel> fetched = fypFetched;
+        final RankingProfile profile = fypProfile;
+        fypFetched = null;
+        fypProfile = null;
+        fypInFlight = false;
+        if (!isAdded() || getContext() == null) { loading = false; return; }
+        // Remove blocked users before ranking (no point scoring them).
+        fetched.removeIf(r -> r.uid != null && blockedUids.contains(r.uid));
+        applyFypRanking(fetched, profile);
     }
 
     /**
-     * Loads this user's {@link RankingProfile} (relationship + real creator
-     * watch-affinity + topic prefs + repeat suppression) and runs it through
-     * {@link FeedRankingEngine} — engagement × recency, relationship,
-     * watch-time/completion, topic personalization, discovery boost, and a
-     * diversity re-rank pass so one creator can't cluster several cards in a
-     * row. Same engine/signals as HomeFragment's For-You feed, so Reels tab
-     * and Home tab rank consistently instead of using two different
-     * heuristics.
+     * Ranks the fetched reels with {@link FeedRankingEngine} — engagement × recency, relationship,
+     * watch-time/completion, topic personalization, discovery boost, and a diversity re-rank pass
+     * so one creator can't cluster several cards in a row. Same engine/signals as HomeFragment's
+     * For-You feed, so Reels tab and Home tab rank consistently.
      */
-    private void applyFypRanking(List<ReelModel> fetched, @Nullable String myUid, Set<String> followedUids) {
-        RankingProfile.load(myUid, followedUids, profile -> {
-            if (!isAdded() || getContext() == null) return;
-            rankingProfile = profile;
-            allReels.clear();
-            allReels.addAll(FeedRankingEngine.buildRankedFeed(fetched, profile));
+    private void applyFypRanking(List<ReelModel> fetched, RankingProfile profile) {
+        rankingProfile = profile;
+        final List<ReelModel> ranked = FeedRankingEngine.buildRankedFeed(fetched, profile);
+        final String myUid = safeMyUid();
+        if (myUid != null && !ranked.isEmpty() && getContext() != null) {
+            writeFeedCacheAsync(getContext().getApplicationContext(), myUid,
+                    ranked.subList(0, Math.min(FEED_CACHE_SIZE, ranked.size())));
+        }
 
-            showLoading(false);
-            loading = false;
-
-            if (isFypMode) {
-                if (allReels.isEmpty()) showEmpty(true, "No Reels Yet", "Be the first to share!");
-                else {
-                    showEmpty(false, null, null);
-                    if (savedPosition > 0) renderPageAtPosition(allReels, savedPosition);
-                    else renderPage(allReels);
+        if (renderedFromCache && adapter != null && adapter.getItemCount() > 0) {
+            // A cached page is already on screen (and maybe playing): do NOT reset the pager. Keep what
+            // the user is looking at and continue the feed after it, minus anything already shown.
+            renderedFromCache = false;
+            Set<String> shownIds = new HashSet<>();
+            List<ReelModel> merged = new ArrayList<>();
+            if (shownFromCache != null) {
+                for (ReelModel r : shownFromCache) {
+                    if (r.reelId != null) shownIds.add(r.reelId);
+                    merged.add(r);
                 }
             }
-        });
+            for (ReelModel r : ranked) {
+                if (r.reelId == null || !shownIds.contains(r.reelId)) merged.add(r);
+            }
+            shownFromCache = null;
+            allReels.clear();
+            allReels.addAll(merged);
+            currentPage  = adapter.getItemCount();
+            sourceCursor = merged.isEmpty() ? 0 : (currentPage % merged.size());
+            showLoading(false);
+            loading = false;
+            return;
+        }
+
+        allReels.clear();
+        allReels.addAll(ranked);
+
+        showLoading(false);
+        loading = false;
+
+        if (isFypMode) {
+            if (allReels.isEmpty()) showEmpty(true, "No Reels Yet", "Be the first to share!");
+            else {
+                showEmpty(false, null, null);
+                if (savedPosition > 0) renderPageAtPosition(allReels, savedPosition);
+                else renderPage(allReels);
+            }
+        }
+    }
+
+    /** Paints the last ranked page (disk cache) immediately; the fresh feed then continues after it. */
+    private void renderFromWarmCache() {
+        if (getContext() == null) return;
+        final Context app = getContext().getApplicationContext();
+        final String uid = safeMyUid();
+        if (uid == null) return;
+        final java.util.List<ReelModel> warm = uid.equals(sWarmFeedUid) ? sWarmFeed : null;
+        if (warm != null) { applyCachedFeed(warm); return; }
+        final int gen = fypLoadGen;
+        new Thread(() -> {
+            final java.util.List<ReelModel> r = readFeedCache(app, uid);
+            if (r == null || r.isEmpty()) return;
+            final View v = vpReels;
+            if (v == null) return;
+            v.post(() -> { if (gen == fypLoadGen) applyCachedFeed(r); });
+        }, "reels-feed-cache-read").start();
+    }
+
+    private void applyCachedFeed(java.util.List<ReelModel> cached) {
+        if (!isAdded() || getActivity() == null || adapter == null || vpReels == null) return;
+        if (!isFypMode || !allReels.isEmpty() || renderedFromCache || adapter.getItemCount() > 0) return;
+        List<ReelModel> page = new ArrayList<>(cached.size());
+        for (ReelModel r : cached) {
+            if (r != null && (r.uid == null || !blockedUids.contains(r.uid))) page.add(r);
+        }
+        if (page.isEmpty()) return;
+        renderedFromCache = true;
+        shownFromCache = new ArrayList<>(page);
+        showEmpty(false, null, null);
+        showLoading(false);
+        adapter.setReels(page);
+        currentPage   = page.size();
+        sourceCursor  = 0;
+        savedPosition = 0;
+        if (videoPreloader != null) videoPreloader.preloadFrom(page, 0);
+        if (thumbPreloader != null) thumbPreloader.preloadFrom(page, 0);
+        if (uiStatePrecomputer != null) uiStatePrecomputer.precomputeFrom(page, 0);
+        vpReels.setCurrentItem(0, false);
+        if (isTabActive) controlPlayback(0);
     }
 
     // ── Following feed ────────────────────────────────────────────────────
@@ -1190,6 +1411,13 @@ public class ReelsFragment extends Fragment {
     }
 
     private void removeListeners() {
+        if (fypInFlight) {   // a one-shot FYP load was cut short (onStop): let the next start retry cleanly
+            fypInFlight = false;
+            fypLoadGen++;
+            fypFetched = null;
+            fypProfile = null;
+            loading = false;
+        }
         if (reelsListener != null) {
             FirebaseUtils.getReelsRef().removeEventListener(reelsListener);
             reelsListener = null;

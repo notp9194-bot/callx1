@@ -172,8 +172,17 @@ public class VideoTrimFilmstripView extends View {
 
     /** Call periodically during playback so the blue playhead line tracks the player. */
     public void setPlayheadPosition(long posMs) {
+        // PERF: called every frame during playback. The playhead only moves visibly when its
+        // pixel column changes, so skip the redraw for sub-pixel progress and, when it does
+        // move, invalidate just the strip around the old and new column (not the whole view).
+        final float oldX = xForMs(playheadMs);
         this.playheadMs = posMs;
-        invalidate();
+        if (getWidth() <= 0 || getHeight() <= 0 || durationMs <= 0) { invalidate(); return; }
+        final float newX = xForMs(posMs);
+        if ((int) oldX == (int) newX) return;
+        final float pad = 6f * density;
+        invalidate((int) (Math.min(oldX, newX) - pad), 0,
+                   (int) (Math.max(oldX, newX) + pad) + 1, getHeight());
     }
 
     /**

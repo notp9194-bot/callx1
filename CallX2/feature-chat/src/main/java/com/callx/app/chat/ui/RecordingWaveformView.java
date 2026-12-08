@@ -68,6 +68,7 @@ public class RecordingWaveformView extends View {
     private float gapPx;
     private float minBarHeightPx;
     private float dotRadiusPx;
+    private final float[] linePts = new float[MAX_CAPACITY * 4]; // all bars in one drawLines() call
 
     public RecordingWaveformView(Context context) {
         super(context);
@@ -178,6 +179,9 @@ public class RecordingWaveformView extends View {
         // edge, same as WhatsApp — older bars trail off to the left.
         float x = getWidth() - barWidthPx;
         float radius = barWidthPx / 2f;
+        int n = 0;
+        barPaint.setStrokeWidth(barWidthPx);
+        barPaint.setStrokeCap(Paint.Cap.ROUND);
 
         // Walk the primitive array newest-to-oldest by index — no
         // Iterator object, no boxing, just arithmetic on a fixed array.
@@ -195,12 +199,15 @@ public class RecordingWaveformView extends View {
                 canvas.drawCircle(dotCx + dotSpacing, centerY, dotRadiusPx, dotPaint);
             } else {
                 float barHeight = Math.max(minBarHeightPx, lvl * getHeight());
-                canvas.drawRoundRect(
-                        x, centerY - barHeight / 2f,
-                        x + barWidthPx, centerY + barHeight / 2f,
-                        radius, radius, barPaint);
+                // round caps extend by radius at both ends
+                float half = Math.max(0f, barHeight / 2f - radius);
+                linePts[n++] = x + radius;
+                linePts[n++] = centerY - half;
+                linePts[n++] = x + radius;
+                linePts[n++] = centerY + half + 0.01f;
             }
             x -= slot;
         }
+        if (n > 0) canvas.drawLines(linePts, 0, n, barPaint);
     }
 }

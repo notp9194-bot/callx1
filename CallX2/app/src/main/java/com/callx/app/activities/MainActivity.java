@@ -746,6 +746,7 @@ public class MainActivity extends AppCompatActivity
         startupQueue.add(() -> { startupBadgesStarted = true; startBadgeListeners(); });
         startupQueue.add(() -> com.callx.app.feed.StatusCardViewPool.warm(this, 7)); // v952: Status carousel cards pre-inflated off-thread
         startupQueue.add(this::prewarmTabLayouts);   // v1157: first tap on Status/Calls/Reels no longer pays cold inflate
+        startupQueue.add(() -> ReelsFragment.warmUp(this));   // v1236: cached first reel page + one pooled ExoPlayer ready before the first Reels tap
         if (reelsAvatarLoadedUrl != null) startupQueue.add(() -> loadReelsAvatarIntoNavTab());
         startupQueue.add(() -> loadMyAvatar());
         if (!recreatedForNight) {   // v1101: already done this launch — a theme rebuild must not redo network / worker work

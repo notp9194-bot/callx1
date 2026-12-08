@@ -11292,8 +11292,11 @@ public class MessagePagingAdapter
      * thread; only the two Toasts hop back to it.
      */
     // ── v847: voice-caption warm-up + off-main player release ───────────────
-    private final java.util.Set<String> voicePrefetched = java.util.Collections.newSetFromMap(
+    // static: survives chat close/reopen, so an already-warmed clip is not re-checked
+    private static final java.util.Set<String> voicePrefetched = java.util.Collections.newSetFromMap(
             new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    // auto-download policy said no: don't schedule again on every bind for a while
+    private static volatile long voicePolicyBlockedUntil;
 
     /** After the bubble has stayed bound for 400 ms (skips fast flings), download+decrypt the received
      *  clip into MediaCache on a background thread, so toggleAudio()'s cache-hit path plays at once. */
@@ -11302,6 +11305,7 @@ public class MessagePagingAdapter
         if (currentUid != null && currentUid.equals(m.senderId)) return; // own clip is already cached via put()
         final String mid = midOf(m);
         if (mid == null || voicePrefetched.contains(mid)) return;
+        if (android.os.SystemClock.elapsedRealtime() < voicePolicyBlockedUntil) return;
         final String url = m.voiceUrl, keyEnc = m.voiceKeyEnc, sender = m.senderId;
         h.itemView.postDelayed(() -> {
             int pos = h.getAdapterPosition();
@@ -11316,6 +11320,7 @@ public class MessagePagingAdapter
                     // so a metered / data-saver connection never pulls clips unprompted.
                     if (!com.callx.app.utils.MediaAutoDownloadPolicy.shouldAutoDownload(app, "audio")) {
                         voicePrefetched.remove(mid); // allow a later retry once the policy allows it
+                        voicePolicyBlockedUntil = android.os.SystemClock.elapsedRealtime() + 30_000L;
                         return;
                     }
                     if (com.callx.app.utils.MediaCache.getCached(app, url) != null) return;

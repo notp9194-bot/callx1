@@ -409,13 +409,28 @@ public class VoiceRecorder {
      * IllegalStateException in edge cases around start/stop).
      */
     public int getMaxAmplitudeSafe() {
-        if (starting || mediaRecorder == null) return 0;
-        try {
-            return mediaRecorder.getMaxAmplitude();
-        } catch (IllegalStateException e) {
-            return 0;
+        final MediaRecorder mr = mediaRecorder;
+        if (starting || mr == null) { lastAmplitude = 0; return 0; }
+        // getMaxAmplitude() is a call into the media server: run it off the UI thread
+        // and hand back the previous sample (one tick, ~100ms, behind).
+        if (!amplitudePending) {
+            amplitudePending = true;
+            AMP_EXEC.execute(() -> {
+                try {
+                    lastAmplitude = mr.getMaxAmplitude();
+                } catch (RuntimeException e) {   // recorder paused/released meanwhile
+                    lastAmplitude = 0;
+                } finally {
+                    amplitudePending = false;
+                }
+            });
         }
+        return lastAmplitude;
     }
+
+    private static final ExecutorService AMP_EXEC = Executors.newSingleThreadExecutor(r -> new Thread(r, "voice-amp"));
+    private volatile int lastAmplitude;
+    private volatile boolean amplitudePending;
 
     /** Cancel and discard the current recording (including any earlier
      *  paused segments) without saving. */
