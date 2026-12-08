@@ -1531,6 +1531,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
                 card = new NeonCardDrawable(v.getContext());
                 v.setBackground(card);
                 v.setForeground(com.callx.app.ui.NeonDrawables.chatRowRipple(v.getContext()));   // v1203: was fg_chat_row_ripple_neon.xml
+            } else {
+                v.setForeground(com.callx.app.ui.DefaultDrawables.chatRowRipple(v.getContext()));   // was fg_chat_row_ripple.xml per ViewHolder
             }
             verifiedSetter = value -> {
                 rowContent.setVerified(value);

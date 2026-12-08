@@ -17,7 +17,8 @@ import java.util.HashMap;
  * Each (res, size, tint) is rasterized ONCE; every row just shows the shared immutable bitmap.
  */
 public final class NeonIconCache {
-    private static final HashMap<String, Bitmap> CACHE = new HashMap<>();
+    /** v1208: exact (res,size) -> (tint -> bitmap); no String concat per lookup, no hash collisions. */
+    private static final HashMap<Long, HashMap<Integer, Bitmap>> CACHE = new HashMap<>();
 
     private NeonIconCache() { }
 
@@ -25,9 +26,11 @@ public final class NeonIconCache {
     @Nullable
     public static Bitmap get(Context ctx, int res, int sizePx, int tint) {
         if (sizePx <= 0) return null;
-        final String key = res + ":" + sizePx + ":" + tint;
+        final long key = (((long) res) << 32) | (sizePx & 0xFFFFFFFFL);
         synchronized (CACHE) {
-            Bitmap b = CACHE.get(key);
+            HashMap<Integer, Bitmap> byTint = CACHE.get(key);
+            if (byTint == null) { byTint = new HashMap<>(4); CACHE.put(key, byTint); }
+            Bitmap b = byTint.get(tint);
             if (b != null) return b;
             Drawable d = ContextCompat.getDrawable(ctx, res);
             if (d == null) return null;
@@ -39,7 +42,7 @@ public final class NeonIconCache {
             b = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
             d.setBounds(0, 0, sizePx, sizePx);
             d.draw(new Canvas(b));
-            CACHE.put(key, b);
+            byTint.put(tint, b);
             return b;
         }
     }

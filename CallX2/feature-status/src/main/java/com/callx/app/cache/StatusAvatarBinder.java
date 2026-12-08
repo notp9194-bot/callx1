@@ -121,8 +121,22 @@ public final class StatusAvatarBinder {
     /** No photo: coloured initial circle instead of the grey person icon. No-op when a photo exists. */
     public static void setInitialsIfNoPhoto(ImageView iv, String photo, String name, String uid) {
         if (photo != null && !photo.isEmpty()) return;
+        // v1211: same cached bitmap already on screen -> no new BitmapDrawable, no invalidate/relayout
+        final android.graphics.drawable.Drawable cur = iv.getDrawable();
+        final android.graphics.Bitmap cached = initialsBitmap(name, uid);
+        if (cached != null && cur instanceof android.graphics.drawable.BitmapDrawable
+                && ((android.graphics.drawable.BitmapDrawable) cur).getBitmap() == cached) {
+            iv.setTag(null);
+            return;
+        }
         iv.setImageDrawable(initialsDrawable(iv.getResources(), name, uid));
         iv.setTag(null);
+    }
+
+    /** v1211: cache lookup only (null on miss) — lets setInitialsIfNoPhoto detect "already showing this one". */
+    private static android.graphics.Bitmap initialsBitmap(String name, String uid) {
+        final String key = (uid == null ? "" : uid) + "|" + (name == null ? "" : name.trim());
+        synchronized (INITIALS_CACHE) { return INITIALS_CACHE.get(key); }
     }
 
     // v952: initials circles are rendered into a small shared bitmap once per (uid, name). A fresh InitialsAvatarDrawable per bind

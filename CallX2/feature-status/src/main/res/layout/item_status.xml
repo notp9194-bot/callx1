@@ -5,8 +5,7 @@
       android:orientation="horizontal"
       android:paddingHorizontal="16dp"
       android:paddingVertical="12dp"
-      android:gravity="center_vertical"
-      android:background="?attr/selectableItemBackground">
+      android:gravity="center_vertical">
 
       <!-- Avatar + ring + badge -->
       <FrameLayout
@@ -16,10 +15,9 @@
           <ImageView
               android:id="@+id/ring"
               android:layout_width="54dp"
-              android:layout_height="54dp"
-              android:src="@drawable/circle_status_unseen"/>
+              android:layout_height="54dp"/>
 
-          <de.hdodenhof.circleimageview.CircleImageView
+          <com.callx.app.ui.NeonCircleImageView
               android:id="@+id/iv_avatar"
               android:layout_width="47dp"
               android:layout_height="47dp"
@@ -29,10 +27,11 @@
           <!-- Unseen count badge (FIX: now wired in adapter) -->
           <TextView
               android:id="@+id/tv_badge"
-              android:layout_width="18dp"
+              android:layout_width="wrap_content"
               android:layout_height="18dp"
+              android:minWidth="18dp"
+              android:paddingHorizontal="4dp"
               android:layout_gravity="top|end"
-              android:background="#FF6200EE"
               android:textColor="@android:color/white"
               android:textSize="10sp"
               android:gravity="center"
@@ -69,7 +68,6 @@
                   android:layout_width="13dp"
                   android:layout_height="13dp"
                   android:layout_marginStart="3dp"
-                  android:src="@drawable/ic_verified_pink"
                   android:visibility="gone"
                   android:contentDescription="@string/status_verified_cd"/>
 

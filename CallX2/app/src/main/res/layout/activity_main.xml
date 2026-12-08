@@ -79,7 +79,6 @@
                     android:layout_height="38dp"
                     android:src="@drawable/ic_search"
                     app:tint="?attr/colorOnSurface"
-                    android:background="@drawable/bg_header_btn_ripple"
                     android:layout_marginEnd="4dp"
                     android:contentDescription="Search"/>
 
@@ -96,8 +95,7 @@
                         android:layout_gravity="center"
                         android:src="@drawable/ic_notifications"
                         app:tint="?attr/colorOnSurface"
-                        android:background="@drawable/bg_header_btn_ripple"
-                        android:contentDescription="Notifications"/>
+                            android:contentDescription="Notifications"/>
 
                     <TextView
                         android:id="@+id/tv_notif_badge"
@@ -113,7 +111,6 @@
                         android:textColor="#FFFFFF"
                         android:textSize="9sp"
                         android:gravity="center"
-                        android:background="@drawable/bg_unread_badge"
                         android:visibility="invisible"/>
                 </FrameLayout>
 
@@ -127,7 +124,6 @@
                     android:layout_height="38dp"
                     android:src="@drawable/ic_more_vert_toolbar"
                     app:tint="?attr/colorOnSurface"
-                    android:background="@drawable/bg_header_btn_ripple"
                     android:contentDescription="More options"/>
 
                 <!-- v244: avatar removed — tap-to-open-Settings moved to the

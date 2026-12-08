@@ -5,8 +5,7 @@
     android:orientation="horizontal"
     android:paddingHorizontal="16dp"
     android:paddingVertical="12dp"
-    android:gravity="center_vertical"
-    android:background="?attr/selectableItemBackground">
+    android:gravity="center_vertical">
 
     <!-- Avatar + ring + add icon -->
     <FrameLayout
@@ -18,10 +17,9 @@
             android:id="@+id/ring"
             android:layout_width="54dp"
             android:layout_height="54dp"
-            android:src="@drawable/circle_status_unseen"
             android:visibility="gone"/>
 
-        <de.hdodenhof.circleimageview.CircleImageView
+        <com.callx.app.ui.NeonCircleImageView
             android:id="@+id/iv_avatar"
             android:layout_width="47dp"
             android:layout_height="47dp"
@@ -34,9 +32,6 @@
             android:layout_width="20dp"
             android:layout_height="20dp"
             android:layout_gravity="bottom|end"
-            android:src="@android:drawable/ic_input_add"
-            android:background="#006200EE"
-            android:tint="@android:color/white"
             android:padding="2dp"/>
     </FrameLayout>
 

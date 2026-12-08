@@ -348,6 +348,9 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         if (com.callx.app.ui.NeonTheme.ON) {
             v.findViewById(R.id.btn_chat_filter).setOnClickListener(this::showFilterMenu);
             v.findViewById(R.id.chat_search_container).setBackground(com.callx.app.ui.NeonDrawables.search(v.getContext()));
+        } else {
+            v.findViewById(R.id.chat_search_container).setBackground(
+                    com.callx.app.ui.DefaultDrawables.res(v.getContext(), com.callx.app.core.R.drawable.bg_search_field));
         }
         com.callx.app.debug.TabOpenPerfLog.mark("fragment_chats inflated");
         RecyclerView rv  = v.findViewById(R.id.rv_chats);

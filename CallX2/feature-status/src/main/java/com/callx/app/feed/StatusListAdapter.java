@@ -798,9 +798,10 @@ package com.callx.app.feed;
               h.ring.setVisibility(View.GONE);
               setTextIfChanged(h.tvName, ctx.getText(R.string.status_card_my_status));
               setTextIfChanged(h.tvSub, ctx.getText(R.string.status_my_tap_to_add));
-              h.ivAvatar.setImageResource(R.drawable.ic_person);
+              if (!h.placeholderShown) { h.ivAvatar.setImageResource(R.drawable.ic_person); h.placeholderShown = true; }   // v1211
               if (h.ivThumb != null) h.ivThumb.setVisibility(View.GONE);
           } else {
+              h.placeholderShown = false;
               StatusItem latest = myStatuses.get(myStatuses.size() - 1);
               h.ring.setVisibility(View.VISIBLE);
               final String color = latest.ringColor;
@@ -891,14 +892,21 @@ package com.callx.app.feed;
           }
       };
 
-      /** Neon rows show a 44dp thumbnail; default theme keeps its previous decode size. */
+      /** iv_thumb is 44dp in BOTH themes: decode at that size (was 480x853 = ~1.6MB per row in the default theme). */
+      private static int sThumbPx, sThumbDensityKey;
+
       private static int thumbW(Context c) {
-          return com.callx.app.ui.NeonTheme.ON
-                  ? Math.round(44f * c.getResources().getDisplayMetrics().density) : 480;
+          final float d = c.getResources().getDisplayMetrics().density;
+          final int k = Float.floatToIntBits(d);
+          if (sThumbPx == 0 || sThumbDensityKey != k) {
+              sThumbPx = Math.round(44f * d);
+              sThumbDensityKey = k;
+          }
+          return sThumbPx;
       }
 
       private static int thumbH(Context c) {
-          return com.callx.app.ui.NeonTheme.ON ? thumbW(c) : 853;
+          return thumbW(c);
       }
 
       /** setText() relayouts even for identical text; skip it. */
@@ -1072,6 +1080,8 @@ package com.callx.app.feed;
           android.animation.ObjectAnimator pulse;
           Runnable skeletonTimeout;
           View fadeL, fadeR;
+          private static android.graphics.drawable.Drawable.ConstantState sFadeL, sFadeR;   // v1210
+          private static int sFadeSurface;
           /** Shows each edge fade only while the list can actually scroll that way (and is visible). */
           TextView tvEmpty;
           void bindEmpty(String q) {
@@ -1159,18 +1169,27 @@ package com.callx.app.feed;
               if (fadeL != null && fadeR != null) {
                   final int surface = com.google.android.material.color.MaterialColors.getColor(
                           v, com.google.android.material.R.attr.colorSurface);
-                  final int clear = surface & 0x00FFFFFF; // same RGB, alpha 0 → no grey banding
-                  fadeL.setBackground(new android.graphics.drawable.GradientDrawable(
-                          android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ surface, clear }));
-                  fadeR.setBackground(new android.graphics.drawable.GradientDrawable(
-                          android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ clear, surface }));
+                  // v1210: gradient built ONCE per surface colour; each holder gets a cheap newDrawable() off the shared state
+                  if (sFadeL == null || sFadeSurface != surface) {
+                      final int clear = surface & 0x00FFFFFF; // same RGB, alpha 0 → no grey banding
+                      sFadeL = new android.graphics.drawable.GradientDrawable(
+                              android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ surface, clear }).getConstantState();
+                      sFadeR = new android.graphics.drawable.GradientDrawable(
+                              android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ clear, surface }).getConstantState();
+                      sFadeSurface = surface;
+                  }
+                  fadeL.setBackground(sFadeL.newDrawable());
+                  fadeR.setBackground(sFadeR.newDrawable());
               }
               }
           }
       }
 
       static class MyStatusVH extends RecyclerView.ViewHolder {
+          private static android.graphics.Bitmap sAddBmp;   // v1208
+          private static int sAddPx;
           boolean listenersSet;
+          boolean placeholderShown;                     // v1211: ic_person already set by the empty-state branch
           String ringColor, ringMode;
           String thumbKey;                              // v1200: URL currently loaded into ivThumb
           String subText, subExp;                       // v1199: cached my-status sub line + its key
@@ -1189,16 +1208,21 @@ package com.callx.app.feed;
               ivThumb  = v.findViewById(R.id.iv_thumb);
               if (com.callx.app.ui.NeonTheme.ON) {
                   v.setBackground(com.callx.app.ui.NeonDrawables.row(v.getContext()));
-                  // v1207: shared pre-tinted bitmap instead of android:tint (no per-row mutate()/raster cache);
-                  // 20dp view - 2*2dp padding = 16dp
-                  final android.content.Context nc = v.getContext();
-                  final int px = Math.round(16f * nc.getResources().getDisplayMetrics().density);
-                  final android.graphics.Bitmap b = com.callx.app.ui.NeonIconCache.get(
-                          nc, android.R.drawable.ic_input_add, px, 0xFFFFFFFF);
-                  if (ivAdd != null) {
-                      if (b != null) ivAdd.setImageBitmap(b);
-                      else { ivAdd.setImageResource(android.R.drawable.ic_input_add); ivAdd.setColorFilter(0xFFFFFFFF); }
-                  }
+              } else {
+                  v.setBackground(com.callx.app.ui.DefaultDrawables.selectable(v.getContext()));   // shared state, no ?attr resolve per row
+              }
+              // v1210: shared pre-tinted bitmap for BOTH themes (classic used android:tint -> per-row mutate()/raster cache);
+              // 20dp view - 2*2dp padding = 16dp
+              final android.content.Context nc = v.getContext();
+              final int px = Math.round(16f * nc.getResources().getDisplayMetrics().density);
+              android.graphics.Bitmap b = sAddBmp;
+              if (b == null || sAddPx != px) {   // v1208: static fast path, no key/lock per holder
+                  b = com.callx.app.ui.NeonIconCache.get(nc, android.R.drawable.ic_input_add, px, 0xFFFFFFFF);
+                  sAddBmp = b; sAddPx = px;
+              }
+              if (ivAdd != null) {
+                  if (b != null) ivAdd.setImageBitmap(b);
+                  else { ivAdd.setImageResource(android.R.drawable.ic_input_add); ivAdd.setColorFilter(0xFFFFFFFF); }
               }
           }
       }
@@ -1207,6 +1231,9 @@ package com.callx.app.feed;
           TextView tvHeader;
           HeaderVH(View v) { super(v); tvHeader = v.findViewById(R.id.tv_header); }
       }
+
+      private static android.graphics.Bitmap sVerifiedBmp;
+      private static int sVerifiedPx;
 
       static class ContactVH extends RecyclerView.ViewHolder {
           long boundTs;
@@ -1235,10 +1262,25 @@ package com.callx.app.feed;
               ivThumb    = v.findViewById(R.id.iv_thumb);
               tvReaction = v.findViewById(R.id.tv_reaction);
               tvCfBadge  = v.findViewById(R.id.tv_cf_badge); // FIX: new
+              if (ivVerified != null) {   // layout no longer carries android:src (vector was parsed per row even while GONE)
+                  final android.content.Context vc = v.getContext();
+                  final int vpx = Math.round(13f * vc.getResources().getDisplayMetrics().density);
+                  android.graphics.Bitmap vb = sVerifiedBmp;
+                  if (vb == null || sVerifiedPx != vpx) {
+                      vb = com.callx.app.ui.NeonIconCache.get(vc, com.callx.app.core.R.drawable.ic_verified_pink, vpx, 0);
+                      sVerifiedBmp = vb; sVerifiedPx = vpx;
+                  }
+                  if (vb != null) ivVerified.setImageBitmap(vb);
+                  else ivVerified.setImageResource(com.callx.app.core.R.drawable.ic_verified_pink);
+              }
               if (com.callx.app.ui.NeonTheme.ON) {
                   final android.content.Context nc = v.getContext();
                   v.setBackground(com.callx.app.ui.NeonDrawables.row(nc));
                   if (tvBadge != null) tvBadge.setBackground(com.callx.app.ui.NeonDrawables.badge(nc));
+              } else {
+                  final android.content.Context dc = v.getContext();
+                  v.setBackground(com.callx.app.ui.DefaultDrawables.selectable(dc));
+                  if (tvBadge != null) tvBadge.setBackground(com.callx.app.ui.DefaultDrawables.pill(dc, 0xFF6200EE));
               }
           }
       }

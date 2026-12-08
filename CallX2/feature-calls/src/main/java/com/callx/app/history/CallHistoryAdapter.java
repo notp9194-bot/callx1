@@ -59,6 +59,9 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
     private static final Object PAYLOAD_AVATAR    = new Object();
 
     // ── Style table: kind = 0 no_answer, 1 missed, 2 incoming, 3 outgoing ──────────────────────────
+    // v1208: process-wide icon bitmaps (main-thread only; set once, read by every VH)
+    private static Bitmap sPhoneBmp, sVerifiedBmp;
+    private static int sPhonePx, sPhoneTint, sVerifiedPx;
     private static final int[] NAME_COLOR = {0xFFF97316, 0xFFEF4444, 0xFFF59E0B, 0xFF22C55E};
     private static final int[] META_COLOR = {0xFFF97316, 0xFFEF4444, 0xFFF59E0B, 0xFF64748B};
     private static final String[] LABEL_AUDIO = {
@@ -392,7 +395,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         final TextView tvName, tvMeta;
         final ImageButton btnCallBack;
         final FrameLayout avatarHost;
-        final ImageView ivAvatar;   // v1205: NeonCircleImageView (neon) or CircleImageView (classic)
+        final ImageView ivAvatar;   // v1210: NeonCircleImageView in both themes
 
         // last-bound values (guards for every setter)
         String name, meta, avatarPhoto, uid;
@@ -408,17 +411,24 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         VH(View v) {
             super(v);
             final Context ctx = v.getContext();
-            if (com.callx.app.ui.NeonTheme.ON) v.setBackground(com.callx.app.ui.NeonDrawables.row(ctx));
+            v.setBackground(com.callx.app.ui.NeonTheme.ON
+                    ? com.callx.app.ui.NeonDrawables.row(ctx)
+                    : com.callx.app.ui.DefaultDrawables.callRow(ctx));   // shared state, no XML ripple/selector/3 shapes per row
             tvName      = v.findViewById(R.id.tv_name);
             tvMeta      = v.findViewById(R.id.tv_meta);
             btnCallBack = v.findViewById(R.id.btn_call_back);
             avatarHost  = v.findViewById(R.id.avatar_host);
             ivAvatar    = v.findViewById(R.id.iv_avatar);
-            if (com.callx.app.ui.NeonTheme.ON) {
-                // v1205: shared pre-tinted bitmap (was ic_phone + android:tint -> per-row VectorDrawable mutate + raster cache)
-                final Bitmap phone = com.callx.app.ui.NeonIconCache.get(ctx, com.callx.app.core.R.drawable.ic_phone,
-                        Math.round(24f * ctx.getResources().getDisplayMetrics().density),
-                        ctx.getColor(com.callx.app.core.R.color.text_secondary));
+            {
+                // v1210: now for classic too. v1205: shared pre-tinted bitmap (was ic_phone + android:tint -> per-row VectorDrawable mutate + raster cache)
+                // v1208: static fast path — no String key / lock per holder after the first row
+                final int phonePx = Math.round(24f * ctx.getResources().getDisplayMetrics().density);
+                final int phoneTint = ctx.getColor(com.callx.app.core.R.color.text_secondary);
+                Bitmap phone = sPhoneBmp;
+                if (phone == null || sPhonePx != phonePx || sPhoneTint != phoneTint) {
+                    phone = com.callx.app.ui.NeonIconCache.get(ctx, com.callx.app.core.R.drawable.ic_phone, phonePx, phoneTint);
+                    sPhoneBmp = phone; sPhonePx = phonePx; sPhoneTint = phoneTint;
+                }
                 if (phone != null) btnCallBack.setImageBitmap(phone);
                 else btnCallBack.setImageResource(R.drawable.ic_phone);
             }
@@ -428,8 +438,15 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
                 if (isVerified == verified) return;
                 verified = isVerified;
                 if (isVerified && verifiedDrawable == null) {
-                    verifiedDrawable = ContextCompat.getDrawable(ctx,
-                        com.callx.app.core.R.drawable.ic_verified_pink);
+                    // v1208: shared pre-rasterized bitmap (was a per-holder VectorDrawable parse)
+                    Bitmap vb = sVerifiedBmp;
+                    if (vb == null || sVerifiedPx != iconPx) {
+                        vb = com.callx.app.ui.NeonIconCache.get(ctx, com.callx.app.core.R.drawable.ic_verified_pink, iconPx, 0);
+                        sVerifiedBmp = vb; sVerifiedPx = iconPx;
+                    }
+                    verifiedDrawable = vb != null
+                        ? new android.graphics.drawable.BitmapDrawable(ctx.getResources(), vb)
+                        : ContextCompat.getDrawable(ctx, com.callx.app.core.R.drawable.ic_verified_pink);
                     if (verifiedDrawable != null) verifiedDrawable.setBounds(0, 0, iconPx, iconPx);
                 }
                 tvName.setCompoundDrawablesRelative(null, null, isVerified ? verifiedDrawable : null, null);
@@ -489,13 +506,17 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
         Drawable icon(int styleKey, int kind, boolean isVideo) {
             Drawable d = icons[styleKey];
             if (d == null) {
-                d = ContextCompat.getDrawable(itemView.getContext(),
-                    isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone);
-                if (d != null) {
-                    d = d.mutate();
-                    d.setTint(NAME_COLOR[kind]);
-                    d.setBounds(0, 0, iconPx, iconPx);
+                final Context c = itemView.getContext();
+                final int res = isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone;
+                // v1208: 8 shared tinted bitmaps for the whole list (was a vector parse + mutate per holder per style)
+                final Bitmap b = com.callx.app.ui.NeonIconCache.get(c, res, iconPx, NAME_COLOR[kind]);
+                if (b != null) {
+                    d = new android.graphics.drawable.BitmapDrawable(c.getResources(), b);
+                } else {
+                    d = ContextCompat.getDrawable(c, res);
+                    if (d != null) { d = d.mutate(); d.setTint(NAME_COLOR[kind]); }
                 }
+                if (d != null) d.setBounds(0, 0, iconPx, iconPx);
                 icons[styleKey] = d;
             }
             return d;

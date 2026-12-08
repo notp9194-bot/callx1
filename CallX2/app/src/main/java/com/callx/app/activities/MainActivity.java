@@ -901,6 +901,15 @@ public class MainActivity extends AppCompatActivity
                 setNeonBg(root, R.id.tv_header_fav_badge, com.callx.app.ui.NeonDrawables.badge(nc));
                 setNeonBg(root, R.id.tv_notif_badge, com.callx.app.ui.NeonDrawables.badge(nc));
             });
+        } else {
+            // default theme: same code-built shared states as neon (was 3x ripple XML with ?attr + badge XML in activity_main)
+            final View root = binding.getRoot();
+            final android.content.Context dc = root.getContext();
+            setNeonBg(root, R.id.btn_search_toolbar, com.callx.app.ui.DefaultDrawables.headerButton(dc));
+            setNeonBg(root, R.id.btn_notifications_toolbar, com.callx.app.ui.DefaultDrawables.headerButton(dc));
+            setNeonBg(root, R.id.btn_more_toolbar, com.callx.app.ui.DefaultDrawables.headerButton(dc));
+            root.post(() -> setNeonBg(root, R.id.tv_notif_badge, com.callx.app.ui.DefaultDrawables.pill(dc,
+                    androidx.core.content.ContextCompat.getColor(dc, R.color.action_call_accept))));
         }
         // v949: return-to-call banner + voice mini player are ViewStubs, resolved lazily (ensureReturnBanner /
         // ensureMiniPlayer) — not even inflated unless a call / voice note is active.
@@ -2304,8 +2313,8 @@ public class MainActivity extends AppCompatActivity
         if (chatsChromeState == (chats ? 1 : 0)) return;
         chatsChromeState = chats ? 1 : 0;
         binding.bottomNav.setNeon(chats);
-        binding.fabAction.setBackgroundTintList(android.content.res.ColorStateList.valueOf(chats ? 0xFF10D955
-                : androidx.core.content.ContextCompat.getColor(this, R.color.brand_primary)));
+        binding.fabAction.setBackgroundTintList(com.callx.app.ui.DefaultDrawables.solidCsl(chats ? 0xFF10D955
+                : androidx.core.content.ContextCompat.getColor(this, R.color.brand_primary)));   // shared CSL, no alloc per tab switch
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             binding.fabAction.setOutlineSpotShadowColor(chats ? 0xFF1BF25E : 0xFF000000);
             binding.fabAction.setOutlineAmbientShadowColor(chats ? 0xFF1BF25E : 0xFF000000);

@@ -51,14 +51,14 @@ final class ChatFilterChipView extends TextView {
             setCompoundDrawablePadding(Math.round(8f * c.getResources().getDisplayMetrics().density));
         }
         } else {
-        setTextColor(ContextCompat.getColorStateList(c, R.color.chat_chip_text));
+        setTextColor(com.callx.app.ui.DefaultDrawables.csl(c, R.color.chat_chip_text));   // parsed once
         }
         setMaxLines(1);
         setEllipsize(android.text.TextUtils.TruncateAt.END);
         setClickable(true);
         setFocusable(true);
         if (com.callx.app.ui.NeonTheme.ON) setBackground(com.callx.app.ui.NeonDrawables.chip(c));
-        else setBackgroundResource(R.drawable.bg_chat_chip);
+        else setBackground(com.callx.app.ui.DefaultDrawables.res(c, R.drawable.bg_chat_chip));   // selector parsed once, shared state
         setText(label);
     }
 
