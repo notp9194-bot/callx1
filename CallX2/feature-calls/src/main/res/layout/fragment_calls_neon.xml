@@ -175,7 +175,7 @@
             android:text="View contacts"
             android:textColor="@color/text_secondary"
             android:textSize="13sp"
-            android:background="@drawable/chip_unselected"
+            android:background="@null"
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
             android:paddingTop="6dp"

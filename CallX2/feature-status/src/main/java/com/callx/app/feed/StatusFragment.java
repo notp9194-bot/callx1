@@ -152,6 +152,61 @@ public class StatusFragment extends BaseFragment {
         finally { com.callx.app.utils.StatusPerf.end(); }
     }
 
+    /**
+     * v1197: the status list (my-status, carousel, headers, contact rows, channel rows) used to inflate every holder
+     * synchronously in the first layout/scroll. Once the first data is in the ConcatAdapter we create the missing
+     * holders for the view types actually present (2 per main-thread idle callback) and park them in the
+     * RecyclerView's own pool — same technique as CallsFragment.warmRowPool, but keyed by the ConcatAdapter's
+     * real (isolated) view types, so no type ids are guessed.
+     */
+    private void warmStatusRowPool(final RecyclerView rv, final ConcatAdapter ca) {
+        if (ca.getItemCount() > 0) { startStatusRowWarm(rv, ca); return; }
+        final boolean[] fired = {false};
+        final RecyclerView.AdapterDataObserver obs = new RecyclerView.AdapterDataObserver() {
+            private void fire() {
+                if (fired[0] || ca.getItemCount() <= 0) return;
+                fired[0] = true;
+                rv.post(() -> {
+                    try { ca.unregisterAdapterDataObserver(this); } catch (Throwable ignored) { }
+                });
+                startStatusRowWarm(rv, ca);
+            }
+            @Override public void onChanged() { fire(); }
+            @Override public void onItemRangeInserted(int positionStart, int itemCount) { fire(); }
+        };
+        ca.registerAdapterDataObserver(obs);
+    }
+
+    private void startStatusRowWarm(final RecyclerView rv, final ConcatAdapter ca) {
+        android.os.Looper.myQueue().addIdleHandler(new android.os.MessageQueue.IdleHandler() {
+            @Override public boolean queueIdle() {
+                if (!isAdded() || getView() == null || rv.getAdapter() != ca) return false;
+                final int n = Math.min(ca.getItemCount(), 40);
+                if (n <= 0) return false;
+                final android.util.SparseIntArray seen = new android.util.SparseIntArray();
+                for (int i = 0; i < n; i++) {
+                    final int vt = ca.getItemViewType(i);
+                    seen.put(vt, seen.get(vt) + 1);
+                }
+                final RecyclerView.RecycledViewPool pool = rv.getRecycledViewPool();
+                int made = 0;
+                boolean more = false;
+                for (int k = 0; k < seen.size(); k++) {
+                    final int vt = seen.keyAt(k);
+                    final int want = seen.valueAt(k) >= 3 ? 6 : 1;   // repeated row type -> a few; singleton (header, my-status, carousel, footer) -> one
+                    pool.setMaxRecycledViews(vt, Math.max(want, 5));
+                    int have = pool.getRecycledViewCount(vt);
+                    while (have < want && made < 2) {
+                        pool.putRecycledView(ca.createViewHolder(rv, vt));
+                        have++; made++;
+                    }
+                    if (have < want) more = true;
+                }
+                return more;
+            }
+        });
+    }
+
     private View onCreateViewImpl(@NonNull LayoutInflater inflater,
                              @Nullable ViewGroup parent,
                              @Nullable Bundle savedInstanceState) {
@@ -225,6 +280,8 @@ public class StatusFragment extends BaseFragment {
         rv.setLayoutManager(new LinearLayoutManager(getContext()));
         com.callx.app.utils.RecyclerViewFrictionTuner.applyReducedFriction(rv);
         rv.setItemAnimator(null);
+        rv.setHasFixedSize(true);          // v1199: rv is match_parent, so item changes never need a self-measure pass
+        rv.setItemViewCacheSize(4);        // v1199: same as Calls tab — short back-scrolls rebind nothing
 
         // v731: a recreated fragment (ViewPager2 destroys it 2+ tabs away) starts from the last known tray, not from nothing
         restoredFromState = StatusTabState.restore(myUid(), statusMap, myStatuses, seenMap, blockedUids);
@@ -302,6 +359,7 @@ public class StatusFragment extends BaseFragment {
             new ConcatAdapter.Config.Builder().setIsolateViewTypes(true).build(),
             statusAdapter, channelAdapter);
         rv.setAdapter(concatAdapter);
+        warmStatusRowPool(rv, concatAdapter);   // v1197: neon (and default) status/channel rows are created in idle time, not inside the first scroll
 
         // FABs
         com.google.android.material.floatingactionbutton.FloatingActionButton fabCamera =
@@ -330,21 +388,24 @@ public class StatusFragment extends BaseFragment {
         // deliberate scroll warms several rows ahead via
         // StatusAvatarBinder.prefetch() (disk-bytes-only, decode deferred to
         // a real bind — see that method's doc).
+        final android.content.Context prefetchCtx = requireContext().getApplicationContext();   // v1200: resolved once, not per scroll event
         rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
             private long lastTimeMs = 0L;
 
             @Override public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                // v1200: velocity first — a fast fling (prefetch depth 0) returns before any layout-manager query.
+                long now = android.os.SystemClock.elapsedRealtime();
+                long dt = lastTimeMs == 0L ? 0L : (now - lastTimeMs);
+                float velocity = (dt > 0) ? Math.abs(dy) / (float) dt : 0f;
+                lastTimeMs = now;
+                if (velocity >= 3.5f) return;   // = StatusAvatarBinder.FAST_FLING_THRESHOLD (DEPTH_FAST = 0)
+
                 LinearLayoutManager lm = (LinearLayoutManager) recyclerView.getLayoutManager();
                 if (lm == null || statusAdapter == null) return;
                 int lastVisible = lm.findLastVisibleItemPosition();
                 if (lastVisible < 0) return;
 
-                long now = android.os.SystemClock.elapsedRealtime();
-                long dt = lastTimeMs == 0L ? 0L : (now - lastTimeMs);
-                float velocity = (dt > 0) ? Math.abs(dy) / (float) dt : 0f;
-                lastTimeMs = now;
-
-                com.callx.app.cache.StatusAvatarBinder.prefetch(requireContext(),
+                com.callx.app.cache.StatusAvatarBinder.prefetch(prefetchCtx,
                         statusAdapter.contactAvatarSource(), lastVisible + 1, velocity);
             }
         });

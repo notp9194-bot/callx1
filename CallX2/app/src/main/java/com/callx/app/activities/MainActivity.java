@@ -890,8 +890,11 @@ public class MainActivity extends AppCompatActivity
             setNeonBg(root, R.id.btn_search_toolbar, com.callx.app.ui.NeonDrawables.headerButton(nc));
             setNeonBg(root, R.id.btn_notifications_toolbar, com.callx.app.ui.NeonDrawables.headerButton(nc));
             setNeonBg(root, R.id.btn_more_toolbar, com.callx.app.ui.NeonDrawables.headerButton(nc));
-            setNeonBg(root, R.id.tv_header_fav_badge, com.callx.app.ui.NeonDrawables.badge(nc));
-            setNeonBg(root, R.id.tv_notif_badge, com.callx.app.ui.NeonDrawables.badge(nc));
+            // v1197: badges are GONE until a count arrives -> built after first frame is queued, not in the inflate burst.
+            root.post(() -> {
+                setNeonBg(root, R.id.tv_header_fav_badge, com.callx.app.ui.NeonDrawables.badge(nc));
+                setNeonBg(root, R.id.tv_notif_badge, com.callx.app.ui.NeonDrawables.badge(nc));
+            });
         }
         // v949: return-to-call banner + voice mini player are ViewStubs, resolved lazily (ensureReturnBanner /
         // ensureMiniPlayer) — not even inflated unless a call / voice note is active.

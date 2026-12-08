@@ -29,26 +29,33 @@ public final class NeonBackground extends Drawable {
         }
     }
 
-    private static final String PREF = "neon_bg_size";
+    private static final String PREF = NeonExec.PREFS;
 
     /** v1193: call from Application.onCreate (UI thread). Rasterises the last-seen window size off-thread,
      *  so the first MainActivity frame already finds sBmp and skips drawColor + path build + raster. */
     public static void prewarm(android.content.Context app) {
         try {
             if (sBmp != null) return;
-            final android.content.SharedPreferences sp = app.getSharedPreferences(PREF, 0);
-            final int w = sp.getInt("w", 0), h = sp.getInt("h", 0);
-            if (w <= 0 || h <= 0) return;
-            new NeonBackground(app).setBounds(0, 0, w, h);   // onBoundsChange -> renderAsync -> publishes sBmp
+            final android.content.Context ctx = app.getApplicationContext() != null ? app.getApplicationContext() : app;
+            NeonExec.io().execute(() -> {   // v1202: prefs file load stays off the main thread
+                try {
+                    final android.content.SharedPreferences sp = ctx.getSharedPreferences(PREF, 0);
+                    final int w = sp.getInt("bg_w", 0), h = sp.getInt("bg_h", 0);
+                    if (w <= 0 || h <= 0) return;
+                    NeonExec.main().post(() -> {
+                        try {
+                            if (sBmp == null) new NeonBackground(ctx).setBounds(0, 0, w, h);   // onBoundsChange -> renderAsync -> publishes sBmp
+                        } catch (Throwable ignored) { }
+                    });
+                } catch (Throwable ignored) { }
+            });
         } catch (Throwable ignored) { }
     }
 
     private Bitmap cache;
     private final Paint blit = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-    private static final java.util.concurrent.ExecutorService RENDER =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
-    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final android.os.Handler main = NeonExec.main();
     private int generation;
 
     /** Last raster, shared across Activity re-creates. UI thread only. */
@@ -70,7 +77,7 @@ public final class NeonBackground extends Drawable {
         // v1195: dark (near-black) base is exactly representable in RGB_565 → half the memory and half the
         // per-frame sampling bandwidth of this full-screen layer; dithered gradients. Light base keeps ARGB_8888.
         final boolean lowMem = Color.red(base) < 16 && Color.green(base) < 16 && Color.blue(base) < 16;
-        RENDER.execute(() -> {
+        NeonExec.io().execute(() -> {
             final Bitmap bmp = Bitmap.createBitmap(Math.max(1, w / 2), Math.max(1, h / 2),
                     lowMem ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888);
             final Canvas c = new Canvas(bmp);
@@ -88,7 +95,7 @@ public final class NeonBackground extends Drawable {
                 final boolean sizeChanged = sW != w || sH != h;
                 sBmp = bmp; sW = w; sH = h; sBase = base; sA = waveA; sB = waveB; sAccent = accent;
                 if (sizeChanged) {   // persist only when the size actually changed
-                    try { appCtx.getSharedPreferences(PREF, 0).edit().putInt("w", w).putInt("h", h).apply(); }
+                    try { appCtx.getSharedPreferences(PREF, 0).edit().putInt("bg_w", w).putInt("bg_h", h).apply(); }
                     catch (Throwable ignored) { }
                 }
                 invalidateSelf();

@@ -818,10 +818,20 @@ package com.callx.app.feed;
                   h.ringMode = latest.ringMode;
               }
               setTextIfChanged(h.tvName, ctx.getText(R.string.status_card_my_status));
-              String timeSub = timeFmt.format(new java.util.Date(latest.timestamp != null ? latest.timestamp : 0));
-              setTextIfChanged(h.tvSub, timeSub + " \u00B7 "
-                      + ctx.getResources().getQuantityString(R.plurals.status_my_updates, myStatuses.size(), myStatuses.size())
-                      + " \u00B7 " + latest.getExpiryLabel());
+              // v1199: the sub line is rebuilt only when timestamp / count / expiry bucket / time-format epoch change
+              // (was a new Date + SimpleDateFormat.format + plurals lookup + 2 concats on EVERY bind).
+              final long mts = latest.timestamp != null ? latest.timestamp : 0L;
+              final int mcount = myStatuses.size();
+              final int mep = com.callx.app.utils.FastTime.epoch();
+              final String exp = latest.getExpiryLabel();
+              if (h.subText == null || mts != h.subTs || mcount != h.subCount || mep != h.subEpoch
+                      || !exp.equals(h.subExp)) {
+                  h.subTs = mts; h.subCount = mcount; h.subEpoch = mep; h.subExp = exp;
+                  h.subText = timeFmt.format(new java.util.Date(mts)) + " \u00B7 "
+                          + ctx.getResources().getQuantityString(R.plurals.status_my_updates, mcount, mcount)
+                          + " \u00B7 " + exp;
+              }
+              setTextIfChanged(h.tvSub, h.subText);
               // FIX (deep avatar pipeline): shared AvatarSizeTier + density/
               // WebP-AVIF aware URL, L2/L3 reuse, and blur-up thumbnail —
               // see StatusAvatarBinder class doc. This row is always bound
@@ -834,9 +844,12 @@ package com.callx.app.feed;
                   String thumbUrl = cardThumb(latest);
                   if (thumbUrl != null && !thumbUrl.isEmpty()) {
                       h.ivThumb.setVisibility(View.VISIBLE);
-                      Glide.with(ctx).load(thumbUrl).centerCrop()
-                          .override(thumbW(ctx), thumbH(ctx)).into(h.ivThumb);
-                  } else h.ivThumb.setVisibility(View.GONE);
+                      if (!thumbUrl.equals(h.thumbKey)) {   // v1200: same URL already loaded in this holder -> no new Glide request
+                          h.thumbKey = thumbUrl;
+                          Glide.with(ctx).load(thumbUrl).centerCrop()
+                              .override(thumbW(ctx), thumbH(ctx)).into(h.ivThumb);
+                      }
+                  } else { h.thumbKey = null; h.ivThumb.setVisibility(View.GONE); }
               }
           }
       }
@@ -939,9 +952,11 @@ package com.callx.app.feed;
               custom = h.customRing;
           }
           if (custom == null) {
-              h.ring.setImageResource(isMuted ? R.drawable.circle_status_seen
-                      : e.unseenCount > 0 ? R.drawable.circle_status_unseen : R.drawable.circle_status_seen);
+              final int res = isMuted ? R.drawable.circle_status_seen
+                      : e.unseenCount > 0 ? R.drawable.circle_status_unseen : R.drawable.circle_status_seen;
+              if (res != h.ringRes) { h.ringRes = res; h.ring.setImageResource(res); }   // v1200: skip when unchanged
           } else if (h.ring.getDrawable() != custom) {
+              h.ringRes = 0;
               h.ring.setImageDrawable(custom);
           }
           h.ring.setAlpha(isMuted ? 0.4f : 1f);
@@ -992,9 +1007,12 @@ package com.callx.app.feed;
               h.ivThumb.setClipToOutline(isMuted);
               if (url != null && !url.isEmpty()) {
                   h.ivThumb.setVisibility(View.VISIBLE);
-                  Glide.with(ctx).load(url).centerCrop()
-                          .override(thumbW(ctx), thumbH(ctx)).into(h.ivThumb);
-              } else h.ivThumb.setVisibility(View.GONE);
+                  if (!url.equals(h.thumbKey)) {   // v1200: seen/mute/time rebinds with the same URL start no Glide request
+                      h.thumbKey = url;
+                      Glide.with(ctx).load(url).centerCrop()
+                              .override(thumbW(ctx), thumbH(ctx)).into(h.ivThumb);
+                  }
+              } else { h.thumbKey = null; h.ivThumb.setVisibility(View.GONE); }
           }
 
           if (h.tvReaction != null) {
@@ -1154,6 +1172,9 @@ package com.callx.app.feed;
       static class MyStatusVH extends RecyclerView.ViewHolder {
           boolean listenersSet;
           String ringColor, ringMode;
+          String thumbKey;                              // v1200: URL currently loaded into ivThumb
+          String subText, subExp;                       // v1199: cached my-status sub line + its key
+          long subTs; int subCount; int subEpoch = Integer.MIN_VALUE;
           android.graphics.drawable.Drawable customRing;
           CircleImageView ivAvatar;
           ImageView ivAdd, ring, ivThumb;
@@ -1177,6 +1198,8 @@ package com.callx.app.feed;
 
       static class ContactVH extends RecyclerView.ViewHolder {
           long boundTs;
+          String thumbKey;     // v1200: URL currently loaded into ivThumb
+          int ringRes;         // v1200: @DrawableRes currently set on ring (0 = custom drawable / unknown)
           String mutedBase, mutedSub;
           int boundEpoch = Integer.MIN_VALUE;
           String ringColor;
@@ -1339,10 +1362,25 @@ package com.callx.app.feed;
 
           // Card body size is constant per configuration — resolve @dimen once, not on every bind/scroll event.
           private int dimKey = -1, cachedBw, cachedBh;
+          private float cachedDens = 1f, cachedFont = 1f;   // v1200: density + fontScale resolved with the dims, not per bind
           private void ensureDims(Context c) {
               final android.content.res.Configuration cfg = c.getResources().getConfiguration();
               final int key = cfg.densityDpi * 10000 + cfg.smallestScreenWidthDp;
-              if (key != dimKey) { cachedBw = bodyW(c); cachedBh = bodyH(c); dimKey = key; }
+              cachedFont = cfg.fontScale;
+              if (key != dimKey) {
+                  cachedBw = bodyW(c); cachedBh = bodyH(c); dimKey = key;
+                  cachedDens = c.getResources().getDisplayMetrics().density;
+              }
+          }
+
+          /** v1200: "5m ago" label cached per holder (rebuilt only when the minute/hour bucket changes) and set only if changed. */
+          private String applyTime(VH h, Context ctx, int key) {
+              if (key != h.timeKeyBound) {
+                  h.timeKeyBound = key;
+                  h.timeTxtBound = timeLabel(ctx, key);
+                  h.tvTime.setText(h.timeTxtBound);
+              }
+              return h.timeTxtBound;
           }
 
           private List<CardItem> cards = new ArrayList<>();
@@ -1499,10 +1537,9 @@ package com.callx.app.feed;
               final CardItem c = cards.get(pos);
               h.item = c;
               final Context ctx = h.itemView.getContext();
-              final String timeTxt = timeLabel(ctx, c.timeKey);
-              final float fontScale = ctx.getResources().getConfiguration().fontScale;
-              h.tvTime.setText(timeTxt);
-              h.tvTime.setVisibility(showTime(c, timeTxt, fontScale) ? View.VISIBLE : View.GONE);
+              ensureDims(ctx);
+              final String timeTxt = applyTime(h, ctx, c.timeKey);
+              h.tvTime.setVisibility(showTime(c, timeTxt, cachedFont) ? View.VISIBLE : View.GONE);
               // v557: content description is produced lazily by the accessibility delegate (see onCreateViewHolder).
           }
 
@@ -1727,17 +1764,15 @@ package com.callx.app.feed;
               final boolean addTile = c.isMine && !c.hasStatus; // v556: "Add status" tile (my photo full-bleed + big +)
               h.tvName.setText(c.isMine ? ctx.getString(addTile ? R.string.status_card_add_status : R.string.status_card_my_status)
                       : (c.ownerName != null ? c.ownerName : ""));
-              final String timeTxt = timeLabel(ctx, c.timeKey);
-              h.tvTime.setText(timeTxt);
+              ensureDims(ctx);
+              final String timeTxt = applyTime(h, ctx, c.timeKey);
               // Large system font: keep the name to 1 line and drop the time so the card never clips.
-              final float fontScale = ctx.getResources().getConfiguration().fontScale;
-              h.tvTime.setVisibility(showTime(c, timeTxt, fontScale) ? View.VISIBLE : View.GONE);
+              h.tvTime.setVisibility(showTime(c, timeTxt, cachedFont) ? View.VISIBLE : View.GONE);
               h.ivCf.setVisibility(c.isCloseFriend && !c.isMine ? View.VISIBLE : View.GONE);
 
               // Card background image: latest status media, or the owner's profile photo,
               // or a plain color fallback (already set as the ImageView's default background).
-              final float dens = ctx.getResources().getDisplayMetrics().density;
-              ensureDims(ctx);
+              final float dens = cachedDens;
               final int bw = cachedBw, bh = cachedBh;
               h.tvPreview.setVisibility(View.GONE);
               h.ivType.setVisibility(c.isVideo() ? View.VISIBLE : View.GONE);
@@ -1751,10 +1786,14 @@ package com.callx.app.feed;
                   Glide.with(ctx).clear(h.ivBg);
                   int c1 = parseColor(c.bgColor, col(ctx, R.color.status_card_text_default));
                   int c2 = parseColor(c.bgColor2, c1);
-                  android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable(
-                          android.graphics.drawable.GradientDrawable.Orientation.TL_BR, new int[]{ c1, c2 });
+                  // v1200: reuse this holder's gradient while the colours are unchanged (was a new GradientDrawable + int[] per bind).
+                  if (h.textGd == null || h.textGdC1 != c1 || h.textGdC2 != c2) {
+                      h.textGd = new android.graphics.drawable.GradientDrawable(
+                              android.graphics.drawable.GradientDrawable.Orientation.TL_BR, new int[]{ c1, c2 });
+                      h.textGdC1 = c1; h.textGdC2 = c2;
+                  }
                   h.ivBg.setScaleType(ImageView.ScaleType.FIT_XY);
-                  h.ivBg.setImageDrawable(gd);
+                  if (h.ivBg.getDrawable() != h.textGd) h.ivBg.setImageDrawable(h.textGd);
                   if (c.previewText != null && !c.previewText.isEmpty()) {
                       h.tvPreview.setText(c.previewText);
                       h.tvPreview.setTextColor(parseColor(c.textColor, android.graphics.Color.WHITE));
@@ -1931,6 +1970,8 @@ package com.callx.app.feed;
               int ringKey = -1;                                // identifies the ring drawable currently set (-1 = unknown)
               String avatarKey;                                // URL of the last real (attached) avatar bind; null = needs a bind
               String bgKey, bgPendingKey;                      // bg image really shown / being loaded (url@WxH); null = needs a load
+              android.graphics.drawable.GradientDrawable textGd; int textGdC1, textGdC2;   // v1200: cached text-card gradient
+              int timeKeyBound = Integer.MIN_VALUE; String timeTxtBound;                   // v1200: cached "5m ago" label
               boolean hiddenStyle;                             // v557: ivBg currently carries the hidden-tile background colour
               VH(View v) {
                   super(v);

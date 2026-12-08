@@ -110,6 +110,25 @@ public class ChatRowAvatarView extends View {
         }
     };
 
+    private static int sColorsUiMode = -1, sBorderColor, sDotRing, sOnline, sCheckColor;
+
+    private static void ensureColors(Context ctx) {
+        final int ui = ctx.getResources().getConfiguration().uiMode;
+        if (sColorsUiMode == ui) return;
+        final boolean neon = com.callx.app.ui.NeonTheme.ON;
+        sBorderColor = neon ? 0xFF1BF25E : ContextCompat.getColor(ctx, R.color.brand_primary);
+        if (neon) {
+            sDotRing = ctx.getColor(com.callx.app.core.R.color.neon_bg);
+        } else {
+            android.util.TypedValue tv = new android.util.TypedValue();
+            sDotRing = ctx.getTheme().resolveAttribute(com.google.android.material.R.attr.colorSurface, tv, true)
+                    ? tv.data : 0xFFFFFFFF;
+        }
+        sOnline = neon ? 0xFF1BF25E : 0xFF22C55E;
+        sCheckColor = ContextCompat.getColor(ctx, R.color.action_call_accept);
+        sColorsUiMode = ui;
+    }
+
     public ChatRowAvatarView(Context ctx) { this(ctx, null); }
 
     public ChatRowAvatarView(Context ctx, AttributeSet attrs) {
@@ -138,19 +157,14 @@ public class ChatRowAvatarView extends View {
 
         borderPaint.setStyle(Paint.Style.STROKE);
         borderPaint.setStrokeWidth(borderPx);
-        borderPaint.setColor(com.callx.app.ui.NeonTheme.ON ? 0xFF1BF25E : ContextCompat.getColor(ctx, R.color.brand_primary));
-        if (com.callx.app.ui.NeonTheme.ON) {
-            dotRingColor = ctx.getColor(com.callx.app.core.R.color.neon_bg);
-        } else {
-            android.util.TypedValue tv = new android.util.TypedValue();
-            dotRingColor = ctx.getTheme().resolveAttribute(com.google.android.material.R.attr.colorSurface, tv, true)
-                    ? tv.data : 0xFFFFFFFF;
-        }
-        onlineColor = com.callx.app.ui.NeonTheme.ON ? 0xFF1BF25E : 0xFF22C55E;
+        ensureColors(ctx);   // resolved once per uiMode, not per row
+        borderPaint.setColor(sBorderColor);
+        dotRingColor = sDotRing;
+        onlineColor = sOnline;
 
         scrimPaint.setColor(COLOR_SCRIM);
         checkPaint.setStyle(Paint.Style.FILL);
-        checkPaint.setColor(ContextCompat.getColor(ctx, R.color.action_call_accept));
+        checkPaint.setColor(sCheckColor);
 
         personBmp     = ChatRowIconCache.get(ctx, R.drawable.ic_person, Math.round(imageR * 2f), 0);
         groupBmp      = ChatRowIconCache.get(ctx, R.drawable.ic_group,  Math.round(imageR * 2f), 0);

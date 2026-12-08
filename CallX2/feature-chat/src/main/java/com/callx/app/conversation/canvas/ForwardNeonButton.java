@@ -394,7 +394,11 @@ final class ForwardNeonButton {
 
     private static final android.util.SparseArray<Bitmap> IDLE_CACHE = new android.util.SparseArray<>(4);
 
-    static synchronized Bitmap staticBitmap(float size, boolean dark) {
+    static Bitmap staticBitmap(float size, boolean dark) {
+        return staticBitmapSlow(size, dark);
+    }
+
+    private static synchronized Bitmap staticBitmapSlow(float size, boolean dark) {
         int key = Math.round(size * 10f) * 2 + (dark ? 1 : 0);
         Bitmap cached = IDLE_CACHE.get(key);
         if (cached != null && !cached.isRecycled()) return cached;
@@ -402,6 +406,7 @@ final class ForwardNeonButton {
         Bitmap bmp = Bitmap.createBitmap(w, w, Bitmap.Config.ARGB_8888);
         bmp.setDensity(Bitmap.DENSITY_NONE);
         new ForwardNeonButton().draw(new Canvas(bmp), 0f, 0f, w, -1L, dark);
+        bmp.prepareToDraw();
         IDLE_CACHE.put(key, bmp);
         return bmp;
     }

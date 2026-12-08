@@ -2832,6 +2832,9 @@ public class MessageBubbleCanvasView extends View {
     private boolean fwdPressed = false;
     // Cached theme flag for the forward button (refreshed on attach / config change).
     private boolean fwdDarkCached = true;
+    private android.graphics.Bitmap fwdIdleBmp;
+    private float fwdIdleSize = -1f;
+    private boolean fwdIdleDark;
     private final RectF forwardHitRect = new RectF();
     private static final float FORWARD_BTN_HIT_SLOP_DP = 5f;
     private final Runnable fwdFireRunnable = new Runnable() {
@@ -11053,15 +11056,18 @@ public class MessageBubbleCanvasView extends View {
                 return;
             }
         }
+        // v1196: idle bitmap cached per bubble (no synchronized static lookup per draw)
+        if (fwdIdleBmp == null || fwdIdleSize != btnSize || fwdIdleDark != fwdDark) {
+            fwdIdleBmp = ForwardNeonButton.staticBitmap(btnSize, fwdDark);
+            fwdIdleSize = btnSize; fwdIdleDark = fwdDark;
+        }
         if (fwdPressed) {
             canvas.save();
             canvas.scale(0.88f, 0.88f, forwardBtnRect.centerX(), forwardBtnRect.centerY());
-            canvas.drawBitmap(ForwardNeonButton.staticBitmap(btnSize, fwdDark),
-                    forwardBtnRect.left, forwardBtnRect.top, null);
+            canvas.drawBitmap(fwdIdleBmp, forwardBtnRect.left, forwardBtnRect.top, null);
             canvas.restore();
         } else {
-            canvas.drawBitmap(ForwardNeonButton.staticBitmap(btnSize, fwdDark),
-                    forwardBtnRect.left, forwardBtnRect.top, null);
+            canvas.drawBitmap(fwdIdleBmp, forwardBtnRect.left, forwardBtnRect.top, null);
         }
     }
 

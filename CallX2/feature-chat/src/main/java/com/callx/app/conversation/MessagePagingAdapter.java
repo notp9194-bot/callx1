@@ -9728,24 +9728,38 @@ public class MessagePagingAdapter
         if (h.tvTime     != null) h.tvTime.setVisibility(View.VISIBLE);
 
         // ── Quick Forward Button — media/link messages pe dikhao ──────────
-        if (h.btnQuickForward != null) {
-            h.btnQuickForward.cancel();   // rebind: drop any animation/pending forward of the previous message
+        if (h.btnQuickForward != null || h.vsQuickForward != null) {
+            if (h.btnQuickForward != null) h.btnQuickForward.cancel();   // rebind: drop any animation/pending forward of the previous message
             String mt = m.type != null ? m.type : "text";
             boolean showFwd = mt.equals("image") || mt.equals("video") || mt.equals("audio")
                     || mt.equals("file") || mt.equals("reel_share") || mt.equals("reel_link")
                     || mt.equals("multi_media")
                     || (mt.equals("text") && m.text != null
                         && (m.text.contains("http://") || m.text.contains("https://")));
-            h.btnQuickForward.setVisibility(showFwd ? View.VISIBLE : View.GONE);
-            if (showFwd) {
-                final Message fwdMsg = m;
-                h.btnQuickForward.setOnClickListener(v -> {
-                    // Same neon animation as the canvas bubble (ForwardNeonView reuses
-                    // ForwardNeonButton); the real forward fires at ACTION_AT_MS.
-                    h.btnQuickForward.play(() -> {
-                        if (actionListener != null) actionListener.onForward(fwdMsg);
-                    });
-                });
+            if (showFwd && h.btnQuickForward == null && h.vsQuickForward != null) {
+                final android.view.View inflated = h.vsQuickForward.getParent() != null
+                        ? h.vsQuickForward.inflate() : h.itemView.findViewById(R.id.btn_quick_forward);
+                if (inflated instanceof com.callx.app.conversation.canvas.ForwardNeonView) {
+                    h.btnQuickForward = (com.callx.app.conversation.canvas.ForwardNeonView) inflated;
+                    h.vsQuickForward = null;
+                }
+            }
+            if (h.btnQuickForward != null) {
+                h.btnQuickForward.setVisibility(showFwd ? View.VISIBLE : View.GONE);
+                if (showFwd) {
+                    h.fwdMsg = m;   // listener is set once per ViewHolder, reads the current message
+                    if (!h.fwdListenerSet) {
+                        h.fwdListenerSet = true;
+                        h.btnQuickForward.setOnClickListener(v -> {
+                            // Same neon animation as the canvas bubble (ForwardNeonView reuses
+                            // ForwardNeonButton); the real forward fires at ACTION_AT_MS.
+                            final Message fm = h.fwdMsg;
+                            h.btnQuickForward.play(() -> {
+                                if (actionListener != null && fm != null) actionListener.onForward(fm);
+                            });
+                        });
+                    }
+                }
             }
         }
 
@@ -14265,6 +14279,9 @@ public class MessagePagingAdapter
         LinearLayout llMediaGroup;
         // ── Quick Forward Button ──
         com.callx.app.conversation.canvas.ForwardNeonView btnQuickForward;
+        android.view.ViewStub vsQuickForward;
+        Message fwdMsg;
+        boolean fwdListenerSet;
         // ── Forwarded label ("↪ Forwarded from X") ──
         TextView tvForwarded;
 
@@ -14354,6 +14371,7 @@ public class MessagePagingAdapter
             viewSeenDot       = v.findViewById(R.id.view_seen_dot);
             tvListeningBadge  = v.findViewById(R.id.tv_listening_badge);
             llBubble          = v.findViewById(R.id.ll_bubble);
+            vsQuickForward    = v.findViewById(R.id.vs_quick_forward);   // v1202: inflated on first forwardable message
             btnQuickForward   = v.findViewById(R.id.btn_quick_forward);
             tvForwarded       = v.findViewById(R.id.tv_forwarded);
 

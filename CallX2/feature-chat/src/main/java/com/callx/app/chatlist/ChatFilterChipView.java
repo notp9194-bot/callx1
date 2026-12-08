@@ -46,7 +46,7 @@ final class ChatFilterChipView extends TextView {
         final int icon = mode == ChatsFragment.FILTER_UNREAD ? R.drawable.dot_chip_unread
                 : mode == ChatsFragment.FILTER_ARCHIVED ? 0 : R.drawable.ic_chip_people;
         if (icon != 0) {
-            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+            setCompoundDrawablesRelativeWithIntrinsicBounds(chipIcon(c, icon), null, null, null);
             setCompoundDrawableTintList(mode == ChatsFragment.FILTER_UNREAD ? null : getTextColors());
             setCompoundDrawablePadding(Math.round(8f * c.getResources().getDisplayMetrics().density));
         }
@@ -60,6 +60,24 @@ final class ChatFilterChipView extends TextView {
         if (com.callx.app.ui.NeonTheme.ON) setBackground(com.callx.app.ui.NeonDrawables.chip(c));
         else setBackgroundResource(R.drawable.bg_chat_chip);
         setText(label);
+    }
+
+    // v1197: vector icon is parsed once per (resource, uiMode); each chip gets a cheap ConstantState clone.
+    private static final android.util.SparseArray<android.graphics.drawable.Drawable.ConstantState> sIcons = new android.util.SparseArray<>();
+    private static int sIconUiMode = -1;
+
+    private static android.graphics.drawable.Drawable chipIcon(Context c, int res) {
+        final int ui = c.getResources().getConfiguration().uiMode;
+        if (ui != sIconUiMode) { sIcons.clear(); sIconUiMode = ui; }
+        android.graphics.drawable.Drawable.ConstantState cs = sIcons.get(res);
+        if (cs == null) {
+            final android.graphics.drawable.Drawable d = ContextCompat.getDrawable(c, res);
+            if (d == null) return null;
+            cs = d.getConstantState();
+            if (cs == null) return d;
+            sIcons.put(res, cs);
+        }
+        return cs.newDrawable(c.getResources()).mutate();
     }
 
     private static android.content.res.ColorStateList sNeonText;

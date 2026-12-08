@@ -107,6 +107,8 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
             v.findViewById(R.id.chip_contacts).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
             v.findViewById(R.id.chip_nonspam).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
             v.findViewById(R.id.chip_spam).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
+            final View vc = v.findViewById(R.id.tv_view_contacts);
+            if (vc != null) vc.setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
         }
 
         RecyclerView rv = v.findViewById(R.id.rv_calls);

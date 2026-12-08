@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1202: inflated lazily by ViewStub @id/vs_quick_forward (only messages that can be forwarded). Constraints/margins come from the stub. -->
+<com.callx.app.conversation.canvas.ForwardNeonView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="54dp"
+    android:layout_height="54dp"
+    android:background="@null"
+    android:padding="4dp"
+    android:scaleType="fitCenter"
+    android:contentDescription="Forward"/>

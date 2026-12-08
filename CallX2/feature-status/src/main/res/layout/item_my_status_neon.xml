@@ -34,7 +34,6 @@
             android:layout_height="20dp"
             android:layout_gravity="bottom|end"
             android:src="@android:drawable/ic_input_add"
-            android:background="#006200EE"
             android:tint="@android:color/white"
             android:padding="2dp"/>
     </FrameLayout>

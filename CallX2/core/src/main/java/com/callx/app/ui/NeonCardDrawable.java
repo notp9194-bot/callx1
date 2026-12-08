@@ -60,7 +60,7 @@ public final class NeonCardDrawable extends Drawable {
     }
 
     // ───────────────────────── shared LRU bitmap cache (UI thread only) ─────────────────────────
-    private static final int CACHE_MAX = 10;
+    private static final int CACHE_MAX = 16;
     private static final LinkedHashMap<Long, Bitmap> CACHE = new LinkedHashMap<Long, Bitmap>(16, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<Long, Bitmap> e) {
             return size() > CACHE_MAX;   // not recycled: a display list may still hold one
@@ -73,51 +73,43 @@ public final class NeonCardDrawable extends Drawable {
     }
 
     // ───────────────────────── off-thread pre-bake ─────────────────────────
-    private static final String PREF = "neon_card_sizes", PREF_KEY = "k";
-    private static final int MAX_SIZES = 4;
+    private static final String PREF_KEY = "c2";   // ordered LRU "w:h:screenW" (oldest first)
+    private static final int MAX_SIZES = 8;
     private static final Set<String> SEEN = new HashSet<>();   // UI thread only
-    private static java.util.concurrent.ExecutorService sIo;
-    private static android.os.Handler sMain;
 
-    private static synchronized java.util.concurrent.ExecutorService io() {
-        if (sIo == null) {
-            sIo = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                final Thread t = new Thread(r, "neon-card-bake");
-                t.setDaemon(true);
-                t.setPriority(Thread.NORM_PRIORITY - 1);
-                return t;
-            });
-        }
-        return sIo;
-    }
+    private static java.util.concurrent.ExecutorService io() { return NeonExec.io(); }   // v1198: shared pool
 
-    private static android.os.Handler main() {
-        if (sMain == null) sMain = new android.os.Handler(android.os.Looper.getMainLooper());
-        return sMain;
-    }
+    private static android.os.Handler main() { return NeonExec.main(); }
 
-    /** Call once from Application.onCreate (UI thread). */
+    /** Call once from Application.onCreate. Newest-first, current screen width only; no saved size → seed the expected
+     *  row (screen width - 4dp margins, 66dp tall) so even the very first chat list finds its bitmaps ready. */
     public static void prewarm(Context app) {
         try {
             final Context ctx = app.getApplicationContext() != null ? app.getApplicationContext() : app;
             final Pal p = pal(ctx);
+            final android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            final int sw = dm.widthPixels;
             io().execute(() -> {
                 try {
-                    final Set<String> saved = ctx.getSharedPreferences(PREF, 0).getStringSet(PREF_KEY, null);
-                    if (saved == null) return;
-                    for (String e : new ArrayList<>(saved)) {
-                        final String[] f = e.split(":");
-                        if (f.length != 2) continue;
+                    final java.util.List<String> saved = NeonExec.lruGet(NeonExec.prefs(ctx), PREF_KEY);
+                    final java.util.List<int[]> sizes = new java.util.ArrayList<>();
+                    for (int i = saved.size() - 1; i >= 0; i--) {
+                        final String[] f = saved.get(i).split(":");
+                        if (f.length != 3 || Integer.parseInt(f[2]) != sw) continue;
                         final int w = Integer.parseInt(f[0]), h = Integer.parseInt(f[1]);
-                        if (w <= 0 || h <= 0) continue;
-                        for (int s = 0; s < 2; s++) {
-                            final boolean strong = s == 1;
+                        if (w > 0 && h > 0) sizes.add(new int[]{w, h});
+                    }
+                    if (sizes.isEmpty()) sizes.add(new int[]{sw - Math.round(4f * dm.density), Math.round(66f * dm.density)});
+                    for (int[] s : sizes) {
+                        final int w = s[0], h = s[1];
+                        for (int k = 0; k < 2; k++) {
+                            final boolean strong = k == 1;
                             final Bitmap bmp = bake(w, h, strong, p);
                             main().post(() -> {
                                 if (sSig != 0 && sSig != p.sig) return;   // a real (different) palette already won
                                 sSig = p.sig;
-                                final long k = key(w, h, strong);
-                                if (!CACHE.containsKey(k)) CACHE.put(k, bmp);
+                                final long key = key(w, h, strong);
+                                if (!CACHE.containsKey(key)) CACHE.put(key, bmp);
                             });
                         }
                     }
@@ -127,17 +119,11 @@ public final class NeonCardDrawable extends Drawable {
     }
 
     private static void remember(Context app, int w, int h) {
-        final String e = w + ":" + h;
+        final String e = w + ":" + h + ":" + NeonExec.screenW(app);
         if (!SEEN.add(e)) return;
         io().execute(() -> {
-            try {
-                final SharedPreferences sp = app.getSharedPreferences(PREF, 0);
-                final Set<String> cur = new HashSet<>(sp.getStringSet(PREF_KEY, new HashSet<String>()));
-                if (cur.contains(e)) return;
-                if (cur.size() >= MAX_SIZES) cur.clear();
-                cur.add(e);
-                sp.edit().putStringSet(PREF_KEY, cur).apply();
-            } catch (Throwable ignored) { }
+            try { NeonExec.lruPut(NeonExec.prefs(app), PREF_KEY, e, MAX_SIZES); }
+            catch (Throwable ignored) { }
         });
     }
 
@@ -171,7 +157,7 @@ public final class NeonCardDrawable extends Drawable {
     // ───────────────────────── the drawable ─────────────────────────
     private final Pal pal;
     private final Context app;
-    private final Paint over = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Paint over;   // v1198: lazy, only rows that are ever tinted allocate it
     private final RectF r = new RectF();
     private float rad;
     private boolean strong;
@@ -218,6 +204,7 @@ public final class NeonCardDrawable extends Drawable {
         if (current == null) current = card(b.width(), b.height());
         c.drawBitmap(current, b.left, b.top, null);
         if (overlay != 0) {   // selection / special tint only
+            if (over == null) over = new Paint(Paint.ANTI_ALIAS_FLAG);
             over.setColor(overlay);
             if (b.left == 0 && b.top == 0) {
                 c.drawRoundRect(r, rad, rad, over);

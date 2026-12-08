@@ -53,6 +53,11 @@ public final class NeonDrawables {
     private static final class Pal {
         final float d;
         final int surface, line, bg, cardTop, cardBottom, badge, sig;
+        // v1198: read-only Paints shared by every small-shape drawable (draw() never mutates them)
+        final Paint badgeFill = new Paint(Paint.ANTI_ALIAS_FLAG), avFill = new Paint(Paint.ANTI_ALIAS_FLAG),
+                avStroke = new Paint(Paint.ANTI_ALIAS_FLAG), btnFill = new Paint(Paint.ANTI_ALIAS_FLAG),
+                btnStroke = new Paint(Paint.ANTI_ALIAS_FLAG), dotFill = new Paint(Paint.ANTI_ALIAS_FLAG),
+                dotStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         Pal(Context c) {
             d = c.getResources().getDisplayMetrics().density;
             surface = c.getColor(com.callx.app.core.R.color.neon_surface);
@@ -67,6 +72,13 @@ public final class NeonDrawables {
             h = h * 31 + cardTop;
             h = h * 31 + cardBottom;
             sig = h;
+            badgeFill.setColor(badge);
+            avFill.setColor(surface);
+            avStroke.setStyle(Paint.Style.STROKE); avStroke.setColor(0xFF1BF25E); avStroke.setStrokeWidth(2f * d);
+            btnFill.setColor(surface);
+            btnStroke.setStyle(Paint.Style.STROKE); btnStroke.setColor(line); btnStroke.setStrokeWidth(d);
+            dotFill.setColor(0xFF1BF25E);
+            dotStroke.setStyle(Paint.Style.STROKE); dotStroke.setColor(bg); dotStroke.setStrokeWidth(2f * d);
         }
     }
 
@@ -105,17 +117,53 @@ public final class NeonDrawables {
 
     /** Status / calls row background: inset(8,4) → ripple → gradient card with 1dp stroke. */
     public static Drawable row(Context c) {
-        final int ix = Math.round(8f * pal(c).d), iy = Math.round(4f * pal(c).d);
-        final Drawable card = new Shape(c, ROW);
-        final Drawable ripple = new RippleDrawable(highlight(c), card, null);
-        return new InsetDrawable(ripple, ix, iy, ix, iy);
+        final Pal p = pal(c);
+        if (sRowProto == null || sRowPal != p) {
+            final int ix = Math.round(8f * p.d), iy = Math.round(4f * p.d);
+            final Drawable card = new Shape(c, ROW);
+            final Drawable ripple = new RippleDrawable(highlight(c), card, null);
+            sRowProto = new InsetDrawable(ripple, ix, iy, ix, iy);
+            sRowPal = p;
+        }
+        final Drawable.ConstantState cs = sRowProto.getConstantState();
+        if (cs != null) return cs.newDrawable();   // v1196: shared state, no per-ViewHolder rebuild
+        final int ix = Math.round(8f * p.d), iy = Math.round(4f * p.d);
+        return new InsetDrawable(new RippleDrawable(highlight(c), new Shape(c, ROW), null), ix, iy, ix, iy);
     }
 
+    private static Drawable sRowProto, sChipProto;
+    private static Pal sRowPal, sChipPal;
+
     /** Solid pill (neon notification badge). */
-    public static Drawable badge(Context c) { return new Shape(c, BADGE); }
+    public static Drawable badge(Context c) { return proto(c, BADGE); }
+
+    private static final Drawable.ConstantState[] sProto = new Drawable.ConstantState[10];
+    private static final Pal[] sProtoPal = new Pal[10];
+
+    /** One ConstantState per kind (per palette); every call is a cheap newDrawable(). */
+    private static Drawable proto(Context c, int kind) {
+        final Pal p = pal(c);
+        if (sProto[kind] == null || sProtoPal[kind] != p) {
+            final Drawable d = new Shape(c, kind);
+            sProto[kind] = d.getConstantState();
+            sProtoPal[kind] = p;
+            return d;
+        }
+        return sProto[kind].newDrawable();
+    }
 
     /** Filter chip: selected = green gradient, idle = surface + hairline. */
     public static Drawable chip(Context c) {
+        final Pal p = pal(c);
+        if (sChipProto == null || sChipPal != p) {
+            sChipProto = newChip(c);
+            sChipPal = p;
+        }
+        final Drawable.ConstantState cs = sChipProto.getConstantState();
+        return cs != null ? cs.newDrawable() : newChip(c);
+    }
+
+    private static Drawable newChip(Context c) {
         final StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_selected}, new Shape(c, CHIP_ON));
         s.addState(StateSet.WILD_CARD, new Shape(c, CHIP_OFF));
@@ -123,24 +171,33 @@ public final class NeonDrawables {
     }
 
     /** Glowing search capsule (2-layer: 3dp glow stroke + surface with 1.2dp stroke). */
-    public static Drawable search(Context c) { return new Shape(c, SEARCH); }
+    public static Drawable search(Context c) { return proto(c, SEARCH); }
 
     /** MainActivity header avatar ring. */
-    public static Drawable headerAvatar(Context c) { return new Shape(c, AVATAR); }
+    public static Drawable headerAvatar(Context c) { return proto(c, AVATAR); }
 
     /** MainActivity header round button (ripple over an oval). */
     public static Drawable headerButton(Context c) {
-        return new RippleDrawable(highlight(c), new Shape(c, BTN), null);
+        final Pal p = pal(c);
+        if (sBtnProto == null || sBtnPal != p) {
+            sBtnProto = new RippleDrawable(highlight(c), new Shape(c, BTN), null);
+            sBtnPal = p;
+        }
+        final Drawable.ConstantState cs = sBtnProto.getConstantState();   // v1197: 3 header buttons share one state
+        return cs != null ? cs.newDrawable() : new RippleDrawable(highlight(c), new Shape(c, BTN), null);
     }
 
+    private static Drawable sBtnProto;
+    private static Pal sBtnPal;
+
     /** Bottom-nav selected pill (green gradient + hairline), baked per size. */
-    public static Drawable navSelected(Context c) { return new Shape(c, NAV_SEL); }
+    public static Drawable navSelected(Context c) { return proto(c, NAV_SEL); }
 
     /** Bottom-nav floating bar (surface + hairline, 32dp radius), baked per size. */
-    public static Drawable navBar(Context c) { return new Shape(c, NAV_BAR); }
+    public static Drawable navBar(Context c) { return proto(c, NAV_BAR); }
 
     /** Green online dot with background-coloured ring. */
-    public static Drawable onlineDot(Context c) { return new Shape(c, DOT); }
+    public static Drawable onlineDot(Context c) { return proto(c, DOT); }
 
     // ───────────────────────── shared bitmap cache ─────────────────────────
 
@@ -160,49 +217,41 @@ public final class NeonDrawables {
         }
     }
 
+    /** v1196: ROW is a vertical 3-slice (gradient is horizontal only) → one bitmap per width, whatever the row height. */
+    private static int rowCapH(float d) { return Math.round(61f * d); }
+
+    /** v1202: SEARCH / CHIP_* / NAV_* are horizontally 3-sliced (max radius 32dp < half of 72dp) → width-independent. */
+    private static int capW(float d) { return Math.round(72f * d); }
+
     private static long key(int kind, int w, int h) {
         return ((long) w << 32) | ((long) h << 4) | kind;
     }
 
     // ───────────────────────── off-thread pre-bake ─────────────────────────
 
-    private static final String PREF = "neon_drawables_sizes", PREF_KEY = "k";
-    private static final int MAX_SIZES = 24;   // ≤ CACHE_MAX
+    private static final String PREF_KEY = "d2";   // ordered LRU "kind:w:h:screenW" (oldest first)
+    private static final int MAX_SIZES = 24;
     private static final Set<String> SEEN = new HashSet<>();   // UI thread only
-    private static java.util.concurrent.ExecutorService sIo;
-    private static android.os.Handler sMain;
 
-    private static synchronized java.util.concurrent.ExecutorService io() {
-        if (sIo == null) {
-            sIo = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-                final Thread t = new Thread(r, "neon-bake");
-                t.setDaemon(true);
-                t.setPriority(Thread.NORM_PRIORITY - 1);
-                return t;
-            });
-        }
-        return sIo;
-    }
+    private static java.util.concurrent.ExecutorService io() { return NeonExec.io(); }   // v1198: shared pool
 
-    private static android.os.Handler main() {
-        if (sMain == null) sMain = new android.os.Handler(android.os.Looper.getMainLooper());
-        return sMain;
-    }
+    private static android.os.Handler main() { return NeonExec.main(); }
 
-    /** Call once from Application.onCreate (UI thread). Re-bakes, off the UI thread, every row/search/chip size seen
-     *  on earlier runs, so the first list/fragment draw finds the bitmap already in CACHE and uploaded. */
+    /** Call once from Application.onCreate (UI thread). Re-bakes, off the UI thread, newest-first, only the sizes seen
+     *  on earlier runs at THIS screen width, so the first list/fragment draw finds the bitmap already in CACHE. */
     public static void prewarm(Context app) {
         try {
             final Context ctx = app.getApplicationContext() != null ? app.getApplicationContext() : app;
             final Pal p = pal(ctx);
+            final int sw = NeonExec.screenW(ctx);
             io().execute(() -> {
                 try {
-                    final Set<String> saved = ctx.getSharedPreferences(PREF, 0).getStringSet(PREF_KEY, null);
-                    if (saved == null) return;
-                    for (String e : new ArrayList<>(saved)) {
-                        final String[] f = e.split(":");
-                        if (f.length != 3) continue;
+                    final java.util.List<String> saved = NeonExec.lruGet(NeonExec.prefs(ctx), PREF_KEY);
+                    for (int i = saved.size() - 1; i >= 0; i--) {
+                        final String[] f = saved.get(i).split(":");
+                        if (f.length != 4) continue;
                         final int kind = Integer.parseInt(f[0]), w = Integer.parseInt(f[1]), h = Integer.parseInt(f[2]);
+                        if (Integer.parseInt(f[3]) != sw) continue;
                         if (!isBaked(kind) || w <= 0 || h <= 0) continue;
                         final Bitmap bmp = bakeBitmap(kind, w, h, p);
                         main().post(() -> {
@@ -219,17 +268,11 @@ public final class NeonDrawables {
 
     /** First time a size is baked this process: remember it (off the UI thread) for the next cold start. */
     private static void remember(Context app, int kind, int w, int h) {
-        final String e = kind + ":" + w + ":" + h;
+        final String e = kind + ":" + w + ":" + h + ":" + NeonExec.screenW(app);
         if (!SEEN.add(e)) return;
         io().execute(() -> {
-            try {
-                final android.content.SharedPreferences sp = app.getSharedPreferences(PREF, 0);
-                final Set<String> cur = new HashSet<>(sp.getStringSet(PREF_KEY, new HashSet<String>()));
-                if (cur.contains(e)) return;
-                if (cur.size() >= MAX_SIZES) cur.clear();
-                cur.add(e);
-                sp.edit().putStringSet(PREF_KEY, cur).apply();
-            } catch (Throwable ignored) { }
+            try { NeonExec.lruPut(NeonExec.prefs(app), PREF_KEY, e, MAX_SIZES); }
+            catch (Throwable ignored) { }
         });
     }
 
@@ -313,43 +356,26 @@ public final class NeonDrawables {
         private final int kind;
         private final Pal pal;
         private final Context app;
+        private final Context appForUnbaked;
         private final Paint fill, stroke;     // null for baked kinds (ROW/SEARCH/CHIP_*)
         private final RectF r;
         private Bitmap baked;
+        private int bakedH, bakedW;
+        private Rect src, dst;   // ROW 3-slice only
 
         Shape(Context c, int kind) {
             this.kind = kind;
             pal = pal(c);
             final boolean isBaked = isBaked(kind);
             app = isBaked ? (c.getApplicationContext() != null ? c.getApplicationContext() : c) : null;
+            appForUnbaked = isBaked ? null : (c.getApplicationContext() != null ? c.getApplicationContext() : c);
             if (isBaked) { fill = null; stroke = null; r = null; return; }
-            final float d = pal.d;
-            fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-            stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
             r = new RectF();
-            stroke.setStyle(Paint.Style.STROKE);
-            fill.setStyle(Paint.Style.FILL);
             switch (kind) {
-                case BADGE:
-                    fill.setColor(pal.badge);
-                    break;
-                case AVATAR:
-                    fill.setColor(pal.surface);
-                    stroke.setColor(0xFF1BF25E);
-                    stroke.setStrokeWidth(2f * d);
-                    break;
-                case BTN:
-                    fill.setColor(pal.surface);
-                    stroke.setColor(pal.line);
-                    stroke.setStrokeWidth(d);
-                    break;
-                case DOT:
-                    fill.setColor(0xFF1BF25E);
-                    stroke.setColor(pal.bg);
-                    stroke.setStrokeWidth(2f * d);
-                    break;
-                default:
-                    break;
+                case AVATAR: fill = pal.avFill; stroke = pal.avStroke; break;
+                case BTN:    fill = pal.btnFill; stroke = pal.btnStroke; break;
+                case DOT:    fill = pal.dotFill; stroke = pal.dotStroke; break;
+                default:     fill = pal.badgeFill; stroke = null; break;   // BADGE: solid pill, no stroke
             }
         }
 
@@ -361,8 +387,40 @@ public final class NeonDrawables {
             final Rect b = getBounds();
             if (b.isEmpty()) return;
             if (isBaked(kind)) {
-                if (baked == null) baked = bake(b.width(), b.height());
-                c.drawBitmap(baked, b.left, b.top, null);
+                final int w = b.width(), h = b.height();
+                if (baked == null) {
+                    if (kind == ROW) { bakedW = w; bakedH = Math.min(h, rowCapH(pal.d)); }
+                    else { bakedW = Math.min(w, capW(pal.d)); bakedH = h; }   // v1202: one bitmap per height, any width
+                    baked = bake(bakedW, bakedH);
+                }
+                if (w == bakedW && h == bakedH) {
+                    c.drawBitmap(baked, b.left, b.top, null);
+                    return;
+                }
+                if (src == null) { src = new Rect(); dst = new Rect(); }
+                if (kind == ROW) {   // taller than the baked slice: top cap, stretched 1px middle, bottom cap
+                    final int half = bakedH / 2, rest = bakedH - half;
+                    src.set(0, 0, w, half);
+                    dst.set(b.left, b.top, b.right, b.top + half);
+                    c.drawBitmap(baked, src, dst, null);
+                    src.set(0, half, w, half + 1);
+                    dst.set(b.left, b.top + half, b.right, b.bottom - rest);
+                    c.drawBitmap(baked, src, dst, null);
+                    src.set(0, half, w, bakedH);
+                    dst.set(b.left, b.bottom - rest, b.right, b.bottom);
+                    c.drawBitmap(baked, src, dst, null);
+                } else {   // wider than the baked slice: left cap, stretched 1px column, right cap
+                    final int half = bakedW / 2, rest = bakedW - half;
+                    src.set(0, 0, half, h);
+                    dst.set(b.left, b.top, b.left + half, b.bottom);
+                    c.drawBitmap(baked, src, dst, null);
+                    src.set(half, 0, half + 1, h);
+                    dst.set(b.left + half, b.top, b.right - rest, b.bottom);
+                    c.drawBitmap(baked, src, dst, null);
+                    src.set(half, 0, bakedW, h);
+                    dst.set(b.right - rest, b.top, b.right, b.bottom);
+                    c.drawBitmap(baked, src, dst, null);
+                }
                 return;
             }
             r.set(b);
@@ -391,5 +449,17 @@ public final class NeonDrawables {
         @Override public void setAlpha(int a) { }
         @Override public void setColorFilter(ColorFilter f) { }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+
+        @Override public ConstantState getConstantState() {
+            final Context ctx = app != null ? app : null;
+            if (ctx == null && isBaked(kind)) return null;
+            final Context cc = ctx != null ? ctx : appForUnbaked;
+            if (cc == null) return null;
+            final int k = kind;
+            return new ConstantState() {
+                @Override public Drawable newDrawable() { return new Shape(cc, k); }
+                @Override public int getChangingConfigurations() { return 0; }
+            };
+        }
     }
 }
