@@ -85,14 +85,17 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
     // Missing-photo resolver: one read per uid per session, batched (was: one read per ROW per bind)
     private final Set<String> photoRequested = new HashSet<>();
     private final List<String> photoPending = new ArrayList<>();
+    private final List<String> photoBatch = new ArrayList<>();   // v1214: reused flush buffer
     private boolean photoFlushScheduled;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable photoFlush = new Runnable() {
         @Override public void run() {
             photoFlushScheduled = false;
-            List<String> batch = new ArrayList<>(photoPending);
+            photoBatch.clear();
+            photoBatch.addAll(photoPending);
             photoPending.clear();
-            for (String uid : batch) fetchPhoto(uid);
+            for (int i = 0, n = photoBatch.size(); i < n; i++) fetchPhoto(photoBatch.get(i));
+            photoBatch.clear();
         }
     };
 
@@ -234,7 +237,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
     private void resetAvatar(VH h) {
         h.avatarPhoto = null;
         CallAvatarBinder.cancel(h.itemView.getContext(), h.ivAvatar);
-        h.ivAvatar.setImageResource(R.drawable.ic_person);
+        h.ivAvatar.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(h.ivAvatar.getContext(), R.drawable.ic_person));
     }
 
     private void requestPhoto(String uid) {

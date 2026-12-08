@@ -185,15 +185,9 @@ public class StoryReshareActivity extends AppCompatActivity {
 
     private void setupSticker() {
         cardSticker = getLayoutInflater().inflate(com.callx.app.status.R.layout.item_status_card, flStickerContainer, false);
-        ImageView ivThumb = cardSticker.findViewById(R.id.iv_status_thumb);
-        TextView tvName = cardSticker.findViewById(R.id.tv_status_owner_name);
-        TextView tvBadge = cardSticker.findViewById(R.id.tv_status_type_badge);
-        
-        if (ivThumb != null) Glide.with(this).load(thumbUrl).into(ivThumb);
-        if (tvName != null) tvName.setText("@" + ownerName);
-        if (tvBadge != null) tvBadge.setText(contentType.toUpperCase());
-
-        cardSticker.setBackgroundResource(R.drawable.bg_reshare_card);
+        // v1216: the 3 dummy 0dp/gone stub views (thumb / owner name / type badge) were removed from item_status_card
+        // (they were inflated for every carousel card). They never drew anything here, so nothing visible changes.
+        // The card root already carries the rounded body background, so the old setBackgroundResource (hidden behind it) is gone too.
         cardSticker.setElevation(8f);
         
         flStickerContainer.addView(cardSticker);

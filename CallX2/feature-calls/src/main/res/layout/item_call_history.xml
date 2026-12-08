@@ -29,7 +29,6 @@
             android:layout_width="43dp"
             android:layout_height="43dp"
             android:layout_gravity="center"
-            android:src="@drawable/ic_person"
             android:clickable="true"
             android:focusable="true"/>
     </FrameLayout>

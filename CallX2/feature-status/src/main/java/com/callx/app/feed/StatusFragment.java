@@ -143,6 +143,24 @@ public class StatusFragment extends BaseFragment {
     private List<StatusListAdapter.Entry> lbUnseen, lbSeen, lbMuted, lbHidden;   // last lists given to the adapter (saved to StatusTabState in onStop)
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
+
+    /** Lightweight FAB show/hide (scale+fade) — replaces FloatingActionButton.show()/hide(). */
+    private static void setFabShown(View f, boolean show) {
+        if (f == null) return;
+        Object tag = f.getTag(R.id.fab_camera_status);
+        boolean target = tag == null || (Boolean) tag;
+        if (target == show) return;
+        f.setTag(R.id.fab_camera_status, show);
+        f.animate().cancel();
+        if (show) {
+            f.setVisibility(View.VISIBLE);
+            f.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(150).start();
+        } else {
+            f.animate().scaleX(0f).scaleY(0f).alpha(0f).setDuration(120)
+                .withEndAction(() -> f.setVisibility(View.INVISIBLE)).start();
+        }
+    }
+
     @Nullable @Override
     public View onCreateView(@NonNull LayoutInflater inflater,
                              @Nullable ViewGroup parent,
@@ -362,10 +380,8 @@ public class StatusFragment extends BaseFragment {
         warmStatusRowPool(rv, concatAdapter);   // v1197: neon (and default) status/channel rows are created in idle time, not inside the first scroll
 
         // FABs
-        com.google.android.material.floatingactionbutton.FloatingActionButton fabCamera =
-            v.findViewById(R.id.fab_camera_status);
-        com.google.android.material.floatingactionbutton.FloatingActionButton fabEdit =
-            v.findViewById(R.id.fab_edit_status);
+        final View fabCamera = v.findViewById(R.id.fab_camera_status);
+        final View fabEdit   = v.findViewById(R.id.fab_edit_status);
         View.OnClickListener openComposer =
             x -> startActivity(new Intent(requireContext(),
                 com.callx.app.compose.NewStatusActivity.class));
@@ -374,8 +390,8 @@ public class StatusFragment extends BaseFragment {
         if (fabCamera != null && fabEdit != null) {
             rv.addOnScrollListener(new RecyclerView.OnScrollListener() {
                 @Override public void onScrolled(@NonNull RecyclerView r, int dx, int dy) {
-                    if (dy > 4)  { fabCamera.hide(); fabEdit.hide(); }
-                    if (dy < -4) { fabCamera.show(); fabEdit.show(); }
+                    if (dy > 4)  { setFabShown(fabCamera, false); setFabShown(fabEdit, false); }
+                    if (dy < -4) { setFabShown(fabCamera, true);  setFabShown(fabEdit, true); }
                 }
             });
         }

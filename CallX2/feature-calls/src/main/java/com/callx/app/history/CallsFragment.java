@@ -109,6 +109,14 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
             v.findViewById(R.id.chip_spam).setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
             final View vc = v.findViewById(R.id.tv_view_contacts);
             if (vc != null) vc.setBackground(com.callx.app.ui.NeonDrawables.chip(nc));
+        } else {
+            // v1213: default theme — shared ConstantState, no per-inflate XML selector/shape parse.
+            final android.content.Context dc = v.getContext();
+            v.findViewById(R.id.calls_search_container).setBackground(com.callx.app.ui.DefaultDrawables.res(dc, R.drawable.bg_search_bar));
+            final int[] chipIds = {R.id.chip_all, R.id.chip_missed, R.id.chip_contacts, R.id.chip_nonspam, R.id.chip_spam};
+            for (int id : chipIds) v.findViewById(id).setBackground(com.callx.app.ui.DefaultDrawables.res(dc, R.drawable.bg_calls_chip));
+            final View vc = v.findViewById(R.id.tv_view_contacts);
+            if (vc != null) vc.setBackground(com.callx.app.ui.DefaultDrawables.res(dc, R.drawable.chip_unselected));
         }
 
         RecyclerView rv = v.findViewById(R.id.rv_calls);

@@ -665,10 +665,22 @@ package com.callx.app.feed;
           else if (holder instanceof CarouselVH) bindCarousel((CarouselVH) holder, fi.carouselItems, fi.emptyQuery);
           else if (holder instanceof MyStatusVH) bindMyStatus((MyStatusVH) holder, ctx);
           else if (holder instanceof HeaderVH) {
-              String label = fi.kind == ITEM_MUT_HDR ? "\uD83D\uDD07 " + ctx.getString(R.string.status_section_muted) : fi.header;
-              ((HeaderVH) holder).tvHeader.setText(label);
+              // v1215: muted header label built once (locale-keyed); setText only when it really changed.
+              String label = fi.header;
+              if (fi.kind == ITEM_MUT_HDR) {
+                  final java.util.Locale loc = ctx.getResources().getConfiguration().locale;   // minSdk 23: getLocales() needs API 24
+                  if (mutedHdrLabel == null || !loc.equals(mutedHdrLocale)) {
+                      mutedHdrLabel = "\uD83D\uDD07 " + ctx.getString(R.string.status_section_muted);
+                      mutedHdrLocale = loc;
+                  }
+                  label = mutedHdrLabel;
+              }
+              setTextIfChanged(((HeaderVH) holder).tvHeader, label);
           } else bindContact((ContactVH) holder, fi.entry, ctx, fi.kind == ITEM_MUT_ROW);
       }
+
+      private String mutedHdrLabel;
+      private java.util.Locale mutedHdrLocale;
 
       // Click/long-press listeners are set once per holder; bindContact() only updates h.entry / h.muted.
       private ContactVH newContactVH(View v) {
@@ -798,7 +810,7 @@ package com.callx.app.feed;
               h.ring.setVisibility(View.GONE);
               setTextIfChanged(h.tvName, ctx.getText(R.string.status_card_my_status));
               setTextIfChanged(h.tvSub, ctx.getText(R.string.status_my_tap_to_add));
-              if (!h.placeholderShown) { h.ivAvatar.setImageResource(R.drawable.ic_person); h.placeholderShown = true; }   // v1211
+              if (!h.placeholderShown) { h.ivAvatar.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(h.ivAvatar.getContext(), R.drawable.ic_person)); h.placeholderShown = true; }   // v1211
               if (h.ivThumb != null) h.ivThumb.setVisibility(View.GONE);
           } else {
               h.placeholderShown = false;
@@ -887,10 +899,28 @@ package com.callx.app.feed;
       private static final android.view.ViewOutlineProvider MUTED_THUMB_OUTLINE =
               new android.view.ViewOutlineProvider() {
           @Override public void getOutline(View view, android.graphics.Outline o) {
-              o.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                      8f * view.getResources().getDisplayMetrics().density);
+              o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), mutedRadiusPx(view.getContext()));
           }
       };
+
+      /** v1214: 8dp corner radius resolved once per density (was getDisplayMetrics() on every getOutline). */
+      private static float sMutedRadius, sMutedRadiusKey = -1f;
+
+      private static float mutedRadiusPx(Context c) {
+          final float d = c.getResources().getDisplayMetrics().density;
+          if (sMutedRadiusKey != d) { sMutedRadius = 8f * d; sMutedRadiusKey = d; }
+          return sMutedRadius;
+      }
+
+      /** v1214: highlight cover is 48dp — decode at that size for the real density (was fixed 96px). */
+      private static int sCoverPx, sCoverKey;
+
+      private static int coverPx(Context c) {
+          final float d = c.getResources().getDisplayMetrics().density;
+          final int k = Float.floatToIntBits(d);
+          if (sCoverPx == 0 || sCoverKey != k) { sCoverPx = Math.round(48f * d); sCoverKey = k; }
+          return sCoverPx;
+      }
 
       /** iv_thumb is 44dp in BOTH themes: decode at that size (was 480x853 = ~1.6MB per row in the default theme). */
       private static int sThumbPx, sThumbDensityKey;
@@ -981,6 +1011,10 @@ package com.callx.app.feed;
 
           // FIX: Close Friends badge
           if (h.tvCfBadge != null) {
+              if (e.isCloseFriend && !h.cfStarSet && h.tvCfBadge instanceof ImageView) {
+                  ((ImageView) h.tvCfBadge).setImageDrawable(com.callx.app.ui.DefaultDrawables.res(h.tvCfBadge.getContext(), R.drawable.ic_cf_star_badge));
+                  h.cfStarSet = true;
+              }
               h.tvCfBadge.setVisibility(e.isCloseFriend ? View.VISIBLE : View.GONE);
           }
 
@@ -1246,7 +1280,8 @@ package com.callx.app.feed;
           android.graphics.drawable.Drawable customRing;
           ImageView ivAvatar;   // v1205: NeonCircleImageView (neon) or CircleImageView (classic) — both are ImageViews
           ImageView ring, ivThumb;
-          TextView tvName, tvTime, tvSub, tvBadge, tvReaction, tvCfBadge; // FIX: tvCfBadge added
+          TextView tvName, tvTime, tvSub, tvBadge, tvReaction;
+          View tvCfBadge; boolean cfStarSet;   // v1218: star is a lazily-set vector ImageView (classic) / TextView emoji (neon)
           android.widget.ImageView ivVerified;
           Entry entry;      // current bind (read by the once-set listeners)
           boolean muted;
@@ -1329,25 +1364,47 @@ package com.callx.app.feed;
               h.album = a;
               Context ctx = h.itemView.getContext();
               h.tvTitle.setText(a.title);
-              if (a.coverUrl != null && !a.coverUrl.isEmpty())
-                  Glide.with(h.ivCover).load(a.coverUrl).circleCrop().override(96, 96).into(h.ivCover);
+              // v1214: density-aware decode size + no new Glide request when the same cover is rebound.
+              if (a.coverUrl != null && !a.coverUrl.isEmpty()) {
+                  if (!a.coverUrl.equals(h.coverKey)) {
+                      h.coverKey = a.coverUrl;
+                      final int cpx = coverPx(ctx);
+                      Glide.with(h.ivCover).load(a.coverUrl).circleCrop().override(cpx, cpx).into(h.ivCover);
+                  }
+              } else if (h.coverKey != null) {
+                  h.coverKey = null;
+                  Glide.with(h.ivCover).clear(h.ivCover);
+                  h.ivCover.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(ctx, R.drawable.ic_person));
+              }
               // Ring: the color/gradient the user picked for this highlight, or —
               // when they never chose one — the same default app-wide gradient ring
               // used for live stories, instead of a static "seen" overlay.
               float density = ctx.getResources().getDisplayMetrics().density;
-              if (a.ringColor != null && !a.ringColor.isEmpty()) {
-                  int customColor;
-                  try { customColor = android.graphics.Color.parseColor(a.ringColor); }
-                  catch (Exception e) { customColor = android.graphics.Color.parseColor("#DD2A7B"); }
-                  h.ivRing.setBackground(com.callx.app.utils.HighlightRingDrawable
-                          .withStrokeDp(customColor, a.ringMode, 1.5f, density));
-              } else {
-                  h.ivRing.setBackground(com.callx.app.utils.StoryRingGradientDrawable
-                          .withStrokeDp(1.5f, density));
+              // v1213: ring rebuilt only when its (colour, mode) signature changes for this holder.
+              // v1214: two-field compare instead of building a "color|mode" String on every bind.
+              final String rc = (a.ringColor != null && !a.ringColor.isEmpty()) ? a.ringColor : null;
+              if (!h.ringInit || !java.util.Objects.equals(rc, h.ringColorSeen)
+                      || (rc != null && !java.util.Objects.equals(a.ringMode, h.ringModeSeen))) {
+                  h.ringInit = true;
+                  h.ringColorSeen = rc;
+                  h.ringModeSeen = a.ringMode;
+                  if (rc != null) {
+                      int customColor;
+                      try { customColor = android.graphics.Color.parseColor(a.ringColor); }
+                      catch (Exception e) { customColor = android.graphics.Color.parseColor("#DD2A7B"); }
+                      h.ivRing.setBackground(com.callx.app.utils.HighlightRingDrawable
+                              .withStrokeDp(customColor, a.ringMode, 1.5f, density));
+                  } else {
+                      h.ivRing.setBackground(com.callx.app.utils.StoryRingGradientDrawable
+                              .withStrokeDp(1.5f, density));
+                  }
               }
           }
           @Override public int getItemCount() { return albums.size(); }
           static class VH extends RecyclerView.ViewHolder {
+              String ringColorSeen, ringModeSeen;   // v1214 (replaces v1213 ringSig String)
+              boolean ringInit;
+              String coverKey;
               CircleImageView ivCover;
               ImageView ivRing;
               TextView tvTitle;
@@ -1480,6 +1537,20 @@ package com.callx.app.feed;
                   new android.graphics.PorterDuffColorFilter(0x4D000000, android.graphics.PorterDuff.Mode.SRC_ATOP);
           private static final android.graphics.PorterDuffColorFilter DIM_MUTED =
                   new android.graphics.PorterDuffColorFilter(0x8C000000, android.graphics.PorterDuff.Mode.SRC_ATOP);
+          // v1213: shared glyph colour filter (one PorterDuffColorFilter per colour, not one per bind) and a
+          // shared ic_person ConstantState (no vector XML resolve per bind).
+          private static int sGlyphColor; private static android.graphics.PorterDuffColorFilter sGlyphFilter;
+          private static android.graphics.PorterDuffColorFilter glyphFilter(Context ctx) {
+              final int c = col(ctx, R.color.status_card_glyph);
+              if (sGlyphFilter == null || sGlyphColor != c) {
+                  sGlyphColor = c;
+                  sGlyphFilter = new android.graphics.PorterDuffColorFilter(c, android.graphics.PorterDuff.Mode.SRC_ATOP);
+              }
+              return sGlyphFilter;
+          }
+          private static android.graphics.drawable.Drawable personGlyph(Context ctx) {
+              return com.callx.app.ui.DefaultDrawables.res(ctx, R.drawable.ic_person);
+          }
           private static final android.graphics.Typeface TF_NAME_SEEN =
                   android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL);
           private static final android.graphics.Typeface TF_NAME_UNSEEN =
@@ -1724,8 +1795,8 @@ package com.callx.app.feed;
                           com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> target, boolean isFirstResource) {
                       h.bgKey = null;
                       h.ivBg.setScaleType(ImageView.ScaleType.CENTER);
-                      h.ivBg.setColorFilter(col(ctx, R.color.status_card_glyph));
-                      h.ivBg.setImageResource(R.drawable.ic_person);
+                      h.ivBg.setColorFilter(glyphFilter(ctx));
+                      h.ivBg.setImageDrawable(personGlyph(ctx));
                       return true; // handled — Glide won't overwrite it
                   }
                   @Override public boolean onResourceReady(android.graphics.drawable.Drawable resource, Object model,
@@ -1783,15 +1854,16 @@ package com.callx.app.feed;
 
               // v236: trailing "Hidden" tile — eye-off icon, no ring/badge/thumb, own click path
               if (c.isHiddenTile) {
-                  h.tvName.setText(R.string.status_card_hidden);
+                  setTextIfChanged(h.tvName, ctx.getText(R.string.status_card_hidden));   // v1215
                   h.tvTime.setVisibility(View.GONE);
                   h.ivCf.setVisibility(View.GONE);
                   h.bgKey = null; h.bgPendingKey = null;
                   h.ivBg.setImageResource(com.callx.app.core.R.drawable.ic_eye_off);
                   h.ivBg.setScaleType(ImageView.ScaleType.CENTER);
-                  h.ivBg.setBackgroundColor(col(ctx, R.color.status_card_hidden_bg));
+                  // v1214: shared ConstantState + only on the first hidden bind (was a new ColorDrawable on every bind)
+                  if (!h.hiddenStyle) h.ivBg.setBackground(com.callx.app.ui.DefaultDrawables.round(ctx, col(ctx, R.color.status_card_hidden_bg), 0));
                   h.hiddenStyle = true;
-                  h.ivBg.setColorFilter(col(ctx, R.color.status_card_glyph));
+                  h.ivBg.setColorFilter(glyphFilter(ctx));
                   h.ivMuted.setVisibility(View.GONE);
                   h.ring.setVisibility(View.GONE);
                   h.ringKey = -1;
@@ -1816,7 +1888,8 @@ package com.callx.app.feed;
               if (h.flAvatar != null) h.flAvatar.setVisibility(View.VISIBLE);
 
               final boolean addTile = c.isMine && !c.hasStatus; // v556: "Add status" tile (my photo full-bleed + big +)
-              h.tvName.setText(c.isMine ? ctx.getString(addTile ? R.string.status_card_add_status : R.string.status_card_my_status)
+              // v1215: setText relayouts even for identical text; skip when unchanged (getText = no format/alloc).
+              setTextIfChanged(h.tvName, c.isMine ? ctx.getText(addTile ? R.string.status_card_add_status : R.string.status_card_my_status)
                       : (c.ownerName != null ? c.ownerName : ""));
               ensureDims(ctx);
               final String timeTxt = applyTime(h, ctx, c.timeKey);
@@ -1872,8 +1945,8 @@ package com.callx.app.feed;
                   h.bgKey = null; h.bgPendingKey = null;
                   Glide.with(ctx).clear(h.ivBg);
                   h.ivBg.setScaleType(ImageView.ScaleType.CENTER);
-                  h.ivBg.setColorFilter(col(ctx, R.color.status_card_glyph));
-                  h.ivBg.setImageResource(R.drawable.ic_person);
+                  h.ivBg.setColorFilter(glyphFilter(ctx));
+                  h.ivBg.setImageDrawable(personGlyph(ctx));
               }
               // Seen / muted cards recede; unseen name is bold.
               // v556: dim via colour filter (not alpha). Glyph/placeholder state keeps its own filter.
@@ -1928,9 +2001,14 @@ package com.callx.app.feed;
                       key = 1_000_000 + n * 1000 + us;
                       if (key != h.ringKey) {
                           h.ring.setBackground(null);
-                          h.ring.setImageDrawable(new com.callx.app.utils.StatusSegmentedRingDrawable(
+                          android.graphics.drawable.Drawable rd = h.ringCache.get(key);
+                          if (rd == null) {
+                              rd = new com.callx.app.utils.StatusSegmentedRingDrawable(
                                   n, us, 1.5f * dens, 2.5f * dens,
-                                  col(ctx, com.callx.app.core.R.color.text_muted), col(ctx, R.color.status_card_cf_ring)));
+                                  col(ctx, com.callx.app.core.R.color.text_muted), col(ctx, R.color.status_card_cf_ring));
+                              h.ringCache.put(key, rd);
+                          }
+                          h.ring.setImageDrawable(rd);
                       }
                   } else if (segN > 1 && segN <= segCap) {
                       // One arc per status; unseen arcs gradient, seen arcs flat grey (WhatsApp-style).
@@ -1938,15 +2016,25 @@ package com.callx.app.feed;
                       key = 2_000_000 + segN * 1000 + unseenSegs;
                       if (key != h.ringKey) {
                           h.ring.setBackground(null);
-                          h.ring.setImageDrawable(new com.callx.app.utils.StatusSegmentedRingDrawable(
+                          android.graphics.drawable.Drawable rd = h.ringCache.get(key);
+                          if (rd == null) {
+                              rd = new com.callx.app.utils.StatusSegmentedRingDrawable(
                                   segN, unseenSegs, 1.5f * dens, 2.5f * dens,
-                                  col(ctx, com.callx.app.core.R.color.text_muted)));
+                                  col(ctx, com.callx.app.core.R.color.text_muted));
+                              h.ringCache.put(key, rd);
+                          }
+                          h.ring.setImageDrawable(rd);
                       }
                   } else if (showUnseen) {
                       key = 3;
                       if (key != h.ringKey) {
                           h.ring.setImageDrawable(null);
-                          h.ring.setBackground(com.callx.app.utils.StoryRingGradientDrawable.withStrokeDp(1.5f, dens));
+                          android.graphics.drawable.Drawable rd = h.ringCache.get(key);
+                          if (rd == null) {
+                              rd = com.callx.app.utils.StoryRingGradientDrawable.withStrokeDp(1.5f, dens);
+                              h.ringCache.put(key, rd);
+                          }
+                          h.ring.setBackground(rd);
                       }
                   } else {
                       key = 4;
@@ -2022,6 +2110,8 @@ package com.callx.app.feed;
               android.graphics.drawable.ColorDrawable bgPh;    // reused Glide placeholder
               com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable> bgListener; // image-load-failed glyph
               int ringKey = -1;                                // identifies the ring drawable currently set (-1 = unknown)
+              // v1213: ring drawables built once per holder per key (re-bind to an old key = zero allocation)
+              final android.util.SparseArray<android.graphics.drawable.Drawable> ringCache = new android.util.SparseArray<>(4);
               String avatarKey;                                // URL of the last real (attached) avatar bind; null = needs a bind
               String bgKey, bgPendingKey;                      // bg image really shown / being loaded (url@WxH); null = needs a load
               android.graphics.drawable.GradientDrawable textGd; int textGdC1, textGdC2;   // v1200: cached text-card gradient

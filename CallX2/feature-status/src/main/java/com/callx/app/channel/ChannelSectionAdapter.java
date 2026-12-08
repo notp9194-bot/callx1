@@ -9,7 +9,6 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 import com.callx.app.db.entity.ChannelEntity;
 import com.callx.app.status.R;
-import de.hdodenhof.circleimageview.CircleImageView;
 import java.util.*;
 import java.util.function.Consumer;
 
@@ -153,7 +152,10 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
             h.tvVerified.setVisibility(ch.verified ? View.VISIBLE : View.GONE);
 
             // Muted icon
-            if (h.ivMuted != null) h.ivMuted.setVisibility(ch.isMuted ? View.VISIBLE : View.GONE);
+            if (h.ivMuted != null) {
+                if (ch.isMuted && !h.mutedSet) { h.ivMuted.setImageResource(android.R.drawable.ic_lock_silent_mode); h.mutedSet = true; }
+                h.ivMuted.setVisibility(ch.isMuted ? View.VISIBLE : View.GONE);
+            }
 
             // Unread badge
             if (h.tvUnread != null) {
@@ -262,7 +264,7 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
         return "";
     }
 
-    private void loadIcon(Context ctx, String iconUrl, CircleImageView iv) {
+    private void loadIcon(Context ctx, String iconUrl, ImageView iv) {
         // FIX (avatar pipeline parity): was a fixed .override(96, 96)
         // regardless of the row's actual ~50dp size — see
         // ChannelAvatarBinder class doc.
@@ -283,14 +285,15 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     // ── ViewHolders ───────────────────────────────────────────────────────
 
     static class SectionHdrVH extends RecyclerView.ViewHolder {
-        Button btnExplore;
+        TextView btnExplore;
         SectionHdrVH(View v) { super(v); btnExplore = v.findViewById(R.id.btn_channel_explore); }
     }
 
     static class FollowedVH extends RecyclerView.ViewHolder {
-        CircleImageView ivIcon;
+        ImageView ivIcon;
         TextView tvName, tvVerified, tvLastPost, tvTime, tvUnread;
         ImageView ivMuted;
+        boolean mutedSet;   // v1218: bell drawable is set once, only when first muted
         FollowedVH(View v) {
             super(v);
             ivIcon     = v.findViewById(R.id.iv_channel_icon);
@@ -310,7 +313,7 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     }
 
     static class SuggestedVH extends RecyclerView.ViewHolder {
-        CircleImageView ivIcon;
+        ImageView ivIcon;
         TextView tvName, tvVerified, tvFollowers;
         Button btnFollow;
         ImageButton btnDismiss;

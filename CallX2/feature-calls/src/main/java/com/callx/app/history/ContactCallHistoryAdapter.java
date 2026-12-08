@@ -69,7 +69,7 @@ public class ContactCallHistoryAdapter extends RecyclerView.Adapter<ContactCallH
             final int color = COLOR[kind];
             h.tvLabel.setText(isVideo ? LABEL_VIDEO[kind] : LABEL_VOICE[kind]);
             h.tvLabel.setTextColor(color);
-            h.ivIcon.setImageResource(isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone);
+            h.ivIcon.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(h.ivIcon.getContext(), isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone));
             h.ivIcon.setColorFilter(color);
         }
 
@@ -95,7 +95,7 @@ public class ContactCallHistoryAdapter extends RecyclerView.Adapter<ContactCallH
         // Quick call back icon — color filter is set once in the VH, only swap the icon when media type changes
         if (isVideo != h.quickVideo) {
             h.quickVideo = isVideo;
-            h.ivQuickCall.setImageResource(isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone);
+            h.ivQuickCall.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(h.ivQuickCall.getContext(), isVideo ? R.drawable.ic_video_call : R.drawable.ic_phone));
         }
     }
 

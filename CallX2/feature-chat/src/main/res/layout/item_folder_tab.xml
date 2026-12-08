@@ -16,8 +16,7 @@
     android:layout_marginStart="6dp"
     android:layout_marginEnd="6dp"
     android:clickable="true"
-    android:focusable="true"
-    android:background="@drawable/bg_chat_chip">
+    android:focusable="true">
 
     <!-- Emoji icon -->
     <TextView
@@ -52,7 +51,6 @@
         android:paddingTop="1dp"
         android:paddingBottom="1dp"
         android:layout_marginStart="6dp"
-        android:background="@drawable/bg_unread_badge"
         android:visibility="gone"/>
 
 </LinearLayout>

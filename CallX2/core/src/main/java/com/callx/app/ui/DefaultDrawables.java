@@ -199,4 +199,41 @@ public final class DefaultDrawables {
         }
         return l;
     }
+
+    // ───────────────────────── v1213: cold-start prewarm ─────────────────────────
+
+    /**
+     * Parses the given XML drawables on a background thread (ContextCompat.getDrawable is thread-safe) and hands the
+     * ConstantStates to the UI thread, so the first list/chip draw is a cheap newDrawable() instead of an XML parse.
+     * Only pass drawables without ?attr references (the app context's theme is used here).
+     */
+    public static void prewarm(Context app, int... resIds) {
+        if (resIds == null || resIds.length == 0) return;
+        final Context ctx = app.getApplicationContext() != null ? app.getApplicationContext() : app;
+        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Thread t = new Thread(() -> {
+            try {
+                final int n = resIds.length;
+                final int[] ids = new int[n];
+                final Drawable.ConstantState[] states = new Drawable.ConstantState[n];
+                int m = 0;
+                for (int id : resIds) {
+                    try {
+                        final Drawable d = androidx.core.content.ContextCompat.getDrawable(ctx, id);
+                        final Drawable.ConstantState cs = d != null ? d.getConstantState() : null;
+                        if (cs != null) { ids[m] = id; states[m] = cs; m++; }
+                    } catch (Throwable ignored) { }
+                }
+                final int cnt = m;
+                main.post(() -> {
+                    check(ctx);
+                    for (int i = 0; i < cnt; i++) {
+                        if (sRes.get(ids[i]) == null) sRes.put(ids[i], states[i]);
+                    }
+                });
+            } catch (Throwable ignored) { }
+        }, "DefaultDrawables-prewarm");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
 }

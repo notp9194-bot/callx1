@@ -94,6 +94,15 @@ public class CallxApp extends Application implements Configuration.Provider {
         new Thread(com.callx.app.utils.FastTime::prewarm, "FastTime-prewarm").start();
         com.callx.app.ui.NeonTheme.init(this);
         if (com.callx.app.ui.NeonTheme.ON) { com.callx.app.ui.NeonBackground.prewarm(this); com.callx.app.ui.NeonDrawables.prewarm(this); com.callx.app.ui.NeonCardDrawable.prewarm(this); com.callx.app.conversation.canvas.ForwardNeonView.prewarm(this); }   // v1193/v1194/v1195
+        else {
+            // v1213: default theme — bake the hot XML drawables' ConstantStates off-thread (chips, search, badges, placeholders).
+            com.callx.app.ui.DefaultDrawables.prewarm(this,
+                    com.callx.app.R.drawable.bg_search_bar, com.callx.app.R.drawable.bg_calls_chip,
+                    com.callx.app.R.drawable.chip_unselected, com.callx.app.R.drawable.chip_selected,
+                    com.callx.app.R.drawable.bg_chat_chip, com.callx.app.R.drawable.bg_folder_tab_unselected,
+                    com.callx.app.R.drawable.bg_unread_badge, com.callx.app.R.drawable.ic_person,
+                    com.callx.app.R.drawable.ic_phone, com.callx.app.R.drawable.ic_video_call);
+        }
         com.callx.app.debug.TabOpenPerfLog.mark("CallxApp.onCreate start");
         // v803: cheap static assign so deferred video-cache init can be triggered lazily by any caller.
         UnifiedVideoCacheManager.registerAppContext(this);

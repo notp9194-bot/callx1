@@ -4,8 +4,7 @@
     android:layout_height="wrap_content"
     android:orientation="vertical"
     android:paddingHorizontal="16dp"
-    android:paddingVertical="12dp"
-    android:background="?attr/colorSurface">
+    android:paddingVertical="12dp">
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/btn_explore_more"

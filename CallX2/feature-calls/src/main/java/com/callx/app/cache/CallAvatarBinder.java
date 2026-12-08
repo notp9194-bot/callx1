@@ -138,7 +138,7 @@ public final class CallAvatarBinder {
     public static void bind(Context ctx, ImageView iv, String photo, long avatarVersion,
                              AvatarSizeTier tier, int placeholderRes) {
         if (photo == null || photo.isEmpty()) {
-            iv.setImageResource(placeholderRes);
+            iv.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(ctx, placeholderRes));
             return;
         }
         String url = url(ctx, photo, avatarVersion, tier);

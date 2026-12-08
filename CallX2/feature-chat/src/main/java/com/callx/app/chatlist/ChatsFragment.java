@@ -1202,7 +1202,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                 (int)(36 * dp));
         lp.setMargins(margin, 0, margin, 0);
         plus.setLayoutParams(lp);
-        plus.setBackgroundResource(R.drawable.bg_folder_tab_unselected);
+        plus.setBackground(com.callx.app.ui.DefaultDrawables.res(ctx, R.drawable.bg_folder_tab_unselected));
         plus.setTextColor(ctx.getResources().getColor(R.color.brand_primary));
         plus.setClickable(true); plus.setFocusable(true);
         plus.setOnClickListener(v -> startActivity(
@@ -1220,9 +1220,13 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         ((TextView) chip.findViewById(R.id.tv_folder_emoji)).setText(emoji);
         ((TextView) chip.findViewById(R.id.tv_folder_name)).setText(name);
         chip.setTag(folderId);
-        if (com.callx.app.ui.NeonTheme.ON) {
-            View fb = chip.findViewById(R.id.tv_folder_unread);
-            if (fb != null) fb.setBackground(com.callx.app.ui.NeonDrawables.badge(fb.getContext()));
+        // v1213: backgrounds come from shared ConstantStates (XML removed from item_folder_tab).
+        chip.setBackground(com.callx.app.ui.DefaultDrawables.res(ctx, R.drawable.bg_chat_chip));
+        View fb = chip.findViewById(R.id.tv_folder_unread);
+        if (fb != null) {
+            fb.setBackground(com.callx.app.ui.NeonTheme.ON
+                ? com.callx.app.ui.NeonDrawables.badge(fb.getContext())
+                : com.callx.app.ui.DefaultDrawables.res(fb.getContext(), R.drawable.bg_unread_badge));
         }
         chip.setOnClickListener(v -> onFolderChipTapped(folderId));
         // Long-press on an existing folder → open edit activity
