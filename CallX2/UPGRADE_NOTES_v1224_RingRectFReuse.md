@@ -33,3 +33,18 @@ Not build-tested (no Gradle/SDK here). Measure with TabOpenPerfLog / StatusPerf 
   quick-call listener created once per ViewHolder (was a new lambda per bind). Direction rules and time/duration text are unchanged.
 - Verify: Chats tab reopen keeps pinned/archived order; pin/archive still persist across app restart; call sheet from a chat row shows
   missed (red) / incoming (green) / outgoing (purple), voice vs video icon, duration, and the quick-call button starts a call.
+
+## v1228 — chat open (from on-device logs, DEBUG build)
+Evidence: chat-open log showed list growing 22 -> 37 -> 52 -> 68 in ~250 ms with a reanchor REFRESH, and the first ~19 rows reported
+areContentsTheSame=FALSE with ONLY `reactions=false`.
+- ChatActivity: new PAGING_INITIAL_LOAD = 45 used only for PagingConfig. INITIAL_LOAD (20) stays for the Room warm fetch / Firebase
+  limitToLast. With PREFETCH_DIST=30, a 20-row first page made Paging chain-load more rows right after open; one first page
+  >= prefetch + visible replaces the chain with a single insert. (Paging source already uses max(pageSize, loadSize).)
+- MessagePagingAdapter: `sameReactionMaps()` — null reactions == empty reactions (warm snapshot rows carry null, Room rows an empty
+  map; plain equals() said "different" => full rebind + re-record of those rows on open). Used by DiffUtil.areContentsTheSame and the
+  two Objects.equals(cur/current.reactions, incoming.reactions) rebind checks.
+- CallxApp: two diagnostic marks ("first main-looper message after onCreate", "main looper first idle") to locate the ~2.4 s gap
+  between Application.onCreate end and MainActivity.onCreate (main busy vs system-side).
+Not changed: viewHolder pool sizes (251 creates cost 414 ms / 28 s — not the frame bottleneck, root cause not proven), Firebase
+setPersistenceEnabled (must stay first FirebaseDatabase call, sync), RenderThread cost (cmdIssue/gpu ~6.5 ms each) — needs a
+GPU-overdraw / profile-GPU-rendering capture; release/baseline-profile build is also needed before trusting these numbers.

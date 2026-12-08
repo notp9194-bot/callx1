@@ -734,6 +734,15 @@ public class CallxApp extends Application implements Configuration.Provider {
             Log.d(TAG, "Background init complete");
         }, "app-init-bg").start();
         com.callx.app.debug.TabOpenPerfLog.mark("app: onCreate end");
+        // v1228 diag: log shows ~2.4 s between "chats class preload done" and "MainActivity.onCreate start" with no app mark in
+        // between. If this first posted message runs EARLY the main thread was idle and the delay is system-side (launch / debugger);
+        // if it runs LATE, something queued on the main looper (providers, posted tasks) is what blocked the activity start.
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                com.callx.app.debug.TabOpenPerfLog.mark("app: first main-looper message after onCreate"));
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            com.callx.app.debug.TabOpenPerfLog.mark("app: main looper first idle");
+            return false;
+        });
     }
 
     @Override

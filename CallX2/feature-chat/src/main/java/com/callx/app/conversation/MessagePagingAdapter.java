@@ -454,9 +454,7 @@ public class MessagePagingAdapter
 
             private boolean reactionsEqual(java.util.Map<String, String> x,
                                             java.util.Map<String, String> y) {
-                if (x == null && y == null) return true;
-                if (x == null || y == null) return false;
-                return x.equals(y);
+                return sameReactionMaps(x, y);   // v1228: null == empty (snapshot rows carry null, Room rows an empty map)
             }
 
             @Override
@@ -5057,6 +5055,16 @@ public class MessagePagingAdapter
         sSharedCanvasPool.setMaxRecycledViews(TYPE_CANVAS_RECEIVED, recv);
     }
 
+    /** v1228: reaction maps are equal when both are empty/null. The warm-snapshot copy of a row has null reactions while the
+     *  Room copy has an empty map; plain equals() called them different, so every such row was rebound (and re-recorded)
+     *  when the first Room generation replaced the snapshot on chat open. */
+    static boolean sameReactionMaps(java.util.Map<String, String> x, java.util.Map<String, String> y) {
+        final boolean xe = x == null || x.isEmpty();
+        final boolean ye = y == null || y.isEmpty();
+        if (xe || ye) return xe && ye;
+        return x.equals(y);
+    }
+
     // ── v612: single source of truth for the shared pool's per-type capacity ──
     // The pool is process-wide, but ChatActivity and GroupChatActivity each used
     // to call setMaxRecycledViews() with their own numbers (18 vs 10 for the hot
@@ -5602,7 +5610,7 @@ public class MessagePagingAdapter
                 && java.util.Objects.equals(cur.status, incoming.status)
                 && java.util.Objects.equals(cur.deliveredAt, incoming.deliveredAt)
                 && java.util.Objects.equals(cur.readAt, incoming.readAt)
-                && java.util.Objects.equals(cur.reactions, incoming.reactions)
+                && sameReactionMaps(cur.reactions, incoming.reactions)
                 && java.util.Objects.equals(cur.readBy, incoming.readBy)
                 && java.util.Objects.equals(cur.deliveredBy, incoming.deliveredBy)
                 && (incoming.viewOnceState == null
@@ -5639,7 +5647,7 @@ public class MessagePagingAdapter
                 && java.util.Objects.equals(cur.deleted, incoming.deleted)
                 && java.util.Objects.equals(cur.edited, incoming.edited)
                 && java.util.Objects.equals(cur.editedAt, incoming.editedAt)
-                && java.util.Objects.equals(cur.reactions, incoming.reactions)
+                && sameReactionMaps(cur.reactions, incoming.reactions)
                 && java.util.Objects.equals(cur.pinned, incoming.pinned)
                 && java.util.Objects.equals(cur.expiresAt, incoming.expiresAt)
                 && java.util.Objects.equals(cur.pollOptions, incoming.pollOptions)
@@ -5704,7 +5712,7 @@ public class MessagePagingAdapter
                 !java.util.Objects.equals(current.status, incoming.status)
                 || !java.util.Objects.equals(current.deliveredAt, incoming.deliveredAt)
                 || !java.util.Objects.equals(current.readAt, incoming.readAt);
-        boolean reactionsChanged = !java.util.Objects.equals(current.reactions, incoming.reactions);
+        boolean reactionsChanged = !sameReactionMaps(current.reactions, incoming.reactions);
         boolean readByChanged = !java.util.Objects.equals(current.readBy, incoming.readBy)
                 || !java.util.Objects.equals(current.deliveredBy, incoming.deliveredBy);
 

@@ -162,6 +162,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private static final int    PAGE_SIZE     = 15;
     private static final int    PREFETCH_DIST = 30;
     private static final int    INITIAL_LOAD  = 20;
+    // v1228: Paging's own first page. INITIAL_LOAD (20) is also the Room warm fetch / Firebase limitToLast size, so it stays;
+    // but with PREFETCH_DIST=30 a 20-row first page made Paging chain-load 15+15+16 more rows right after open (log: 22 -> 37 -> 52 -> 68,
+    // 3 diffs + binds in ~250 ms). One bigger first page (>= prefetch + visible rows) replaces that chain with a single insert.
+    private static final int    PAGING_INITIAL_LOAD = 45;
     // PERF: bounded paging window so a very long scroll-back doesn't keep growing pages/layouts.
     // Must stay >= PAGE_SIZE + 2*PREFETCH_DIST (=75) and above the keyset source's 400-row
     // anchored-refresh window (MAX_PRESERVED_BEFORE_CONTEXT) so a refresh never trims itself.
@@ -3721,7 +3725,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         com.callx.app.repository.ChatRepository chatRepository =
                 com.callx.app.repository.ChatRepository.getInstance(this);
         Pager<com.callx.app.db.paging.MessageCursor, MessageEntity> pager = new Pager<>(
-                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, INITIAL_LOAD, MAX_PAGED_ITEMS),
+                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, PAGING_INITIAL_LOAD, MAX_PAGED_ITEMS),
                 initialKey,
                 new com.callx.app.db.paging.MessageRemoteMediator(
                         chatRepository, chatId, PAGE_SIZE,
