@@ -79,6 +79,7 @@ public class CallxApp extends Application implements Configuration.Provider {
     @Override
     public void onCreate() {
         super.onCreate();
+        com.callx.app.ui.NeonTheme.init(this);
         com.callx.app.debug.TabOpenPerfLog.mark("CallxApp.onCreate start");
         // v803: cheap static assign so deferred video-cache init can be triggered lazily by any caller.
         UnifiedVideoCacheManager.registerAppContext(this);

@@ -344,8 +344,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup parent, Bundle s) {
         com.callx.app.debug.TabOpenPerfLog.mark("ChatsFragment.onCreateView start");
-        View v = inflater.inflate(R.layout.fragment_chats, parent, false);
-        v.findViewById(R.id.btn_chat_filter).setOnClickListener(this::showFilterMenu);
+        View v = inflater.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.fragment_chats_neon : R.layout.fragment_chats, parent, false);
+        if (com.callx.app.ui.NeonTheme.ON) v.findViewById(R.id.btn_chat_filter).setOnClickListener(this::showFilterMenu);
         com.callx.app.debug.TabOpenPerfLog.mark("fragment_chats inflated");
         RecyclerView rv  = v.findViewById(R.id.rv_chats);
         rvChats = rv;

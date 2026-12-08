@@ -5,7 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:paddingBottom="64dp"
-    android:background="@android:color/transparent">
+    android:background="?attr/colorSurface">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -115,7 +115,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             app:srcCompat="@drawable/ic_status_camera"
-            app:backgroundTint="@color/neon_fab"
+            app:backgroundTint="#25D366"
             app:tint="@android:color/white"
             app:elevation="4dp"
             android:contentDescription="@string/status_fab_camera_cd"/>

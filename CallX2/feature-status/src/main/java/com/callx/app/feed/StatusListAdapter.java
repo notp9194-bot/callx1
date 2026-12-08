@@ -646,14 +646,14 @@ package com.callx.app.feed;
               case TYPE_HIGHLIGHTS:
                   return new HighlightsVH(li.inflate(R.layout.item_status_highlights, parent, false));
               case TYPE_CAROUSEL:
-                  return new CarouselVH(li.inflate(R.layout.item_status_carousel, parent, false));
+                  return new CarouselVH(li.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_status_carousel_neon : R.layout.item_status_carousel, parent, false));
               case TYPE_MY_STATUS:
-                  return new MyStatusVH(li.inflate(R.layout.item_my_status, parent, false));
+                  return new MyStatusVH(li.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_my_status_neon : R.layout.item_my_status, parent, false));
               case TYPE_SECTION_HEADER:
               case TYPE_MUTED_HEADER:
-                  return new HeaderVH(li.inflate(R.layout.item_status_header, parent, false));
+                  return new HeaderVH(li.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_status_header_neon : R.layout.item_status_header, parent, false));
               default:
-                  return newContactVH(li.inflate(R.layout.item_status, parent, false));
+                  return newContactVH(li.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_status_neon : R.layout.item_status, parent, false));
           }
       }
 
@@ -1065,10 +1065,22 @@ package com.callx.app.feed;
               });
               fadeL = v.findViewById(R.id.fade_left);
               fadeR = v.findViewById(R.id.fade_right);
+              if (com.callx.app.ui.NeonTheme.ON) {
               // transparent backdrop: surface-coloured edge fades would show as solid strips
               if (fadeL != null && fadeR != null) {
                   fadeL.setBackground(null);
                   fadeR.setBackground(null);
+              }
+              } else {
+              if (fadeL != null && fadeR != null) {
+                  final int surface = com.google.android.material.color.MaterialColors.getColor(
+                          v, com.google.android.material.R.attr.colorSurface);
+                  final int clear = surface & 0x00FFFFFF; // same RGB, alpha 0 → no grey banding
+                  fadeL.setBackground(new android.graphics.drawable.GradientDrawable(
+                          android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ surface, clear }));
+                  fadeR.setBackground(new android.graphics.drawable.GradientDrawable(
+                          android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ clear, surface }));
+              }
               }
           }
       }

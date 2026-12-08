@@ -336,13 +336,13 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
                 colorTickReadBlue, colorStatusTyping;
     private boolean colorsResolved = false;
     /** Unread accent for the time label — same green as ChatListUnreadBadgeView's pill (0xFF4CAF50). */
-    private static final int COLOR_UNREAD_ACCENT = 0xFF1BF25E;
+    private static final int COLOR_UNREAD_ACCENT = com.callx.app.ui.NeonTheme.ON ? 0xFF1BF25E : 0xFF4CAF50;
 
     private void ensureColorsResolved(Context ctx) {
         if (colorsResolved) return;
-        colorTextMuted     = ctx.getColor(com.callx.app.core.R.color.neon_text2);
-        colorTextPrimary   = ctx.getColor(com.callx.app.core.R.color.neon_text);
-        colorTextSecondary = ctx.getColor(com.callx.app.core.R.color.neon_text2);
+        colorTextMuted     = com.callx.app.ui.NeonTheme.ON ? ctx.getColor(com.callx.app.core.R.color.neon_text2) : ctx.getResources().getColor(R.color.text_muted);
+        colorTextPrimary   = com.callx.app.ui.NeonTheme.ON ? ctx.getColor(com.callx.app.core.R.color.neon_text) : ctx.getResources().getColor(R.color.text_primary);
+        colorTextSecondary = com.callx.app.ui.NeonTheme.ON ? ctx.getColor(com.callx.app.core.R.color.neon_text2) : ctx.getResources().getColor(R.color.text_secondary);
         colorTickReadBlue  = ctx.getResources().getColor(R.color.tick_read_blue);
         colorStatusTyping  = ctx.getResources().getColor(R.color.status_typing);
         colorsResolved = true;
@@ -529,7 +529,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             // prewarm disabled) — same synchronous inflate as before, so
             // correctness is never affected, only the fast-path cost.
             v = LayoutInflater.from(parent.getContext())
-                    .inflate(R.layout.item_chat, parent, false);
+                    .inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_chat_neon : R.layout.item_chat, parent, false);
         }
         applyCachedRowHeight(v, parent);
         VH h = new VH(v, this);
@@ -858,7 +858,10 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
      * unchanged tint (every scroll bind) touches nothing, and a tint change never swaps drawables back and forth.
      */
     private static void applyRowBg(VH h, int overlay, boolean unread) {
-        h.card.setState(unread, overlay);
+        if (h.card != null) { h.card.setState(unread, overlay); return; }
+        if (h.rowBg == overlay) return;
+        h.itemView.setBackground(overlay == 0 ? null : new android.graphics.drawable.ColorDrawable(overlay));
+        h.rowBg = overlay;
     }
 
     /** v945: preview string memo — previewFor() builds Strings (and "Sender: " concat for groups) per bind. */
@@ -902,7 +905,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             lastMsgColor = colorTextPrimary;
             h.nameTimeView.setNameColor(colorTextPrimary);
             // Unread: time picks up the badge's green (WhatsApp-style) …
-            h.nameTimeView.setTimeColor(ctx.getColor(com.callx.app.core.R.color.neon_accent));
+            h.nameTimeView.setTimeColor(COLOR_UNREAD_ACCENT);
         } else {
             h.metaView.setBadgeCount(0);
             lastMsgColor = colorTextSecondary;
@@ -1470,7 +1473,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         String ringUid;
         boolean ringSelecting;
         int ringMode = RING_NONE;
-        NeonCardDrawable card;
+        NeonCardDrawable card;          // null in the default theme
+        int rowBg;
         boolean verified;
         Runnable presenceUnsub;
         String presenceUid;
@@ -1491,6 +1495,10 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
 
         /** Call circles for verified 1:1 contacts, chevron for everything else, nothing while selecting. */
         void applyMetaMode(boolean selecting) {
+            if (!com.callx.app.ui.NeonTheme.ON) {
+                metaView.setCallsVisible(!selecting && boundUser != null && !boundUser.isGroup);
+                return;
+            }
             final boolean calls = !selecting && verified && boundUser != null && !boundUser.isGroup;
             metaView.setCallsVisible(calls);
             metaView.setChevronVisible(!selecting && !calls);
@@ -1502,7 +1510,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
 
         void watchPresence() {
             final User u = boundUser;
-            if (u == null || u.isGroup || u.uid == null || presenceUnsub != null) return;
+            if (!com.callx.app.ui.NeonTheme.ON || u == null || u.isGroup || u.uid == null || presenceUnsub != null) return;
             final String uid = u.uid;
             presenceUnsub = com.callx.app.utils.PartnerPresence.observe(uid, (online, lastSeen, ghost, incognito, vis) -> {
                 if (!uid.equals(presenceUid)) return;
@@ -1520,8 +1528,10 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             avatarView      = v.findViewById(R.id.view_avatar);
             metaView        = v.findViewById(R.id.view_meta);
 
-            card = new NeonCardDrawable(v.getContext());
-            v.setBackground(card);
+            if (com.callx.app.ui.NeonTheme.ON) {
+                card = new NeonCardDrawable(v.getContext());
+                v.setBackground(card);
+            }
             verifiedSetter = value -> {
                 rowContent.setVerified(value);
                 verified = value;

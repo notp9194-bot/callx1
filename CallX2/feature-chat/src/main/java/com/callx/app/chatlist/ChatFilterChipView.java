@@ -41,6 +41,7 @@ final class ChatFilterChipView extends TextView {
         setPadding(sPadPx, 0, sPadPx, 0);
         setGravity(Gravity.CENTER);
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        if (com.callx.app.ui.NeonTheme.ON) {
         setTextColor(new android.content.res.ColorStateList(new int[][]{{android.R.attr.state_selected}, {}},
                 new int[]{0xFFFFFFFF, c.getColor(com.callx.app.core.R.color.neon_text)}));
         final int icon = mode == ChatsFragment.FILTER_UNREAD ? R.drawable.dot_chip_unread
@@ -50,11 +51,14 @@ final class ChatFilterChipView extends TextView {
             setCompoundDrawableTintList(mode == ChatsFragment.FILTER_UNREAD ? null : getTextColors());
             setCompoundDrawablePadding(Math.round(8f * c.getResources().getDisplayMetrics().density));
         }
+        } else {
+        setTextColor(ContextCompat.getColorStateList(c, R.color.chat_chip_text));
+        }
         setMaxLines(1);
         setEllipsize(android.text.TextUtils.TruncateAt.END);
         setClickable(true);
         setFocusable(true);
-        setBackgroundResource(R.drawable.bg_chat_chip_neon);
+        setBackgroundResource(com.callx.app.ui.NeonTheme.ON ? R.drawable.bg_chat_chip_neon : R.drawable.bg_chat_chip);
         setText(label);
     }
 
@@ -62,8 +66,8 @@ final class ChatFilterChipView extends TextView {
         final float d = c.getResources().getDisplayMetrics().density;
         final int key = Math.round(d * 100f);
         if (sDensityKey == key) return;
-        sHeightPx = Math.round(35f * d);
-        sPadPx = Math.round(16f * d);
+        sHeightPx = Math.round((com.callx.app.ui.NeonTheme.ON ? 35f : 30f) * d);
+        sPadPx = Math.round((com.callx.app.ui.NeonTheme.ON ? 16f : 12f) * d);
         sMarginPx = Math.round(4f * d);
         sDensityKey = key;
     }

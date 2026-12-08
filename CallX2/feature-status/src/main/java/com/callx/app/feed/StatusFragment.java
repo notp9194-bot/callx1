@@ -155,7 +155,7 @@ public class StatusFragment extends BaseFragment {
     private View onCreateViewImpl(@NonNull LayoutInflater inflater,
                              @Nullable ViewGroup parent,
                              @Nullable Bundle savedInstanceState) {
-        View v = inflater.inflate(R.layout.fragment_status, parent, false);
+        View v = inflater.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.fragment_status_neon : R.layout.fragment_status, parent, false);
         if (!isAuthenticated()) return v;
         viewCtx = v.getContext();
         StatusCardViewPool.warm(viewCtx, 7);   // v952: cards for the first carousel screen are inflated off-thread, before the first layout needs them

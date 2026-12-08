@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
-    <size android:width="18dp" android:height="18dp"/><solid android:color="@color/neon_accent"/><stroke android:width="3dp" android:color="#FF0F3D20"/>
+    <size android:width="18dp" android:height="18dp"/><solid android:color="#FF1BF25E"/><stroke android:width="3dp" android:color="#FF0F3D20"/>
 </shape>

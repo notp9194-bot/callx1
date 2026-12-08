@@ -103,11 +103,11 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         LayoutInflater inf = LayoutInflater.from(parent.getContext());
         switch (viewType) {
-            case TYPE_SECTION_HDR: return new SectionHdrVH(inf.inflate(R.layout.item_channel_header, parent, false));
+            case TYPE_SECTION_HDR: return new SectionHdrVH(inf.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_channel_header_neon : R.layout.item_channel_header, parent, false));
             case TYPE_FOLLOWED:    return new FollowedVH(inf.inflate(R.layout.item_channel_followed, parent, false));
             case TYPE_SUGGEST_HDR: return new SuggestHdrVH(inf.inflate(R.layout.item_channel_suggest_header, parent, false));
             case TYPE_SUGGESTED:   return new SuggestedVH(inf.inflate(R.layout.item_channel_suggested, parent, false));
-            default:               return new FooterVH(inf.inflate(R.layout.item_channel_footer, parent, false));
+            default:               return new FooterVH(inf.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_channel_footer_neon : R.layout.item_channel_footer, parent, false));
         }
     }
 

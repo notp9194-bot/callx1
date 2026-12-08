@@ -384,7 +384,9 @@ public class MainActivity extends AppCompatActivity
                 .postDelayed(com.callx.app.utils.AuthPhotoSync::sync, 3000);
 
         com.callx.app.debug.TabOpenPerfLog.mark("main inflate start");
-        binding = ActivityMainBinding.inflate(getLayoutInflater());
+        binding = com.callx.app.ui.NeonTheme.ON
+                ? ActivityMainBinding.bind(getLayoutInflater().inflate(R.layout.activity_main_neon, null, false))
+                : ActivityMainBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         cacheHeaderViews();
         com.callx.app.debug.TabOpenPerfLog.mark("main inflate done");
@@ -446,11 +448,13 @@ public class MainActivity extends AppCompatActivity
             return false;
         }));
 
+        if (com.callx.app.ui.NeonTheme.ON) {
         android.text.SpannableString brand = new android.text.SpannableString("CallX");
         brand.setSpan(new android.text.style.ForegroundColorSpan(getColor(com.callx.app.core.R.color.neon_accent)), 4, 5, 0);
         binding.tvToolbarTitle.setText(brand);
-        binding.ivHeaderAvatar.setOnClickListener(v ->
+        ((android.widget.ImageView) findViewById(R.id.iv_header_avatar)).setOnClickListener(v ->
                 startActivity(new Intent(this, AccountMenuActivity.class)));
+        }
 
         binding.btnSearchToolbar.setOnClickListener(v -> {
             startActivity(new Intent(this, SearchActivity.class));
@@ -503,12 +507,14 @@ public class MainActivity extends AppCompatActivity
         // only by nav tap). It stays ON while on the Reels tab (nav is hidden there, swipe is the way out) unless
         // a multi-photo reel holds ReelTabSwipeLock.
         applyPagerSwipe(binding.viewPager.getCurrentItem());
+        if (com.callx.app.ui.NeonTheme.ON) {
         getWindow().setBackgroundDrawable(new com.callx.app.ui.NeonBackground(this));
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             getWindow().setStatusBarContrastEnforced(false);
             getWindow().setNavigationBarContrastEnforced(false);
         }
         applyChatsChrome(true);
+        }
         // FIX: multi-photo reel ke left/right swipe se tab switch ho jaata tha —
         // Reels feature (different module) is deterministic backstop ke through
         // is pager ka swipe on/off karta hai jab tak koi multi-photo reel screen
@@ -1207,7 +1213,7 @@ public class MainActivity extends AppCompatActivity
         fabPosition = position;
         int res;
         switch (position) {
-            case TAB_CHATS:  res = R.drawable.ic_fab_chat_new; break;
+            case TAB_CHATS:  res = com.callx.app.ui.NeonTheme.ON ? R.drawable.ic_fab_chat_new : R.drawable.ic_status_add; break;
             case TAB_STATUS: res = R.drawable.ic_camera;     break;
             case TAB_REELS:  res = R.drawable.ic_add_reels;  break;
             case TAB_CALLS:  res = R.drawable.ic_phone;      break;
@@ -1263,9 +1269,10 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void showHeaderAvatar() {
-        if (isFinishing() || isDestroyed() || myPhotoUrl == null || myPhotoUrl.isEmpty()) return;
+        final View header = findViewById(R.id.iv_header_avatar);   // Neon header only
+        if (header == null || isFinishing() || isDestroyed() || myPhotoUrl == null || myPhotoUrl.isEmpty()) return;
         com.bumptech.glide.Glide.with(this).load(myPhotoUrl).circleCrop()
-                .placeholder(R.drawable.ic_person).into(binding.ivHeaderAvatar);
+                .placeholder(R.drawable.ic_person).into((android.widget.ImageView) header);
     }
 
     private void openMyReelsProfile() {
@@ -1895,8 +1902,8 @@ public class MainActivity extends AppCompatActivity
             binding.fabAction.setVisibility(fabVisibility);
             changed = true;
         }
-        if (navVisible) applyChatsChrome(true);
-        final int dividerVisibility = View.INVISIBLE;
+        if (navVisible && com.callx.app.ui.NeonTheme.ON) applyChatsChrome(true);
+        final int dividerVisibility = (navVisible && !com.callx.app.ui.NeonTheme.ON) ? View.VISIBLE : View.INVISIBLE;
         if (navDividerView != null && navDividerView.getVisibility() != dividerVisibility) {
             navDividerView.setVisibility(dividerVisibility);
             changed = true;
@@ -2047,6 +2054,18 @@ public class MainActivity extends AppCompatActivity
 
     /** Chats tab uses black bars (neon theme); other tabs follow colorSurface. Unchanged values are skipped. */
     private void applyTabBarColors() {
+        if (!com.callx.app.ui.NeonTheme.ON) {
+            final int surface = resolveSurfaceColor();
+            if (barsAppliedLight != (barsSurfaceLuminanceLight ? 1 : 0)) {
+                barsAppliedLight = barsSurfaceLuminanceLight ? 1 : 0;
+                WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                c.setAppearanceLightStatusBars(barsSurfaceLuminanceLight);
+                c.setAppearanceLightNavigationBars(barsSurfaceLuminanceLight);
+            }
+            if (getWindow().getStatusBarColor() != surface) getWindow().setStatusBarColor(surface);
+            if (getWindow().getNavigationBarColor() != surface) getWindow().setNavigationBarColor(surface);
+            return;
+        }
         // Transparent bars: the window's NeonBackground runs from the status bar to the system navigation bar.
         final int night = getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
@@ -2070,11 +2089,11 @@ public class MainActivity extends AppCompatActivity
         if (chatsChromeState == (chats ? 1 : 0)) return;
         chatsChromeState = chats ? 1 : 0;
         binding.bottomNav.setNeon(chats);
-        binding.fabAction.setBackgroundTintList(android.content.res.ColorStateList.valueOf(chats ? getColor(com.callx.app.core.R.color.neon_fab)
+        binding.fabAction.setBackgroundTintList(android.content.res.ColorStateList.valueOf(chats ? 0xFF10D955
                 : androidx.core.content.ContextCompat.getColor(this, R.color.brand_primary)));
         if (android.os.Build.VERSION.SDK_INT >= 28) {
-            binding.fabAction.setOutlineSpotShadowColor(chats ? getColor(com.callx.app.core.R.color.neon_fab) : 0xFF000000);
-            binding.fabAction.setOutlineAmbientShadowColor(chats ? getColor(com.callx.app.core.R.color.neon_fab) : 0xFF000000);
+            binding.fabAction.setOutlineSpotShadowColor(chats ? 0xFF1BF25E : 0xFF000000);
+            binding.fabAction.setOutlineAmbientShadowColor(chats ? 0xFF1BF25E : 0xFF000000);
         }
         binding.fabAction.setCompatElevation((chats ? 10f : 2f) * getResources().getDisplayMetrics().density);
         if (navDividerView != null && chats) navDividerView.setVisibility(View.INVISIBLE);
@@ -2516,6 +2535,30 @@ public class MainActivity extends AppCompatActivity
         return pm;
     }
 
+    private void showThemeDialog() {
+        final int current = com.callx.app.ui.NeonTheme.ON ? 1 : 0;
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Theme (app restarts)")
+                .setSingleChoiceItems(new String[]{"Default", "Neon"}, current, (dialog, which) -> {
+                    dialog.dismiss();
+                    if (which == current) return;
+                    // A restart would drop a live call
+                    if (com.callx.app.services.CallForegroundService.isRunning) {
+                        android.widget.Toast.makeText(this, "Call khatam hone ke baad theme badlein",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    com.callx.app.ui.NeonTheme.save(this, which == 1);
+                    Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+                    if (launch == null) return;
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    startActivity(launch);
+                    Runtime.getRuntime().exit(0);   // drops row pools and static caches of the old theme
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void showMoreMenu() {
         final boolean chatsTab = binding.viewPager.getCurrentItem() == TAB_CHATS;
         androidx.appcompat.widget.PopupMenu pm = chatsTab ? popupChats : popupOther;
@@ -2608,6 +2651,10 @@ public class MainActivity extends AppCompatActivity
             return true;
         }
 
+        if (id == R.id.action_theme) {
+            showThemeDialog();
+            return true;
+        }
         if (id == R.id.action_settings) {
             startActivity(new Intent(this, AccountMenuActivity.class));
             overridePendingTransition(0, 0);

@@ -17,7 +17,7 @@
     android:color="?android:attr/colorControlHighlight">
     <item android:id="@android:id/mask">
         <shape android:shape="rectangle">
-            <corners android:radius="30dp"/>
+            <corners android:radius="16dp"/>
             <solid android:color="#FFFFFFFF"/>
         </shape>
     </item>

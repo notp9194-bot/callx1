@@ -44,15 +44,15 @@ public class ChatRowMetaView extends View {
     private static final float BADGE_PAD_H_DP = 6f;
     private static final float BADGE_PAD_V_DP = 2f;
 
-    private static final float BTN_W_DP = 36f;
-    private static final float BTN_GAP_DP = 8f;
-    private static final float BTN_H_DP = 36f;
+    private static final float BTN_W_DP = com.callx.app.ui.NeonTheme.ON ? 36f : 34f;
+    private static final float BTN_GAP_DP = com.callx.app.ui.NeonTheme.ON ? 8f : 6f;
+    private static final float BTN_H_DP = com.callx.app.ui.NeonTheme.ON ? 36f : 34f;
     private static final float CALLS_TOP_MARGIN_DP = 6f;
-    private static final float ICON_DP = 20f;
+    private static final float ICON_DP = com.callx.app.ui.NeonTheme.ON ? 20f : 16f;
 
-    private static final int COLOR_VIDEO = 0xFF6478FF;
-    private static final int COLOR_VOICE = 0xFF00B84A;
-    private static final int COLOR_BADGE = 0xFF00D84A;
+    private static final int COLOR_VIDEO = com.callx.app.ui.NeonTheme.ON ? 0xFF6478FF : 0xFF5B5BF6;
+    private static final int COLOR_VOICE = com.callx.app.ui.NeonTheme.ON ? 0xFF00B84A : 0xFF22C55E;
+    private static final int COLOR_BADGE = com.callx.app.ui.NeonTheme.ON ? 0xFF00D84A : 0xFF4CAF50;
     private static final int COLOR_BADGE_MUTED = 0xFF9AA5B1;
 
     // Constant states shared by every row's icon copies (loaded once per process, not once per inflated row).
@@ -110,7 +110,7 @@ public class ChatRowMetaView extends View {
         callsMarginPx = CALLS_TOP_MARGIN_DP * density;
 
         badgePaint.setStyle(Paint.Style.FILL);
-        badgePaint.setColor(ctx.getColor(com.callx.app.core.R.color.neon_badge));
+        badgePaint.setColor(COLOR_BADGE);
 
         textPaint.setTextSize(TEXT_SIZE_SP * sp);
         textPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
@@ -122,7 +122,7 @@ public class ChatRowMetaView extends View {
 
         iconPx = Math.round(ICON_DP * density);
         videoBmp = ChatRowIconCache.get(ctx, R.drawable.ic_video_call, iconPx, COLOR_VIDEO);
-        phoneBmp = ChatRowIconCache.get(ctx, R.drawable.ic_phone, iconPx, ctx.getColor(com.callx.app.core.R.color.neon_call_icon));
+        phoneBmp = ChatRowIconCache.get(ctx, R.drawable.ic_phone, iconPx, COLOR_VOICE);
         fixedH = Math.round(58f * density);
         badgeHMax = Math.max(badgeMinPx, textHalfH * 2f + badgePadVPx * 2f);
         chevronPaint.setStyle(Paint.Style.STROKE);
@@ -166,7 +166,7 @@ public class ChatRowMetaView extends View {
     public void setMutedStyle(boolean m) {
         if (m == muted) return;
         muted = m;
-        badgePaint.setColor(m ? COLOR_BADGE_MUTED : getContext().getColor(com.callx.app.core.R.color.neon_badge));
+        badgePaint.setColor(m ? COLOR_BADGE_MUTED : COLOR_BADGE);
         if (count > 0) invalidate();
     }
 
@@ -215,10 +215,28 @@ public class ChatRowMetaView extends View {
         relayoutCoords();
     }
 
+    private float contentH() { return badgeH + (callsVisible ? callsMarginPx + callsHPx : 0f); }
+
     private void relayoutCoords() {
         final int w = getWidth();
         final int h = getHeight();
         if (w <= 0 || h <= 0) return;
+
+        if (!com.callx.app.ui.NeonTheme.ON) {
+            final float y0 = (h - contentH()) / 2f;
+            if (badgeW > 0f) {
+                pill.set(w - badgeW, y0, w, y0 + badgeH);
+                badgeTextX = pill.centerX();
+                badgeTextY = y0 + badgeH / 2f - textAscentDescentMid;
+            }
+            callsTop = y0 + badgeH + callsMarginPx;
+            final float l = w - callsWPx;
+            videoX = Math.round(l + BTN_W_DP * density / 2f - iconPx / 2f);
+            phoneX = Math.round(l + BTN_W_DP * density * 1.5f + BTN_GAP_DP * density - iconPx / 2f);
+            iconY  = Math.round(callsTop + callsHPx / 2f - iconPx / 2f);
+            midX = l + BTN_W_DP * density + BTN_GAP_DP * density / 2f;
+            return;
+        }
 
         // badge: bottom-right corner, overlapping the phone button / under the chevron
         if (badgeW > 0f) {
@@ -241,7 +259,10 @@ public class ChatRowMetaView extends View {
     protected void onDraw(Canvas canvas) {
         final float cy = getHeight() / 2f;
         final float w = getWidth();
-        if (callsVisible) {
+        if (callsVisible && !com.callx.app.ui.NeonTheme.ON) {
+            if (videoBmp != null) canvas.drawBitmap(videoBmp, videoX, iconY, null);
+            if (phoneBmp != null) canvas.drawBitmap(phoneBmp, phoneX, iconY, null);
+        } else if (callsVisible) {
             final float rad = BTN_W_DP * density / 2f;
             final float vx = w - callsWPx + rad;
             final float px = w - rad;

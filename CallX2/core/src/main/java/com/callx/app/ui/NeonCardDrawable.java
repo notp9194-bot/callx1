@@ -14,17 +14,13 @@ public final class NeonCardDrawable extends Drawable {
     private boolean strong;
     private int overlay;
 
-    private final int top, bottom, line, glowC, glowStrong, strokeC, strokeStrong;
+    private final int top, bottom, line;
 
     public NeonCardDrawable(android.content.Context c) {
         d = c.getResources().getDisplayMetrics().density;
         top = c.getColor(com.callx.app.core.R.color.neon_card_top);
         bottom = c.getColor(com.callx.app.core.R.color.neon_card_bottom);
         line = c.getColor(com.callx.app.core.R.color.neon_line);
-        glowC = c.getColor(com.callx.app.core.R.color.neon_glow);
-        glowStrong = c.getColor(com.callx.app.core.R.color.neon_glow_strong);
-        strokeC = c.getColor(com.callx.app.core.R.color.neon_stroke);
-        strokeStrong = c.getColor(com.callx.app.core.R.color.neon_stroke_strong);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(d);
     }
@@ -47,9 +43,9 @@ public final class NeonCardDrawable extends Drawable {
         if (r.isEmpty()) return;
         fill.setShader(new LinearGradient(0, r.top, 0, r.bottom, top, bottom, Shader.TileMode.CLAMP));
         glow.setShader(new LinearGradient(r.left, 0, r.left + r.width() * 0.28f, 0,
-                strong ? glowStrong : glowC, 0x0000E652, Shader.TileMode.CLAMP));
+                strong ? 0xB000E652 : 0x4000E652, 0x0000E652, Shader.TileMode.CLAMP));
         stroke.setShader(new LinearGradient(r.left, 0, r.right, 0,
-                new int[]{strong ? strokeStrong : strokeC, line, line},
+                new int[]{strong ? 0xCC1BF25E : 0x661BF25E, line, line},
                 new float[]{0f, 0.3f, 1f}, Shader.TileMode.CLAMP));
     }
 

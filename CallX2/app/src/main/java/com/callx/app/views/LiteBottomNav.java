@@ -238,11 +238,12 @@ public class LiteBottomNav extends LinearLayout {
     }
 
     private void renderNeonRoot(Item it, boolean selected) {
+        if (!neon) return;   // default theme keeps its own item backgrounds
         if (neon && selected) {
             GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                     new int[]{0x1A00E652, 0x4D00C845});
             g.setCornerRadius(30 * dp);
-            g.setStroke(dp, getContext().getColor(com.callx.app.core.R.color.neon_stroke_strong));
+            g.setStroke(dp, 0xAA1BF25E);
             it.root.setBackground(g);
         } else {
             TypedValue tv = new TypedValue();

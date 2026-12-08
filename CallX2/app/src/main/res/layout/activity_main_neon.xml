@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.coordinatorlayout.widget.CoordinatorLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+    <!-- v1161: no root background (each page + the nav draw their own colour) = one overdraw layer less. -->
+
+    <androidx.viewpager2.widget.ViewPager2
+        android:id="@+id/view_pager"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"/>
+    <!-- v1161: pager is always full-size (margin never changes). Chats/Status/Calls pages pad their own
+         bottom by 64dp, Reels stays full-bleed -> Reels <-> other tabs no longer relayouts the pager. -->
+
+    <!-- v1157: pager top margin is fixed at 0 (Chats page pads itself by 56dp), so the header's
+         GONE/VISIBLE flip no longer resizes the pager = no full-page relayout on Chats <-> other tabs.
+         The header is declared AFTER the pager so it always draws/touches on top of it. -->
+    <!-- v1160: plain LinearLayout instead of AppBarLayout (no scroll behavior is used: no offset/lift/insets/
+         StateListAnimator work) and no 4dp elevation shadow pass; a 1px divider replaces the shadow. -->
+    <LinearLayout
+        android:id="@+id/app_bar_layout"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="@android:color/transparent">
+
+        <!-- ══ Voice-note mini player ═════════════════════════════════════
+             WhatsApp-style green strip that appears above the toolbar the
+             moment a voice note is still playing (or paused-but-active)
+             after the user has left the chat screen it was played from.
+             Driven entirely by GlobalVoicePlaybackManager — see
+             MainActivity#updateVoiceMiniPlayer(). Gone by default. -->
+        <!-- v949: ViewStub — inflated by MainActivity.ensureMiniPlayer() only when a voice note is active. -->
+        <ViewStub
+            android:id="@+id/stub_voice_mini_player"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:inflatedId="@+id/banner_voice_mini_player"
+            android:layout="@layout/layout_voice_mini_player"/>
+
+        <androidx.appcompat.widget.Toolbar
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="76dp"
+            android:background="@color/transparent"
+            app:contentInsetStart="14dp">
+
+            <FrameLayout
+                android:layout_width="56dp"
+                android:layout_height="56dp"
+                android:layout_gravity="start|center_vertical"
+                android:layout_marginEnd="16dp">
+
+                <ImageView
+                    android:id="@+id/iv_header_avatar"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:padding="3dp"
+                    android:background="@drawable/bg_header_avatar_neon"
+                    android:src="@drawable/ic_person"
+                    android:contentDescription="My account"/>
+
+                <View
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_gravity="bottom|end"
+                    android:background="@drawable/dot_header_online"/>
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="start|center_vertical"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tv_toolbar_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="CallX"
+                    android:textColor="@color/neon_text"
+                    android:textSize="28sp"
+                    android:textStyle="bold"
+                    android:includeFontPadding="false"
+                    android:accessibilityHeading="true"
+                    tools:targetApi="p"/>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Connect • Chat • Share"
+                    android:textColor="@color/neon_text2"
+                    android:textSize="12sp"
+                    android:maxLines="1"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:layout_marginEnd="8dp">
+
+                <ImageButton
+                    android:id="@+id/btn_search_toolbar"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:src="@drawable/ic_search"
+                    app:tint="@color/neon_text"
+                    android:background="@drawable/bg_header_btn_neon"
+                    android:layout_marginEnd="4dp"
+                    android:contentDescription="Search"/>
+
+                <!-- Notification bell with badge -->
+                <FrameLayout
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_marginEnd="4dp">
+
+                    <ImageButton
+                        android:id="@+id/btn_notifications_toolbar"
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_notifications"
+                        app:tint="@color/neon_text"
+                        android:background="@drawable/bg_header_btn_neon"
+                        android:contentDescription="Notifications"/>
+
+                    <TextView
+                        android:id="@+id/tv_notif_badge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="top|end"
+                        android:minWidth="16dp"
+                        android:minHeight="16dp"
+                        android:paddingStart="4dp"
+                        android:paddingEnd="4dp"
+                        android:paddingTop="1dp"
+                        android:paddingBottom="1dp"
+                        android:textColor="#FFFFFF"
+                        android:textSize="9sp"
+                        android:gravity="center"
+                        android:background="@drawable/bg_unread_badge"
+                        android:visibility="invisible"/>
+                </FrameLayout>
+
+                <!-- v1166: static 3-dot button (was ActionBar overflow, which AppCompat
+                     inflates one frame AFTER the header → "late 3-dot"). Now drawn in the
+                     first frame with search/bell; menu_main is inflated only on tap
+                     (PopupMenu in MainActivity). -->
+                <ImageButton
+                    android:id="@+id/btn_more_toolbar"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:src="@drawable/ic_more_vert_toolbar"
+                    app:tint="@color/neon_text"
+                    android:background="@drawable/bg_header_btn_neon"
+                    android:contentDescription="More options"/>
+
+                <!-- v244: avatar removed — tap-to-open-Settings moved to the
+                     3-dot overflow menu (action_settings, see MainActivity). -->
+            </LinearLayout>
+
+            <!-- v241: old toolbar X / YouTube / Games entry strips removed —
+                 replaced by the card-style quick-access row on the Chats tab. -->
+        </androidx.appcompat.widget.Toolbar>
+
+        <!-- ══ Feature 1: Return to Call Banner ══════════════════════════════
+             WhatsApp-style green strip jo tab dikhta hai jab call chal rahi ho
+             aur user doosri screen pe chala gaya ho.
+             Tap karo → CallActivity wapas khul jaata hai.
+             Gone by default — onResume() mein show/hide hota hai.
+        ════════════════════════════════════════════════════════════════════ -->
+        <!-- v949: ViewStub — inflated by MainActivity.ensureReturnBanner() only when a call is running. -->
+        <ViewStub
+            android:id="@+id/stub_return_to_call"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:inflatedId="@+id/banner_return_to_call"
+            android:layout="@layout/layout_return_to_call_banner"/>
+
+
+    </LinearLayout>
+
+    <!-- v1156: Bottom nav — WhatsApp-style. Wrapper FrameLayout removed (one view +
+         one background layer less); full-width so the 4 tabs are equal, 64dp tall,
+         24dp icons, light-green pill on the selected tab, bold active label, 0.5dp
+         top divider = nav_divider view (no elevation shadow pass). -->
+    <!-- v1162: custom 4-tab LiteBottomNav (no Material indicator/label animations, no BadgeDrawable).
+         Tabs are added in MainActivity (ids come from @menu/bottom_nav_menu, kept only as the id source). -->
+    <com.callx.app.views.LiteBottomNav
+        android:id="@+id/bottom_nav"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:layout_gravity="bottom"
+        android:background="?attr/colorSurface"/>
+
+    <!-- v1161: 1px divider as its own solid view (replaces the 2-shape layer-list bg_bottom_nav). -->
+    <View
+        android:id="@+id/nav_divider"
+        android:layout_width="match_parent"
+        android:layout_height="1px"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="64dp"
+        android:background="@color/divider"/>
+
+    <!-- v1161: fixed 56dp size, no border, low elevation -> icon swaps never relayout, tiny shadow pass. -->
+    <com.google.android.material.floatingactionbutton.FloatingActionButton
+        android:id="@+id/fab_action"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        app:fabCustomSize="56dp"
+        app:maxImageSize="24dp"
+        app:borderWidth="0dp"
+        app:elevation="2dp"
+        app:pressedTranslationZ="0dp"
+        app:hoveredFocusedTranslationZ="0dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="78dp"
+        android:src="@drawable/ic_status_add"
+        android:contentDescription="Action"
+        app:backgroundTint="@color/brand_primary"
+        app:tint="@color/white"/>
+
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

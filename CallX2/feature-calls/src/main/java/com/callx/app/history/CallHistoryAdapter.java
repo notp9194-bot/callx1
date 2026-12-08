@@ -117,7 +117,7 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
     @NonNull @Override
     public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         View v = LayoutInflater.from(parent.getContext())
-            .inflate(R.layout.item_call_history, parent, false);
+            .inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_call_history_neon : R.layout.item_call_history, parent, false);
         return new VH(v);
     }
 

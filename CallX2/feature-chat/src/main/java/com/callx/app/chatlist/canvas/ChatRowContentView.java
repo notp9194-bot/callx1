@@ -203,7 +203,7 @@ public class ChatRowContentView extends View {
         muteSlashPaint.setStrokeWidth(2.2f);          // grid units (canvas is scaled)
         muteSlashPaint.setStrokeCap(Paint.Cap.ROUND);
         muteSlashPaint.setColor(0xFF94A3B8);
-        verifiedBadgeSizePx = 16f * dp;
+        verifiedBadgeSizePx = (com.callx.app.ui.NeonTheme.ON ? 16f : 13f) * dp;
         verifiedBadgeGapPx = 3f * dp;
 
         tickSizePx = TICK_SIZE_DP * dp;
@@ -265,7 +265,7 @@ public class ChatRowContentView extends View {
 
     private Bitmap loadVerifiedBadgeBitmap(Context ctx) {
         // v948: one shared, pre-rasterized bitmap for every row (was a vector inflate + Bitmap per ViewHolder).
-        return ChatRowIconCache.get(ctx, com.callx.app.chat.R.drawable.ic_verified_blue,
+        return ChatRowIconCache.get(ctx, com.callx.app.ui.NeonTheme.ON ? com.callx.app.chat.R.drawable.ic_verified_blue : com.callx.app.core.R.drawable.ic_verified_pink,
                 Math.max(1, Math.round(verifiedBadgeSizePx)), 0);
     }
 

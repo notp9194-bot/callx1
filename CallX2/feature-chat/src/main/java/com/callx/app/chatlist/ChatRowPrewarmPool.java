@@ -83,7 +83,7 @@ final class ChatRowPrewarmPool {
         inFlightOrQueued.incrementAndGet();
         bgHandler.post(() -> {
             try {
-                View row = bgInflater.inflate(R.layout.item_chat, parentForLayoutParams, false);
+                View row = bgInflater.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.item_chat_neon : R.layout.item_chat, parentForLayoutParams, false);
                 queue.offer(row);
             } catch (Throwable ignored) {
                 // Falls back silently — onCreateViewHolder just inflates normally.

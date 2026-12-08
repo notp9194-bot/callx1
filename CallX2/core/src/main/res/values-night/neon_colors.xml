@@ -11,13 +11,4 @@
     <color name="neon_accent">#FF1BF25E</color>
     <color name="neon_circle">#FF171A20</color>
     <color name="neon_circle_call">#FF0B2414</color>
-    <color name="neon_fill">#FF00B83F</color>
-    <color name="neon_fill_top">#FF1BF25E</color>
-    <color name="neon_badge">#FF00D84A</color>
-    <color name="neon_fab">#FF10D955</color>
-    <color name="neon_glow">#4000E652</color>
-    <color name="neon_glow_strong">#B000E652</color>
-    <color name="neon_stroke">#661BF25E</color>
-    <color name="neon_stroke_strong">#CC1BF25E</color>
-    <color name="neon_call_icon">#FF00B84A</color>
 </resources>

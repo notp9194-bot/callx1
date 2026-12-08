@@ -97,7 +97,7 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, ViewGroup parent, Bundle s) {
-        View v = inflater.inflate(R.layout.fragment_calls, parent, false);
+        View v = inflater.inflate(com.callx.app.ui.NeonTheme.ON ? R.layout.fragment_calls_neon : R.layout.fragment_calls, parent, false);
         rootView = v;
 
         RecyclerView rv = v.findViewById(R.id.rv_calls);
