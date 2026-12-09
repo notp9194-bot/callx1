@@ -414,11 +414,14 @@ public class MessageBubbleCanvasView extends View {
     // seed (the audio URL) exactly like AudioWaveformView's placeholder
     // bars — no real PCM amplitude extraction — so the same voice note
     // always renders the same bar shape across rebinds/recycling. ──
-    static final float AUDIO_CONTENT_WIDTH_DP = 200f; // fixed row content width (excludes hPad)
+    static final float AUDIO_CONTENT_WIDTH_DP = 224f; // fixed row content width (excludes hPad)
     // v1261 COMPACT voice note: two lines - [play 34][waveform 26dp, full width] over [m:ss ....... pill  time tick]. The 36dp
     // right-hand duration column and the separate footer line are gone: bubble height ~72dp -> ~53dp, waveform ~108 -> ~158dp wide.
     static final float AUDIO_BTN_SIZE_DP       = 34f;
     static final float AUDIO_ROW_GAP_DP        = 8f;  // button<->waveform gap
+    // v1267: voice note = [mic disc 34][play glyph slot][waveform]. Mic disc is static (cached node), glyph is plain like the song row.
+    static final float AUDIO_VOICE_GLYPH_SLOT_DP = 22f;  // play/pause glyph slot (glyph itself 17dp, same as song row)
+    static final float AUDIO_VOICE_GLYPH_GAP_DP  = 2f;   // mic disc -> glyph slot
     static final float AUDIO_DUR_WIDTH_DP      = 0f;  // v1261: no right-hand duration column any more
     static final float AUDIO_DUR_TEXT_SP       = 11f;
     static final float AUDIO_WAVEFORM_HEIGHT_DP = 26f;
@@ -1301,9 +1304,11 @@ public class MessageBubbleCanvasView extends View {
             // Seeding it here lets precomputeAudioWaveformBitmapsIfPossible() bake the mask off the UI thread from
             // the very first message of a cold start (it used to wait for a real audio bubble to be laid out ->
             // the first voice note per process always built its mask synchronously inside the first draw).
-            sLastKnownAudioWaveformWidthPx = Math.round(Math.round(AUDIO_CONTENT_WIDTH_DP * dm.density)
-                    - (AUDIO_BTN_SIZE_DP + AUDIO_ROW_GAP_DP + AUDIO_DUR_WIDTH_DP) * dm.density);
+            // v1267+: clamp to the real max content width (narrow phones) so the seeded mask size equals the laid-out one
+            sLastKnownAudioWaveformWidthPx = Math.round(Math.min(Math.round(AUDIO_CONTENT_WIDTH_DP * dm.density), sLastKnownMaxTextWidth)
+                    - (AUDIO_BTN_SIZE_DP + AUDIO_VOICE_GLYPH_GAP_DP + AUDIO_VOICE_GLYPH_SLOT_DP + AUDIO_ROW_GAP_DP + AUDIO_DUR_WIDTH_DP) * dm.density);
             sLastKnownAudioWaveformHeightPx = Math.round(AUDIO_WAVEFORM_HEIGHT_DP * dm.density);
+            AudioRenderer.prewarmVoiceMicAsync(dm.density);   // v1267+: mic disc baked off-main
         } catch (Exception ignored) {
             // Leave at -1 — precompute simply stays disabled until the
             // first real bind, exactly like before this fix.
@@ -2457,6 +2462,8 @@ public class MessageBubbleCanvasView extends View {
     String audioDurText = "";                          // total duration "m:ss" shown in the tile while idle
     String audioTitleDraw = "";                        // ellipsized title, rebuilt only when width/title change (layout time)
     String audioTitleDrawNarrow = "";                  // v1260: same, but leaves room for the speed pill / size / % slot (playing or download pending)
+    float audioLineBaseY = 0f;                         // v1262 PERF: text baseline of the title (song) / bottom (voice) line, computed once per layout - no FontMetrics per draw
+    private float audioTitleMeasured = -1f;            // v1262 PERF: untruncated title width, measured once per (title) - drives the ellipsize shortcuts
     float audioFooterBaseY = Float.NaN;                // v1260: baseline of the time/tick footer = the title line (music bubbles only)
     private String audioTitleSrc; private int audioTitleW = -1; private int audioTitleWNarrow = -1;
     final RectF audioTileRect = new RectF();
@@ -2491,7 +2498,8 @@ public class MessageBubbleCanvasView extends View {
     // elapsed-time slot while idle). Set by the adapter right after bindAudio(); never touched while playing.
     boolean audioNeedsDownload;
     @Nullable String audioSizeLabel;
-    final RectF audioBtnRect = new RectF();
+    final RectF audioBtnRect = new RectF();      // v1267: now the PLAY/PAUSE glyph slot (hit + dirty area)
+    final RectF audioMicRect = new RectF();      // v1267: static mic disc (never in the live row)
     final RectF audioWaveformRect = new RectF();
     final android.graphics.Path audioPlayTrianglePath = new android.graphics.Path();
     // Reused int Rects for invalidateMediaDownloadRegion()/
@@ -2897,6 +2905,7 @@ public class MessageBubbleCanvasView extends View {
         removeCallbacks(fwdFireRunnable);
         postDelayed(fwdFireRunnable, ForwardNeonButton.ACTION_AT_MS);
         performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+        overlayDirty = true;
         super.postInvalidateOnAnimation(); // v885: forward button is overlay-only, keep cached node valid
     }
 
@@ -3617,9 +3626,14 @@ public class MessageBubbleCanvasView extends View {
         final boolean sent, tail;
         final Object drawable, r1, r2, r3, r4, r5;
         final long decor;
+        final boolean music, needsDl;                 // v1263: baked into the idle node (glyph + label)
+        final String durText, sizeLabel;              // v1263: duration / size label is baked into the idle node
         AudioKey(String seed, int w, int h, android.graphics.RectF r, boolean sent, boolean tail, Object drawable,
                  int idle, int played, int btnBg, int btnIcon, long decor,
-                 Object r1, Object r2, Object r3, Object r4, Object r5) {
+                 Object r1, Object r2, Object r3, Object r4, Object r5,
+                 boolean music, boolean needsDl, String durText, String sizeLabel) {
+            this.music = music; this.needsDl = needsDl;
+            this.durText = durText != null ? durText : ""; this.sizeLabel = sizeLabel != null ? sizeLabel : "";
             this.seed = seed; this.w = w; this.h = h;
             this.bl = Float.floatToIntBits(r.left); this.bt = Float.floatToIntBits(r.top);
             this.br = Float.floatToIntBits(r.right); this.bb = Float.floatToIntBits(r.bottom);
@@ -3635,6 +3649,8 @@ public class MessageBubbleCanvasView extends View {
             hh = 31 * hh + System.identityHashCode(r1); hh = 31 * hh + System.identityHashCode(r2);
             hh = 31 * hh + System.identityHashCode(r3); hh = 31 * hh + System.identityHashCode(r4);
             hh = 31 * hh + System.identityHashCode(r5);
+            hh = 31 * hh + (music ? 1 : 0) + (needsDl ? 2 : 0);
+            hh = 31 * hh + this.durText.hashCode(); hh = 31 * hh + this.sizeLabel.hashCode();
             this.hash = hh;
         }
         @Override public int hashCode() { return hash; }
@@ -3646,6 +3662,8 @@ public class MessageBubbleCanvasView extends View {
                     && idle == k.idle && played == k.played && btnBg == k.btnBg && btnIcon == k.btnIcon
                     && sent == k.sent && tail == k.tail && drawable == k.drawable && decor == k.decor
                     && r1 == k.r1 && r2 == k.r2 && r3 == k.r3 && r4 == k.r4 && r5 == k.r5
+                    && music == k.music && needsDl == k.needsDl
+                    && durText.equals(k.durText) && sizeLabel.equals(k.sizeLabel)
                     && seed.equals(k.seed);
         }
     }
@@ -3654,7 +3672,7 @@ public class MessageBubbleCanvasView extends View {
 
     private static void putAudioNode(AudioKey key, android.graphics.RenderNode n) {
         AUDIO_NODES.put(key, n);
-        final int max = Math.max(48, sSharedNodeMax / 2);
+        final int max = Math.max(128, sSharedNodeMax);   // v1264 (#5): was max(48, sSharedNodeMax/2) -> evicted in chats > ~96 voice notes
         if (AUDIO_NODES.size() > max) {
             java.util.Iterator<java.util.Map.Entry<AudioKey, android.graphics.RenderNode>> it =
                     AUDIO_NODES.entrySet().iterator();
@@ -3787,7 +3805,8 @@ public class MessageBubbleCanvasView extends View {
         final AudioKey key = new AudioKey(audioSeed, w, h, bubbleRect, sent, bubbleTailShown, bubbleDrawable,
                 audioWaveformIdlePaint.getColor(), audioWaveformPlayedPaint.getColor(),
                 audioBtnBgPaint.getColor(), audioBtnIconPaint.getColor(),
-                dHash, dR1, dR2, dR3, dR4, dR5);
+                dHash, dR1, dR2, dR3, dR4, dR5,
+                audioMusic, audioNeedsDownload, audioDurText, audioSizeLabel);
         android.graphics.RenderNode n = AUDIO_NODES.get(key);
         if (n != null && n.hasDisplayList()) {
             // hit: re-arm the per-view live state drawBubbleContent() would have produced
@@ -3948,6 +3967,7 @@ public class MessageBubbleCanvasView extends View {
                 final int vPad = Math.round(V_PADDING_DP * density);
                 if (audioPlaying) {
                     // live row lives in drawDynamicOverlayLayer(); only the footer anchor is recorded here
+                    audioRenderer.drawMicStatic(c);   // v1267: mic disc stays in the cached node -> no per-tick draw
                     drawFooter(c, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
                 } else {
                     audioRenderer.draw(c, hPad, vPad);
@@ -5414,6 +5434,12 @@ public class MessageBubbleCanvasView extends View {
      * setAudioElapsedText() as MediaPlayer reports state, exactly as it
      * used to push into btnPlayPause/seekAudio/tvAudioDur.
      */
+    /** v1264: true when the last bindAudio() hit the shortcut while the bubble was playing (live UI state was kept as-is). */
+    private boolean audioBindKeptLive;
+    public boolean audioBindKeptLiveState() { return audioBindKeptLive; }
+    /** v1264: width in px of the waveform / seekbar track (0 until laid out) - the playback tick uses it to skip no-op ticks. */
+    public float getAudioProgressWidthPx() { return audioWaveformRect.width(); }
+
     public void bindAudio(@Nullable String seed, String timeText,
                            boolean isSent, boolean isRead, boolean isDelivered) {
         bindAudio(seed, timeText, isSent, isRead, isDelivered, null, null);
@@ -5433,12 +5459,17 @@ public class MessageBubbleCanvasView extends View {
         // on every status/payload/scroll-back rebind). Every bind*() resets isAudio, so isAudio==true here means the
         // previous bind on this view WAS this audio bubble. Idle only: a playing/seeking bubble takes the full path.
         final boolean wantMusic = musicTitle != null;
-        if (isAudio && audioMusic == wantMusic && !audioPlaying && audioProgress == 0f && audioElapsedText.isEmpty()
+        // v1264 (#4): a PLAYING bubble takes the same shortcut (reaction / tick / payload rebind): play icon, progress, elapsed
+        // label and the baked node stay exactly as they are -> no re-measure, no re-record. audioBindKeptLive tells the adapter.
+        audioBindKeptLive = false;
+        if (isAudio && audioMusic == wantMusic
+                && ((!audioPlaying && audioProgress == 0f && audioElapsedText.isEmpty()) || audioPlaying)
                 && this.sent == isSent && this.read == isRead && this.delivered == isDelivered
                 && (seed != null ? seed : "").equals(this.audioSeed)
                 && (timeText != null ? timeText : "").equals(this.footerTimeText)
                 && textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)
                 && audioBtnBgPaint.getColor() == com.callx.app.utils.BubbleColorStore.goldAccent(isSent, AUDIO_BTN_BG_COLOR)) {
+            audioBindKeptLive = audioPlaying;
             return;
         }
         lastBindWasPlainText = false;
@@ -5468,10 +5499,16 @@ public class MessageBubbleCanvasView extends View {
         this.audioBuffering = false;   // v1257
         this.musicScrubbing = false;
         this.audioTitle = musicTitle;
+        this.audioTitleMeasured = -1f;   // v1262: new title -> re-measure on next layout
         this.audioDurText = durText != null ? durText : "";
         // music: no waveform at all -> skip level generation (and the mask build/cache entry that would follow)
-        this.audioLevels = wantMusic ? NO_LEVELS : generateAudioLevels(seed, AUDIO_BAR_COUNT);
-        this.audioSeed = seed != null ? seed : "";
+        // v1266 (#7): recycled holder re-binding the SAME voice note keeps its levels array (no synchronized cache lookup);
+        // a different seed goes through the shared per-seed cache so every holder of one note shares ONE array.
+        final String newSeed = seed != null ? seed : "";
+        if (wantMusic) this.audioLevels = NO_LEVELS;
+        else if (!(audioLevels.length == AUDIO_BAR_COUNT && newSeed.equals(this.audioSeed))) this.audioLevels = generateAudioLevels(seed, AUDIO_BAR_COUNT);
+        this.audioSeed = newSeed;
+        if (wantMusic) AudioRenderer.prewarmMusicTile(density);   // v1266 (#9): tile bitmap exists before the first song draw
         this.audioProgress = 0f;
         this.audioPlaying = false;
         this.audioElapsedText = "";
@@ -5529,6 +5566,7 @@ public class MessageBubbleCanvasView extends View {
         if (!playing) this.audioBuffering = false;   // v1257
         if (this.audioPlaying == playing) return;
         this.audioPlaying = playing;
+        overlayDirty = true;
         if (trySwapCardFast()) return;   // v894: flip re-records only the audio card child node
         markBubbleDirty();   // v828: play-state flip changes what the cached node contains
         invalidateAudioRow();
@@ -5599,11 +5637,11 @@ public class MessageBubbleCanvasView extends View {
         invalidate(audioDirtyRect);
     }
 
-    /** Live download percent for a tapped (not yet local) song; -1 clears. Only the live row repaints (ticks at most per 2 %). */
+    /** Live download percent for a tapped (not yet local) song; -1 clears. Only the live row repaints (v1264: at most once per 5 %). */
     public void setAudioDownloadProgress(int pct) {
         if (!isAudio || !audioMusic) return;
         final int p = pct < 0 ? -1 : Math.min(100, pct);
-        if (p == audioDlPct || (p >= 0 && audioDlPct >= 0 && Math.abs(p - audioDlPct) < 2 && p < 100)) return;
+        if (p == audioDlPct || (p >= 0 && audioDlPct >= 0 && Math.abs(p - audioDlPct) < 5 && p < 100)) return;
         audioDlPct = p;
         invalidateAudioRow();
     }
@@ -5641,7 +5679,9 @@ public class MessageBubbleCanvasView extends View {
         if (isAudio && audioPlaying && !audioWaveformRect.isEmpty()) {
             final int px = (int) (audioWaveformRect.width() * clamped);
             if (px == audioPlayedPx) return;
+            final int oldPx = audioPlayedPx;
             audioPlayedPx = px;
+            if (!audioMusic) { invalidateVoiceProgressStrip(oldPx, px); return; }   // v1262 PERF: only the newly played slice repaints
         } else {
             audioPlayedPx = -1;
         }
@@ -5654,13 +5694,39 @@ public class MessageBubbleCanvasView extends View {
         invalidateAudioRow();
     }
 
+    /** v1262 PERF: a playing voice note's tick only changes the played slice [oldPx, px] of the waveform (the played mask is
+     *  clipped to exactly that width) -> dirty just that strip (+AA pad) instead of button + waveform + label + pill. */
+    private void invalidateVoiceProgressStrip(int oldPx, int px) {
+        final float pad = 2f * density;
+        final float lo, hi;
+        if (oldPx < 0) { lo = 0f; hi = audioWaveformRect.width(); }   // unknown previous state (first tick / after a seek) -> whole waveform
+        else { lo = Math.min(oldPx, px); hi = Math.max(oldPx, px); }
+        audioDirtyRect.set((int) (audioWaveformRect.left + lo - pad), (int) (audioWaveformRect.top - pad),
+                (int) Math.ceil(audioWaveformRect.left + hi + pad), (int) Math.ceil(audioWaveformRect.bottom + pad));
+        tickInvalidate(audioDirtyRect);
+    }
+
+    /** v1262 PERF: the m:ss label changes 1x/s while playing -> repaint only its slot (voice: bottom-line left part; song: the
+     *  tile, where the elapsed time is drawn) instead of the whole row. Only valid while the live overlay draws the row. */
+    private void invalidateAudioLabel() {
+        final float pad = 3f * density;
+        if (audioMusic) {
+            audioDirtyRect.set((int) (audioTileRect.left - pad), (int) (audioTileRect.top - pad),
+                    (int) Math.ceil(audioTileRect.right + pad), (int) Math.ceil(audioTileRect.bottom + pad));
+        } else {
+            audioDirtyRect.set((int) (audioWaveformRect.left - pad), (int) (audioWaveformRect.bottom - pad),
+                    (int) Math.ceil(audioSpeedRect.left + pad), (int) Math.ceil(audioSpeedRect.bottom + pad));
+        }
+        tickInvalidate(audioDirtyRect);
+    }
+
     /** v1256: dirty rect = the music seekbar track + thumb (thumb radius 5.5dp, so 9dp each side covers AA bleed). */
     private void invalidateMusicSeekStrip() {
         final float padX = 9f * density, padY = 9f * density;
         final float cy = audioWaveformRect.centerY();
         audioDirtyRect.set((int) (audioWaveformRect.left - padX), (int) (cy - padY),
                 (int) Math.ceil(audioWaveformRect.right + padX), (int) Math.ceil(cy + padY));
-        invalidate(audioDirtyRect);
+        tickInvalidate(audioDirtyRect);
     }
 
     /** v980: last whole-pixel played width drawn while playing (-1 = unknown) - see setAudioProgress(). */
@@ -5679,7 +5745,7 @@ public class MessageBubbleCanvasView extends View {
         final String next = text != null ? text : "";
         if (next.equals(this.audioElapsedText)) return;   // v980: the tick fires 4x/s but the m:ss label changes 1x/s
         this.audioElapsedText = next;
-        invalidateAudioRow();
+        if (isAudio && audioPlaying && !audioWaveformRect.isEmpty()) invalidateAudioLabel(); else invalidateAudioRow();   // v1262 PERF
     }
 
     /** Voice-caption-on-photo counterpart of setAudioElapsedText() — live
@@ -5779,7 +5845,7 @@ public class MessageBubbleCanvasView extends View {
         if (audioMusic) bottom = Math.max(bottom, audioTileRect.bottom + pad);   // title line + pill sit below the seekbar
         else bottom = Math.max(bottom, audioSpeedRect.bottom + pad);             // v1261: elapsed label + pill live on the bottom line
         audioDirtyRect.set((int) left, (int) top, (int) Math.ceil(right), (int) Math.ceil(bottom));
-        invalidate(audioDirtyRect);
+        if (liveRowOnly) tickInvalidate(audioDirtyRect); else invalidate(audioDirtyRect);
     }
 
     /**
@@ -5857,7 +5923,7 @@ public class MessageBubbleCanvasView extends View {
     // pattern as sTextLayoutCache/sPollOptionLayoutCache above: a capped
     // LinkedHashMap keyed on (seed, count) so a different bar-count request
     // can never collide with a cached array built for another count.
-    private static final int AUDIO_LEVELS_CACHE_CAPACITY = 120;
+    private static final int AUDIO_LEVELS_CACHE_CAPACITY = 512;   // v1266 (#7): 28 floats/entry (~130 B) -> 512 chats-worth costs ~70 KB; 120 evicted in long chats
     private static final Object sAudioLevelsCacheLock = new Object();
     private static final java.util.LinkedHashMap<String, float[]> sAudioLevelsCache =
             new java.util.LinkedHashMap<String, float[]>(48, 0.75f, true) {
@@ -5944,7 +6010,7 @@ public class MessageBubbleCanvasView extends View {
     // holder must stay valid, and letting the GC reclaim it once nothing
     // references it anymore is the same safe default used everywhere else
     // non-hardware bitmaps are cached in this app.
-    private static final int AUDIO_WAVEFORM_MASK_CACHE_CAPACITY = 160;
+    private static final int AUDIO_WAVEFORM_MASK_CACHE_CAPACITY = 256;   // v1266 (#6): ALPHA_8 ~35 KB/entry; trimMemory still cuts it
     private static final Object sAudioWaveformMaskCacheLock = new Object();
     // v982: value-key object instead of a seed+"_"+n+"_"+w+"_"+h String concat (a URL-length garbage String per lookup).
     private static final class MaskKey {
@@ -6054,6 +6120,17 @@ public class MessageBubbleCanvasView extends View {
      * case is "no speedup for that one bubble," never wrong pixels —
      * identical guarantee to the text-layout cache.
      */
+    /**
+     * v1266 (#6/#7): THE waveform seed for a voice note. Adapter bind and off-thread precompute MUST use the same string,
+     * otherwise the precomputed mask is keyed on a different seed and never hit (that was the case for every note that carries
+     * a real recorded waveform: bind used "w|<wave>", precompute used the URL -> first draw built the mask on the main thread).
+     */
+    public static String voiceSeedFor(@Nullable String wave, @Nullable String url, @Nullable String messageId, @Nullable String id) {
+        if (com.callx.app.utils.VoiceWave.isValid(wave)) return com.callx.app.utils.VoiceWave.SEED_PREFIX + wave;
+        if (url != null && !url.isEmpty()) return url;
+        return messageId != null ? messageId : id;
+    }
+
     public static void precomputeAudioWaveformBitmapsIfPossible(@Nullable String seed) {
         int w = sLastKnownAudioWaveformWidthPx;
         int h = sLastKnownAudioWaveformHeightPx;
@@ -7834,6 +7911,7 @@ public class MessageBubbleCanvasView extends View {
         audioBtnBgPaint.setColor(audioGold);
         audioBtnIconPaint.setColor(audioGold == AUDIO_BTN_BG_COLOR
                 ? AUDIO_BTN_ICON_COLOR : com.callx.app.utils.BubbleColorStore.readableOn(audioGold));
+        AudioRenderer.prewarmVoiceMic(density, audioBtnBgPaint.getColor(), audioBtnIconPaint.getColor());   // v1267
     }
 
     /**
@@ -9954,17 +10032,30 @@ public class MessageBubbleCanvasView extends View {
             audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
                     audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
             audioFooterBaseY = titleCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
+            final TextPaint tpL = audioTitlePaint();
+            audioLineBaseY = audioSpeedRect.centerY() - (tpL.ascent() + tpL.descent()) / 2f;   // v1262 PERF: was per draw
             // title starts under the play button's left edge; ellipsized ONCE per (title,width) here - never inside draw
             final float titleLeft = audioBtnRect.left;
             final int titleW = Math.max(0, Math.round(slotRight + 2f * density - titleLeft));
             final int titleWN = Math.max(0, Math.round(audioSpeedRect.left - 6f * density - titleLeft));
             final String src = audioTitle != null ? audioTitle : "";
+            sLastKnownTitleW = titleW; sLastKnownTitleWN = titleWN;   // v1266 (#8): feeds precomputeMusicTitleIfPossible
             if (titleW != audioTitleW || titleWN != audioTitleWNarrow || !src.equals(audioTitleSrc)) {
+                if (!src.equals(audioTitleSrc) || audioTitleMeasured < 0f) audioTitleMeasured = measureTitleCached(src, tpL);   // once per title (process-wide)
                 audioTitleW = titleW; audioTitleWNarrow = titleWN; audioTitleSrc = src;
-                audioTitleDraw = titleW <= 0 ? "" : android.text.TextUtils.ellipsize(src, audioTitlePaint(), titleW,
-                        android.text.TextUtils.TruncateAt.END).toString();
-                audioTitleDrawNarrow = titleWN <= 0 ? "" : android.text.TextUtils.ellipsize(src, audioTitlePaint(), titleWN,
-                        android.text.TextUtils.TruncateAt.END).toString();
+                // v1262 PERF: TextUtils.ellipsize re-measures the whole string each call; a title that already fits needs none,
+                // and wide+narrow share one result whenever the same cut applies to both.
+                final float tm = audioTitleMeasured;
+                if (tm <= titleWN) {
+                    audioTitleDraw = audioTitleDrawNarrow = src;                       // fits even next to the pill
+                } else if (tm <= titleW) {
+                    audioTitleDraw = src;                                              // fits only without the pill slot
+                    audioTitleDrawNarrow = titleWN <= 0 ? "" : ellipsizeTitleCached(src, tpL, titleWN);
+                } else {
+                    audioTitleDraw = titleW <= 0 ? "" : ellipsizeTitleCached(src, tpL, titleW);
+                    audioTitleDrawNarrow = titleWN == titleW ? audioTitleDraw : titleWN <= 0 ? "" :
+                            ellipsizeTitleCached(src, tpL, titleWN);
+                }
             }
         } else if (isAudio) {
             // v1261 compact voice note:  [play 34][waveform ............]
@@ -9980,7 +10071,9 @@ public class MessageBubbleCanvasView extends View {
             final float right = bubbleLeft + bubbleWidth - hPad;
             final float blockH = wfH + lineGap + lineH;
             final float btnTop = rowTop + (blockH - btnSize) / 2f;     // play button centred on waveform + line
-            audioBtnRect.set(left, btnTop, left + btnSize, btnTop + btnSize);
+            audioMicRect.set(left, btnTop, left + btnSize, btnTop + btnSize);
+            final float glyphL = audioMicRect.right + AUDIO_VOICE_GLYPH_GAP_DP * density;
+            audioBtnRect.set(glyphL, btnTop, glyphL + AUDIO_VOICE_GLYPH_SLOT_DP * density, btnTop + btnSize);
             audioWaveformRect.set(audioBtnRect.right + rowGap, rowTop, right, rowTop + wfH);
             // PERF: seed precomputeAudioWaveformBitmapsIfPossible()'s
             // self-calibrated size, same convention as
@@ -9999,6 +10092,7 @@ public class MessageBubbleCanvasView extends View {
             audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
                     audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
             audioFooterBaseY = lineCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
+            audioLineBaseY = lineCy - (audioDurPaint.ascent() + audioDurPaint.descent()) / 2f;   // v1262 PERF: was per draw
         }
 
         if (isMedia) {
@@ -10508,6 +10602,7 @@ public class MessageBubbleCanvasView extends View {
             super.draw(canvas);
             return;
         }
+        overlayDirty = true;
         if (h <= revealFromH) {            // new height not laid out yet: draw normally, keep ticking
             super.draw(canvas);
             super.postInvalidateOnAnimation();
@@ -10586,11 +10681,13 @@ public class MessageBubbleCanvasView extends View {
     /** v885: redraw only (display list + sharedNode stay valid). Use for overlay-only state
      *  (search highlight, forward btn, presence, reactions, seen-by, reply press). */
     private void invalidateOverlay() {
+        overlayDirty = true;
         super.invalidate();
     }
 
     @Override
     public void invalidate() {
+        overlayDirty = true;
         if (!fullBubbleDirty && com.callx.app.debug.BubblePerfStats.on) {
             com.callx.app.debug.BubblePerfStats.dirtiedWhileClean(isVideoMedia);   // v865: who re-dirties a clean cached bubble
         }
@@ -10599,6 +10696,7 @@ public class MessageBubbleCanvasView extends View {
     }
     @Override
     public void postInvalidateOnAnimation() {
+        overlayDirty = true;
         markBubbleDirty();
         super.postInvalidateOnAnimation();
     }
@@ -10901,7 +10999,135 @@ public class MessageBubbleCanvasView extends View {
         canvas.restore();
     }
 
+    // ── v1263 PERF: while an audio bubble PLAYS, every tick re-ran the whole overlay (footer, pin label, group name, avatar,
+    // reactions...) although only the live row changed. The overlay is now two child nodes (before / after the row) that
+    // are replayed untouched on tick-only draws; the row itself is drawn direct (it changes every tick anyway).
+    // Any non-tick invalidate (invalidate()/invalidateOverlay()/postInvalidateOnAnimation()/drawable/geometry change)
+    // marks the nodes dirty -> re-recorded on the next draw. (v1264: the old 8-reuse safety cap is gone - nodes are replayed until dirtied.)
+    private static final boolean LIVE_OVERLAY_SPLIT = true;
+    private android.graphics.RenderNode overlayPreNode, overlayPostNode;
+    private boolean overlayDirty = true, overlayPreEmpty, overlayPostEmpty;
+    private int overlayW = -1, overlayH = -1, overlayBL, overlayBT, overlayBR, overlayBB;
+
+    /** Tick-only invalidate (live audio row): redraws without dirtying the cached overlay nodes. */
+    private void tickInvalidate(android.graphics.Rect r) {
+        super.invalidate(r);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void invalidate(android.graphics.Rect dirty) { overlayDirty = true; super.invalidate(dirty); }
+    @SuppressWarnings("deprecation")
+    @Override public void invalidate(int l, int t, int r, int b) { overlayDirty = true; super.invalidate(l, t, r, b); }
+    @Override public void invalidateDrawable(@NonNull android.graphics.drawable.Drawable who) {
+        overlayDirty = true; super.invalidateDrawable(who);
+    }
+
     private void drawDynamicOverlayLayer(Canvas canvas) {
+        if (LIVE_OVERLAY_SPLIT && isAudio && audioPlaying && SUPPORTS_RENDER_NODE && !sharedRecording
+                && canvas.isHardwareAccelerated() && getWidth() > 0 && getHeight() > 0) {
+            drawAudioLiveSplit(canvas);
+            return;
+        }
+        drawOverlayPre(canvas);
+        if (isAudio && audioPlaying) {
+            audioRenderer.drawRow(canvas, Math.round(H_PADDING_DP * density), Math.round(V_PADDING_DP * density));
+        }
+        drawOverlayPost(canvas);
+    }
+
+    private void drawAudioLiveSplit(Canvas canvas) {
+        final int w = getWidth(), h = getHeight();
+        final int bl = Float.floatToIntBits(bubbleRect.left), bt = Float.floatToIntBits(bubbleRect.top);
+        final int br = Float.floatToIntBits(bubbleRect.right), bb = Float.floatToIntBits(bubbleRect.bottom);
+        if (overlayPreNode == null) {
+            overlayPreNode = new android.graphics.RenderNode("ovPre");
+            overlayPostNode = new android.graphics.RenderNode("ovPost");
+            overlayPreNode.setClipToBounds(false);
+            overlayPostNode.setClipToBounds(false);
+        }
+        final boolean valid = !overlayDirty && w == overlayW && h == overlayH
+                && bl == overlayBL && bt == overlayBT && br == overlayBR && bb == overlayBB
+                && (overlayPreEmpty || overlayPreNode.hasDisplayList())
+                && (overlayPostEmpty || overlayPostNode.hasDisplayList());
+        if (!valid) {
+            overlayPreNode.setPosition(0, 0, w, h);
+            android.graphics.RecordingCanvas rc = overlayPreNode.beginRecording();
+            try { drawOverlayPre(rc); } finally { overlayPreNode.endRecording(); }
+            overlayPreEmpty = !overlayPreNode.hasDisplayList();
+            overlayPostNode.setPosition(0, 0, w, h);
+            rc = overlayPostNode.beginRecording();
+            try { drawOverlayPost(rc); } finally { overlayPostNode.endRecording(); }
+            overlayPostEmpty = !overlayPostNode.hasDisplayList();
+            overlayW = w; overlayH = h; overlayBL = bl; overlayBT = bt; overlayBR = br; overlayBB = bb;
+            overlayDirty = false;
+        }
+        canvas.drawRenderNode(overlayPreNode);
+        audioRenderer.drawRow(canvas, Math.round(H_PADDING_DP * density), Math.round(V_PADDING_DP * density));
+        canvas.drawRenderNode(overlayPostNode);
+    }
+
+    // v1263 PERF: song-title measure + END-ellipsize results are process-wide (a recycled / scrolled-back / re-bound song bubble
+    // with the same title+width costs two map lookups instead of a glyph-run measure on the main thread at layout time).
+    private static final android.util.LruCache<String, Float> TITLE_MEASURE_CACHE = new android.util.LruCache<>(128);
+    private static final android.util.LruCache<String, String> TITLE_ELLIPSIS_CACHE = new android.util.LruCache<>(256);
+
+    private static float measureTitleCached(String src, TextPaint p) {
+        final String k = p.getTextSize() + "|" + src;
+        final Float c = TITLE_MEASURE_CACHE.get(k);
+        if (c != null) return c;
+        final float m = p.measureText(src);
+        TITLE_MEASURE_CACHE.put(k, m);
+        return m;
+    }
+
+    private static String ellipsizeTitleCached(String src, TextPaint p, int widthPx) {
+        final String k = widthPx + "|" + p.getTextSize() + "|" + src;
+        final String c = TITLE_ELLIPSIS_CACHE.get(k);
+        if (c != null) return c;
+        final String r = ellipsizeEnd(src, p, widthPx);
+        TITLE_ELLIPSIS_CACHE.put(k, r);
+        return r;
+    }
+
+    /** v1266 (#8): single native breakText pass instead of TextUtils.ellipsize's per-char MeasuredParagraph walk. Same END cut + "…". */
+    private static String ellipsizeEnd(String src, TextPaint p, int widthPx) {
+        if (widthPx <= 0) return "";
+        final float ell = p.measureText("\u2026");
+        if (ell > widthPx) return "";
+        final int n = p.breakText(src, true, widthPx - ell, null);
+        if (n >= src.length()) return src;
+        return src.substring(0, n) + "\u2026";
+    }
+
+    // v1266 (#8): last real title-slot widths seen at layout (volatile, like sLastKnownAudioWaveformWidthPx) + a private paint
+    // identical to audioTitlePaint() (same size, default typeface) so the off-thread warm-up fills the SAME cache keys.
+    private static volatile int sLastKnownTitleW = -1, sLastKnownTitleWN = -1;
+    private static TextPaint sTitleWarmPaint;
+    private static float sTitleWarmDensity = -1f;
+
+    /**
+     * Off-thread (call from entityToModel): measure + ellipsize a song title for the last known slot widths, so the first
+     * layout of that bubble on the main thread is two LruCache lookups. Never throws; no-ops until one song bubble was laid out.
+     */
+    public static void precomputeMusicTitleIfPossible(@Nullable String title) {
+        final int w = sLastKnownTitleW, wn = sLastKnownTitleWN;
+        if (title == null || title.isEmpty() || w <= 0) return;
+        try {
+            synchronized (TITLE_MEASURE_CACHE) {
+                final float d = android.content.res.Resources.getSystem().getDisplayMetrics().density;
+                if (sTitleWarmPaint == null || sTitleWarmDensity != d) {
+                    sTitleWarmPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+                    sTitleWarmPaint.setTextSize(12.5f * d);
+                    sTitleWarmDensity = d;
+                }
+                final float m = measureTitleCached(title, sTitleWarmPaint);
+                if (m > wn && wn > 0) ellipsizeTitleCached(title, sTitleWarmPaint, wn);
+                if (m > w) ellipsizeTitleCached(title, sTitleWarmPaint, w);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private void drawOverlayPre(Canvas canvas) {
         // v853: footer pieces first (z-order = where they used to sit inside the cached node).
         if (isMedia) {
             if (voiceStripLive()) mediaRenderer.drawVoiceStrip(canvas);
@@ -10934,10 +11160,9 @@ public class MessageBubbleCanvasView extends View {
             else if (isLocation) drawCornerExpiryPill(canvas, locationMapRect);
         }
         if (isPoll) drawPollVotersLive(canvas);   // v987: voter avatars are live, never baked into the card node
-        if (isAudio && audioPlaying) {
-            audioRenderer.drawRow(canvas, Math.round(H_PADDING_DP * density),
-                    Math.round(V_PADDING_DP * density));
-        }
+    }
+
+    private void drawOverlayPost(Canvas canvas) {
         if (searchHighlightQuery != null) {
             drawSearchHighlightOverlay(canvas);
         }
@@ -11261,7 +11486,8 @@ public class MessageBubbleCanvasView extends View {
                 // Only the button (+ glow/sparkle/trail overflow) needs redrawing,
                 // not the whole media bubble.
                 final float m = btnSize * 0.4f;
-                postInvalidateOnAnimation((int) (forwardBtnRect.left - m), (int) (forwardBtnRect.top - m),
+                overlayDirty = true;
+        postInvalidateOnAnimation((int) (forwardBtnRect.left - m), (int) (forwardBtnRect.top - m),
                         (int) Math.ceil(forwardBtnRect.right + m), (int) Math.ceil(forwardBtnRect.bottom + m));
                 return;
             }
@@ -12360,7 +12586,8 @@ public class MessageBubbleCanvasView extends View {
                 return true;
             }
             if (action == MotionEvent.ACTION_UP && (audioBtnRect.contains(event.getX(), event.getY())
-                    || (audioMusic && audioTileRect.contains(event.getX(), event.getY())))) {   // v1251: tile tap = play too
+                    || (audioMusic && audioTileRect.contains(event.getX(), event.getY()))
+                    || (!audioMusic && audioMicRect.contains(event.getX(), event.getY())))) {   // v1251: tile tap = play too
                 cancelPendingLongPress(event);
                 if (clickListener != null) clickListener.onAudioPlayPauseClick();
                 return true;

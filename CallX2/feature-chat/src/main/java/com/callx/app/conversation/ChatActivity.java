@@ -5235,11 +5235,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // StaticLayout). The mask is colorless (see
         // precomputeAudioWaveformBitmapsIfPossible()'s javadoc), so no
         // sent/received side needs to be worked out here at all.
-        if (m != null && "audio".equals(m.type)
-                && !com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {   // v1251: music has no waveform to bake
-            String seed = m.mediaUrl != null ? m.mediaUrl : m.text;
-            com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                    .precomputeAudioWaveformBitmapsIfPossible(seed);
+        if (m != null && "audio".equals(m.type)) {
+            if (!com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {   // v1251: music has no waveform to bake
+                // v1266 (#6/#7): MUST be the seed the adapter binds with (real waveform -> "w|<wave>"), else the baked mask is never hit
+                String seed = com.callx.app.conversation.canvas.MessageBubbleCanvasView.voiceSeedFor(
+                        m.wave, m.mediaUrl != null ? m.mediaUrl : m.text, m.messageId, m.id);
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                        .precomputeAudioWaveformBitmapsIfPossible(seed);
+            } else {
+                // v1266 (#8): song title measure + ellipsize warmed off-main
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                        .precomputeMusicTitleIfPossible(com.callx.app.utils.AudioKind.title(m.fileName));
+            }
         }
         // PERF (v611): media bind work that used to run on the main thread at first bind
         // (disk-exists stat for received images, ThumbHash placeholder decode) now runs

@@ -46,6 +46,8 @@ final class AudioRenderer {
     private boolean maskPaintsInited = false;
     // v979: last mask this renderer drew (see drawRow)
     private Bitmap memoMask;
+    private final android.graphics.Rect playedSrc = new android.graphics.Rect();
+    private final android.graphics.RectF playedDst = new android.graphics.RectF();
     private String memoSeed;
     private int memoW, memoH;
     private int lastIdleColor;
@@ -60,6 +62,8 @@ final class AudioRenderer {
     private final Paint pillBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pillTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float pillTextSizePx = -1f;
+    private float pillTextDy;                      // v1262 PERF: centre->baseline offset, computed once per size (was 2 FontMetrics calls per draw)
+    private int pillBase = 0;                      // v1262 PERF: colours only re-applied when the base colour actually changed
 
     private void drawSpeedPill(Canvas canvas) {
         final float d = host.density;
@@ -68,16 +72,19 @@ final class AudioRenderer {
             pillTextPaint.setTextSize(pillTextSizePx);
             pillTextPaint.setTextAlign(Paint.Align.CENTER);
             pillTextPaint.setFakeBoldText(true);
+            pillTextDy = -(pillTextPaint.ascent() + pillTextPaint.descent()) / 2f;
         }
         final int base = host.audioDurPaint.getColor() | 0xFF000000;
-        pillBgPaint.setColor(base);
-        pillBgPaint.setAlpha(46);
-        pillTextPaint.setColor(base);
+        if (base != pillBase) {
+            pillBase = base;
+            pillBgPaint.setColor(base);
+            pillBgPaint.setAlpha(46);
+            pillTextPaint.setColor(base);
+        }
         final android.graphics.RectF r = host.audioSpeedRect;
         final float rad = r.height() / 2f;
         canvas.drawRoundRect(r, rad, rad, pillBgPaint);
-        canvas.drawText(host.audioSpeedLabel, r.centerX(),
-                r.centerY() - (pillTextPaint.ascent() + pillTextPaint.descent()) / 2f, pillTextPaint);
+        canvas.drawText(host.audioSpeedLabel, r.centerX(), r.centerY() + pillTextDy, pillTextPaint);
     }
 
     // v1246: download glyph (arrow + tray), one reused Path -> no allocation per draw
@@ -162,8 +169,14 @@ final class AudioRenderer {
         }
     }
 
-    private void initMusicPaints() {
-        final float d = host.density;
+    /** v1266 (#9): called from bindAudio(music) on main - builds the tile bitmap once per density, before the first song draw. */
+    static void prewarmMusicTile(float d) {
+        if (sMusicPaintDensity != d) initMusicPaints(d);
+        final int tsz = Math.round(MessageBubbleCanvasView.AUDIO_MUSIC_ROW_HEIGHT_DP * d);
+        if (tsz > 0) tileBitmap(tsz, d);
+    }
+
+    private static void initMusicPaints(final float d) {
         tilePaint.setColor(MessageBubbleCanvasView.AUDIO_MUSIC_TILE_COLOR);
         phonePaint.setColor(0xFFFFFFFF);
         phonePaint.setStyle(Paint.Style.STROKE);
@@ -182,7 +195,7 @@ final class AudioRenderer {
     }
 
     private void drawMusicRow(Canvas canvas) {
-        if (sMusicPaintDensity != host.density) initMusicPaints();
+        if (sMusicPaintDensity != host.density) initMusicPaints(host.density);
         final float d = host.density;
         final int ink = host.textPaint.getColor();
 
@@ -252,7 +265,7 @@ final class AudioRenderer {
         final android.text.TextPaint tp = host.audioTitlePaint();
         tp.setColor(ink);
         tp.setAlpha(190);
-        final float ty = host.audioSpeedRect.centerY() - (tp.ascent() + tp.descent()) / 2f;
+        final float ty = host.audioLineBaseY;   // v1262 PERF: precomputed at layout
         final boolean showSize = host.audioNeedsDownload && host.audioSizeLabel != null;
         final boolean narrow = host.audioDlPct >= 0 || host.audioPlaying || showSize;   // slot on the right is in use
         final String title = narrow ? host.audioTitleDrawNarrow : host.audioTitleDraw;
@@ -269,25 +282,91 @@ final class AudioRenderer {
         }
     }
 
+    // ── v1267 VOICE NOTE: static mic disc (baked once per size+colours -> ONE drawBitmap, no vector inflate, no Path per draw) ──
+    private static final android.graphics.Bitmap[] sMicBmp = new android.graphics.Bitmap[6];
+    private static final int[] sMicSize = new int[6], sMicBg = new int[6], sMicIc = new int[6];
+    private static int sMicNext = 0;
+
+    private static synchronized android.graphics.Bitmap voiceMicBitmap(int size, int bg, int ic, float d) {
+        for (int i = 0; i < 6; i++) {
+            if (sMicBmp[i] != null && sMicSize[i] == size && sMicBg[i] == bg && sMicIc[i] == ic) return sMicBmp[i];
+        }
+        try {
+            final android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+            final Canvas c = new Canvas(b);
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setColor(bg);
+            c.drawCircle(size / 2f, size / 2f, size / 2f, p);
+            // ic_mic outline (24x24 viewport) scaled to ~17dp, stroke 1.8 units
+            final float s = (17f * d) / 24f;
+            c.translate(size / 2f - 12f * s, size / 2f - 12f * s);
+            c.scale(s, s);
+            p.setColor(ic);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setStrokeWidth(1.8f);
+            c.drawRoundRect(9f, 1f, 15f, 13f, 3f, 3f, p);
+            final android.graphics.Path arc = new android.graphics.Path();
+            arc.moveTo(19f, 10f); arc.lineTo(19f, 12f);
+            arc.arcTo(new android.graphics.RectF(5f, 5f, 19f, 19f), 0f, 180f);
+            arc.lineTo(5f, 10f);
+            c.drawPath(arc, p);
+            c.drawLine(12f, 19f, 12f, 23f, p);
+            c.drawLine(8f, 23f, 16f, 23f, p);
+            final int slot = sMicNext; sMicNext = (sMicNext + 1) % 6;
+            sMicBmp[slot] = b; sMicSize[slot] = size; sMicBg[slot] = bg; sMicIc[slot] = ic;
+            return b;
+        } catch (Throwable oom) {
+            return null;
+        }
+    }
+
+    /** Called from the host's applyAudioAccent() (main, bind time) so the first draw never builds the bitmap. */
+    static void prewarmVoiceMic(float d, int bg, int ic) {
+        voiceMicBitmap(Math.round(MessageBubbleCanvasView.AUDIO_BTN_SIZE_DP * d), bg, ic, d);
+    }
+
+    /** v1267+: bake the default (sent / received) mic discs off the UI thread at process start so the first voice bubble is a cache hit. */
+    static void prewarmVoiceMicAsync(final float d) {
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            try {
+                for (int i = 0; i < 2; i++) {
+                    final int gold = com.callx.app.utils.BubbleColorStore.goldAccent(i == 1, MessageBubbleCanvasView.AUDIO_BTN_BG_COLOR);
+                    final int ic = gold == MessageBubbleCanvasView.AUDIO_BTN_BG_COLOR
+                            ? MessageBubbleCanvasView.AUDIO_BTN_ICON_COLOR : com.callx.app.utils.BubbleColorStore.readableOn(gold);
+                    prewarmVoiceMic(d, gold, ic);
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    /** Static part of the voice row: the mic disc. Drawn into the cached node (never in the live per-tick row). */
+    void drawMicStatic(Canvas canvas) {
+        final android.graphics.RectF r = host.audioMicRect;
+        if (r.isEmpty()) return;
+        final int bg = host.audioBtnBgPaint.getColor(), ic = host.audioBtnIconPaint.getColor();
+        final android.graphics.Bitmap b = voiceMicBitmap(Math.round(r.width()), bg, ic, host.density);
+        if (b != null) canvas.drawBitmap(b, r.left, r.top, null);
+        else canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, host.audioBtnBgPaint);
+    }
+
     void drawRow(Canvas canvas, int hPad, int vPad) {
         if (host.audioMusic) { drawMusicRow(canvas); return; }
-        // ── Play/pause button ──
-        canvas.drawCircle(host.audioBtnRect.centerX(), host.audioBtnRect.centerY(),
-                host.audioBtnRect.width() / 2f, host.audioBtnBgPaint);
-        float cx = host.audioBtnRect.centerX(), cy = host.audioBtnRect.centerY();
+        // ── v1267: mic disc (static; skipped while playing - already in the cached node) + plain play/pause glyph like the song row ──
+        if (!host.audioPlaying) drawMicStatic(canvas);
+        if (sMusicPaintDensity != host.density) initMusicPaints(host.density);
+        final float d = host.density;
+        glyphPaint.setColor(host.textPaint.getColor());
+        final float cx = host.audioBtnRect.centerX(), cy = host.audioBtnRect.centerY();
         if (host.audioPlaying) {
-            float barW = MessageBubbleCanvasView.AUDIO_PAUSE_BAR_W_DP * host.density;
-            float barH = MessageBubbleCanvasView.AUDIO_PAUSE_BAR_H_DP * host.density;
-            float gap = MessageBubbleCanvasView.AUDIO_PAUSE_BAR_GAP_DP * host.density;
-            canvas.drawRoundRect(cx - gap / 2f - barW, cy - barH / 2f, cx - gap / 2f, cy + barH / 2f,
-                    barW / 3f, barW / 3f, host.audioBtnIconPaint);
-            canvas.drawRoundRect(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f,
-                    barW / 3f, barW / 3f, host.audioBtnIconPaint);
+            final float barW = 3.6f * d, barH = 15f * d, gap = 4f * d;
+            canvas.drawRoundRect(cx - gap / 2f - barW, cy - barH / 2f, cx - gap / 2f, cy + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
+            canvas.drawRoundRect(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
         } else if (host.audioNeedsDownload) {
-            drawDownloadGlyph(canvas, cx, cy, host.density, host.audioBtnIconPaint);
+            drawDownloadGlyph(canvas, cx, cy, d, glyphPaint);
         } else {
-            // v1237: shared rounded play glyph; nothing to build per layout pass any more
-            PlayGlyph.draw(canvas, cx, cy, (MessageBubbleCanvasView.AUDIO_PLAY_TRIANGLE_DP * host.density) * 0.85f, host.audioBtnIconPaint);
+            PlayGlyph.draw(canvas, cx, cy, 17f * d, glyphPaint);   // same size as the song bubble
         }
 
         // ── Waveform ── PERF: bar shape comes from the shared static
@@ -307,7 +386,8 @@ final class AudioRenderer {
                 // v979: per-renderer last-mask memo -> zero allocation and zero synchronized map lookup per draw
                 // (the shared-cache key was a seed+_+n+_+w+_+h String built on EVERY drawRow, incl. each
                 // playback tick). Holding the Bitmap is safe: the cache never recycles, it only drops references.
-                if (memoMask != null && memoW == w && memoH == h && host.audioSeed.equals(memoSeed)) {
+                if (memoMask != null && memoW == w && memoH == h
+                        && (host.audioSeed == memoSeed || host.audioSeed.equals(memoSeed))) {
                     mask = memoMask;
                 } else {
                     mask = MessageBubbleCanvasView.getOrBuildAudioWaveformMask(
@@ -336,11 +416,13 @@ final class AudioRenderer {
 
                 canvas.drawBitmap(mask, left, top, idleMaskPaint);
                 if (host.audioProgress > 0f) {
-                    float playedWidth = w * host.audioProgress;
-                    canvas.save();
-                    canvas.clipRect(left, top, left + playedWidth, top + h);
-                    canvas.drawBitmap(mask, left, top, playedMaskPaint);
-                    canvas.restore();
+                    // v1266 (#6): sub-rect blit instead of save()/clipRect()/restore() - no clip op in the recorded list
+                    final int playedPx = Math.min(w, Math.round(w * host.audioProgress));
+                    if (playedPx > 0) {
+                        playedSrc.set(0, 0, playedPx, h);
+                        playedDst.set(left, top, left + playedPx, top + h);
+                        canvas.drawBitmap(mask, playedSrc, playedDst, playedMaskPaint);
+                    }
                 }
             } else {
                 // OOM fallback for this one frame only — same math as
@@ -370,9 +452,7 @@ final class AudioRenderer {
         }
         if (label != null && !label.isEmpty()) {
             host.audioDurPaint.setTextAlign(Paint.Align.LEFT);
-            final float baselineY = host.audioSpeedRect.centerY()
-                    - (host.audioDurPaint.ascent() + host.audioDurPaint.descent()) / 2f;
-            canvas.drawText(label, host.audioWaveformRect.left, baselineY, host.audioDurPaint);
+            canvas.drawText(label, host.audioWaveformRect.left, host.audioLineBaseY, host.audioDurPaint);   // v1262 PERF: baseline precomputed
         }
         if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) drawSpeedPill(canvas);
     }

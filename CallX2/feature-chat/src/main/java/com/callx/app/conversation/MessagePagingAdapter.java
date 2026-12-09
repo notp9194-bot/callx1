@@ -2946,12 +2946,22 @@ public class MessagePagingAdapter
         });
     }
 
+    /** v1263 PERF: "m:ss" without Formatter (no regex/format parsing, one StringBuilder). Callers cache per second. */
+    private static String mmss(int totalSec) {
+        if (totalSec < 0) totalSec = 0;
+        final int m = totalSec / 60, sec = totalSec % 60;
+        final StringBuilder sb = new StringBuilder(8);
+        sb.append(m).append(':');
+        if (sec < 10) sb.append('0');
+        return sb.append(sec).toString();
+    }
+
     /** m:ss label for any media duration in ms (voice caption + video bubble) — cached per whole second. */
     private static String formatVoiceDuration(long voiceMs) {
         long voiceSecs = voiceMs / 1000;
         String s = voiceDurationTextCache.get(voiceSecs);
         if (s != null) return s;
-        s = String.format(java.util.Locale.US, "%d:%02d", voiceSecs / 60, voiceSecs % 60);
+        s = mmss((int) voiceSecs);
         if (voiceDurationTextCache.size() >= 128) voiceDurationTextCache.clear();
         voiceDurationTextCache.put(voiceSecs, s);
         return s;
@@ -3037,7 +3047,7 @@ public class MessagePagingAdapter
                 if (curMid != null && messageId != null && !curMid.equals(messageId)) return;
             }
             if (playingVH != null && messageId != null && messageId.equals(midOf(getItem(playingPos)))) {
-                seekHandler.removeCallbacks(seekUpdater);
+                seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
                 resetAudioUi(playingVH);
             }
             isPlayerPlaying = false;
@@ -3062,6 +3072,27 @@ public class MessagePagingAdapter
     // FIX: SeekBar progress update via Handler — 250ms interval during playback
     private final android.os.Handler seekHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable seekUpdater;
+    // v1264 PERF (#2): the playback tick is vsync-aligned (Choreographer) instead of Handler.postDelayed, so the repaint it
+    // triggers lands in the SAME frame the tick ran in. cancelSeekTick() must accompany every removeCallbacks(seekUpdater).
+    private android.view.Choreographer.FrameCallback seekFrameCb;
+    private void scheduleSeekTick(final Runnable r, long delayMs) {
+        cancelSeekTick();
+        final android.view.Choreographer.FrameCallback cb = new android.view.Choreographer.FrameCallback() {
+            @Override public void doFrame(long frameTimeNanos) {
+                if (seekFrameCb == this) seekFrameCb = null;
+                r.run();
+            }
+        };
+        seekFrameCb = cb;
+        android.view.Choreographer.getInstance().postFrameCallbackDelayed(cb, delayMs);
+    }
+    private void cancelSeekTick() {
+        final android.view.Choreographer.FrameCallback cb = seekFrameCb;
+        if (cb != null) { seekFrameCb = null; android.view.Choreographer.getInstance().removeFrameCallback(cb); }
+    }
+    // v1264 PERF: bumped on every seek / speed change so the playback tick re-reads the real position (binder call) instead of
+    // extrapolating from its last anchor.
+    private int audioPosEpoch = 0;
 
     // ── Interface for long-press actions ─────────────────────────
     public interface ActionListener {
@@ -4326,7 +4357,7 @@ public class MessagePagingAdapter
         if (sparePlayer != null) { releasePlayerAsync(sparePlayer); sparePlayer = null; }   // v1255
         playingVH = null;
         playingPos = -1;
-        seekHandler.removeCallbacks(seekUpdater);
+        seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
     }
 
     /**
@@ -7633,7 +7664,7 @@ public class MessagePagingAdapter
                     try {
                         android.media.PlaybackParams pp = new android.media.PlaybackParams();
                         pp.setSpeed(currentPlaybackSpeed);
-                        player.setPlaybackParams(pp);
+                        audioPosEpoch++; player.setPlaybackParams(pp);
                     } catch (Exception ignored) {}
                 }
             }
@@ -7668,7 +7699,7 @@ public class MessagePagingAdapter
                     try {
                         android.media.PlaybackParams pp = new android.media.PlaybackParams();
                         pp.setSpeed(currentPlaybackSpeed);
-                        player.setPlaybackParams(pp);
+                        audioPosEpoch++; player.setPlaybackParams(pp);
                     } catch (Exception ignored) {}
                 }
             }
@@ -9348,9 +9379,8 @@ public class MessagePagingAdapter
             } else {
                 // v1247: waveform seed = the sender's real recorded waveform when present (Message#wave), else the old
                 // stable URL seed. A voice note that is still uploading has no URL yet -> its message id keeps the shape stable.
-                final String aSeed = com.callx.app.utils.VoiceWave.isValid(m.wave)
-                        ? com.callx.app.utils.VoiceWave.SEED_PREFIX + m.wave
-                        : (aUrl != null && !aUrl.isEmpty() ? aUrl : (m.messageId != null ? m.messageId : m.id));
+                final String aSeed = com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                        .voiceSeedFor(m.wave, aUrl, m.messageId, m.id);   // v1266: same helper the off-thread precompute uses
                 cv.bindAudio(aSeed, timeStr, sent, isRead, isDelivered);
             }
             cv.setDeletedStyle(false);
@@ -9358,7 +9388,9 @@ public class MessagePagingAdapter
             // (reaction / tick / payload rebind), put icon + speed pill + progress back instead of showing idle
             // while the sound keeps going.
             if (player != null && isPlayerPlaying && playingVH == h && playingPos == h.getAdapterPosition()) {
-                restoreAudioPlaybackUi(cv);
+                if (!cv.audioBindKeptLiveState()) restoreAudioPlaybackUi(cv);   // v1264: fast path kept icon/progress -> no binder call
+            } else if (cv.audioBindKeptLiveState()) {
+                resetAudioUi(h);   // v1264: view still says "playing" but this holder is not the live one -> drop the stale state
             }
             // v1246: received voice note that is not local yet (policy + dwell + queue, see scheduleAudioAutoDownload).
             // v1256 PERF: NO disk stat on the main thread any more - memo-only check; a miss is verified once off-thread
@@ -10647,7 +10679,7 @@ public class MessagePagingAdapter
                                     try {
                                         android.media.PlaybackParams pp = new android.media.PlaybackParams();
                                         pp.setSpeed(currentPlaybackSpeed);
-                                        player.setPlaybackParams(pp);
+                                        audioPosEpoch++; player.setPlaybackParams(pp);
                                     } catch (Exception ignored) {}
                                 }
                             }
@@ -11729,7 +11761,7 @@ public class MessagePagingAdapter
             final int cur = p.getCurrentPosition();   // one binder call, only for the bubble that is actually playing
             cv.setAudioProgress((float) cur / dur);
             final int sec = cur / 1000;
-            cv.setAudioElapsedText(String.format(java.util.Locale.getDefault(), "%d:%02d", sec / 60, sec % 60));
+            cv.setAudioElapsedText(formatVoiceDuration(sec * 1000L));
         } catch (Exception ignored) {}
     }
 
@@ -12090,6 +12122,7 @@ public class MessagePagingAdapter
                 } else {
                     p.seekTo(target);
                 }
+                audioPosEpoch++;
                 lastAudioSeekAtMs = android.os.SystemClock.uptimeMillis();
             }
         } catch (Exception ignored) {}
@@ -12112,7 +12145,7 @@ public class MessagePagingAdapter
             if (h.canvasView != null) { h.canvasView.setVoiceDownloading(false); h.canvasView.setAudioDownloadState(false, null); h.canvasView.setAudioDownloadProgress(-1); }
             // FIX [P3-1]: Reset previous VH UI so two bubbles don't show "pause" at the same time
             if (playingVH != null && playingVH != h) {
-                seekHandler.removeCallbacks(seekUpdater);
+                seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
                 resetAudioUi(playingVH);
             }
             if (player != null) { releasePlayerAsync(player); }
@@ -12191,19 +12224,46 @@ public class MessagePagingAdapter
                         __voiceMsg.duration = (long) durationMs;
                         h.canvasView.setAudioDurationText(formatVoiceDuration(durationMs));
                     }
-                    seekHandler.removeCallbacks(seekUpdater);
+                    seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
                     seekUpdater = new Runnable() {
                         // v980: the label only changes once per second - format it once per second, not per 250ms tick
                         private int lastSec = -1;
                         private String lastElapsed = "0:00";
+                        // v1264 PERF: position is extrapolated (elapsedRealtime x speed) between real getCurrentPosition() calls;
+                        // a real call happens on the first tick, every ~1 s, and after any seek / speed change.
+                        private int anchorPos = 0;
+                        private long anchorAt = 0L;
+                        private float anchorSpeed = 1f;
+                        private int anchorEpoch = -1;
                         @Override public void run() {
                             if (player != null && isPlayerPlaying) {
-                                int cur = player.getCurrentPosition();
+                                // v1263 PERF: bubble off-screen (recycled / detached) or RecyclerView mid-fling -> no binder call,
+                                // no repaint. restoreAudioPlaybackUi() re-syncs on rebind; the next tick catches up after the fling.
+                                final android.view.View __tv = h.canvasView != null ? h.canvasView : h.itemView;
+                                if (__tv != null && !__tv.isAttachedToWindow()) {
+                                    scheduleSeekTick(this, 500);
+                                    return;
+                                }
+                                final RecyclerView __rv = attachedRecyclerView;
+                                if (__rv != null && __rv.getScrollState() == RecyclerView.SCROLL_STATE_SETTLING) {
+                                    scheduleSeekTick(this, 250);
+                                    return;
+                                }
+                                final long nowRt = android.os.SystemClock.elapsedRealtime();
+                                final float spd = currentPlaybackSpeed;
+                                int cur;
+                                if (anchorEpoch != audioPosEpoch || spd != anchorSpeed
+                                        || nowRt < anchorAt || nowRt - anchorAt >= 1000L) {
+                                    cur = player.getCurrentPosition();
+                                    anchorPos = cur; anchorAt = nowRt; anchorSpeed = spd; anchorEpoch = audioPosEpoch;
+                                } else {
+                                    cur = anchorPos + (int) ((nowRt - anchorAt) * spd);
+                                    if (durationMs > 0 && cur > durationMs) cur = durationMs;
+                                }
                                 final int curSec = cur / 1000;
                                 if (curSec != lastSec) {
                                     lastSec = curSec;
-                                    lastElapsed = String.format(java.util.Locale.getDefault(),
-                                            "%d:%02d", curSec / 60, curSec % 60);
+                                    lastElapsed = formatVoiceDuration(curSec * 1000L);   // v1263: cached, no String.format
                                 }
                                 String elapsed = lastElapsed;
                                 if (h.canvasView != null) {
@@ -12223,8 +12283,23 @@ public class MessagePagingAdapter
                                 }
                                 // v1238: at >=1.5x the played-px moves faster, tick quicker so the bar stays smooth
                                 // (still px-throttled in setAudioProgress, so no extra invalidates)
-                                seekHandler.postDelayed(this, currentPlaybackSpeed >= 1.5f
-                                        ? (__isMusic ? 250 : 120) : (__isMusic ? 500 : 250));
+                                final long baseDelay = currentPlaybackSpeed >= 1.5f
+                                        ? (__isMusic ? 250 : 120) : (__isMusic ? 500 : 250);
+                                long nextDelay = baseDelay;
+                                // v1264 PERF (#2): ticks that cannot change a pixel or the m:ss label are skipped - sleep until
+                                // the played width crosses its next whole pixel (or the next second), never below the old cadence.
+                                if (h.canvasView != null && !__isVoiceCaptionOnPhoto && durationMs > 0) {
+                                    final float wpx = h.canvasView.getAudioProgressWidthPx();
+                                    final float sp = Math.max(0.25f, currentPlaybackSpeed);
+                                    if (wpx >= 1f) {
+                                        final int px = (int) (wpx * cur / durationMs);
+                                        final float toPx = ((px + 1) * (float) durationMs / wpx - cur) / sp;
+                                        final float toSec = (1000 - (cur % 1000)) / sp;
+                                        final long skip = (long) Math.ceil(Math.min(toPx, toSec));
+                                        if (skip > nextDelay) nextDelay = Math.min(skip, 1000L);
+                                    }
+                                }
+                                scheduleSeekTick(this, nextDelay);
                             }
                         }
                     };
@@ -12234,7 +12309,7 @@ public class MessagePagingAdapter
                     // bindCanvasMessage), so this listener is legacy-only.
                     if (h.seekAudio != null) {
                         h.seekAudio.setOnSeekListener(fraction -> {
-                            if (player != null && durationMs > 0) player.seekTo((int) (fraction * durationMs));
+                            if (player != null && durationMs > 0) { audioPosEpoch++; player.seekTo((int) (fraction * durationMs)); }
                         });
                     }
                 }
@@ -12244,7 +12319,7 @@ public class MessagePagingAdapter
                 notifyPlaybackChanged(getItem(position), false);
                 GlobalVoicePlaybackManager.getInstance().notifyStopped(__voiceMid);
                 playingPos = -1;
-                seekHandler.removeCallbacks(seekUpdater);
+                seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
                 resetAudioUi(h);
                 releasePlayerAsync(mp);   // v1240: release() off the main thread
                 player = null;
@@ -12253,7 +12328,7 @@ public class MessagePagingAdapter
                 android.util.Log.e("AudioPlay", "Error: " + what + " extra: " + extra + " path: " + path);
                 if (ds != null && onStreamFailed != null && player == mp) {
                     // v1255: streamed song failed -> drop this player, keep the pause glyph, retry via full download
-                    seekHandler.removeCallbacks(seekUpdater);
+                    seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
                     isPlayerPlaying = false;
                     releasePlayerAsync(mp);
                     player = null;
@@ -13486,7 +13561,7 @@ public class MessagePagingAdapter
             isPlayerPlaying = false;   // v1239: flag mirrored the released player
             playingPos = -1;
             playingVH  = null;
-            if (seekUpdater != null) { seekHandler.removeCallbacks(seekUpdater); seekUpdater = null; }
+            if (seekUpdater != null) { seekHandler.removeCallbacks(seekUpdater); cancelSeekTick(); seekUpdater = null; }
             // v1240: stop()/release() can block tens of ms - never on the scroll frame that detached this row.
             releasePlayerAsync(toRelease);
             // v1240: tell the partner + mini player this clip stopped (previously they kept a released player as "playing").

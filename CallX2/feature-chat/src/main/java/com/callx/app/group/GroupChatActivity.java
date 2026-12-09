@@ -2759,11 +2759,18 @@ public class GroupChatActivity extends AppCompatActivity
         // so this feeds the exact same shared sAudioWaveformMaskCache. The
         // mask is colorless, so no sent/received side needs to be worked
         // out here.
-        if ("audio".equals(m.type)
-                && !com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {   // v1251: music has no waveform to bake
-            String seed = m.mediaUrl != null ? m.mediaUrl : m.text;
-            com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                    .precomputeAudioWaveformBitmapsIfPossible(seed);
+        if ("audio".equals(m.type)) {
+            if (!com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {   // v1251: music has no waveform to bake
+                // v1266 (#6/#7): same seed the adapter binds with (real waveform -> "w|<wave>")
+                String seed = com.callx.app.conversation.canvas.MessageBubbleCanvasView.voiceSeedFor(
+                        m.wave, m.mediaUrl != null ? m.mediaUrl : m.text, m.messageId, m.id);
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                        .precomputeAudioWaveformBitmapsIfPossible(seed);
+            } else {
+                // v1266 (#8): song title measure + ellipsize warmed off-main
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                        .precomputeMusicTitleIfPossible(com.callx.app.utils.AudioKind.title(m.fileName));
+            }
         }
         // PERF (v611): same off-main media bind warm-up as 1:1 ChatActivity.
         MessagePagingAdapter.warmMediaBindCaches(m);
