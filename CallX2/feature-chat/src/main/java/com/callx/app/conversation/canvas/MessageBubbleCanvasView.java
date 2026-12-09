@@ -3621,14 +3621,25 @@ public class MessageBubbleCanvasView extends View {
     // Playing / seeking bubbles are not eligible (isSharedNodeEligible) and use the per-view path as before.
     private static boolean sharedRecording;
     private static final class AudioKey {
-        final String seed;
-        final int w, h, bl, bt, br, bb, idle, played, btnBg, btnIcon, hash;
-        final boolean sent, tail;
-        final Object drawable, r1, r2, r3, r4, r5;
-        final long decor;
-        final boolean music, needsDl;                 // v1263: baked into the idle node (glyph + label)
-        final String durText, sizeLabel;              // v1263: duration / size label is baked into the idle node
-        AudioKey(String seed, int w, int h, android.graphics.RectF r, boolean sent, boolean tail, Object drawable,
+        // v1268 PERF: fields are no longer final so ONE static probe key can be refilled for every lookup (bind/draw = main thread
+        // only, same thread that owns AUDIO_NODES). Before: `new AudioKey(...)` (21 fields) on EVERY acquireAudioSharedNode, i.e. every
+        // voice-bubble bind/recycle during chat open and scroll. A key that is STORED in the map is always an immutable copy().
+        String seed;
+        int w, h, bl, bt, br, bb, idle, played, btnBg, btnIcon, hash;
+        boolean sent, tail;
+        Object drawable, r1, r2, r3, r4, r5;
+        long decor;
+        boolean music, needsDl;                       // v1263: baked into the idle node (glyph + label)
+        String durText, sizeLabel;                    // v1263: duration / size label is baked into the idle node
+        AudioKey() { }
+        AudioKey(AudioKey o) {                        // immutable snapshot for map storage
+            seed = o.seed; w = o.w; h = o.h; bl = o.bl; bt = o.bt; br = o.br; bb = o.bb;
+            idle = o.idle; played = o.played; btnBg = o.btnBg; btnIcon = o.btnIcon; hash = o.hash;
+            sent = o.sent; tail = o.tail; drawable = o.drawable;
+            r1 = o.r1; r2 = o.r2; r3 = o.r3; r4 = o.r4; r5 = o.r5;
+            decor = o.decor; music = o.music; needsDl = o.needsDl; durText = o.durText; sizeLabel = o.sizeLabel;
+        }
+        AudioKey set(String seed, int w, int h, android.graphics.RectF r, boolean sent, boolean tail, Object drawable,
                  int idle, int played, int btnBg, int btnIcon, long decor,
                  Object r1, Object r2, Object r3, Object r4, Object r5,
                  boolean music, boolean needsDl, String durText, String sizeLabel) {
@@ -3652,6 +3663,7 @@ public class MessageBubbleCanvasView extends View {
             hh = 31 * hh + (music ? 1 : 0) + (needsDl ? 2 : 0);
             hh = 31 * hh + this.durText.hashCode(); hh = 31 * hh + this.sizeLabel.hashCode();
             this.hash = hh;
+            return this;
         }
         @Override public int hashCode() { return hash; }
         @Override public boolean equals(Object o) {
@@ -3667,6 +3679,8 @@ public class MessageBubbleCanvasView extends View {
                     && seed.equals(k.seed);
         }
     }
+    /** v1268: reusable lookup probe (main thread only - same as AUDIO_NODES). Never stored in the map; put() gets a copy. */
+    private static final AudioKey sAudioProbe = new AudioKey();
     private static final java.util.LinkedHashMap<AudioKey, android.graphics.RenderNode> AUDIO_NODES =
             new java.util.LinkedHashMap<AudioKey, android.graphics.RenderNode>(128, 0.75f, true);
 
@@ -3802,7 +3816,7 @@ public class MessageBubbleCanvasView extends View {
 
     private boolean acquireAudioSharedNode(int w, int h) {
         computeSharedDecor();
-        final AudioKey key = new AudioKey(audioSeed, w, h, bubbleRect, sent, bubbleTailShown, bubbleDrawable,
+        final AudioKey key = sAudioProbe.set(audioSeed, w, h, bubbleRect, sent, bubbleTailShown, bubbleDrawable,
                 audioWaveformIdlePaint.getColor(), audioWaveformPlayedPaint.getColor(),
                 audioBtnBgPaint.getColor(), audioBtnIconPaint.getColor(),
                 dHash, dR1, dR2, dR3, dR4, dR5,
@@ -3833,7 +3847,7 @@ public class MessageBubbleCanvasView extends View {
                 android.os.Trace.endSection();
             }
             if (!n.hasDisplayList()) return false;
-            putAudioNode(key, n);
+            putAudioNode(new AudioKey(key), n);   // v1268: stored key = immutable copy; the probe is reused
             sRenderCacheMisses++;
             if (_pt != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt);
         }
@@ -7904,7 +7918,14 @@ public class MessageBubbleCanvasView extends View {
      * so the next draw uses the new paints.
      */
     /** v928/v929: gold play button + waveform played part, contrast-safe on a custom bubble colour. */
+    // v1269 PERF: accent only depends on (side, BubbleColorStore epoch) -> a rebind at the same colour skips goldAccent/readableOn,
+    // 4 paint writes and the mic-cache lookup. Epoch is per side and bumped on uiMode / colour change, so theme switches still re-run it.
+    private int accentEpoch = -1;
+    private boolean accentSent;
     private void applyAudioAccent() {
+        final int ep = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;
+        if (accentEpoch == ep && accentSent == sent) return;
+        accentEpoch = ep; accentSent = sent;
         final int audioGold = com.callx.app.utils.BubbleColorStore.goldAccent(sent, AUDIO_BTN_BG_COLOR);
         audioWaveformPlayedPaint.setColor(audioGold);
         audioWaveformPlayedPaint.setAlpha(255);

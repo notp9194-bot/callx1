@@ -3017,6 +3017,8 @@ public class MessagePagingAdapter
     // point that actually changes play state (start/pause/stop/complete/
     // error) and is what those hot paths read instead.
     private volatile boolean isPlayerPlaying = false;
+    // v1269: true once the CURRENT player reached onPrepared (so a paused clip can be resumed with start()).
+    private boolean playerPrepared = false;
     // FIX [P3-1]: Track the ViewHolder that is currently playing so we can
     // reset its UI (icon + seekbar) when a different message starts playing.
     private VH playingVH = null;
@@ -4311,6 +4313,7 @@ public class MessagePagingAdapter
         ChatAvatarPrefs.ensureLoaded(recyclerView.getContext()); // v810: before the first bind
         glideRequestManager = com.bumptech.glide.Glide.with(recyclerView.getContext());
         attachedRecyclerView = recyclerView;
+        scheduleSparePlayer();   // v1269: first tap in the chat already finds a ready player
         // Media viewer asks this adapter, at CLOSE time, where the media it is showing sits now.
         com.callx.app.utils.MediaViewerRectProvider.register(this);
         sWarmAppContext = recyclerView.getContext().getApplicationContext();
@@ -4656,6 +4659,15 @@ public class MessagePagingAdapter
             // v982: voice notes — do the disk stat HERE (IO thread) so bindAudio's getCachedFileFast is a memo hit
             // and an already-downloaded voice note never needs the main-thread stat / warm path at all.
             if ("audio".equals(m.type)) {
+                // v1268 PERF: waveform-mask bake lives HERE now (IO thread) so EVERY path that warms a message - initial list,
+                // paging refresh AND a live incoming voice note - gets its ALPHA_8 mask built off-main. Before, the live-incoming
+                // path missed it and the first draw built the mask (~35 KB bitmap + 28 bars) on the UI thread. Idempotent: a hit is
+                // one cache lookup. Same seed the adapter binds with (voiceSeedFor), otherwise the baked mask would never be hit.
+                if (!isMusicMsg(m)) {
+                    com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeAudioWaveformBitmapsIfPossible(
+                            com.callx.app.conversation.canvas.MessageBubbleCanvasView.voiceSeedFor(
+                                    m.wave, m.mediaUrl != null ? m.mediaUrl : m.text, m.messageId, m.id));
+                }
                 final String au = m.mediaUrl != null ? m.mediaUrl : m.text;
                 if (au != null && !au.isEmpty() && !audioWarmDone(au)) {
                     if (getCachedFileFast(ctx, au) != null) markAudioWarm(au);
@@ -11799,6 +11811,22 @@ public class MessagePagingAdapter
             GlobalVoicePlaybackManager.getInstance().notifyToggled(midOf(getItem(position)), false);
             return;
         }
+        // v1269 PERF: paused (already prepared) clip on the SAME bubble -> resume with start(); no release / new player /
+        // setDataSource / prepare. Falls through to the full path if anything about the player state is off.
+        if (playingPos == position && player != null && playerPrepared && !isPlayerPlaying
+                && playingVH == h && seekUpdater != null) {
+            try {
+                audioPosEpoch++;   // seek-tick anchor must resync: elapsedRealtime kept running while paused
+                player.start();
+                isPlayerPlaying = true;
+                setPlayPauseIcon(h, true);
+                notifyPlaybackChanged(getItem(position), true);
+                GlobalVoicePlaybackManager.getInstance().notifyToggled(midOf(getItem(position)), true);
+                seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
+                seekHandler.post(seekUpdater);
+                return;
+            } catch (IllegalStateException ignored) { /* player not startable -> rebuild below */ }
+        }
         if (playingPos != -1 && playingPos != position) {
             // Switching to a different bubble mid-playback — tell the
             // partner we stopped listening to the OLD one before the new
@@ -12041,17 +12069,28 @@ public class MessagePagingAdapter
 
     // v1255 PERF: one idle MediaPlayer is kept ready so a tap never pays the constructor (binder into mediaserver) on the main thread.
     private MediaPlayer sparePlayer;
+    private boolean spareBuilding = false;
     private MediaPlayer takePlayer() {
         final MediaPlayer sp = sparePlayer;
-        if (sp != null) { sparePlayer = null; return sp; }
+        if (sp != null) { sparePlayer = null; scheduleSparePlayer(); return sp; }   // v1269: refill right away
         return new MediaPlayer();
     }
+    /** v1269 PERF: the spare is now built on a background thread (no Looper there -> MediaPlayer events still go to the main
+     *  looper) as soon as the adapter attaches, so even the FIRST tap in a chat skips the constructor. Refilled after each take. */
     private void scheduleSparePlayer() {
-        MEDIA_KEY_MAIN_HANDLER.postDelayed(() -> {
-            if (sparePlayer == null && attachedRecyclerView != null) {
-                try { sparePlayer = new MediaPlayer(); } catch (Throwable ignored) { sparePlayer = null; }
-            }
-        }, 1500L);
+        if (sparePlayer != null || spareBuilding || attachedRecyclerView == null) return;
+        spareBuilding = true;
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            MediaPlayer mp = null;
+            try { mp = new MediaPlayer(); } catch (Throwable ignored) { mp = null; }
+            final MediaPlayer built = mp;
+            MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                spareBuilding = false;
+                if (built == null) return;
+                if (sparePlayer == null && attachedRecyclerView != null) sparePlayer = built;
+                else releasePlayerAsync(built);
+            });
+        });
     }
 
     /** Sets the play/pause glyph on whichever UI this holder actually uses — the Canvas audio bubble (setAudioPlaying) if bound to one, else the legacy ImageButton, else (Feature: Voice Caption on Photo) the play-badge overlay on an image bubble. */
@@ -12150,6 +12189,7 @@ public class MessagePagingAdapter
             }
             if (player != null) { releasePlayerAsync(player); }
             player = takePlayer();   // v1255: pre-built spare when available
+            playerPrepared = false;   // v1269
             playingDurationMs = 0;            // v981: new clip - never seek with the previous clip's duration
             pendingAudioSeekFraction = -1f;
             playingVH = h;
@@ -12189,6 +12229,7 @@ public class MessagePagingAdapter
                 if (h.canvasView != null) { h.canvasView.setVoiceSpeedLabel(speedLbl); h.canvasView.setAudioSpeedLabel(speedLbl); }
                 mp.start();
                 isPlayerPlaying = true;
+                if (player == mp) playerPrepared = true;   // v1269
                 if (h.canvasView != null) h.canvasView.setAudioBuffering(false);   // v1257
                 scheduleSparePlayer();   // v1255
                 if (pendingStartSeekPos == position && pendingStartSeekFraction >= 0f

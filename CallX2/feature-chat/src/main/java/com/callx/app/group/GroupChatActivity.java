@@ -2760,13 +2760,8 @@ public class GroupChatActivity extends AppCompatActivity
         // mask is colorless, so no sent/received side needs to be worked
         // out here.
         if ("audio".equals(m.type)) {
-            if (!com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {   // v1251: music has no waveform to bake
-                // v1266 (#6/#7): same seed the adapter binds with (real waveform -> "w|<wave>")
-                String seed = com.callx.app.conversation.canvas.MessageBubbleCanvasView.voiceSeedFor(
-                        m.wave, m.mediaUrl != null ? m.mediaUrl : m.text, m.messageId, m.id);
-                com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                        .precomputeAudioWaveformBitmapsIfPossible(seed);
-            } else {
+            if (com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {
+                // v1268: voice-note waveform mask is baked in MessagePagingAdapter.warmMediaBindCaches (called right below) - single source
                 // v1266 (#8): song title measure + ellipsize warmed off-main
                 com.callx.app.conversation.canvas.MessageBubbleCanvasView
                         .precomputeMusicTitleIfPossible(com.callx.app.utils.AudioKind.title(m.fileName));

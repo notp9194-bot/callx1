@@ -52,9 +52,29 @@ final class AudioRenderer {
     private int memoW, memoH;
     private int lastIdleColor;
     private int lastPlayedColor;
+    private android.graphics.Bitmap memoMic;                 // v1268: last mic disc this renderer drew
+    private int memoMicSize, memoMicBg, memoMicIc;
 
     AudioRenderer(MessageBubbleCanvasView host) {
         this.host = host;
+    }
+
+    // v1268 PERF: process-wide PorterDuffColorFilter(SRC_IN) cache keyed by colour. A ColorFilter is immutable, so one instance can be
+    // shared by every holder's idle/played paint. Before: every holder renderer allocated 2 filters on its first draw (holders x 2
+    // allocations during chat open / theme change); now one per distinct colour (a handful) for the whole process. Bounded - cleared
+    // if custom bubble colours ever make it grow past 32.
+    private static final android.util.SparseArray<PorterDuffColorFilter> sTintFilters = new android.util.SparseArray<>();
+
+    private static PorterDuffColorFilter tintFilter(int color) {
+        synchronized (sTintFilters) {
+            PorterDuffColorFilter f = sTintFilters.get(color);
+            if (f == null) {
+                if (sTintFilters.size() >= 32) sTintFilters.clear();
+                f = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+                sTintFilters.put(color, f);
+            }
+            return f;
+        }
     }
 
     /** Full audio bubble content (row + footer) — used when the bubble is idle / cached. */
@@ -283,14 +303,44 @@ final class AudioRenderer {
     }
 
     // ── v1267 VOICE NOTE: static mic disc (baked once per size+colours -> ONE drawBitmap, no vector inflate, no Path per draw) ──
-    private static final android.graphics.Bitmap[] sMicBmp = new android.graphics.Bitmap[6];
-    private static final int[] sMicSize = new int[6], sMicBg = new int[6], sMicIc = new int[6];
-    private static int sMicNext = 0;
+    // v1268 PERF: lock-free HIT path. Entries are immutable and the table is copy-on-write behind a volatile reference, so the
+    // main-thread draw/bind lookup never takes a monitor (before: every drawMicStatic + prewarm hit went through a `synchronized`
+    // static, contended with the async prewarm thread). Only a MISS locks (build + publish). 16 slots instead of 6 so custom bubble
+    // colour combos don't thrash; oldest slot is replaced round-robin. Each renderer also memoises its last mic (see drawMicStatic).
+    private static final class MicEntry {
+        final android.graphics.Bitmap bmp; final int size, bg, ic;
+        MicEntry(android.graphics.Bitmap bmp, int size, int bg, int ic) { this.bmp = bmp; this.size = size; this.bg = bg; this.ic = ic; }
+    }
+    private static final int MIC_SLOTS = 16;
+    private static final Object sMicLock = new Object();
+    private static volatile MicEntry[] sMicTable = new MicEntry[MIC_SLOTS];
+    private static int sMicNext = 0;   // guarded by sMicLock
 
-    private static synchronized android.graphics.Bitmap voiceMicBitmap(int size, int bg, int ic, float d) {
-        for (int i = 0; i < 6; i++) {
-            if (sMicBmp[i] != null && sMicSize[i] == size && sMicBg[i] == bg && sMicIc[i] == ic) return sMicBmp[i];
+    private static android.graphics.Bitmap micLookup(MicEntry[] t, int size, int bg, int ic) {
+        for (int i = 0; i < t.length; i++) {
+            final MicEntry e = t[i];
+            if (e != null && e.size == size && e.bg == bg && e.ic == ic) return e.bmp;
         }
+        return null;
+    }
+
+    private static android.graphics.Bitmap voiceMicBitmap(int size, int bg, int ic, float d) {
+        android.graphics.Bitmap hit = micLookup(sMicTable, size, bg, ic);   // lock-free
+        if (hit != null) return hit;
+        synchronized (sMicLock) {
+            hit = micLookup(sMicTable, size, bg, ic);   // re-check: another thread may have just baked it
+            if (hit != null) return hit;
+            final android.graphics.Bitmap b = bakeVoiceMic(size, bg, ic, d);
+            if (b == null) return null;
+            final MicEntry[] next = sMicTable.clone();   // copy-on-write: readers keep a consistent snapshot
+            next[sMicNext] = new MicEntry(b, size, bg, ic);
+            sMicNext = (sMicNext + 1) % MIC_SLOTS;
+            sMicTable = next;
+            return b;
+        }
+    }
+
+    private static android.graphics.Bitmap bakeVoiceMic(int size, int bg, int ic, float d) {
         try {
             final android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
             final Canvas c = new Canvas(b);
@@ -314,8 +364,6 @@ final class AudioRenderer {
             c.drawPath(arc, p);
             c.drawLine(12f, 19f, 12f, 23f, p);
             c.drawLine(8f, 23f, 16f, 23f, p);
-            final int slot = sMicNext; sMicNext = (sMicNext + 1) % 6;
-            sMicBmp[slot] = b; sMicSize[slot] = size; sMicBg[slot] = bg; sMicIc[slot] = ic;
             return b;
         } catch (Throwable oom) {
             return null;
@@ -346,7 +394,16 @@ final class AudioRenderer {
         final android.graphics.RectF r = host.audioMicRect;
         if (r.isEmpty()) return;
         final int bg = host.audioBtnBgPaint.getColor(), ic = host.audioBtnIconPaint.getColor();
-        final android.graphics.Bitmap b = voiceMicBitmap(Math.round(r.width()), bg, ic, host.density);
+        final int sz = Math.round(r.width());
+        // v1268: per-renderer memo -> zero lookup (no table scan, no volatile read) on every redraw of the same bubble.
+        // Safe to hold: bitmaps are never recycled, a cache eviction only drops the table's reference.
+        android.graphics.Bitmap b;
+        if (memoMic != null && memoMicSize == sz && memoMicBg == bg && memoMicIc == ic) {
+            b = memoMic;
+        } else {
+            b = voiceMicBitmap(sz, bg, ic, host.density);
+            memoMic = b; memoMicSize = sz; memoMicBg = bg; memoMicIc = ic;
+        }
         if (b != null) canvas.drawBitmap(b, r.left, r.top, null);
         else canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, host.audioBtnBgPaint);
     }
@@ -405,11 +462,11 @@ final class AudioRenderer {
                 // never on a plain re-scroll or a playback progress tick,
                 // both of which redraw this bubble without touching color.
                 if (!maskPaintsInited || idleColor != lastIdleColor) {
-                    idleMaskPaint.setColorFilter(new PorterDuffColorFilter(idleColor, PorterDuff.Mode.SRC_IN));
+                    idleMaskPaint.setColorFilter(tintFilter(idleColor));   // v1268: shared per-colour filter, no per-holder alloc
                     lastIdleColor = idleColor;
                 }
                 if (!maskPaintsInited || playedColor != lastPlayedColor) {
-                    playedMaskPaint.setColorFilter(new PorterDuffColorFilter(playedColor, PorterDuff.Mode.SRC_IN));
+                    playedMaskPaint.setColorFilter(tintFilter(playedColor));
                     lastPlayedColor = playedColor;
                 }
                 maskPaintsInited = true;
