@@ -70,25 +70,14 @@
                 android:text="Retry"/>
         </LinearLayout>
 
-        <androidx.core.widget.NestedScrollView
-            android:id="@+id/scroll_content"
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/list_content"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:fillViewport="true"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/tv_content"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@color/white"
-                android:fontFamily="monospace"
-                android:lineSpacingExtra="4dp"
-                android:padding="16dp"
-                android:textColor="#1A1A1A"
-                android:textIsSelectable="true"
-                android:textSize="14sp"/>
-
-        </androidx.core.widget.NestedScrollView>
+            android:background="@color/white"
+            android:clipToPadding="false"
+            android:paddingVertical="16dp"
+            android:scrollbars="vertical"
+            android:visibility="gone"/>
     </FrameLayout>
 </LinearLayout>

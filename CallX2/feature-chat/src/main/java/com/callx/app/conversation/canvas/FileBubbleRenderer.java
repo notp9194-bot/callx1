@@ -40,12 +40,12 @@ final class FileBubbleRenderer {
     static final Typeface NAME_FACE = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     // v1285: ellipsize results are process-wide, so a recycled row does not measure the same name again.
-    // v1297: each entry holds TWO (width -> result) slots - the 240dp card width (prewarm) and a reply-widened bubble - so
-    // they no longer overwrite each other. Immutable: the IO-thread prewarm and the main thread share entries safely.
+    // v1305: each entry holds up to THREE (width -> result) slots, newest first: card width (prewarm), reply-widened bubble and
+    // expiry-reserved name line. Immutable: the IO-thread prewarm and the main thread share entries safely.
     private static final class Ell {
-        final float w0, w1, textSize; final String o0, o1;
-        Ell(float w0, String o0, float w1, String o1, float textSize) {
-            this.w0 = w0; this.o0 = o0; this.w1 = w1; this.o1 = o1; this.textSize = textSize;
+        final float w0, w1, w2, textSize; final String o0, o1, o2;
+        Ell(float w0, String o0, float w1, String o1, float w2, String o2, float textSize) {
+            this.w0 = w0; this.o0 = o0; this.w1 = w1; this.o1 = o1; this.w2 = w2; this.o2 = o2; this.textSize = textSize;
         }
     }
     private static final android.util.LruCache<String, Ell> NAME_CACHE = new android.util.LruCache<>(200);
@@ -61,6 +61,7 @@ final class FileBubbleRenderer {
             String r = null;
             if (Math.abs(hit.w0 - width) < 0.5f) r = hit.o0;
             else if (hit.o1 != null && Math.abs(hit.w1 - width) < 0.5f) r = hit.o1;
+            else if (hit.o2 != null && Math.abs(hit.w2 - width) < 0.5f) r = hit.o2;
             if (r != null) {
                 if (count) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_TXT_HIT);
                 return r;
@@ -70,13 +71,10 @@ final class FileBubbleRenderer {
         if (paint.measureText(raw) > width) {
             out = android.text.TextUtils.ellipsize(raw, paint, width, at).toString();
         }
-        final Ell next;
-        if (hit != null && hit.textSize == ts) {
-            next = Math.abs(hit.w0 - width) < 0.5f ? new Ell(width, out, hit.w1, hit.o1, ts)
-                                                   : new Ell(hit.w0, hit.o0, width, out, ts);
-        } else {
-            next = new Ell(width, out, Float.NaN, null, ts);
-        }
+        // a miss means no slot matched: push in front, oldest drops off
+        final Ell next = (hit != null && hit.textSize == ts)
+                ? new Ell(width, out, hit.w0, hit.o0, hit.w1, hit.o1, ts)
+                : new Ell(width, out, Float.NaN, null, Float.NaN, null, ts);
         cache.put(raw, next);
         if (count) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_TXT_MISS);
         return out;
@@ -203,14 +201,14 @@ final class FileBubbleRenderer {
         final float nameY = top + (host.fileCardHeight - totalTxtH) / 2f + sNameLineH * 0.85f;
         canvas.drawText(displayName, textLeft, nameY, namePaint);
         final float metaY = nameY + 2f * host.density + sMetaLineH * 0.85f;
-        final float footerW = host.footerTimeTickReserve();   // time + tick only (expiry lives on the name line)
-        canvas.drawText(ellipsized(META_CACHE, host.fileSizeMimeText, metaPaint, Math.max(1f, textColW - footerW),
+        canvas.drawText(ellipsized(META_CACHE, host.fileSizeMimeText, metaPaint, textColW,
                 android.text.TextUtils.TruncateAt.END, false), textLeft, metaY, metaPaint);
 
         // ── Footer ─────────────────────────────────────────────────────────────
-        // v1303: right edge follows the real action target ("Open" pill can be wider than the 44dp column) -> no overlap.
+        // v1307: own row below the card, right-aligned to the bubble edge (under the action button).
+        host.drawFooter(canvas, top + host.fileCardHeight + host.fileFooterRowPx() * 0.8f, host.bubbleRect.right - hPad);
+        // expiry stays on the name line, left of the action target ("Open" pill can be wider than the 44dp column)
         final float footerRight = Math.min(aLeft, host.fileActionRect.left) - rowPad;
-        host.drawFooter(canvas, metaY, footerRight);   // v1289: same line as the size, like the song bubble
         if (expOnName) {
             host.footerExpiryBaseY = nameY;
             host.footerExpiryRightX = footerRight;

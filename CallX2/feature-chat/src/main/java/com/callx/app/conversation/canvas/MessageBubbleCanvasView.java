@@ -3156,6 +3156,7 @@ public class MessageBubbleCanvasView extends View {
     float   fileCardHeight      = 0f;
     final RectF fileActionRect  = new RectF(); // tap target for ⬇/⬗ button
     static final float FILE_CARD_W_DP     = 240f;
+    static final float FILE_FOOTER_ROW_DP = 14f;   // v1307: time/tick row under the size line
     static final float FILE_ICON_COL_DP   = 38f;   // v1291: rounded tile; its height = song tile (44dp)
     static final float FILE_ACTION_COL_DP = 44f;
     static final float FILE_ROW_PAD_DP    = 8f;
@@ -9793,9 +9794,9 @@ public class MessageBubbleCanvasView extends View {
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
             bubbleContentWidth = Math.min(Math.max(cardW, replyBoxContentWidth), maxTextWidth);
-            // v1289: song-bubble formula - time/tick ride the size line, no separate footer row
+            // v1307: time/tick get their own row at the bottom-right
             final int vPadF = Math.round(AUDIO_MUSIC_VPAD_DP * density);
-            bubbleHeight = replyBoxHeight + replyGap + vPadF + Math.round(contentH) + vPadF;
+            bubbleHeight = replyBoxHeight + replyGap + vPadF + Math.round(contentH) + fileFooterRowPx() + vPadF;
 
         } else if (isAudio) {
             // ── Audio row (fixed-width, like the legacy ll_audio row) —
@@ -11691,26 +11692,36 @@ public class MessageBubbleCanvasView extends View {
     // text (measured + a small gap), drawn just to the left of the
     // timestamp. Returns 0 when there's no expiry to show so callers can
     // add it unconditionally without an extra hasExpiry check.
-    // v1304: stable expiry reserve for the file name line - every digit measured as '8', cached per masked string,
-    // so the ticking countdown ("10:00" -> "9:59") never changes the cached node's name-ellipsis width.
+    // v1304: stable expiry reserve for the file name line - every digit measured as '8', so the ticking countdown never
+    // changes the cached node's name-ellipsis width. v1305: the cache check compares in place -> no allocation on a hit.
     private String stableExpMasked; private float stableExpSize = -1f, stableExpW;
     float expiryStableReserveWidth() {
         if (!hasExpiry || expiryText == null || expiryText.isEmpty()) return 0f;
         final String t = expiryText;
-        final char[] c = t.toCharArray();
-        for (int i = 0; i < c.length; i++) if (c[i] >= '0' && c[i] <= '9') c[i] = '8';
-        final String masked = new String(c);
         final float sz = expiryPaint.getTextSize();
-        if (sz != stableExpSize || !masked.equals(stableExpMasked)) {
-            stableExpMasked = masked; stableExpSize = sz;
-            stableExpW = expiryPaint.measureText(masked);
+        if (sz != stableExpSize || !matchesExpiryMask(t, stableExpMasked)) {
+            final char[] c = t.toCharArray();
+            for (int i = 0; i < c.length; i++) if (c[i] >= '0' && c[i] <= '9') c[i] = '8';
+            stableExpMasked = new String(c); stableExpSize = sz;
+            stableExpW = expiryPaint.measureText(stableExpMasked);
         }
         return stableExpW + EXPIRY_GAP_DP * density;
     }
 
-    /** v1304: time + tick + gap (no expiry) - the file meta line's footer reserve; same formula as the measure pass. */
-    float footerTimeTickReserve() {
-        return footerTimeTextWidth() + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0f) + FOOTER_GAP_DP * density;
+    /** True if text, with every digit read as '8', equals masked. */
+    private static boolean matchesExpiryMask(String text, @Nullable String masked) {
+        if (masked == null || masked.length() != text.length()) return false;
+        for (int i = 0, n = text.length(); i < n; i++) {
+            char c = text.charAt(i);
+            if (c >= '0' && c <= '9') c = '8';
+            if (c != masked.charAt(i)) return false;
+        }
+        return true;
+    }
+
+    /** v1307: height of the file bubble's footer row; grows with the font scale. */
+    int fileFooterRowPx() {
+        return Math.round(Math.max(FILE_FOOTER_ROW_DP * density, spToPx(FILE_FOOTER_ROW_DP)));
     }
 
     float expiryReserveWidth() {

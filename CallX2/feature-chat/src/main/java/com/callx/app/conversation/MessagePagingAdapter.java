@@ -881,7 +881,7 @@ public class MessagePagingAdapter
     // ── v1284: file-bubble disk checks. Main thread only, except FILE_MISS.put from the v1288 warm path. ──
     private static final long FILE_MISS_TTL_MS = 10_000L;
     private static final android.util.LruCache<String, Long> FILE_MISS = new android.util.LruCache<>(300);
-    private static final java.util.HashMap<String, java.util.ArrayList<Runnable>> FILE_CHECK_WAITERS =
+    private static final java.util.HashMap<String, java.util.ArrayList<VH>> FILE_CHECK_WAITERS =
             new java.util.HashMap<>();
     private static final android.util.LongSparseArray<String> FILE_SIZE_LABELS = new android.util.LongSparseArray<>();
     private static java.util.Locale sFileSizeLocale;
@@ -905,15 +905,16 @@ public class MessagePagingAdapter
             com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_CHECK_SAVED);
             return;
         }
-        final Runnable flip = () -> { if (h.canvasBindToken == token) h.canvasView.setFileCached(true); };
-        java.util.ArrayList<Runnable> waiters = FILE_CHECK_WAITERS.get(url);
+        // v1305: the holder itself waits (no per-bind lambda); url + token reject a holder that was rebound meanwhile.
+        h.fileCheckUrl = url; h.fileCheckToken = token;
+        java.util.ArrayList<VH> waiters = FILE_CHECK_WAITERS.get(url);
         if (waiters != null) {
-            waiters.add(flip);
+            waiters.add(h);
             com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_CHECK_SAVED);
             return;
         }
         waiters = new java.util.ArrayList<>(2);
-        waiters.add(flip);
+        waiters.add(h);
         FILE_CHECK_WAITERS.put(url, waiters);
         com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_CHECK_POST);
         final Context app = ctx.getApplicationContext();
@@ -924,10 +925,12 @@ public class MessagePagingAdapter
             } finally {
                 final boolean hit = found;
                 BubbleBitmapPipeline.postMain(() -> {
-                    final java.util.ArrayList<Runnable> list = FILE_CHECK_WAITERS.remove(url);
+                    final java.util.ArrayList<VH> list = FILE_CHECK_WAITERS.remove(url);
                     if (hit) {
                         FILE_MISS.remove(url);
-                        if (list != null) for (Runnable r : list) r.run();
+                        if (list != null) for (VH w : list) {
+                            if (url.equals(w.fileCheckUrl) && w.canvasBindToken == w.fileCheckToken) w.canvasView.setFileCached(true);
+                        }
                     } else if (CACHED_FILE_CHECK.get(url) == null) {   // not downloaded while we were checking
                         FILE_MISS.put(url, android.os.SystemClock.uptimeMillis());
                     }
@@ -8268,10 +8271,10 @@ public class MessagePagingAdapter
                                 cached != null ? cached : new java.io.File(localUri.getPath()));
                     }
 
-                    // WhatsApp-level: .txt files open in an in-app reader
+                    // WhatsApp-level: text and code files open in an in-app reader
                     // instead of bouncing out to an external app chooser.
                     if ("text/plain".equalsIgnoreCase(mimeForOpen)
-                            || fileNameForOpen.toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) {
+                            || opensInTextViewer(fileNameForOpen)) {
                         com.callx.app.conversation.TextFileViewerActivity.start(
                                 ctx, uri, fileNameForOpen);
                         return;
@@ -13286,6 +13289,21 @@ public class MessagePagingAdapter
     
     /** Derives a best-guess MIME type from a filename extension — used for file
      *  bubbles since Message does not carry a mimeType field. */
+    /** v1308: plain-text and source files the in-app reader can show. */
+    private static boolean opensInTextViewer(String name) {
+        final int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        switch (name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT)) {
+            case "txt": case "md": case "log":
+            case "kt": case "java": case "js": case "ts": case "py": case "c": case "cpp": case "h": case "cs":
+            case "go": case "rs": case "php": case "html": case "htm": case "css": case "xml": case "json":
+            case "yml": case "yaml": case "sh": case "sql": case "swift": case "dart": case "gradle": case "rb":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private static String guessMimeFromFileName(@Nullable String name) {
         if (name == null) return "*/*";
         int dot = name.lastIndexOf('.');
@@ -13307,7 +13325,11 @@ public class MessagePagingAdapter
             case "gif":  return "image/gif";
             case "sticker": return "image/webp";
             case "txt":  return "text/plain";
-            default:     return "*/*";
+            default: {   // v1308: let the system table resolve the rest
+                final String mime = android.webkit.MimeTypeMap.getSingleton()
+                        .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+                return mime != null ? mime : "*/*";
+            }
         }
     }
 
@@ -15400,6 +15422,7 @@ public class MessagePagingAdapter
         String autoDlUrl;
         // v1256: reusable audio auto-download post (see scheduleAudioAutoDownload)
         Runnable audioAutoDlRunnable;
+        String fileCheckUrl; int fileCheckToken;   // v1305: pending cached-file check
         Runnable fileAutoDlRunnable; String fileAdlUrl; Message fileAdlMsg; int fileAdlToken;   // v1294: reusable document auto-download post
         Message audioFastMsg; String audioFastUrl;   // v1276: last audio bind that ended 'local, nothing pending' -> identical rebind skips the whole bookkeeping block
         String adlUrl, adlKeyEnc, adlSender, adlMsgId;
