@@ -371,7 +371,17 @@ public final class BubblePerfStats {
         A_PRES_SET     = def(null, "our playback state WRITE (setValue)"),
         A_PRES_CLEAR   = def(null, "our playback state CLEAR (removeValue)"),
         A_PRES_ONDISC  = def(null, "onDisconnect().removeValue armed"),
-        A_PRES_TRIGGER = def(null, "first audio/video bubble bound (lazy presence trigger)");
+        A_PRES_TRIGGER = def(null, "first audio/video bubble bound (lazy presence trigger)"),
+
+        A_FILE_BIND    = def("7) FILE / DOCUMENT BUBBLE (v1283)", "file bubble bindFile calls"),
+        A_FILE_DRAW    = def(null, "file bubble draw (record) calls"),
+        A_FILE_ICON_HIT= def(null, "  kind icon bitmap hit (1 drawBitmap)"),
+        A_FILE_ICON_BUILD=def(null, "  kind icon bitmap BUILT on main (cache miss)"),
+        A_FILE_ICON_BAKE_BG=def(null, "  all kind icons + action masks baked OFF-main"),
+        A_FILE_ICON_FALLBACK=def(null, "  kind icon flat FALLBACK (bitmap unavailable)"),
+        A_FILE_MASK_HIT= def(null, "  action ring/glyph mask hit (1 drawBitmap)"),
+        A_FILE_TXT_HIT = def(null, "  name ellipsize cache hit"),
+        A_FILE_TXT_MISS= def(null, "  name ellipsize cache MISS (measureText)");
 
     private static final int A_MAX = 128;
     private static final java.util.concurrent.atomic.AtomicLongArray aN = new java.util.concurrent.atomic.AtomicLongArray(A_MAX),

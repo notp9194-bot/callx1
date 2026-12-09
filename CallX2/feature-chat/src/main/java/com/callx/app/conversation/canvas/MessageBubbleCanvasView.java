@@ -3139,6 +3139,8 @@ public class MessageBubbleCanvasView extends View {
     String  fileNameText        = "";
     String  fileSizeMimeText    = "";
     int     fileIconColor       = 0xFF607D8B;
+    int     fileKind            = FileTypeIcons.K_OTHER;   // v1283: resolved once in bindFile()
+    int     fileTextColor       = 0xFF1A1A1A;              // v1283: bubble text colour, kept current by bindFile()/refreshThemeColors()
     boolean fileIsCached        = false;
     boolean fileIsDownloading   = false;
     int     fileDownloadPercent = 0;
@@ -4997,6 +4999,7 @@ public class MessageBubbleCanvasView extends View {
 
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        fileTextColor = textPaint.getColor();   // v1283
         applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
         if (isDeletedStyle) textPaint.setAlpha(DELETED_TEXT_ALPHA);   // v971: setColor() above reset it to opaque
@@ -7056,10 +7059,13 @@ public class MessageBubbleCanvasView extends View {
         this.fileIsDownloading   = false;
         this.fileDownloadPercent = 0;
         this.fileNameText        = (fileName != null && !fileName.isEmpty()) ? fileName : "File";
-        this.fileIconColor       = resolveFileIconColor(mimeType);
-        String mimeLabel         = resolveFileMimeLabel(mimeType);
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_BIND);
+        this.fileKind            = FileTypeIcons.kindOf(this.fileNameText, mimeType);
+        this.fileIconColor       = FileTypeIcons.color(fileKind);
+        // v1283: size only (the badge already says the type); no size -> the kind label
         this.fileSizeMimeText    = (formattedSize != null && !formattedSize.isEmpty())
-                ? formattedSize + " · " + mimeLabel : mimeLabel;
+                ? formattedSize : FileTypeIcons.label(fileKind);
+        FileTypeIcons.prewarmAsync(density, Math.round(FILE_ACTION_COL_DP * 0.76f * density));
 
         this.sent        = isSent;
         this.read        = isRead;
@@ -7067,6 +7073,7 @@ public class MessageBubbleCanvasView extends View {
         this.footerTimeText = "";  // set separately via bind() footer — caller must call setFooterTime() after bindFile() if needed; or we use the existing footerTimeText field
 
         Context ctx = getContext();
+        this.fileTextColor = ChatThemeManager.get(ctx).getTextColor(ctx, sent);
         bubbleDrawable = sharedBubbleDrawable(ctx, sent, false, density);
 
         staticPictureDirty = true;
@@ -7112,6 +7119,7 @@ public class MessageBubbleCanvasView extends View {
         fileNameText        = "";
         fileSizeMimeText    = "";
         fileIconColor       = 0xFF607D8B;
+        fileKind            = FileTypeIcons.K_OTHER;
         fileIsCached        = false;
         fileIsDownloading   = false;
         fileDownloadPercent = 0;
