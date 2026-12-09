@@ -351,6 +351,7 @@ public class ChatMediaController {
             if (stuck == null || stuck.isEmpty()) return;
             int interrupted = 0;
             for (com.callx.app.db.entity.MessageEntity e : stuck) {
+                if (com.callx.app.sync.OfflineOutbox.isForegroundUpload(e.id)) continue;   // still uploading right now
                 // Rows still owned by the offline outbox (queued, or being uploaded by OutboxSyncWorker)
                 // are NOT interrupted — the queue will finish them; flipping them to failed showed a false ⚠.
                 if (AppDatabase.getInstance(activity).outboxOperationDao()
@@ -420,7 +421,7 @@ public class ChatMediaController {
                 new ActivityResultContracts.GetContent(),
                 uri -> {
                     if (uri == null) return;
-                    uploadAndSend(uri, "file", "raw", FileUtils.fileName(activity, uri));
+                    uploadAndSend(uri, "file", "raw", null);   // v1290: name read off-main
                 });
 
         // "More apps" row in the Recents ▾ dropdown — deliberately NOT reusing
@@ -439,7 +440,7 @@ public class ChatMediaController {
                     if (result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) return;
                     Uri uri = result.getData().getData();
                     if (uri == null) return;
-                    uploadAndSend(uri, "file", "raw", FileUtils.fileName(activity, uri));
+                    uploadAndSend(uri, "file", "raw", null);   // v1290: name read off-main
                 });
 
         wallpaperPicker = activity.registerForActivityResult(
@@ -1667,6 +1668,12 @@ public class ChatMediaController {
             return;
         }
 
+        // v1289: documents are local-first like songs: bubble now (opens from the original), upload behind it.
+        if ("file".equals(msgType)) {
+            sendFileLocalFirst(uri, resourceType, fileName);
+            return;
+        }
+
         if (!delegate.isOnline()) {
             Message pending = delegate.buildOutgoing();
             pending.type = msgType;
@@ -1684,6 +1691,88 @@ public class ChatMediaController {
 
         // Audio / file: direct upload
         doUpload(uri, msgType, resourceType, fileName);
+    }
+
+    private static final long FILE_MAX_BYTES = 50L * 1024 * 1024;   // same limit as doUpload()
+
+    /** Lazy single thread: keeps pick order; created on the first document send only. */
+    private static final class FilePrep {
+        static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
+    }
+
+    private void sendFileLocalFirst(Uri uri, String resourceType, String fileName) {
+        final Message pending = delegate.buildOutgoing();   // main: captures the current reply
+        delegate.clearReply();
+        persistOriginal(uri);
+        FilePrep.EXEC.execute(() -> {
+            final long size = FileUtils.fileSize(activity, uri);
+            final String name = fileName != null ? fileName : FileUtils.fileName(activity, uri);
+            activity.runOnUiThread(() -> {
+                if (size > FILE_MAX_BYTES) {
+                    Toast.makeText(activity, "File too large \u2014 max 50 MB allowed", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                pending.type              = "file";
+                pending.mediaLocalPath    = uri.toString();
+                pending.mediaResourceType = resourceType != null ? resourceType : "raw";
+                pending.fileName          = name;
+                if (size > 0) pending.fileSize = size;
+                if (delegate.insertLocalPendingMedia(pending) == null) {
+                    Toast.makeText(activity, "Couldn't send file", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (!delegate.isOnline()) queueOfflineMedia(pending);
+                else startFileUpload(uri, pending);
+            });
+        });
+    }
+
+    /** True if read access to the picked original survives an app restart. */
+    private boolean persistOriginal(Uri uri) {
+        if (!"content".equals(uri.getScheme())) return false;
+        try {
+            activity.getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            return true;
+        } catch (Exception notPersistable) {
+            return false;
+        }
+    }
+
+    /** Uploads and finalizes the SAME row. Also used by retry. */
+    private void startFileUpload(final Uri uri, final Message pending) {
+        final String msgId = pending.messageId != null ? pending.messageId : pending.id;
+        if (msgId == null) return;
+        final ActivityChatBinding binding = delegate.getBinding();
+        binding.uploadProgress.setVisibility(View.VISIBLE);
+        // Keeps onChatResumed() from marking this row "failed" when the user opens the file mid-upload and comes back.
+        com.callx.app.sync.OfflineOutbox.markForegroundUpload(msgId);
+        final String resource = pending.mediaResourceType != null && !pending.mediaResourceType.isEmpty()
+                ? pending.mediaResourceType : "raw";
+        CloudinaryUploader.upload(activity, uri, "callx/file", resource, null,
+                new CloudinaryUploader.UploadCallback() {
+                    @Override public void onSuccess(CloudinaryUploader.Result r) {
+                        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+                        binding.uploadProgress.setVisibility(View.GONE);
+                        if (cancelledIds.contains(msgId)) return;   // deleted while uploading
+                        pending.mediaUrl = r.secureUrl;
+                        if (r.bytes != null) pending.fileSize = r.bytes;
+                        // v1290: original readable after restart -> no second copy; otherwise seed the cache as before.
+                        if (!persistOriginal(uri)) com.callx.app.utils.MediaCache.put(activity, r.secureUrl, uri);
+                        delegate.finalizeMediaMessage(pending, mediaPreview("file", pending.fileName));
+                    }
+                    @Override public void onError(String err) {
+                        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+                        binding.uploadProgress.setVisibility(View.GONE);
+                        if (cancelledIds.contains(msgId)) return;
+                        Toast.makeText(activity, err != null ? err : "Upload failed", Toast.LENGTH_LONG).show();
+                        delegate.markMediaFailed(msgId);
+                    }
+                });
+    }
+
+    /** The user removed these rows: a still-running upload must not finalize (and send) them. */
+    public void discardUploads(java.util.Collection<String> messageIds) {
+        cancelledIds.addAll(messageIds);
     }
 
     /** Persist a picked file and its upload intent before the Activity can die. */
@@ -3367,6 +3456,14 @@ public class ChatMediaController {
                 return;
             }
             startAudioUpload(Uri.parse(m.mediaLocalPath), m);
+        } else if ("file".equals(m.type)) {
+            if (m.mediaLocalPath == null || m.mediaLocalPath.isEmpty()) {
+                delegate.markMediaFailed(m.id);
+                Toast.makeText(activity, "Original file not found \u2014 cannot retry",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            startFileUpload(Uri.parse(m.mediaLocalPath), m);
         } else {
             // Image (or unknown type) — original behaviour.
             if (m.mediaLocalPath == null || m.mediaLocalPath.isEmpty()) {

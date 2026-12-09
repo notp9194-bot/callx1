@@ -4684,6 +4684,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      */
     private void hideMessagesForMe(@Nullable final java.util.List<String> ids) {
         if (ids == null || ids.isEmpty()) return;
+        if (mediaController != null) mediaController.discardUploads(ids);
         LastMessagesCache.getInstance().markHidden(chatId, ids);
         persistWarmCacheAfterDelete();
         safeIoExecute(() -> db.messageDao().hideForMeAll(ids));
@@ -6300,6 +6301,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         java.util.Map<String, Object> delUpd = new java.util.HashMap<>(4);
                         delUpd.put("deleted", true);
                         delUpd.put("text", "");
+                        if (mediaController != null) mediaController.discardUploads(java.util.Collections.singletonList(m.id));
                         messagesRef.child(m.id).updateChildren(delUpd);
                         com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryone(
                                 ChatActivity.this, chatId, m.id, false);

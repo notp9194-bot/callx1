@@ -878,6 +878,129 @@ public class MessagePagingAdapter
         });
     }
 
+    // ── v1284: file-bubble disk checks. Main thread only, except FILE_MISS.put from the v1288 warm path. ──
+    private static final long FILE_MISS_TTL_MS = 10_000L;
+    private static final android.util.LruCache<String, Long> FILE_MISS = new android.util.LruCache<>(300);
+    private static final java.util.HashMap<String, java.util.ArrayList<Runnable>> FILE_CHECK_WAITERS =
+            new java.util.HashMap<>();
+    private static final android.util.LongSparseArray<String> FILE_SIZE_LABELS = new android.util.LongSparseArray<>();
+    private static java.util.Locale sFileSizeLocale;
+
+    private static String fileSizeLabel(long bytes) {
+        if (bytes <= 0) return "";
+        final java.util.Locale loc = java.util.Locale.getDefault();
+        if (!loc.equals(sFileSizeLocale)) { FILE_SIZE_LABELS.clear(); sFileSizeLocale = loc; }
+        String label = FILE_SIZE_LABELS.get(bytes);
+        if (label == null) {
+            if (FILE_SIZE_LABELS.size() >= 256) FILE_SIZE_LABELS.clear();
+            label = formatFileSize(bytes);
+            FILE_SIZE_LABELS.put(bytes, label);
+        }
+        return label;
+    }
+
+    private static void verifyFileCachedAsync(Context ctx, final String url, final VH h, final int token) {
+        final Long missAt = FILE_MISS.get(url);
+        if (missAt != null && android.os.SystemClock.uptimeMillis() - missAt < FILE_MISS_TTL_MS) {
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_CHECK_SAVED);
+            return;
+        }
+        final Runnable flip = () -> { if (h.canvasBindToken == token) h.canvasView.setFileCached(true); };
+        java.util.ArrayList<Runnable> waiters = FILE_CHECK_WAITERS.get(url);
+        if (waiters != null) {
+            waiters.add(flip);
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_CHECK_SAVED);
+            return;
+        }
+        waiters = new java.util.ArrayList<>(2);
+        waiters.add(flip);
+        FILE_CHECK_WAITERS.put(url, waiters);
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_CHECK_POST);
+        final Context app = ctx.getApplicationContext();
+        FILE_CHECK_EXEC.execute(() -> {
+            boolean found = false;
+            try {
+                found = getCachedFileFast(app, url) != null;
+            } finally {
+                final boolean hit = found;
+                BubbleBitmapPipeline.postMain(() -> {
+                    final java.util.ArrayList<Runnable> list = FILE_CHECK_WAITERS.remove(url);
+                    if (hit) {
+                        FILE_MISS.remove(url);
+                        if (list != null) for (Runnable r : list) r.run();
+                    } else if (CACHED_FILE_CHECK.get(url) == null) {   // not downloaded while we were checking
+                        FILE_MISS.put(url, android.os.SystemClock.uptimeMillis());
+                    }
+                });
+            }
+        });
+    }
+
+    // v1290: small received documents are fetched ahead of the tap. Follows the image auto-download setting.
+    private static final long FILE_AUTODL_MAX_BYTES = 2L * 1024 * 1024;
+    private final java.util.HashSet<String> fileAutoTried = new java.util.HashSet<>();   // one try per url (main thread)
+    private static long filePolicyAtMs;
+    private static boolean filePolicyOk;
+
+    private static boolean fileAutoDownloadAllowed(Context ctx) {
+        final long now = android.os.SystemClock.elapsedRealtime();
+        if (filePolicyAtMs == 0L || now - filePolicyAtMs > 3000L) {
+            filePolicyOk = com.callx.app.utils.MediaAutoDownloadPolicy.shouldAutoDownload(ctx, "file");
+            filePolicyAtMs = now;
+        }
+        return filePolicyOk;
+    }
+
+    private void startFileDownload(final VH h, final Message m) {
+        final Context ctx = h.itemView.getContext();
+        final com.callx.app.conversation.canvas.MessageBubbleCanvasView cv = h.canvasView;
+        String type = m.type != null ? m.type : "text";
+        boolean isFile = "file".equals(type);
+        final int myToken = h.canvasBindToken;
+        if (!isFile) return;
+        final String fileUrl = m.mediaUrl != null ? m.mediaUrl : "";
+        if (fileUrl.isEmpty() || !downloadingMediaUrls.add(fileUrl)) return;
+        final FileDownload dl = new FileDownload();
+        dl.holder = h;
+        fileDownloads.put(fileUrl, dl);
+        cv.setFileDownloadState(true, -1);
+        com.callx.app.utils.MediaCache.getWithProgress(ctx, fileUrl,
+                new com.callx.app.utils.MediaCache.ProgressCallback() {
+            @Override public void onProgress(int percent) {
+                dl.percent = percent;
+                final long now = android.os.SystemClock.uptimeMillis();
+                if (percent < 100 && now - dl.lastUiMs < 100L) return;   // ring redraws max 10/s
+                dl.lastUiMs = now;
+                final com.callx.app.conversation.canvas.MessageBubbleCanvasView v = fileViewFor(dl, fileUrl);
+                if (v != null) v.setFileDownloadState(true, percent);
+            }
+            @Override public void onReady(java.io.File file) {
+                downloadingMediaUrls.remove(fileUrl);
+                fileDownloads.remove(fileUrl);
+                FILE_MISS.remove(fileUrl);
+                if (file != null) CACHED_FILE_CHECK.put(fileUrl, file);
+                final com.callx.app.conversation.canvas.MessageBubbleCanvasView v = fileViewFor(dl, fileUrl);
+                if (v != null) v.setFileCached(true);
+            }
+            @Override public void onError(String reason) {
+                downloadingMediaUrls.remove(fileUrl);
+                fileDownloads.remove(fileUrl);
+                final com.callx.app.conversation.canvas.MessageBubbleCanvasView v = fileViewFor(dl, fileUrl);
+                if (v != null) v.setFileDownloadState(false, 0);
+            }
+        });
+    }
+
+    // v1285: running file downloads (main thread only). The ring follows the URL across rebinds and holders.
+    private static final class FileDownload { int percent = -1; long lastUiMs; VH holder; }
+    private final java.util.HashMap<String, FileDownload> fileDownloads = new java.util.HashMap<>();
+
+    @Nullable
+    private static com.callx.app.conversation.canvas.MessageBubbleCanvasView fileViewFor(FileDownload d, String url) {
+        final VH h = d.holder;
+        return h != null && h.boundMessage != null && url.equals(h.boundMessage.mediaUrl) ? h.canvasView : null;
+    }
+
     /** v867: main-thread-safe variant — memo only, never touches disk. */
     private static java.io.File getCachedFileMemoOnly(String url) {
         if (url == null || url.isEmpty()) return null;
@@ -4806,6 +4929,25 @@ public class MessagePagingAdapter
         try {
             final boolean image = "image".equals(m.type);
             final boolean video = "video".equals(m.type);
+            // v1287: documents — fill the positive memo before bind, so a downloaded file records once with "Open"
+            // (no bg check -> setFileCached -> second record / icon flip on a fresh app start).
+            if ("file".equals(m.type)) {
+                final String fu = m.mediaUrl;
+                if (Boolean.TRUE.equals(m.deleted)) return;
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeFileName(m.fileName, ctx);
+                // v1289: own document - probe the local original here (IO thread) so bind shows "Open" on the first record.
+                final String lp = m.mediaLocalPath;
+                if (lp != null && !lp.isEmpty() && LOCAL_AVAIL_CACHE.get(lp) == null) {
+                    LOCAL_AVAIL_CACHE.put(lp, com.callx.app.utils.LocalMediaAvailability.isAvailable(ctx, lp));
+                }
+                if (lp != null && !lp.isEmpty() && Boolean.TRUE.equals(LOCAL_AVAIL_CACHE.get(lp))) return;   // v1290
+                // v1288: remember a miss too, so bind does not queue a second disk check for the same url.
+                if (fu != null && !fu.isEmpty() && getCachedFileFast(ctx, fu) == null
+                        && CACHED_FILE_CHECK.get(fu) == null) {
+                    FILE_MISS.put(fu, android.os.SystemClock.uptimeMillis());   // LruCache is thread-safe
+                }
+                return;
+            }
             // v982: voice notes — do the disk stat HERE (IO thread) so bindAudio's getCachedFileFast is a memo hit
             // and an already-downloaded voice note never needs the main-thread stat / warm path at all.
             if ("audio".equals(m.type)) {
@@ -8073,33 +8215,8 @@ public class MessagePagingAdapter
 
             @Override
             public void onFileDownloadClick() {
-                // FIX: see the NOTE left in the isFile branch above — this
-                // used to be wired via a listener that always got clobbered.
                 final Message m = h.boundMessage;
-                if (m == null) return;
-                final Context ctx = h.itemView.getContext();
-                final com.callx.app.conversation.canvas.MessageBubbleCanvasView cv = h.canvasView;
-                String type = m.type != null ? m.type : "text";
-                boolean isFile = "file".equals(type);
-                final int myToken = h.canvasBindToken;
-                if (!isFile) return;
-                final String fileUrl = m.mediaUrl != null ? m.mediaUrl : "";
-                if (fileUrl.isEmpty() || !downloadingMediaUrls.add(fileUrl)) return;
-                cv.setFileDownloadState(true, -1);
-                com.callx.app.utils.MediaCache.getWithProgress(ctx, fileUrl,
-                        new com.callx.app.utils.MediaCache.ProgressCallback() {
-                    @Override public void onProgress(int percent) {
-                        if (h.canvasBindToken == myToken) cv.setFileDownloadState(true, percent);
-                    }
-                    @Override public void onReady(java.io.File file) {
-                        downloadingMediaUrls.remove(fileUrl);
-                        if (h.canvasBindToken == myToken) cv.setFileCached(true);
-                    }
-                    @Override public void onError(String reason) {
-                        downloadingMediaUrls.remove(fileUrl);
-                        if (h.canvasBindToken == myToken) cv.setFileDownloadState(false, 0);
-                    }
-                });
+                if (m != null) startFileDownload(h, m);
             }
 
             @Override
@@ -8113,13 +8230,39 @@ public class MessagePagingAdapter
                 boolean isFile = "file".equals(type);
                 if (!isFile) return;
                 final String fileUrl = m.mediaUrl != null ? m.mediaUrl : "";
-                java.io.File cached = MediaCache.getCached(ctx, fileUrl);
-                if (cached == null) return;
+                final boolean mine = currentUid != null && currentUid.equals(m.senderId);
+                // v1289: a failed upload -> tap retries (same as the song bubble)
+                if (mine && fileUrl.isEmpty() && "failed".equals(m.status)) {
+                    if (actionListener != null) actionListener.onRetry(m);
+                    return;
+                }
+                java.io.File cached = getCachedFileMemoOnly(fileUrl);   // v1285: memo first, disk only on a miss
+                if (cached == null && !fileUrl.isEmpty()) cached = MediaCache.getCached(ctx, fileUrl);
+                android.net.Uri localUri = null;
+                if (cached == null && mine && m.mediaLocalPath != null && !m.mediaLocalPath.isEmpty()) {
+                    if (com.callx.app.utils.LocalMediaAvailability.isAvailable(ctx, m.mediaLocalPath)) {
+                        localUri = android.net.Uri.parse(m.mediaLocalPath);
+                    } else {
+                        LOCAL_AVAIL_CACHE.put(m.mediaLocalPath, false);   // original deleted / permission gone
+                    }
+                }
+                if (cached == null && localUri == null) {
+                    if (!fileUrl.isEmpty()) { if (!mine) h.canvasView.setFileCached(false); onFileDownloadClick(); }   // v1293: sender keeps the Open glyph, even if the fetch fails
+                    else android.widget.Toast.makeText(ctx, "File not found on this phone",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 try {
                     final String fileNameForOpen = m.fileName != null ? m.fileName : "File";
                     final String mimeForOpen = guessMimeFromFileName(fileNameForOpen);
-                    android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(
-                            ctx, ctx.getPackageName() + ".fileprovider", cached);
+                    final android.net.Uri uri;
+                    if (localUri != null && "content".equals(localUri.getScheme())) {
+                        uri = localUri;
+                    } else {
+                        uri = androidx.core.content.FileProvider.getUriForFile(ctx,
+                                ctx.getPackageName() + ".fileprovider",
+                                cached != null ? cached : new java.io.File(localUri.getPath()));
+                    }
 
                     // WhatsApp-level: .txt files open in an in-app reader
                     // instead of bouncing out to an external app chooser.
@@ -9762,25 +9905,36 @@ public class MessagePagingAdapter
             // download/open button, footer. Mirrors the legacy ll_file row.
             final String fileUrl  = m.mediaUrl != null ? m.mediaUrl : "";
             final String fileName = m.fileName != null ? m.fileName : "File";
-            // Derive MIME type from file extension — Message has no mimeType field.
-            final String mime     = guessMimeFromFileName(fileName);
+            // v1284: no mime lookup (bindFile resolves the extension once); size label is cached.
             final long   sizeRaw  = m.fileSize != null ? m.fileSize : 0L;
-            final String sizeStr  = sizeRaw > 0
-                    ? formatFileSize(sizeRaw) : "";   // v938: Formatter.formatShortFileSize's first call cost ~20-40 ms (ICU init) in the file bubble's first bind
+            final String sizeStr  = fileSizeLabel(sizeRaw);
 
-            // v867: positive memo only on the main thread (no disk stat in bind: measured 33 ms avg / 74 ms max
-            // on file binds). A memo miss is verified on a background thread and flips the card to "cached".
-            boolean fileCached = !fileUrl.isEmpty() && getCachedFileMemoOnly(fileUrl) != null;
-            if (!fileCached && !fileUrl.isEmpty()) {
-                final String fu = fileUrl;
-                FILE_CHECK_EXEC.execute(() -> {
-                    if (getCachedFileFast(ctx, fu) == null) return;
-                    BubbleBitmapPipeline.postMain(() -> {
-                        if (h.canvasBindToken == myToken) cv.setFileCached(true);
-                    });
-                });
+            // v867: positive memo only on the main thread (no disk stat in bind). A miss is verified off-thread;
+            // v1284: one pending check per url, and a "not cached" answer is trusted for FILE_MISS_TTL_MS.
+            // v1289 local-first: my own document opens from the original on this phone (while uploading and after).
+            // v1293: the SENDER never sees a Download glyph. Own documents always show Open; the tap path
+            // (onFileOpenClick) opens the local original, or fetches from the server if that copy is gone.
+            // (Before: an unknown/missing local probe -> fileCached=false -> Download flashed on my own file.)
+            final boolean fileCached = sent
+                    || (!fileUrl.isEmpty() && getCachedFileMemoOnly(fileUrl) != null);
+            if (!fileCached && !fileUrl.isEmpty()) verifyFileCachedAsync(ctx, fileUrl, h, myToken);
+            cv.bindFile(fileName, null, sizeStr, fileCached, timeStr, sent, isRead, isDelivered);
+            if (!fileDownloads.isEmpty()) {   // v1285: re-attach a running download's ring to this row
+                final FileDownload running = fileDownloads.get(fileUrl);
+                if (running != null) {
+                    running.holder = h;
+                    cv.setFileDownloadState(true, running.percent);
+                }
             }
-            cv.bindFile(fileName, mime, sizeStr, fileCached, sent, isRead, isDelivered);
+            if (!sent && !fileCached && !fileUrl.isEmpty() && m.mediaKeyEnc == null
+                    && sizeRaw > 0 && sizeRaw <= FILE_AUTODL_MAX_BYTES && !Boolean.TRUE.equals(m.deleted)
+                    && !fileAutoTried.contains(fileUrl) && fileAutoDownloadAllowed(ctx)) {
+                h.itemView.postDelayed(() -> {   // dwell: rows only flung past are skipped
+                    if (h.canvasBindToken != myToken || !h.itemView.isAttachedToWindow()
+                            || getCachedFileMemoOnly(fileUrl) != null || !fileAutoTried.add(fileUrl)) return;
+                    startFileDownload(h, m);
+                }, 300);
+            }
             cv.setDeletedStyle(false);
             // NOTE: the download button (onFileDownloadClick) and open
             // button (onFileOpenClick) used to be wired via a separate

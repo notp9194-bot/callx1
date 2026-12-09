@@ -381,7 +381,10 @@ public final class BubblePerfStats {
         A_FILE_ICON_FALLBACK=def(null, "  kind icon flat FALLBACK (bitmap unavailable)"),
         A_FILE_MASK_HIT= def(null, "  action ring/glyph mask hit (1 drawBitmap)"),
         A_FILE_TXT_HIT = def(null, "  name ellipsize cache hit"),
-        A_FILE_TXT_MISS= def(null, "  name ellipsize cache MISS (measureText)");
+        A_FILE_TXT_MISS= def(null, "  name ellipsize cache MISS (measureText)"),
+        A_FILE_BIND_SKIP = def(null, "  identical rebind SKIPPED (no re-record)"),
+        A_FILE_CHECK_POST= def(null, "  disk check posted to FILE_CHECK_EXEC"),
+        A_FILE_CHECK_SAVED=def(null, "  disk check avoided (recent miss / already pending)");
 
     private static final int A_MAX = 128;
     private static final java.util.concurrent.atomic.AtomicLongArray aN = new java.util.concurrent.atomic.AtomicLongArray(A_MAX),

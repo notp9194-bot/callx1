@@ -1310,6 +1310,7 @@ public class MessageBubbleCanvasView extends View {
             sLastKnownAudioWaveformHeightPx = Math.round(AUDIO_WAVEFORM_HEIGHT_DP * dm.density);
             AudioRenderer.prewarmVoiceMicAsync(dm.density);   // v1267+: mic disc baked off-main
             AudioRenderer.prewarmMusicTileAsync(dm.density);   // v1278 (#5): song tile too
+            FileTypeIcons.prewarmAsync(dm.density, Math.round(FILE_ACTION_COL_DP * 0.76f * dm.density));   // v1284: file icons too
         } catch (Exception ignored) {
             // Leave at -1 — precompute simply stays disabled until the
             // first real bind, exactly like before this fix.
@@ -3136,6 +3137,7 @@ public class MessageBubbleCanvasView extends View {
     // ── File bubble state — card-style bubble (240dp wide): left icon circle,
     // centre name+size row, right download/open action button, footer below. ──
     boolean isFileBubble        = false;
+    private static float sFileCardH, sFileCardKeyD, sFileCardKeySp;   // v1284: main thread (onMeasure) only
     String  fileNameText        = "";
     String  fileSizeMimeText    = "";
     int     fileIconColor       = 0xFF607D8B;
@@ -3147,9 +3149,9 @@ public class MessageBubbleCanvasView extends View {
     float   fileCardHeight      = 0f;
     final RectF fileActionRect  = new RectF(); // tap target for ⬇/⬗ button
     static final float FILE_CARD_W_DP     = 240f;
-    static final float FILE_ICON_COL_DP   = 52f;
+    static final float FILE_ICON_COL_DP   = 38f;   // v1291: rounded tile; its height = song tile (44dp)
     static final float FILE_ACTION_COL_DP = 44f;
-    static final float FILE_ROW_PAD_DP    = 10f;
+    static final float FILE_ROW_PAD_DP    = 8f;
 
 
     // ── Link-preview card state — only meaningful alongside the
@@ -3278,7 +3280,7 @@ public class MessageBubbleCanvasView extends View {
     private final MediaGroupRenderer mediaGroupRenderer = new MediaGroupRenderer(this);
     private final MediaRenderer mediaRenderer = new MediaRenderer(this);
     private final AudioRenderer audioRenderer = new AudioRenderer(this);
-    private final FileBubbleRenderer fileBubbleRenderer = new FileBubbleRenderer(this);
+    private FileBubbleRenderer fileBubbleRenderer;   // v1286: created on this view's first bindFile(), not for every bubble
     private final LinkPreviewRenderer linkPreviewRenderer = new LinkPreviewRenderer(this);
 
     // ── PERF: Picture-based static-content cache — scoped narrowly to the
@@ -3981,7 +3983,7 @@ public class MessageBubbleCanvasView extends View {
             case CARD_LOCATION: locationRenderer.draw(c); break;
             case CARD_SEEN:     seenBubbleRenderer.draw(c); break;
             case CARD_POLL:     pollRenderer.draw(c); break;
-            case CARD_FILE:     fileBubbleRenderer.draw(c, false); break;
+            case CARD_FILE:     fileBubbleRenderer.draw(c); break;
             case CARD_AUDIO: {
                 final int hPad = Math.round(H_PADDING_DP * density);
                 final int vPad = Math.round(V_PADDING_DP * density);
@@ -4355,63 +4357,10 @@ public class MessageBubbleCanvasView extends View {
         mediaGroupRenderer.drawIndeterminateSpinnersOnly(canvas);
     }
 
-    /**
-     * File-bubble counterpart to drawMediaWithOptionalCache() — same
-     * split, same reused cachedMediaPicture/cachedMediaRenderNode fields.
-     * While fileIsDownloading && fileDownloadPercent < 0, the static card
-     * (icon circle, action-button circle, name/meta text, footer) is
-     * cached once and only the live ring is redrawn every frame via
-     * fileBubbleRenderer.drawIndeterminateSpinnerOnly().
-     */
+    /** File card is one child node; the progress ring is live in the overlay layer (drawRingLive). */
     private void drawFileBubbleWithOptionalCache(Canvas canvas) {
-        boolean indeterminateActive = false; // v853: file ring is live in the overlay layer
-        if (!indeterminateActive) {
-            drawCardInChild(canvas, CARD_FILE);   // v894
-            staticPictureDirty = true;
-            return;
-        }
-        int w = getWidth(), h = getHeight();
-        if (w <= 0 || h <= 0) {
-            fileBubbleRenderer.draw(canvas, true);
-            fileBubbleRenderer.drawIndeterminateSpinnerOnly(canvas);
-            return;
-        }
-        boolean sizeChanged = w != cachedMediaPictureWidth || h != cachedMediaPictureHeight;
-
-        if (SUPPORTS_RENDER_NODE && canvas.isHardwareAccelerated()) {
-            if (cachedMediaRenderNode == null) {
-                cachedMediaRenderNode = new android.graphics.RenderNode("media");
-            }
-            boolean hit = !staticPictureDirty && !sizeChanged && cachedMediaRenderNode.hasDisplayList();
-            if (!hit) {
-                cachedMediaRenderNode.setPosition(0, 0, w, h);
-                android.graphics.RecordingCanvas rc = cachedMediaRenderNode.beginRecording();
-                fileBubbleRenderer.draw(rc, true /* spinnerHandledSeparately */);
-                cachedMediaRenderNode.endRecording();
-                saveInnerFooterAnchor();
-                staticPictureDirty = false;
-                cachedMediaPictureWidth = w;
-                cachedMediaPictureHeight = h;
-            }
-            restoreInnerFooterAnchor();
-            canvas.drawRenderNode(cachedMediaRenderNode);
-            fileBubbleRenderer.drawIndeterminateSpinnerOnly(canvas);
-            return;
-        }
-
-        if (staticPictureDirty || cachedMediaPicture == null || sizeChanged) {
-            if (cachedMediaPicture == null) cachedMediaPicture = new android.graphics.Picture();
-            Canvas pictureCanvas = cachedMediaPicture.beginRecording(w, h);
-            fileBubbleRenderer.draw(pictureCanvas, true /* spinnerHandledSeparately */);
-            cachedMediaPicture.endRecording();
-            saveInnerFooterAnchor();
-            staticPictureDirty = false;
-            cachedMediaPictureWidth = w;
-            cachedMediaPictureHeight = h;
-        }
-        restoreInnerFooterAnchor();
-        canvas.drawPicture(cachedMediaPicture);
-        fileBubbleRenderer.drawIndeterminateSpinnerOnly(canvas);
+        drawCardInChild(canvas, CARD_FILE);   // v894
+        staticPictureDirty = true;
     }
 
     // v38 PERF: RenderNode display lists live on the GPU side, not the
@@ -4960,6 +4909,7 @@ public class MessageBubbleCanvasView extends View {
     // BubbleColorStore.sEpoch — one static int compare; stamped in sharedBubbleDrawable().
 
     public void bind(String text, String timeText, boolean isSent, boolean isRead, boolean isDelivered) {
+        isFileBubble = false;   // v1284
         // v829: identical rebind (tick/payload refresh, scroll back) on an already-recorded bubble:
         // don't reset flags, re-format, or invalidate() (which discards the cached RenderNode).
         if (lastBindWasPlainText && !fullBubbleDirty && !staticPictureDirty
@@ -5057,6 +5007,7 @@ public class MessageBubbleCanvasView extends View {
     public void bindMedia(@Nullable Bitmap bitmap, @Nullable String caption, String timeText,
                            boolean isSent, boolean isRead, boolean isDelivered,
                            @Nullable String aspectKey, float knownAspectRatio) {
+        isFileBubble = false;   // v1284
         lastBindWasPlainText = false;
         this.isMedia = true;
         this.isVideoNote = bindingVideoNote;   // true only inside bindVideoNote(); every other media bind clears it
@@ -5463,6 +5414,7 @@ public class MessageBubbleCanvasView extends View {
 
     public void bindAudio(@Nullable String seed, String timeText,
                            boolean isSent, boolean isRead, boolean isDelivered) {
+        isFileBubble = false;   // v1284
         bindAudio(seed, timeText, isSent, isRead, isDelivered, null, null);
     }
 
@@ -5475,6 +5427,7 @@ public class MessageBubbleCanvasView extends View {
     public void bindAudio(@Nullable String seed, String timeText,
                            boolean isSent, boolean isRead, boolean isDelivered,
                            @Nullable String musicTitle, @Nullable String durText) {
+        isFileBubble = false;   // v1284
         // v979: identical-rebind fast path (the plain-text bubble has had one since v829; audio always re-ran this
         // whole method and ended with an unconditional invalidate() that discards the RenderNode -> full re-record
         // on every status/payload/scroll-back rebind). Every bind*() resets isAudio, so isAudio==true here means the
@@ -6449,6 +6402,7 @@ public class MessageBubbleCanvasView extends View {
      */
     public void bindMediaGroup(java.util.List<GridItem> items, @Nullable String caption, String timeText,
                                 boolean isSent, boolean isRead, boolean isDelivered) {
+        isFileBubble = false;   // v1284
         // v1056: identical rebind (scroll back / tick payload refresh / same row re-bound) on an already-recorded
         // album: nothing visible changed, so keep the decoded cell bitmaps + gate state, don't reset flags and
         // don't invalidate() (which would discard the cached RenderNode and re-record every cell).
@@ -6575,6 +6529,7 @@ public class MessageBubbleCanvasView extends View {
     public void bindReelShare(@Nullable Bitmap thumb, @Nullable Bitmap avatar,
                                @Nullable String username, @Nullable String caption,
                                String timeText, boolean isSent, boolean isRead, boolean isDelivered) {
+        isFileBubble = false;   // v1284
         lastBindWasPlainText = false;
         this.isMedia = false;
         this.isMediaGroup = false;
@@ -6682,6 +6637,7 @@ public class MessageBubbleCanvasView extends View {
      */
     public void bindContact(@Nullable Bitmap avatar, @Nullable String name, @Nullable String phone,
                              boolean isSent) {
+        isFileBubble = false;   // v1284
         lastBindWasPlainText = false;
         this.isMedia = false;
         this.isMediaGroup = false;
@@ -6915,6 +6871,7 @@ public class MessageBubbleCanvasView extends View {
     }
 
     public void bindLocation(@Nullable Bitmap mapThumb, @Nullable String address, boolean isSent) {
+        isFileBubble = false;   // v1284
         lastBindWasPlainText = false;
         this.isMedia = false;
         this.isMediaGroup = false;
@@ -7034,9 +6991,25 @@ public class MessageBubbleCanvasView extends View {
      * @param isDelivered   True if delivered but unread (double-grey tick).
      */
     public void bindFile(@Nullable String fileName, @Nullable String mimeType,
-                         @Nullable String formattedSize, boolean isCached,
+                         @Nullable String formattedSize, boolean isCached, @Nullable String timeText,
                          boolean isSent, boolean isRead, boolean isDelivered) {
         lastBindWasPlainText = false;
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_BIND);
+        final String newName = (fileName != null && !fileName.isEmpty()) ? fileName : "File";
+        final String newTime = timeText != null ? timeText : "";
+        final boolean hasSize = formattedSize != null && !formattedSize.isEmpty();
+        // v1284: identical in-place rebind of an already-recorded card -> keep the RenderNode.
+        // Never while downloading: the bind token changed, so the old progress callback no longer reaches us.
+        if (isFileBubble && !fileIsDownloading && !fullBubbleDirty
+                && sent == isSent && read == isRead && delivered == isDelivered && fileIsCached == isCached
+                && boundEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)
+                && newName.equals(fileNameText) && newTime.equals(footerTimeText)
+                && fileSizeMimeText.equals(hasSize ? formattedSize : FileTypeIcons.label(fileKind))
+                && fileTextColor == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)) {
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_BIND_SKIP);
+            if (requestLayoutIfSizeChanged()) invalidate();
+            return;
+        }
         this.isMedia        = false;
         this.isMediaGroup   = false;
         this.isReelShare    = false;
@@ -7050,6 +7023,7 @@ public class MessageBubbleCanvasView extends View {
         this.isCallEntry = false;   // v939: was never reset -> recycled call-entry flag leaked into text/media binds
         this.isGifBubble    = false;
         this.isStickerBubble    = false;
+        if (fileBubbleRenderer == null) fileBubbleRenderer = new FileBubbleRenderer(this);
         this.isFileBubble   = true;
         this.hasLinkPreview = false;
         this.mediaGated     = false;
@@ -7058,22 +7032,24 @@ public class MessageBubbleCanvasView extends View {
         this.fileIsCached        = isCached;
         this.fileIsDownloading   = false;
         this.fileDownloadPercent = 0;
-        this.fileNameText        = (fileName != null && !fileName.isEmpty()) ? fileName : "File";
-        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_BIND);
+        this.fileNameText        = newName;
         this.fileKind            = FileTypeIcons.kindOf(this.fileNameText, mimeType);
         this.fileIconColor       = FileTypeIcons.color(fileKind);
         // v1283: size only (the badge already says the type); no size -> the kind label
-        this.fileSizeMimeText    = (formattedSize != null && !formattedSize.isEmpty())
-                ? formattedSize : FileTypeIcons.label(fileKind);
+        this.fileSizeMimeText    = hasSize ? formattedSize : FileTypeIcons.label(fileKind);
         FileTypeIcons.prewarmAsync(density, Math.round(FILE_ACTION_COL_DP * 0.76f * density));
 
         this.sent        = isSent;
         this.read        = isRead;
         this.delivered   = isDelivered;
-        this.footerTimeText = "";  // set separately via bind() footer — caller must call setFooterTime() after bindFile() if needed; or we use the existing footerTimeText field
+        this.footerTimeText = newTime;   // v1284: was "" -> file bubbles showed no time
 
         Context ctx = getContext();
         this.fileTextColor = ChatThemeManager.get(ctx).getTextColor(ctx, sent);
+        // v1292: the footer paint was never coloured for file rows (default black / left over from the recycled bind).
+        textPaint.setColor(fileTextColor);
+        applyFooterColor();
+        tickPaint.setColor(ChatThemeManager.getTickColor(read));
         bubbleDrawable = sharedBubbleDrawable(ctx, sent, false, density);
 
         staticPictureDirty = true;
@@ -7260,6 +7236,7 @@ public class MessageBubbleCanvasView extends View {
             String timeText,
             boolean isRead,
             boolean isDelivered) {
+        isFileBubble = false;   // v1284
         bindPoll(question, options, counts, myVote, total, closed, multiChoice, isSent, timeText, isRead,
                 isDelivered, null);
     }
@@ -7281,6 +7258,7 @@ public class MessageBubbleCanvasView extends View {
             boolean isRead,
             boolean isDelivered,
             @Nullable PollLayoutSet layouts) {
+        isFileBubble = false;   // v1284
         // v989: attach the holder BEFORE the same-state guard. sync() drops cached layouts if the text differs, so
         // a holder can never serve layouts for other text. null => legacy static-cache path (never a stale holder).
         pollLayoutSet = layouts;
@@ -8637,6 +8615,7 @@ public class MessageBubbleCanvasView extends View {
      * refresh, scroll back, chat reopen) hits bind()'s no-op fast path.
      */
     public void bindDeleted(String text, String timeText, boolean isSent, boolean isRead, boolean isDelivered) {
+        isFileBubble = false;   // v1284
         if (!isDeletedStyle) {
             isDeletedStyle = true;
             textPaint.setTypeface(DELETED_TYPEFACE);
@@ -9790,23 +9769,27 @@ public class MessageBubbleCanvasView extends View {
         } else if (isFileBubble) {
             // ── File card (fixed 240dp wide) ─────────────────────────────────
             int cardW = Math.round(FILE_CARD_W_DP * density);
-            textPaint.setTextSize(spToPx(13f));
-            textPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            float nameLineH = textPaint.getFontSpacing();
-            textPaint.setTextSize(spToPx(10f));
-            textPaint.setTypeface(Typeface.DEFAULT);
-            float metaLineH = textPaint.getFontSpacing();
-            float rowPad  = FILE_ROW_PAD_DP * density;
-            float iconH   = FILE_ICON_COL_DP * density;
-            float contentH = Math.max(iconH, rowPad + nameLineH + 2f * density + metaLineH + rowPad);
+            final float spKey = spToPx(13f);
+            if (sFileCardH <= 0f || sFileCardKeyD != density || sFileCardKeySp != spKey) {
+                textPaint.setTextSize(spKey);
+                textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+                float nameLineH = textPaint.getFontSpacing();
+                textPaint.setTextSize(spToPx(10f));
+                textPaint.setTypeface(Typeface.DEFAULT);
+                float metaLineH = textPaint.getFontSpacing();
+                sFileCardH    = Math.max(AUDIO_MUSIC_ROW_HEIGHT_DP * density, nameLineH + 2f * density + metaLineH);
+                sFileCardKeyD = density; sFileCardKeySp = spKey;
+            }
+            final float contentH = sFileCardH;
             fileCardHeight  = contentH;
             footerReserveWidth = footerTimeTextWidth()
                     + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
-            int footerH  = Math.round(spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density);
             bubbleContentWidth = Math.min(Math.max(cardW, replyBoxContentWidth), maxTextWidth);
-            bubbleHeight = replyBoxHeight + replyGap + vPad + Math.round(contentH) + footerH;
+            // v1289: song-bubble formula - time/tick ride the size line, no separate footer row
+            final int vPadF = Math.round(AUDIO_MUSIC_VPAD_DP * density);
+            bubbleHeight = replyBoxHeight + replyGap + vPadF + Math.round(contentH) + vPadF;
 
         } else if (isAudio) {
             // ── Audio row (fixed-width, like the legacy ll_audio row) —
@@ -11167,6 +11150,12 @@ public class MessageBubbleCanvasView extends View {
     private static volatile int sLastKnownTitleW = -1, sLastKnownTitleWN = -1;
     private static TextPaint sTitleWarmPaint;
     private static float sTitleWarmDensity = -1f;
+
+    /** v1288: IO-thread warm of a document name's ellipsize result. */
+    public static void precomputeFileName(@Nullable String fileName, @NonNull Context ctx) {
+        final String name = (fileName != null && !fileName.isEmpty()) ? fileName : "File";   // same as bindFile()
+        FileBubbleRenderer.prewarmName(name, ctx.getResources().getDisplayMetrics());
+    }
 
     /**
      * Off-thread (call from entityToModel): measure + ellipsize a song title for the last known slot widths, so the first

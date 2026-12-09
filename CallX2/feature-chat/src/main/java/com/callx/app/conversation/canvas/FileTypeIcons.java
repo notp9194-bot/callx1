@@ -44,8 +44,8 @@ final class FileTypeIcons {
 
     static int color(int kind) { return COLORS[kind]; }
     static String label(int kind) { return LABELS[kind]; }
-    static int iconW(float d) { return Math.round(40f * d); }
-    static int iconH(float d) { return Math.round(46f * d); }
+    static int iconW(float d) { return Math.round(MessageBubbleCanvasView.FILE_ICON_COL_DP * d); }   // tile, 38 x 44 dp
+    static int iconH(float d) { return Math.round(MessageBubbleCanvasView.AUDIO_MUSIC_ROW_HEIGHT_DP * d); }   // = song tile height
 
     // ── extension -> kind (bind time only) ──────────────────────────────────────────────────────────────────────────
     static int kindOf(@Nullable String name, @Nullable String mime) {
@@ -64,7 +64,7 @@ final class FileTypeIcons {
                     case "go": case "rs": case "php": case "html": case "htm": case "css": case "xml": case "json":
                     case "yml": case "yaml": case "sh": case "sql": case "swift": case "dart": case "gradle": case "rb":
                         return K_CODE;
-                    case "jpg": case "jpeg": case "png": case "gif": case "webp": case "bmp": case "heic": case "svg": return K_IMAGE;
+                    case "jpg": case "jpeg": case "png": case "gif": case "webp": case "bmp": case "heic": case "svg": case "sticker": return K_IMAGE;
                     case "mp4": case "mkv": case "avi": case "mov": case "webm": case "3gp": case "flv": return K_VIDEO;
                     case "mp3": case "m4a": case "wav": case "ogg": case "aac": case "flac": case "opus": case "amr": return K_AUDIO;
                     case "txt": case "md": case "log": return K_TXT;
@@ -124,9 +124,17 @@ final class FileTypeIcons {
             try {
                 final long t0 = com.callx.app.debug.BubblePerfStats.t();
                 if (sIconDensity != d) { for (int i = 0; i < KINDS; i++) ICONS.set(i, null); sIconDensity = d; }
-                for (int k = 0; k < KINDS; k++) if (ICONS.get(k) == null) ICONS.compareAndSet(k, null, bakeIcon(k, d));
+                for (int k = 0; k < KINDS; k++) if (ICONS.get(k) == null) {
+                    final Bitmap b = bakeIcon(k, d);
+                    b.prepareToDraw();   // v1287: GPU upload ahead of the first draw
+                    ICONS.compareAndSet(k, null, b);
+                }
                 if (sMaskSize != maskSize) { for (int i = 0; i < MASKS; i++) MASK_BMPS.set(i, null); sMaskSize = maskSize; }
-                for (int m = 0; m < MASKS; m++) if (MASK_BMPS.get(m) == null) MASK_BMPS.compareAndSet(m, null, bakeMask(m, maskSize));
+                for (int m = 0; m < MASKS; m++) if (MASK_BMPS.get(m) == null) {
+                    final Bitmap b = bakeMask(m, maskSize);
+                    b.prepareToDraw();
+                    MASK_BMPS.compareAndSet(m, null, b);
+                }
                 com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_FILE_ICON_BAKE_BG, t0);
             } catch (Throwable ignored) { sQueuedDensity = 0f; }
         });
@@ -250,7 +258,36 @@ final class FileTypeIcons {
         return b;
     }
 
+    /** v1294: Open = a baked "Open" text pill (outline + label in ONE ALPHA_8 bitmap), not a play-like chevron ring.
+     *  Drawn exactly like the other masks: one drawBitmap tinted by the bubble text colour, zero measureText per draw. */
+    private static Bitmap bakeOpenPill(int size) {
+        final int w = Math.round(size * 1.28f), h = Math.round(size * 0.72f);
+        final Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8);
+        final Canvas c = new Canvas(b);
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFFFFFFFF);
+        final float sw = Math.max(1.5f, size * 0.055f);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(sw);
+        final float rr = h / 2f - sw / 2f;
+        c.drawRoundRect(new RectF(sw / 2f, sw / 2f, w - sw / 2f, h - sw / 2f), rr, rr, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        p.setTextAlign(Paint.Align.CENTER);
+        float ts = h * 0.46f;
+        p.setTextSize(ts);
+        final float maxW = w - h * 0.5f;   // keep clear of the rounded ends (localised / wide fonts shrink to fit)
+        final float tw = p.measureText(OPEN_LABEL);
+        if (tw > maxW) { ts *= maxW / tw; p.setTextSize(ts); }
+        final Paint.FontMetrics fm = p.getFontMetrics();
+        c.drawText(OPEN_LABEL, w / 2f, h / 2f - (fm.ascent + fm.descent) / 2f, p);
+        return b;
+    }
+
+    private static final String OPEN_LABEL = "Open";
+
     private static Bitmap bakeMask(int which, int size) {
+        if (which == M_OPEN) return bakeOpenPill(size);
         final Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8);
         final Canvas c = new Canvas(b);
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
