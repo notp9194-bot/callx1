@@ -3456,8 +3456,12 @@ public class ChatMediaController {
             }
             if (size > 0) pending.fileSize = size;
             if (pending.wave == null && (pending.duration == null || pending.duration <= 0)) {
-                final long probed = probeAudioDurationMs(uri);   // v1252: tile always shows the total, even if the host reports none
-                if (probed > 0) pending.duration = probed;
+                // v1257 PERF: probe in PARALLEL (it used to delay encrypt + upload start by tens of ms); the upload takes
+                // far longer, so the value is in place long before finalizeMediaMessage() reads it.
+                com.callx.app.utils.AppBgExecutor.execute(() -> {
+                    final long probed = probeAudioDurationMs(uri);   // v1252: tile always shows the total
+                    if (probed > 0 && (pending.duration == null || pending.duration <= 0)) pending.duration = probed;
+                });
             }
             // Original filename (vm_*.m4a or the picked file's name) BEFORE uploadUri may become the "*.enc" file,
             // so CloudinaryUploader still uploads under a real extension (see CloudinaryUploader#upload fileNameHint).

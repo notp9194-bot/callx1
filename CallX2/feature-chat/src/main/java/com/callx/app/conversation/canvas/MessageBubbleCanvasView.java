@@ -5455,6 +5455,7 @@ public class MessageBubbleCanvasView extends View {
         this.delivered = isDelivered;
         this.audioMusic = wantMusic;
         this.audioDlPct = -1;
+        this.audioBuffering = false;   // v1257
         this.musicScrubbing = false;
         this.audioTitle = musicTitle;
         this.audioDurText = durText != null ? durText : "";
@@ -5515,6 +5516,7 @@ public class MessageBubbleCanvasView extends View {
             invalidateVoiceBadgeRegion();
             return;
         }
+        if (!playing) this.audioBuffering = false;   // v1257
         if (this.audioPlaying == playing) return;
         this.audioPlaying = playing;
         if (trySwapCardFast()) return;   // v894: flip re-records only the audio card child node
@@ -5575,6 +5577,17 @@ public class MessageBubbleCanvasView extends View {
     private boolean musicScrubbing = false;
     /** v1252: live download % while a tapped song is being fetched (-1 = none). Drawn in the title row's right slot. */
     int audioDlPct = -1;
+    /** v1257: song tapped, MediaPlayer not prepared yet -> spinner ring around the glyph (cleared on prepare / stop / rebind). */
+    boolean audioBuffering = false;
+
+    public void setAudioBuffering(boolean buffering) {
+        if (!isAudio || !audioMusic || audioBuffering == buffering) return;
+        audioBuffering = buffering;
+        final float pad = 4f * density;
+        audioDirtyRect.set((int) (audioBtnRect.left - pad), (int) (audioBtnRect.top - pad),
+                (int) Math.ceil(audioBtnRect.right + pad), (int) Math.ceil(audioBtnRect.bottom + pad));
+        invalidate(audioDirtyRect);
+    }
 
     /** Live download percent for a tapped (not yet local) song; -1 clears. Only the live row repaints (ticks at most per 2 %). */
     public void setAudioDownloadProgress(int pct) {
@@ -5686,6 +5699,7 @@ public class MessageBubbleCanvasView extends View {
     public void resetAudioPlayback() {
         final boolean audioStateWasSet = audioPlaying || audioProgress != 0f || !audioElapsedText.isEmpty() || audioDlPct >= 0;
         this.audioDlPct = -1;
+        this.audioBuffering = false;   // v1257
         this.audioPlaying = false;
         this.audioProgress = 0f;
         this.audioElapsedText = "";

@@ -119,6 +119,49 @@ final class AudioRenderer {
     private static final android.graphics.RectF cupRect = new android.graphics.RectF();
     private static float sMusicPaintDensity = -1f;
 
+    // v1257 PERF: the tile (orange disc + headphones) never changes -> baked ONCE into a small bitmap and blitted with a
+    // single drawBitmap instead of drawCircle + drawArc + 2x drawRoundRect on every scroll frame / playback repaint.
+    private static android.graphics.Bitmap sTileBmp;
+    private static float sTileBmpDensity = -1f;
+    private static final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final android.graphics.RectF ringOval = new android.graphics.RectF();
+    // v1257 PERF: "NN%" strings pre-built lazily - no String concat per download-progress repaint.
+    private static final String[] PCT_TEXT = new String[101];
+
+    private static String pctText(int pct) {
+        final int p = pct < 0 ? 0 : Math.min(100, pct);
+        String s = PCT_TEXT[p];
+        if (s == null) { s = p + "%"; PCT_TEXT[p] = s; }
+        return s;
+    }
+
+    /** Disc + headphone arc + two cups. Leaves phonePaint in STROKE style (same as before). */
+    private static void paintTile(Canvas c, float tcx, float tcy, float tr, float d) {
+        c.drawCircle(tcx, tcy, tr, tilePaint);
+        final float hr = 8.5f * d, hy = tcy - 5.5f * d;
+        arcOval.set(tcx - hr, hy - hr, tcx + hr, hy + hr);
+        phonePaint.setStyle(Paint.Style.STROKE);
+        c.drawArc(arcOval, 180f, 180f, false, phonePaint);
+        phonePaint.setStyle(Paint.Style.FILL);
+        cupRect.set(tcx - hr - 2f * d, hy, tcx - hr + 2.6f * d, hy + 7f * d);
+        c.drawRoundRect(cupRect, 1.8f * d, 1.8f * d, phonePaint);
+        cupRect.set(tcx + hr - 2.6f * d, hy, tcx + hr + 2f * d, hy + 7f * d);
+        c.drawRoundRect(cupRect, 1.8f * d, 1.8f * d, phonePaint);
+        phonePaint.setStyle(Paint.Style.STROKE);
+    }
+
+    private static android.graphics.Bitmap tileBitmap(int size, float d) {
+        if (sTileBmp != null && sTileBmp.getWidth() == size && sTileBmpDensity == d) return sTileBmp;
+        try {
+            final android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+            paintTile(new Canvas(b), size / 2f, size / 2f, size / 2f, d);
+            sTileBmp = b; sTileBmpDensity = d;
+            return b;
+        } catch (Throwable oom) {
+            return null;   // caller falls back to vector drawing
+        }
+    }
+
     private void initMusicPaints() {
         final float d = host.density;
         tilePaint.setColor(MessageBubbleCanvasView.AUDIO_MUSIC_TILE_COLOR);
@@ -146,16 +189,10 @@ final class AudioRenderer {
         // tile (orange disc, headphones, duration / elapsed under the icon)
         final android.graphics.RectF t = host.audioTileRect;
         final float tcx = t.centerX(), tcy = t.centerY(), tr = t.width() / 2f;
-        canvas.drawCircle(tcx, tcy, tr, tilePaint);
-        final float hr = 8.5f * d, hy = tcy - 5.5f * d;
-        arcOval.set(tcx - hr, hy - hr, tcx + hr, hy + hr);
-        canvas.drawArc(arcOval, 180f, 180f, false, phonePaint);
-        phonePaint.setStyle(Paint.Style.FILL);
-        cupRect.set(tcx - hr - 2f * d, hy, tcx - hr + 2.6f * d, hy + 7f * d);
-        canvas.drawRoundRect(cupRect, 1.8f * d, 1.8f * d, phonePaint);
-        cupRect.set(tcx + hr - 2.6f * d, hy, tcx + hr + 2f * d, hy + 7f * d);
-        canvas.drawRoundRect(cupRect, 1.8f * d, 1.8f * d, phonePaint);
-        phonePaint.setStyle(Paint.Style.STROKE);
+        final int tsz = Math.round(t.width());
+        final android.graphics.Bitmap tb = tsz > 0 ? tileBitmap(tsz, d) : null;
+        if (tb != null) canvas.drawBitmap(tb, t.left, t.top, null);
+        else paintTile(canvas, tcx, tcy, tr, d);
         final String tl = host.audioElapsedText.isEmpty() ? host.audioDurText : host.audioElapsedText;
         if (!tl.isEmpty()) canvas.drawText(tl, tcx, tcy + 17f * d, tileTextPaint);
 
@@ -172,14 +209,37 @@ final class AudioRenderer {
             PlayGlyph.draw(canvas, px, py, 17f * d, glyphPaint);
         }
 
+        // v1257 UI: ring around the glyph - determinate while a tapped song downloads, spinning while the stream is
+        // buffering (pause glyph is shown at tap time, sound follows later - the ring says "working on it").
+        final int accentC = host.audioWaveformPlayedPaint.getColor();
+        final boolean ringBuf = host.audioBuffering && host.audioPlaying;
+        if (ringBuf || host.audioDlPct >= 0) {
+            final float rr = 15f * d;
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeCap(Paint.Cap.ROUND);
+            ringPaint.setStrokeWidth(2.2f * d);
+            ringOval.set(px - rr, py - rr, px + rr, py + rr);
+            ringPaint.setColor((ink & 0x00FFFFFF) | (50 << 24));
+            canvas.drawOval(ringOval, ringPaint);
+            ringPaint.setColor(accentC);
+            if (host.audioDlPct >= 0 && !ringBuf) {
+                canvas.drawArc(ringOval, -90f, 3.6f * host.audioDlPct, false, ringPaint);
+            } else {
+                final float ang = (android.os.SystemClock.uptimeMillis() % 900L) / 900f * 360f;
+                canvas.drawArc(ringOval, ang, 100f, false, ringPaint);
+                final float pad = 4f * d;
+                host.postInvalidateOnAnimation((int) (ringOval.left - pad), (int) (ringOval.top - pad),
+                        (int) Math.ceil(ringOval.right + pad), (int) Math.ceil(ringOval.bottom + pad));
+            }
+        }
+
         // seekbar: thin track + played fill + thumb dot
         final android.graphics.RectF s = host.audioWaveformRect;
         final float sl = s.left + 5f * d, sr = s.right - 5f * d, sy = s.centerY();
-        seekTrackPaint.setColor(ink);
-        seekTrackPaint.setAlpha(70);
+        seekTrackPaint.setColor((ink & 0x00FFFFFF) | (70 << 24));
         canvas.drawLine(sl, sy, sr, sy, seekTrackPaint);
         final float prog = host.audioProgress;
-        final int accent = host.audioWaveformPlayedPaint.getColor();
+        final int accent = accentC;
         if (prog > 0f) {
             seekFillPaint.setColor(accent);
             canvas.drawLine(sl, sy, sl + (sr - sl) * prog, sy, seekFillPaint);
@@ -195,7 +255,7 @@ final class AudioRenderer {
         if (!host.audioTitleDraw.isEmpty()) canvas.drawText(host.audioTitleDraw, s.left, ty, tp);
         if (host.audioDlPct >= 0) {
             host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
-            canvas.drawText(host.audioDlPct + "%", s.right, ty, host.audioDurPaint);   // tapped song still downloading
+            canvas.drawText(pctText(host.audioDlPct), s.right, ty, host.audioDurPaint);   // tapped song still downloading
         } else if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) {
             drawSpeedPill(canvas);
         } else if (host.audioNeedsDownload && host.audioSizeLabel != null) {

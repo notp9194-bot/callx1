@@ -803,6 +803,33 @@ public class MessagePagingAdapter
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static volatile int audioWarmGenSeen = -1;
 
+    // v1257 PERF: decrypted E2E song keys, memoised per message id (LRU 64). A tap on an already-warmed song skips the
+    // hop through the sender-serial E2eeDecryptExecutor queue (which is what made first-tap latency spiky on chat open).
+    private static final android.util.LruCache<String, byte[]> AUDIO_KEY_MEMO = new android.util.LruCache<>(64);
+    private static final java.util.Set<String> AUDIO_KEY_WARMING =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /** IO thread: pre-decrypt the key of a RECEIVED recent song so its first tap starts the stream at once. */
+    private static void warmAudioKey(Context ctx, Message m) {
+        try {
+            if (m.mediaKeyEnc == null || m.senderId == null || !isMusicMsg(m)) return;
+            if (m.timestamp == null || System.currentTimeMillis() - m.timestamp > 24L * 3600_000L) return;
+            final com.google.firebase.auth.FirebaseUser u = com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
+            if (u == null || m.senderId.equals(u.getUid())) return;
+            final String mid = m.messageId != null ? m.messageId : m.id;
+            if (mid == null || AUDIO_KEY_MEMO.get(mid) != null || !AUDIO_KEY_WARMING.add(mid)) return;
+            final Context app = ctx.getApplicationContext();
+            final String keyEnc = m.mediaKeyEnc, sender = m.senderId;
+            com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+                try {
+                    final byte[] k = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(app, keyEnc, sender, mid);
+                    if (k != null) AUDIO_KEY_MEMO.put(mid, k);
+                } catch (Throwable ignored) { }
+                finally { AUDIO_KEY_WARMING.remove(mid); }
+            });
+        } catch (Throwable ignored) { }
+    }
+
     private static boolean audioWarmDone(@Nullable String url) {
         if (url == null) return false;   // v1257: ConcurrentHashMap rejects null keys (NPE crash on song tap)
         final int gen = com.callx.app.utils.MediaCache.generation();
@@ -4603,6 +4630,7 @@ public class MessagePagingAdapter
                     if (getCachedFileFast(ctx, au) != null) markAudioWarm(au);
                     else prefetchFreshVoiceNote(ctx, m, au);   // v1247
                 }
+                warmAudioKey(ctx, m);   // v1257
                 return;
             }
             // v983: GIF / sticker — stat + first-frame decode off the main thread, so bind finds the pool warm and the
@@ -11771,6 +11799,8 @@ public class MessagePagingAdapter
             return;
         }
         final Message audioMsg = getItem(position);
+        // v1257 UI: not instantly playable -> spinner ring on the song glyph until MediaPlayer is prepared
+        if (h.canvasView != null && audioMsg != null && isMusicMsg(audioMsg)) h.canvasView.setAudioBuffering(true);
         final String uid = currentUid;
         FILE_CHECK_EXEC.execute(() -> {
             final java.io.File cached = getCachedFileFast(tctx, url);
@@ -11811,10 +11841,15 @@ public class MessagePagingAdapter
         if (needsStandaloneKey || needsCaptionKey) {
             final String encKey = needsStandaloneKey ? audioMsg.mediaKeyEnc : audioMsg.voiceKeyEnc;
             final String senderId = audioMsg.senderId;
+            if (needsStandaloneKey && audioMsgId != null) {
+                final byte[] memoKey = AUDIO_KEY_MEMO.get(audioMsgId);   // v1257: warm -> skip the decrypt-queue hop
+                if (memoKey != null) { fetchAudioWithKey(h, url, position, loadToken, isVoiceCaptionClip, memoKey, tctx); return; }
+            }
             com.callx.app.utils.E2eeDecryptExecutor.execute(senderId, () -> {
                 final byte[] key = needsStandaloneKey
                         ? com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(tctx, encKey, senderId, audioMsgId)
                         : com.callx.app.utils.MediaE2ECrypto.decryptVoiceCaptionKeyOnly(tctx, encKey, senderId, audioMsgId);
+                if (key != null && needsStandaloneKey && audioMsgId != null) AUDIO_KEY_MEMO.put(audioMsgId, key);
                 MEDIA_KEY_MAIN_HANDLER.post(() -> {
                     if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
                     if (key == null) {
@@ -11919,6 +11954,19 @@ public class MessagePagingAdapter
         com.callx.app.utils.AppBgExecutor.execute(() -> {
             final com.callx.app.utils.E2eStreamingAudioSource src =
                     new com.callx.app.utils.E2eStreamingAudioSource(url, audioKey);
+            // v1257 PERF: decrypted chunks are tee'd into a temp file as they are played; once every chunk was seen the
+            // complete plaintext goes into MediaCache (no second download of the same song, no bandwidth fight).
+            try {
+                final java.io.File tee = new java.io.File(tctx.getApplicationContext().getCacheDir(),
+                        "songtee_" + Integer.toHexString(url.hashCode()) + ".tmp");
+                final Context teeApp = tctx.getApplicationContext();
+                src.enableTee(tee, () -> com.callx.app.utils.MediaCache.put(teeApp, url,
+                        android.net.Uri.fromFile(tee), () -> {
+                            tee.delete();
+                            final java.io.File cachedNow = com.callx.app.utils.MediaCache.getCached(teeApp, url);
+                            if (cachedNow != null) { CACHED_FILE_CHECK.put(url, cachedNow); markAudioWarm(url); }
+                        }));
+            } catch (Throwable ignored) { /* tee is optional */ }
             try {
                 src.init();   // 1 Range request: header + first chunks; throws when streaming is impossible
             } catch (Exception e) {
@@ -11938,7 +11986,8 @@ public class MessagePagingAdapter
                     if (audioLoadStillWanted(h, t, position)) fetchMusicViaCache(h, url, position, t, audioKey, tctx);
                     else abortAudioLoad(h, t, position);
                 });
-                cacheMusicInBackground(tctx, url, audioKey);
+                // v1257: no cacheMusicInBackground() here any more - the tee above fills the cache from the very bytes
+                // being played (it used to download the whole song a SECOND time, competing with the stream).
             });
         });
     }
@@ -12107,6 +12156,7 @@ public class MessagePagingAdapter
                 if (h.canvasView != null) { h.canvasView.setVoiceSpeedLabel(speedLbl); h.canvasView.setAudioSpeedLabel(speedLbl); }
                 mp.start();
                 isPlayerPlaying = true;
+                if (h.canvasView != null) h.canvasView.setAudioBuffering(false);   // v1257
                 scheduleSparePlayer();   // v1255
                 if (pendingStartSeekPos == position && pendingStartSeekFraction >= 0f
                         && android.os.SystemClock.elapsedRealtime() - pendingStartSeekAt < 20_000L) {

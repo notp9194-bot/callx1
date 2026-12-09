@@ -8,6 +8,9 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.RandomAccessFile;
+import java.util.BitSet;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -54,6 +57,53 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
     private long plainSize = -1;
     private int chunkCount = 0;
     private volatile boolean closed;
+    private volatile boolean prefetching;
+
+    // v1257 PERF: "tee" - every decrypted chunk is also written (positionally) into a temp file; when ALL chunks have been
+    // seen (user listened through / seeked around) the complete plaintext file is handed over for the media cache, so
+    // no second network download of the same song is ever needed.
+    private File teeFile;
+    private RandomAccessFile teeRaf;
+    private BitSet teeSeen;
+    private Runnable teeDone;
+    private boolean teeFinished;
+
+    /** Call before {@link #init()}. {@code onComplete} runs (once, on the decoding thread) with the temp file fully written. */
+    public synchronized void enableTee(@NonNull File tmp, @NonNull Runnable onComplete) {
+        teeFile = tmp;
+        teeDone = onComplete;
+    }
+
+    private synchronized void teeWrite(int idx, byte[] plain) {
+        if (teeFile == null || teeFinished || closed) return;
+        try {
+            if (teeRaf == null) {
+                teeRaf = new RandomAccessFile(teeFile, "rw");
+                teeRaf.setLength(plainSize);
+                teeSeen = new BitSet(chunkCount);
+            }
+            if (teeSeen.get(idx)) return;
+            teeRaf.seek((long) idx * CHUNK);
+            teeRaf.write(plain, 0, plain.length);
+            teeSeen.set(idx);
+            if (teeSeen.cardinality() == chunkCount) {
+                teeFinished = true;
+                teeRaf.close();
+                teeRaf = null;
+                final Runnable r = teeDone;
+                if (r != null) r.run();
+            }
+        } catch (IOException e) {
+            teeAbort();
+        }
+    }
+
+    private void teeAbort() {
+        teeFinished = true;
+        try { if (teeRaf != null) teeRaf.close(); } catch (IOException ignored) { }
+        teeRaf = null;
+        if (teeFile != null) teeFile.delete();
+    }
 
     public E2eStreamingAudioSource(@NonNull final String url, @NonNull byte[] key) {
         this(new HttpRangeFetcher(url), key);
@@ -92,15 +142,17 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
         return plainSize;
     }
 
-    @Override public synchronized int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
+    @Override public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
         if (closed) throw new IOException("closed");
         if (plainSize < 0) init();
         if (position < 0 || position >= plainSize) return -1;
         if (size <= 0) return 0;
         int done = 0;
         long pos = position;
+        int lastIdx = -1;
         while (done < size && pos < plainSize) {
             final int idx = (int) (pos / CHUNK);
+            lastIdx = idx;
             byte[] c = chunks.get(idx);
             if (c == null) { load(idx); c = chunks.get(idx); }
             if (c == null) throw new IOException("chunk " + idx + " unavailable");
@@ -111,15 +163,35 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
             done += n;
             pos += n;
         }
+        if (lastIdx >= 0) maybePrefetch(lastIdx);
         return done == 0 ? -1 : done;
+    }
+
+    /** v1257 PERF: when fewer than 4 decoded chunks lie ahead of the reader, fetch the next window on a background
+     *  thread (network I/O runs WITHOUT holding any lock, so cached reads never wait behind it). */
+    private void maybePrefetch(final int lastIdx) {
+        final int ahead = lastIdx + 4;
+        if (prefetching || closed || lastIdx + 1 >= chunkCount) return;
+        if (ahead < chunkCount && chunks.get(ahead) != null) return;
+        int next = lastIdx + 1;
+        while (next < chunkCount && chunks.get(next) != null) next++;   // first missing chunk after the reader
+        if (next >= chunkCount) return;
+        final int from = next;
+        prefetching = true;
+        AppBgExecutor.execute(() -> {
+            try { if (!closed) load(from); }
+            catch (Exception ignored) { /* the reader retries on its own miss and reports the real error */ }
+            finally { prefetching = false; }
+        });
     }
 
     @Override public synchronized void close() {
         closed = true;
         chunks.evictAll();
+        if (teeFile != null && !teeFinished) teeAbort();
     }
 
-    /** Fetch + decrypt chunk {@code idx} and the next READ_AHEAD_CHUNKS-1 chunks in one Range request. */
+    /** Fetch + decrypt chunk {@code idx} and the next READ_AHEAD_CHUNKS-1 chunks in one Range request (no lock held on the network call). */
     private void load(int idx) throws IOException {
         final long start = MediaE2ECrypto.STREAM_HEADER_LEN + (long) idx * MediaE2ECrypto.FULL_FRAME_LEN;
         final int last = Math.min(chunkCount - 1, idx + READ_AHEAD_CHUNKS - 1);
@@ -127,6 +199,7 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
         end = Math.min(end, totalCipher - 1);
         final byte[] data = fetcher.fetch(start, end, new long[1]);
         if (data == null) throw new IOException("empty range");
+        if (closed) throw new IOException("closed");
         decodeFrames(data, 0, idx);
     }
 
@@ -145,7 +218,9 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
             final byte[] ct = new byte[len];
             System.arraycopy(data, p + 4, ct, 0, len);
             try {
-                chunks.put(idx, MediaE2ECrypto.decryptChunk(key, nonce, idx, ct));
+                final byte[] plain = MediaE2ECrypto.decryptChunk(key, nonce, idx, ct);
+                chunks.put(idx, plain);
+                if (teeFile != null) teeWrite(idx, plain);
             } catch (GeneralSecurityException e) {
                 throw new IOException("chunk " + idx + " failed authentication", e);
             }
@@ -161,12 +236,14 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
 
         @Override public byte[] fetch(long start, long endInclusive, long[] totalOut) throws IOException {
             HttpURLConnection conn = null;
+            boolean ok = false;
             try {
                 conn = (HttpURLConnection) new URL(url).openConnection();
                 conn.setConnectTimeout(15_000);
                 conn.setReadTimeout(30_000);
                 conn.setInstanceFollowRedirects(true);
                 conn.setRequestProperty("Range", "bytes=" + start + "-" + endInclusive);
+                conn.setRequestProperty("Accept-Encoding", "identity");   // ranges of a gzip body would be meaningless
                 conn.connect();
                 final int code = conn.getResponseCode();
                 if (code != HttpURLConnection.HTTP_PARTIAL) {
@@ -186,9 +263,12 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
                     int n;
                     while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
                 }
+                ok = true;
                 return bos.toByteArray();
             } finally {
-                if (conn != null) conn.disconnect();
+                // v1257 PERF: a fully-read response is NOT disconnected -> the keep-alive socket (and its TLS session)
+                // is reused by the next Range request instead of paying a fresh handshake every ~0.8 MB.
+                if (conn != null && !ok) conn.disconnect();
             }
         }
     }
