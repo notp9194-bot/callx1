@@ -67,7 +67,7 @@
                     android:id="@+id/iv_reel_seen_play"
                     android:layout_width="28dp"
                     android:layout_height="28dp"
-                    android:src="@drawable/ic_play"
+                    android:src="@drawable/ic_play_rounded"
                     android:layout_gravity="center"
                     android:visibility="gone"/>
 

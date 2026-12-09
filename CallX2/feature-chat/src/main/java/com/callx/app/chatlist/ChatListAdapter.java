@@ -1374,8 +1374,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         // same as the group open. The prime (memory -> disk snapshot -> Room, deduped per chat, all on the
         // repository executor, never main) runs in parallel while the Activity launches; ChatActivity.onCreate's
         // own cold path covers the case where it has not landed yet.
-        ChatRepository.getInstance(ctx.getApplicationContext())
-                .warmLastMessagesCaches(java.util.Collections.singletonList(chatId));
+        // v1242: ChatOpenPrefetch = that snapshot warm + Room hidden ids + the partner's header avatar bitmap, all
+        // on the background pool (main thread only records the tap).
+        com.callx.app.conversation.ChatOpenPrefetch.start(ctx, chatId, u.thumbUrl, u.photoUrl);
         navigate.run();
     }
 

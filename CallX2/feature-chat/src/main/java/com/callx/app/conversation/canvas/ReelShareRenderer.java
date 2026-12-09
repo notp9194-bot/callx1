@@ -96,9 +96,9 @@ final class ReelShareRenderer {
                 (int) right, (int) bottom);
         host.reelBottomGradient.draw(canvas);
 
-        host.reelPlayIconPaint.getFontMetrics(playIconFm);
-        float playBaselineY = (top + bottom) / 2f - (playIconFm.ascent + playIconFm.descent) / 2f;
-        canvas.drawText(MessageBubbleCanvasView.REEL_PLAY_GLYPH, (left + right) / 2f, playBaselineY, host.reelPlayIconPaint);
+        // v1237: shared rounded play glyph + cheap offset shadow (was a "▶" text glyph with a blur setShadowLayer)
+        PlayGlyph.drawShadowed(canvas, (left + right) / 2f, (top + bottom) / 2f,
+                host.reelPlayIconPaint.getTextSize() * 0.75f, host.reelPlayIconPaint, host.density);
 
         host.reelLabelPaint.getFontMetrics(labelFm);
         float labelBaselineY = bottom - MessageBubbleCanvasView.REEL_BOTTOM_PAD_BOTTOM_DP * host.density - labelFm.descent;

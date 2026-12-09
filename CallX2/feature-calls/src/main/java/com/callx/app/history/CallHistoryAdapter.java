@@ -347,6 +347,17 @@ public class CallHistoryAdapter extends RecyclerView.Adapter<CallHistoryAdapter.
 
     private void openChat(Context ctx, CallLog l) {
         if (l.partnerUid == null) return;
+        // v1244: same as the chat-list row tap - warm the chat's last-messages snapshot (memory -> disk -> Room, own
+        // executor, deduped) in parallel while ChatActivity launches. Never waited for. (feature-calls cannot see
+        // feature-chat's ChatOpenPrefetch, so only the :core repository warm is available here.)
+        try {
+            final String me = com.callx.app.utils.FirebaseUtils.getCurrentUid();
+            if (me != null && !me.isEmpty()) {
+                com.callx.app.repository.ChatRepository.getInstance(ctx.getApplicationContext())
+                        .warmLastMessagesCaches(java.util.Collections.singletonList(
+                                com.callx.app.utils.FirebaseUtils.getChatId(me, l.partnerUid)));
+            }
+        } catch (Throwable ignored) { /* best effort */ }
         Intent i = new Intent().setClassName(ctx.getPackageName(), "com.callx.app.conversation.ChatActivity");
         i.putExtra("partnerUid",  l.partnerUid);
         i.putExtra("partnerName", l.partnerName != null ? l.partnerName : "");

@@ -2798,6 +2798,13 @@ public class MessagePagingAdapter
                                                   String displayName, String avatarUrl, boolean outgoing) { }
         @Override public void onPlaybackToggled(String messageId, boolean playing) { }
         @Override public void onPlaybackStopped(String messageId) {
+            // v1240: this callback is posted to main, so it can land after a newer clip already started here
+            // (e.g. detach -> notifyStopped -> user taps another bubble). Only tear down if the clip that is
+            // current NOW is the one that stopped (or nothing is current).
+            if (playingPos >= 0 && playingPos < getItemCount()) {
+                final String curMid = midOf(getItem(playingPos));
+                if (curMid != null && messageId != null && !curMid.equals(messageId)) return;
+            }
             if (playingVH != null && messageId != null && messageId.equals(midOf(getItem(playingPos)))) {
                 seekHandler.removeCallbacks(seekUpdater);
                 resetAudioUi(playingVH);
@@ -2808,8 +2815,12 @@ public class MessagePagingAdapter
             playingPos = -1;
         }
     };
-    // Feature 4: Voice speed. Resets to 1.0f each time a new audio starts.
+    // Feature 4: Voice speed. v1238: sticky across clips (last chosen speed is kept, WhatsApp-style).
     private float currentPlaybackSpeed = 1.0f;
+
+    private static String speedLabelFor(float s) {
+        return (s == 0.5f) ? "0.5\u00D7" : (s == 1.0f) ? "1\u00D7" : (s == 1.5f) ? "1.5\u00D7" : "2\u00D7";
+    }
 
     // Feature 3: Spoiler — per-message map of revealed span-start indices.
     // Keyed by messageId so reveal state persists across recycler reuse.
@@ -7385,6 +7396,27 @@ public class MessagePagingAdapter
             }
 
             @Override
+            public void onAudioSpeedClick() {
+                // v1238: speed pill on the standalone audio bubble — same cycle + shared field as the legacy chip /
+                // voice-caption badge (1x -> 1.5x -> 2x -> 0.5x -> 1x), applied live only if THIS clip is playing.
+                Message m = h.boundMessage;
+                if (m == null || !"audio".equals(m.type)) return;
+                if      (currentPlaybackSpeed == 1.0f)  currentPlaybackSpeed = 1.5f;
+                else if (currentPlaybackSpeed == 1.5f)  currentPlaybackSpeed = 2.0f;
+                else if (currentPlaybackSpeed == 2.0f)  currentPlaybackSpeed = 0.5f;
+                else                                     currentPlaybackSpeed = 1.0f;
+                if (h.canvasView != null) h.canvasView.setAudioSpeedLabel(speedLabelFor(currentPlaybackSpeed));
+                if (playingPos == h.getAdapterPosition() && player != null && isPlayerPlaying
+                        && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    try {
+                        android.media.PlaybackParams pp = new android.media.PlaybackParams();
+                        pp.setSpeed(currentPlaybackSpeed);
+                        player.setPlaybackParams(pp);
+                    } catch (Exception ignored) {}
+                }
+            }
+
+            @Override
             public void onAudioSeek(float fraction) {
                 Message m = h.boundMessage;
                 if (m == null) return;
@@ -9042,6 +9074,12 @@ public class MessagePagingAdapter
             final String aUrl = m.mediaUrl != null ? m.mediaUrl : m.text;
             cv.bindAudio(aUrl, timeStr, sent, isRead, isDelivered);
             cv.setDeletedStyle(false);
+            // v1239: bindAudio() always resets to idle. If THIS holder is the one whose clip is audibly playing
+            // (reaction / tick / payload rebind), put icon + speed pill + progress back instead of showing idle
+            // while the sound keeps going.
+            if (player != null && isPlayerPlaying && playingVH == h && playingPos == h.getAdapterPosition()) {
+                restoreAudioPlaybackUi(cv);
+            }
             java.io.File cachedAudio = null;
             final boolean audioNeedsWarmCheck = aUrl != null && !aUrl.isEmpty() && !audioWarmDone(aUrl);
             if (audioNeedsWarmCheck) {
@@ -11407,6 +11445,45 @@ public class MessagePagingAdapter
         }
     }
 
+    /** v1239: re-applies live playback state to a just-rebound audio bubble (see the audio branch of bindCanvasMessage). */
+    private void restoreAudioPlaybackUi(@NonNull com.callx.app.conversation.canvas.MessageBubbleCanvasView cv) {
+        cv.setAudioSpeedLabel(speedLabelFor(currentPlaybackSpeed));
+        cv.setAudioPlaying(true);
+        final MediaPlayer p = player;
+        final int dur = playingDurationMs;
+        if (p == null || dur <= 0) return;
+        try {
+            final int cur = p.getCurrentPosition();   // one binder call, only for the bubble that is actually playing
+            cv.setAudioProgress((float) cur / dur);
+            final int sec = cur / 1000;
+            cv.setAudioElapsedText(String.format(java.util.Locale.getDefault(), "%d:%02d", sec / 60, sec % 60));
+        } catch (Exception ignored) {}
+    }
+
+    // v1239: every toggleAudio() that has to fetch/decrypt first bumps this; a late fetch callback whose token is
+    // no longer current (user tapped another clip / tapped again / scrolled away) is dropped instead of starting
+    // a second player on top of the new one.
+    private int audioLoadToken = 0;
+
+    /** v1239: true while the fetch started with {@code token} is still the wanted one AND {@code h} still shows that message. */
+    private boolean audioLoadStillWanted(@NonNull VH h, int token, int position) {
+        if (token != audioLoadToken || playingPos != position) return false;
+        final String want = midOf(getItem(position));
+        final String have = midOf(h.boundMessage);
+        return want != null && want.equals(have);
+    }
+
+    /** v1239: fetch/decrypt failed (or the bubble went away) - un-stick the optimistic pause glyph. */
+    private void abortAudioLoad(@NonNull VH h, int token, int position) {
+        if (token != audioLoadToken) return;
+        if (playingPos == position && (player == null || !isPlayerPlaying)) {
+            playingPos = -1;
+            if (h.boundMessage != null && java.util.Objects.equals(midOf(h.boundMessage), midOf(getItem(position)))) {
+                resetAudioUi(h);
+            }
+        }
+    }
+
     private void toggleAudio(@NonNull VH h, String url, int position) {
         if (playingPos == position && player != null && isPlayerPlaying) {
             player.pause();
@@ -11428,83 +11505,93 @@ public class MessagePagingAdapter
         }
         isPlayerPlaying = false;
         playingPos = position;
+        final int loadToken = ++audioLoadToken;
         setPlayPauseIcon(h, true);
 
-        // Pehle local cache check — cached hai to seedha play (zero data use)
-        java.io.File cached = MediaCache.getCached(h.itemView.getContext(), url);
-        if (cached != null) {
-            playAudioFromPath(h, cached.getAbsolutePath(), position);
+        // v1240: the tap path no longer touches disk / crypto on the main thread.
+        //  1) memo-only cache check (zero I/O) -> instant play for an already-warm clip
+        //  2) otherwise: disk stat on FILE_CHECK_EXEC, E2E key decrypt on the sender-serial E2eeDecryptExecutor,
+        //     each hopping back to main only to continue the chain. Every hop re-checks loadToken.
+        final Context tctx = h.itemView.getContext();
+        final java.io.File memo = getCachedFileMemoOnly(url);
+        if (memo != null) {
+            playAudioFromPath(h, memo.getAbsolutePath(), position);
             return;
         }
+        final Message audioMsg = getItem(position);
+        final String uid = currentUid;
+        FILE_CHECK_EXEC.execute(() -> {
+            final java.io.File cached = getCachedFileFast(tctx, url);
+            MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
+                if (cached != null) { playAudioFromPath(h, cached.getAbsolutePath(), position); return; }
+                fetchAudioThenPlay(h, url, position, loadToken, audioMsg, uid, tctx);
+            });
+        });
+    }
 
-        // Media E2E (audio): a voice note received through the E2E path
-        // is ciphertext at `url` — MediaStreamCache's streaming-partial
-        // trick can't decrypt on the fly, so download+decrypt the whole
-        // file first via MediaCache (voice notes are small; the extra
-        // wait vs. partial-stream-start is negligible) instead of
-        // MediaStreamCache.preloadPartial below.
-        //
-        // A standalone voice-message bubble (type=="audio") is E2E'd under
-        // its OWN Message#mediaKeyEnc. A Voice-Caption-on-Photo bubble
-        // (type=="image" with voiceUrl set) is a SEPARATE clip with its
-        // OWN envelope, Message#voiceKeyEnc — deliberately distinct from
-        // the photo's mediaKeyEnc (which is set/unset independently of
-        // whether a voice caption is attached; see
-        // ChatMediaController#uploadVoiceCaptionThenFinalize). Grabbing the
-        // wrong field here "decrypts" the clip with the wrong key and
-        // corrupts it into unplayable garbage even though the download
-        // itself succeeds — so each type reads its own matching field.
-        Message audioMsg = getItem(position);
-        boolean isVoiceCaptionClip = audioMsg != null && "image".equals(audioMsg.type)
+    /** v1240: uncached path of toggleAudio() - runs on main, but the key decrypt itself is dispatched off-thread. */
+    private void fetchAudioThenPlay(@NonNull VH h, String url, int position, int loadToken,
+                                    @Nullable Message audioMsg, @Nullable String uid, @NonNull Context tctx) {
+        // Media E2E (audio): see the long note that used to live in toggleAudio - a standalone voice note uses
+        // Message#mediaKeyEnc, a voice-caption-on-photo clip uses its OWN Message#voiceKeyEnc (never the photo's).
+        final boolean isVoiceCaptionClip = audioMsg != null && "image".equals(audioMsg.type)
                 && audioMsg.voiceUrl != null && audioMsg.voiceUrl.equals(url);
-        String audioMsgId = audioMsg != null
+        final String audioMsgId = audioMsg != null
                 ? (audioMsg.messageId != null ? audioMsg.messageId : audioMsg.id) : null;
-        byte[] audioKey;
-        if (audioMsg != null && "audio".equals(audioMsg.type)
-                && !currentUid.equals(audioMsg.senderId) && audioMsg.mediaKeyEnc != null) {
-            audioKey = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(h.itemView.getContext(),
-                    audioMsg.mediaKeyEnc, audioMsg.senderId, audioMsgId);
-        } else if (isVoiceCaptionClip && !currentUid.equals(audioMsg.senderId) && audioMsg.voiceKeyEnc != null) {
-            // BUG FIX: was decryptKeyOnly() (same cache slot as the photo's
-            // mediaKeyEnc, keyed off the same messageId) — see
-            // MediaE2ECrypto#decryptVoiceCaptionKeyOnly's javadoc for why
-            // that silently broke playback with the photo's key instead.
-            audioKey = com.callx.app.utils.MediaE2ECrypto.decryptVoiceCaptionKeyOnly(h.itemView.getContext(),
-                    audioMsg.voiceKeyEnc, audioMsg.senderId, audioMsgId);
-        } else {
-            audioKey = null;
+        final boolean incoming = audioMsg != null && uid != null && !uid.equals(audioMsg.senderId);
+        final boolean needsStandaloneKey = incoming && "audio".equals(audioMsg.type) && audioMsg.mediaKeyEnc != null;
+        final boolean needsCaptionKey = !needsStandaloneKey && isVoiceCaptionClip && incoming && audioMsg.voiceKeyEnc != null;
+        if (needsStandaloneKey || needsCaptionKey) {
+            final String encKey = needsStandaloneKey ? audioMsg.mediaKeyEnc : audioMsg.voiceKeyEnc;
+            final String senderId = audioMsg.senderId;
+            com.callx.app.utils.E2eeDecryptExecutor.execute(senderId, () -> {
+                final byte[] key = needsStandaloneKey
+                        ? com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(tctx, encKey, senderId, audioMsgId)
+                        : com.callx.app.utils.MediaE2ECrypto.decryptVoiceCaptionKeyOnly(tctx, encKey, senderId, audioMsgId);
+                MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                    if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
+                    fetchAudioWithKey(h, url, position, loadToken, isVoiceCaptionClip, key, tctx);
+                });
+            });
+            return;
         }
+        fetchAudioWithKey(h, url, position, loadToken, isVoiceCaptionClip, null, tctx);
+    }
+
+    private void fetchAudioWithKey(@NonNull VH h, String url, int position, int loadToken,
+                                   boolean isVoiceCaptionClip, @Nullable byte[] audioKey, @NonNull Context tctx) {
         if (audioKey != null) {
-            // Feature: "downloading…" badge state — only the voice-caption
-            // canvas badge models this state right now; standalone audio
-            // bubbles keep their existing "pause glyph shown early" look.
+            // Feature: "downloading…" badge state — only the voice-caption canvas badge models this state;
+            // standalone audio bubbles keep their "pause glyph shown early" look.
             if (isVoiceCaptionClip && h.canvasView != null) h.canvasView.setVoiceDownloading(true);
-            com.callx.app.utils.MediaCache.get(h.itemView.getContext(), url, audioKey,
+            com.callx.app.utils.MediaCache.get(tctx, url, audioKey,
                     new com.callx.app.utils.MediaCache.Callback() {
                 @Override public void onReady(java.io.File file) {
+                    if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
                     playAudioFromPath(h, file.getAbsolutePath(), position);
                 }
                 @Override public void onError(String reason) {
                     android.util.Log.w("AudioPlay", "E2E audio decrypt/download failed: " + reason);
                     if (isVoiceCaptionClip && h.canvasView != null) h.canvasView.setVoiceDownloading(false);
+                    abortAudioLoad(h, loadToken, position);
                 }
             });
             return;
         }
-
-        // FIX v14: MediaStreamCache use karo — pehle 512KB stream karo (fast start),
-        // baaki background mein download hota rahe. User ko buffer nahi karega.
+        // FIX v14: MediaStreamCache - first 512KB streams for a fast start, the rest downloads in the background.
         if (isVoiceCaptionClip && h.canvasView != null) h.canvasView.setVoiceDownloading(true);
-        com.callx.app.cache.MediaStreamCache.getInstance(h.itemView.getContext())
+        com.callx.app.cache.MediaStreamCache.getInstance(tctx)
             .preloadPartial(url, new com.callx.app.cache.MediaStreamCache.DownloadCallback() {
                 @Override public void onComplete(java.io.File file) {
-                    // Partial/full file ready — play from local file (zero buffering)
                     android.util.Log.d("AudioPlay", "MediaStreamCache ready, playing: " + file.getName());
+                    if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
                     playAudioFromPath(h, file.getAbsolutePath(), position);
                 }
                 @Override public void onError(String error) {
                     // Fallback: stream directly from URL
                     android.util.Log.w("AudioPlay", "MediaStreamCache failed, streaming URL: " + error);
+                    if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
                     playAudioFromPath(h, url, position);
                 }
                 @Override public void onProgress(int percent) {
@@ -11516,6 +11603,7 @@ public class MessagePagingAdapter
     /** Sets the play/pause glyph on whichever UI this holder actually uses — the Canvas audio bubble (setAudioPlaying) if bound to one, else the legacy ImageButton, else (Feature: Voice Caption on Photo) the play-badge overlay on an image bubble. */
     private void setPlayPauseIcon(@NonNull VH h, boolean playing) {
         if (h.canvasView != null) {
+            if (playing) h.canvasView.setAudioSpeedLabel(speedLabelFor(currentPlaybackSpeed));   // v1238: keep pill in sync on (re)bind
             h.canvasView.setAudioPlaying(playing);
         } else if (h.btnPlayPause != null) {
             h.btnPlayPause.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
@@ -11617,34 +11705,17 @@ public class MessagePagingAdapter
             final boolean __isVoiceCaptionOnPhoto = __voiceMsg != null && "image".equals(__voiceMsg.type)
                     && __voiceMsg.voiceUrl != null && !__voiceMsg.voiceUrl.isEmpty();
             
-            // Agar local file hai to FileDescriptor se set karo (cache files ke liye)
-            // Agar URL hai to directly
-            if (path.startsWith("http")) {
-                player.setDataSource(path);
-            } else {
-                java.io.File f = new java.io.File(path);
-                if (f.exists()) {
-                    try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
-                        player.setDataSource(fis.getFD());
-                    }
-                } else {
-                    // File nahi milti to URL ke bahawe try karo
-                    player.setDataSource(path);
-                }
-            }
-            
-            player.prepareAsync();
+            final MediaPlayer newPlayer = player;   // v1240: setDataSource/prepareAsync are queued after the listeners below
             player.setOnPreparedListener(mp -> {
-                // Feature 4: reset to 1x speed for each new audio playback
-                currentPlaybackSpeed = 1.0f;
-                if (h.btnAudioSpeed != null) h.btnAudioSpeed.setText("1×");
-                if (h.canvasView != null) h.canvasView.setVoiceSpeedLabel("1×");
+                // v1238: speed is sticky — keep the last chosen speed for the next clip and just show it
+                final String speedLbl = speedLabelFor(currentPlaybackSpeed);
+                if (h.btnAudioSpeed != null) h.btnAudioSpeed.setText(speedLbl);
+                if (h.canvasView != null) { h.canvasView.setVoiceSpeedLabel(speedLbl); h.canvasView.setAudioSpeedLabel(speedLbl); }
                 mp.start();
                 isPlayerPlaying = true;
                 // Apply initial speed (API 23+) — usually 1x, but applied
                 // to match any speed set before prepare completed.
-                // v981: currentPlaybackSpeed was just reset to 1.0 above, so this was a no-op PlaybackParams alloc +
-                // JNI call (+ possible audio-track reconfigure) on EVERY play; only apply a non-default speed.
+                // v981: only apply a non-default speed (1x needs no PlaybackParams alloc / audio-track reconfigure).
                 if (currentPlaybackSpeed != 1.0f && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                     try {
                         android.media.PlaybackParams pp = new android.media.PlaybackParams();
@@ -11693,7 +11764,9 @@ public class MessagePagingAdapter
                                     if (durationMs > 0) h.seekAudio.setProgress((float) cur / durationMs);
                                     if (h.tvAudioDur != null) h.tvAudioDur.setText(elapsed);
                                 }
-                                seekHandler.postDelayed(this, 250);
+                                // v1238: at >=1.5x the played-px moves faster, tick quicker so the bar stays smooth
+                                // (still px-throttled in setAudioProgress, so no extra invalidates)
+                                seekHandler.postDelayed(this, currentPlaybackSpeed >= 1.5f ? 120 : 250);
                             }
                         }
                     };
@@ -11715,7 +11788,7 @@ public class MessagePagingAdapter
                 playingPos = -1;
                 seekHandler.removeCallbacks(seekUpdater);
                 resetAudioUi(h);
-                try { mp.release(); } catch (Exception ignored) {}
+                releasePlayerAsync(mp);   // v1240: release() off the main thread
                 player = null;
             });
             player.setOnErrorListener((mp, what, extra) -> {
@@ -11726,6 +11799,37 @@ public class MessagePagingAdapter
                 playingPos = -1;
                 setPlayPauseIcon(h, false);
                 return true;
+            });
+            // v1240: file open + setDataSource (binder into mediaserver) + prepareAsync were ~tens of ms on the main
+            // thread right after a tap. Listeners are already set above, so the prepared/error events (always
+            // delivered on the main looper - this MediaPlayer was created on main) can't be missed.
+            com.callx.app.utils.AppBgExecutor.execute(() -> {
+                try {
+                    if (path.startsWith("http")) {
+                        newPlayer.setDataSource(path);
+                    } else {
+                        final java.io.File f = new java.io.File(path);
+                        if (f.exists()) {
+                            try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                                newPlayer.setDataSource(fis.getFD());
+                            }
+                        } else {
+                            newPlayer.setDataSource(path);   // file gone -> URL-style attempt, same as before
+                        }
+                    }
+                    newPlayer.prepareAsync();
+                } catch (Exception e) {
+                    // Player released by a newer tap meanwhile (IllegalStateException) is expected and silent.
+                    MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                        if (player != newPlayer) return;
+                        android.util.Log.e("AudioPlay", "setDataSource/prepare error: " + e.getMessage() + " path: " + path);
+                        isPlayerPlaying = false;
+                        try { newPlayer.release(); } catch (Exception ignored) {}
+                        player = null;
+                        playingPos = -1;
+                        setPlayPauseIcon(h, false);
+                    });
+                }
             });
         } catch (Exception e) {
             android.util.Log.e("AudioPlay", "playAudioFromPath error: " + e.getMessage() + " path: " + path);
@@ -12902,11 +13006,19 @@ public class MessagePagingAdapter
         super.onViewDetachedFromWindow(holder);
         // If THIS holder was the playing one, stop audio
         if (player != null && playingVH == holder) {
-            try { player.stop(); player.release(); } catch (Exception ignored) {}
+            final MediaPlayer toRelease = player;
+            final Message detachedMsg = holder.boundMessage;
+            final String detachedMid = midOf(detachedMsg);
             player = null;
+            isPlayerPlaying = false;   // v1239: flag mirrored the released player
             playingPos = -1;
             playingVH  = null;
             if (seekUpdater != null) { seekHandler.removeCallbacks(seekUpdater); seekUpdater = null; }
+            // v1240: stop()/release() can block tens of ms - never on the scroll frame that detached this row.
+            releasePlayerAsync(toRelease);
+            // v1240: tell the partner + mini player this clip stopped (previously they kept a released player as "playing").
+            notifyPlaybackChanged(detachedMsg, false);
+            if (detachedMid != null) GlobalVoicePlaybackManager.getInstance().notifyStopped(detachedMid);
         }
         // Stop any in-progress link-preview load for this row — the URL tag
         // was already used as a stale-result guard in the fetch callback, but

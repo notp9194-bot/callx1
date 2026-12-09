@@ -3102,3 +3102,12 @@ Lcom/callx/app/ui/NeonExec$*;
 HSPLcom/callx/app/ui/NeonExec;->*(**)**
 HSPLcom/callx/app/ui/NeonExec$*;->*(**)**
 Lcom/callx/app/conversation/canvas/ForwardNeonView$*;
+
+# v1244: chat-open prefetch path (v1242/v1243) - new classes/methods since the last profile refresh
+HSPLcom/callx/app/conversation/ChatOpenPrefetch;-><clinit>()V
+HSPLcom/callx/app/conversation/ChatOpenPrefetch;->start(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+HSPLcom/callx/app/conversation/ChatOpenPrefetch;->lambda$start$0(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+HSPLcom/callx/app/conversation/ChatActivity;->precomputeBindWork(Lcom/callx/app/models/Message;)V
+HSPLcom/callx/app/conversation/ChatActivity;->buildModelUncached(Lcom/callx/app/db/entity/MessageEntity;)Lcom/callx/app/models/Message;
+HSPLcom/callx/app/repository/ChatRepository;->warmLastMessagesCaches(Ljava/util/List;)V
+Lcom/callx/app/conversation/ChatOpenPrefetch;

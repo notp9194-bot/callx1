@@ -19,6 +19,7 @@ import android.text.TextUtils;
 final class SeenBubbleRenderer {
 
     private final MessageBubbleCanvasView host;
+    private final Paint playFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);   // v1237: fill for the shared PlayGlyph
 
     // PERF (ultra-opt pass): label/name only change on rebind, but
     // TextUtils.ellipsize() was re-running on every single draw() during
@@ -197,10 +198,16 @@ final class SeenBubbleRenderer {
                 canvas.drawRect(host.seenThumbRect, host.seenThumbPaint);
             }
             canvas.restoreToCount(thumbSaveCount);
-            String overlayGlyph = host.seenIsReel ? MessageBubbleCanvasView.SEEN_REEL_PLAY_GLYPH : MessageBubbleCanvasView.SEEN_STATUS_EYE_GLYPH;
-            canvas.drawText(overlayGlyph, host.seenThumbRect.centerX(),
-                    host.seenThumbRect.centerY() - (host.seenOverlayIconPaint.ascent() + host.seenOverlayIconPaint.descent()) / 2f,
-                    host.seenOverlayIconPaint);
+            if (host.seenIsReel) {
+                // v1237: shared rounded play glyph (same shape as the UserReelsActivity grid button)
+                playFillPaint.setColor(host.seenOverlayIconPaint.getColor());
+                PlayGlyph.drawShadowed(canvas, host.seenThumbRect.centerX(), host.seenThumbRect.centerY(),
+                        host.seenOverlayIconPaint.getTextSize() * 0.75f, playFillPaint, host.density);
+            } else {
+                canvas.drawText(MessageBubbleCanvasView.SEEN_STATUS_EYE_GLYPH, host.seenThumbRect.centerX(),
+                        host.seenThumbRect.centerY() - (host.seenOverlayIconPaint.ascent() + host.seenOverlayIconPaint.descent()) / 2f,
+                        host.seenOverlayIconPaint);
+            }
             cursorY = host.seenThumbRect.bottom + MessageBubbleCanvasView.SEEN_THUMB_MARGIN_BOTTOM_DP * host.density;
         }
 

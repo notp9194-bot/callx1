@@ -18,7 +18,7 @@
         android:layout_height="16dp"
         android:layout_gravity="bottom|start"
         android:layout_margin="3dp"
-        android:src="@drawable/ic_play_circle"
+        android:src="@drawable/ic_play_rounded"
         android:visibility="gone"/>
 
     <ImageView

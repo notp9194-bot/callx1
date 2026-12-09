@@ -584,6 +584,25 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                     }
                 }
                 ChatRepository.getInstance(requireContext()).warmLastMessagesCaches(warmChatIds);
+
+                // v1242: also warm the HEADER avatar (ChatActivity toolbar key - the row warm above uses a different
+                // url) of the next few 1:1 rows below the viewport, LOW priority, slow scroll only (a fast fling
+                // skips it like the row prefetch does). Scroll-ahead dedupes per url inside ChatAvatarBinder.
+                if (velocity < 1.0f) {
+                    final int hEnd = Math.min(total - 1, lastVisible + 3);
+                    final java.util.ArrayList<String[]> hdr = new java.util.ArrayList<>(5);
+                    for (int p = Math.max(0, lastVisible - 1); p <= hEnd; p++) {
+                        User hu = adapter.getCurrentList().get(p);
+                        if (hu != null && !hu.isGroup && hu.uid != null) hdr.add(new String[]{hu.thumbUrl, hu.photoUrl});
+                    }
+                    if (!hdr.isEmpty()) {
+                        // v1242: url build + cache peek + Glide request all on the bg pool - zero extra main-thread work per scroll step.
+                        final Context hApp = requireContext().getApplicationContext();
+                        com.callx.app.utils.AppBgExecutor.execute(() -> {
+                            for (String[] h : hdr) ChatAvatarBinder.warmHeader(hApp, h[0], h[1], /*high=*/false);
+                        });
+                    }
+                }
             }
         });
 
@@ -2847,8 +2866,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                 if (chatId == null) { navigate.run(); return; }
 
                 // v1146: prime in parallel (repository executor, deduped), navigate immediately - no 150ms wait.
-                com.callx.app.repository.ChatRepository.getInstance(appCtx)
-                    .warmLastMessagesCaches(java.util.Collections.singletonList(chatId));
+                // v1242: same prefetch as the row tap (snapshot + hidden ids + header avatar).
+                com.callx.app.conversation.ChatOpenPrefetch.start(appCtx, chatId, user.thumbUrl, user.photoUrl);
                 navigate.run();
             });
         }

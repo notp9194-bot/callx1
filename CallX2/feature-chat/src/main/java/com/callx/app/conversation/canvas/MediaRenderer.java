@@ -482,13 +482,9 @@ final class MediaRenderer {
             // right at the disc's outer boundary.
             canvas.drawCircle(cx, cy, circleR - host.groupPlayRingPaint.getStrokeWidth() / 2f, host.groupPlayRingPaint);
 
+            // v1237: shared rounded play glyph (same shape as the UserReelsActivity grid button), no per-draw Path rebuild
             float triR = (MessageBubbleCanvasView.SINGLE_VIDEO_PLAY_TRIANGLE_DP * host.density) / 2f;
-            host.groupPlayTrianglePath.reset();
-            host.groupPlayTrianglePath.moveTo(cx - triR * 0.5f, cy - triR * 0.8f);
-            host.groupPlayTrianglePath.lineTo(cx - triR * 0.5f, cy + triR * 0.8f);
-            host.groupPlayTrianglePath.lineTo(cx + triR * 0.9f, cy);
-            host.groupPlayTrianglePath.close();
-            canvas.drawPath(host.groupPlayTrianglePath, host.groupPlayTrianglePaint);
+            PlayGlyph.draw(canvas, cx, cy, triR * 1.6f, host.groupPlayTrianglePaint);
         }
     }
 

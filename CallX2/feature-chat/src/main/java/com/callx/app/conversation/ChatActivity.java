@@ -5159,6 +5159,17 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     private static Message buildModelUncached(MessageEntity e) {
         Message m = com.callx.app.utils.MessageEntityMapper.toModel(e);
+        precomputeBindWork(m);
+        return m;
+    }
+
+    /**
+     * v1242: the off-main bind prep (text/caption/poll/reply layouts, waveform, media bind caches, day key) that
+     * buildModelUncached always ran for Room-mapped messages. Extracted so ChatOpenPrefetch can run it for the
+     * messages restored from the disk snapshot too - those never went through Room mapping, so their first bind
+     * built every StaticLayout on the main thread. Must be called off the UI thread; idempotent (caches are keyed).
+     */
+    static void precomputeBindWork(@Nullable Message m) {
         // PERF: kick off background StaticLayout precompute here — this
         // method already runs on ioExecutor (see PagingDataTransforms.map
         // in attachPagerWithKey()), off the UI thread, before `m` ever
@@ -5235,7 +5246,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         MessagePagingAdapter.warmMediaBindCaches(m);
         // PERF: local day key memoized on the model off-main, so the separator pass is a field read.
         if (m != null && m.timestamp != null) PagingDateLabels.dayKeyOf(m);
-        return m;
     }
 
     private MessageEntity modelToEntity(Message m) {

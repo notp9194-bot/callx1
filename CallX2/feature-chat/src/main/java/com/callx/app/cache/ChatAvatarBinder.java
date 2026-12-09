@@ -500,6 +500,37 @@ public final class ChatAvatarBinder {
         return PIPELINE.bind(app, url, rowPx(app), priority, WARM_CB);
     }
 
+    // ── v1242: 1:1 chat HEADER avatar warm ────────────────────────────────────────────────────────────────
+    // ChatActivity's toolbar avatar binds through bind(ImageView…) = TIER url (buildResponsive, version 0) and
+    // reads ChatAvatarL2Cache synchronously. The chat-list row warms a DIFFERENT url (buildRowResponsive, row
+    // tier), so it never helped the header: the first frame drew the placeholder and the photo popped in after
+    // a Glide hop. This warms exactly the header's key through the shared pipeline, so bind()'s L2 peek hits.
+    /** Max header warms remembered per process (key = resolved url); tiny, only de-dupes scroll-time repeats. */
+    private static final java.util.Set<String> HEADER_WARMED =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    /**
+     * Warms the decoded header avatar of a 1:1 chat (same url / L2 key as {@link #bind(Context, ImageView, String,
+     * long, int)} with version 0). Picks thumb first, then photo, exactly like ChatActivity's header.
+     * Safe from any thread; a hit (already decoded) is a no-op. {@code high}: tapped chat (HIGH) vs scroll-ahead (LOW).
+     */
+    public static void warmHeader(Context ctx, @Nullable String thumb, @Nullable String photo, boolean high) {
+        if (ctx == null) return;
+        final String src = (thumb != null && !thumb.isEmpty()) ? thumb : photo;
+        if (src == null || src.isEmpty()) return;
+        final Context app = ctx.getApplicationContext();
+        final String url = url(app, src, 0L);
+        if (url == null || url.isEmpty()) return;
+        if (PIPELINE.peek(app, url) != null) return;                    // already decoded: nothing to do
+        if (!high && HEADER_WARMED.contains(url)) return;               // scroll-ahead: asked once already
+        if (HEADER_WARMED.size() > 256) HEADER_WARMED.clear();          // bounded; correctness never depends on it
+        HEADER_WARMED.add(url);
+        PIPELINE.bind(app, url, cdnPx(app, TIER), high ? Priority.HIGH : Priority.LOW, WARM_CB);
+        // The partner's in-bubble avatar (24dp inline tier) is bound from the same source url
+        // (ChatActivity -> pagingAdapter.setPartnerPhotoUrl): warm it too so the bubbles' first draw hits.
+        if (high) prefetchBatch(app, java.util.Collections.singleton(src));
+    }
+
     /** Synchronous L1/L2 peek for a row URL — null on miss (never decodes, never blocks). */
     @Nullable
     public static Bitmap peekRow(Context ctx, String url) {

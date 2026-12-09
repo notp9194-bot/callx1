@@ -13,10 +13,11 @@
 
     <ImageView
         android:id="@+id/iv_carousel_play_overlay"
-        android:layout_width="56dp"
-        android:layout_height="56dp"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
         android:layout_gravity="center"
-        android:src="@drawable/ic_play_circle"
+        android:padding="6dp"
+        android:src="@drawable/ic_play_rounded"
         android:tint="#CCFFFFFF"
         android:visibility="gone"
         android:contentDescription="Play video"/>

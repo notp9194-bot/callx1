@@ -29,7 +29,7 @@ public final class TabOpenPerfLog {
     public static synchronized void mark(String label) {
         long ms = android.os.SystemClock.elapsedRealtime() - base();
         String line = label + " = " + ms + " ms";
-        android.util.Log.d("TabOpenPerf", line);
+        if (com.callx.app.core.BuildConfig.DEBUG) android.util.Log.d("TabOpenPerf", line);   // v1245: buffer (on-device viewer) stays in all builds
         sb.append(line).append('\n');
         if (sb.length() > MAX_CHARS) sb.delete(0, sb.length() - MAX_CHARS);
     }

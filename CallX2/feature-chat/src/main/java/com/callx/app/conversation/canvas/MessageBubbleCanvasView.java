@@ -2444,6 +2444,9 @@ public class MessageBubbleCanvasView extends View {
     String audioSeed = "";
     float audioProgress = 0f;   // 0..1 played fraction, drives waveform fill + seek
     boolean audioPlaying = false;
+    String audioSpeedLabel = "1\u00D7";               // v1238: speed pill text (pill only drawn while playing)
+    final RectF audioSpeedRect = new RectF();         // pill bounds (right column, just above the time/tick footer)
+    final RectF audioSpeedHitRect = new RectF();      // forgiving tap target around the pill
     String audioElapsedText = ""; // "m:ss" while playing; empty when idle (mirrors legacy tv_audio_dur, which never shows a total duration upfront)
     final Paint audioBtnBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint audioBtnIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -4549,7 +4552,6 @@ public class MessageBubbleCanvasView extends View {
         reelPlayIconPaint.setColor(REEL_PLAY_ICON_COLOR);
         reelPlayIconPaint.setTextSize(REEL_PLAY_ICON_SP * density);
         reelPlayIconPaint.setTextAlign(Paint.Align.CENTER);
-        reelPlayIconPaint.setShadowLayer(6f * density, 0f, 1f * density, REEL_SHADOW_COLOR);
         reelCaptionPaint.setColor(REEL_CAPTION_COLOR);
         reelCaptionPaint.setTextSize(REEL_CAPTION_TEXT_SP * density);
         reelCaptionPaint.setShadowLayer(3f * density, 0f, 1f * density, REEL_SHADOW_COLOR);
@@ -5544,6 +5546,14 @@ public class MessageBubbleCanvasView extends View {
 
     /** v980: last whole-pixel played width drawn while playing (-1 = unknown) - see setAudioProgress(). */
     private int audioPlayedPx = -1;
+
+    /** v1238: speed pill text ("1×", "1.5×", "2×", "0.5×"). Cheap no-op when unchanged; only the audio row is redrawn. */
+    public void setAudioSpeedLabel(@Nullable String label) {
+        final String next = label != null ? label : "1\u00D7";
+        if (next.equals(this.audioSpeedLabel)) return;
+        this.audioSpeedLabel = next;
+        if (isAudio && audioPlaying) invalidateAudioRow();
+    }
 
     /** Elapsed "m:ss" label shown next to the waveform while playing; pass "" to clear it back to idle (mirrors legacy tv_audio_dur, which never shows a total duration upfront — only the live elapsed time once playback starts). */
     public void setAudioElapsedText(@Nullable String text) {
@@ -9780,15 +9790,14 @@ public class MessageBubbleCanvasView extends View {
             // sLastKnownMaxTextWidth for text (see its javadoc above).
             sLastKnownAudioWaveformWidthPx = Math.round(audioWaveformRect.width());
             sLastKnownAudioWaveformHeightPx = Math.round(audioWaveformRect.height());
-            // v979: the play triangle only depends on the button rect -> build it once per layout pass instead of
-            // reset()+4 path ops on every re-record (AudioRenderer.drawRow just draws it now).
-            final float tcx = audioBtnRect.centerX(), tcy = audioBtnRect.centerY();
-            final float triR = (AUDIO_PLAY_TRIANGLE_DP * density) / 2f;
-            audioPlayTrianglePath.reset();
-            audioPlayTrianglePath.moveTo(tcx - triR * 0.5f, tcy - triR * 0.85f);
-            audioPlayTrianglePath.lineTo(tcx - triR * 0.5f, tcy + triR * 0.85f);
-            audioPlayTrianglePath.lineTo(tcx + triR * 0.95f, tcy);
-            audioPlayTrianglePath.close();
+            // v1237: play glyph is the shared PlayGlyph (AudioRenderer.drawRow) -> no per-layout path build.
+            // v1238: speed pill lives in the right column (same 36dp the elapsed label uses), bottom-aligned with the
+            // button row so it sits right above the time/tick footer. Elapsed label moves to the column's top half.
+            final float pillW = 34f * density, pillH = 16f * density;
+            final float colRight = bubbleLeft + bubbleWidth - hPad;
+            audioSpeedRect.set(colRight - pillW, rowTop + btnSize - pillH, colRight, rowTop + btnSize);
+            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 8f * density,
+                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 4f * density);
         }
 
         if (isMedia) {
@@ -11599,16 +11608,7 @@ public class MessageBubbleCanvasView extends View {
         float cx = replyThumbDstRect.centerX(), cy = replyThumbDstRect.centerY();
         float r = 10f * density;
         canvas.drawCircle(cx, cy, r, replyPlayBgPaint);
-        if (!replyPlayPathValid) {
-            float t = r * 0.5f;
-            replyPlayPath.rewind();
-            replyPlayPath.moveTo(cx - t * 0.55f, cy - t);
-            replyPlayPath.lineTo(cx - t * 0.55f, cy + t);
-            replyPlayPath.lineTo(cx + t * 0.9f, cy);
-            replyPlayPath.close();
-            replyPlayPathValid = true;
-        }
-        canvas.drawPath(replyPlayPath, replyPlayFgPaint);
+        PlayGlyph.draw(canvas, cx, cy, r, replyPlayFgPaint);   // v1237: shared rounded play glyph
     }
 
     private void drawReplyExpiredLabel(Canvas canvas) {
@@ -12122,6 +12122,11 @@ public class MessageBubbleCanvasView extends View {
         }
         if (isAudio) {
             int action = event.getActionMasked();
+            if (audioPlaying && action == MotionEvent.ACTION_UP && audioSpeedHitRect.contains(event.getX(), event.getY())) {
+                cancelPendingLongPress(event);   // v1238: speed pill (checked first: its hit rect overlaps the row's right edge)
+                if (clickListener != null) clickListener.onAudioSpeedClick();
+                return true;
+            }
             if (action == MotionEvent.ACTION_UP && audioBtnRect.contains(event.getX(), event.getY())) {
                 cancelPendingLongPress(event);
                 if (clickListener != null) clickListener.onAudioPlayPauseClick();

@@ -53,6 +53,8 @@ public interface OnBubbleClickListener {
     default void onVoiceCaptionDownloadClick() {}
     /** Dragged/tapped the waveform on an audio bubble (bindAudio only) — fraction is 0..1 of the track; caller should seek MediaPlayer to it. The view already updated its own progress bar optimistically. */
     default void onAudioSeek(float fraction) {}
+    /** Tapped the playback-speed pill on an audio bubble (only visible while it plays) — caller cycles 1x -> 1.5x -> 2x -> 0.5x and applies it to the MediaPlayer. */
+    default void onAudioSpeedClick() {}
     /** Tapped the "View Contact" row on a contact card (bindContact only) — caller should open the system Contacts app / dialer for this contact's phone number, same as the legacy btnViewContact click listener. */
     default void onContactViewClick() {}
     /** Tapped the "Open in Maps" row on a location card (bindLocation only) — caller should launch a maps app (or geo: intent) for this location's coordinates, same as the legacy btnOpenMaps click listener. */

@@ -1421,7 +1421,7 @@ public final class AttachSheetRecentMediaBinder {
             circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
             circle.setColor(0x80000000);
             play.setBackground(circle);
-            play.setImageResource(R.drawable.ic_play_circle);
+            play.setImageResource(R.drawable.ic_play_rounded);
             play.setPadding(playPad, playPad, playPad, playPad);
             play.setContentDescription(activity.getString(R.string.attach_preview_play));
             android.widget.FrameLayout.LayoutParams plyLp = new android.widget.FrameLayout.LayoutParams(

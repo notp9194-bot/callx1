@@ -479,8 +479,7 @@ public class ReelSequenceActivity extends AppCompatActivity {
                 tvCompositingStatus.setText("Preparing sequence…");
             });
 
-            // Small delay for UX continuity
-            try { Thread.sleep(400); } catch (InterruptedException ignored) {}
+            // v1244: removed the artificial 400 ms Thread.sleep ("UX continuity") - pure added latency before the editor opens.
 
             runOnUiThread(() -> {
                 pbCompositing.setProgress(100);

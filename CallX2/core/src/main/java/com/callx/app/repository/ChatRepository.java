@@ -140,6 +140,13 @@ public class ChatRepository {
             }
             mExecutor.execute(() -> {
                 try {
+                    // v1242: deleted-for-me ids go in BEFORE the snapshot is seeded (merge, never replaces), so a
+                    // scroll-warmed chat has the resurrection guard too, not only the tapped one (ChatOpenPrefetch).
+                    // One small indexed query per chat that is not warm yet; empty for groups.
+                    try {
+                        List<String> hid = mDb.messageDao().getHiddenMessageIds(chatId);
+                        if (hid != null && !hid.isEmpty()) LastMessagesCache.getInstance().markHidden(chatId, hid);
+                    } catch (Throwable ignored) { /* best effort */ }
                     if (LastMessagesDiskCache.loadIntoMemory(mAppContext, accountUid, chatId)
                             || LastMessagesCache.getInstance().has(chatId)) {
                         return;

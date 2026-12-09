@@ -12,7 +12,9 @@ public final class OpenPerfLog {
     private OpenPerfLog() {}
 
     public static synchronized void add(String line) {
-        android.util.Log.d("OpenPerf", line);
+        // v1245: logcat only in debug builds (a syscall per mark on the open path). The in-memory buffer below is kept in
+        // every build: the on-device "open timing" viewers (ChatActivity / MainActivity dialogs) read it, no adb needed.
+        if (com.callx.app.core.BuildConfig.DEBUG) android.util.Log.d("OpenPerf", line);
         sb.append(line).append('\n');
         if (sb.length() > MAX_CHARS) sb.delete(0, sb.length() - MAX_CHARS);
     }

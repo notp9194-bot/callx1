@@ -56,6 +56,30 @@ final class AudioRenderer {
     }
 
     /** Full audio bubble content (row + footer) — used when the bubble is idle / cached. */
+    // v1238: playback-speed pill. Renderer-owned paints, colours follow the bubble's text colour; drawn only while playing.
+    private final Paint pillBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pillTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private float pillTextSizePx = -1f;
+
+    private void drawSpeedPill(Canvas canvas) {
+        final float d = host.density;
+        if (pillTextSizePx != 10f * d) {
+            pillTextSizePx = 10f * d;
+            pillTextPaint.setTextSize(pillTextSizePx);
+            pillTextPaint.setTextAlign(Paint.Align.CENTER);
+            pillTextPaint.setFakeBoldText(true);
+        }
+        final int base = host.audioDurPaint.getColor() | 0xFF000000;
+        pillBgPaint.setColor(base);
+        pillBgPaint.setAlpha(46);
+        pillTextPaint.setColor(base);
+        final android.graphics.RectF r = host.audioSpeedRect;
+        final float rad = r.height() / 2f;
+        canvas.drawRoundRect(r, rad, rad, pillBgPaint);
+        canvas.drawText(host.audioSpeedLabel, r.centerX(),
+                r.centerY() - (pillTextPaint.ascent() + pillTextPaint.descent()) / 2f, pillTextPaint);
+    }
+
     void draw(Canvas canvas, int hPad, int vPad) {
         drawRow(canvas, hPad, vPad);
         host.drawFooter(canvas, host.bubbleRect.bottom - vPad * 0.4f, host.bubbleRect.right - hPad);
@@ -80,8 +104,8 @@ final class AudioRenderer {
             canvas.drawRoundRect(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f,
                     barW / 3f, barW / 3f, host.audioBtnIconPaint);
         } else {
-            // v979: path is built once per layout pass (MessageBubbleCanvasView layout, isAudio branch)
-            canvas.drawPath(host.audioPlayTrianglePath, host.audioBtnIconPaint);
+            // v1237: shared rounded play glyph; nothing to build per layout pass any more
+            PlayGlyph.draw(canvas, cx, cy, (MessageBubbleCanvasView.AUDIO_PLAY_TRIANGLE_DP * host.density) * 0.85f, host.audioBtnIconPaint);
         }
 
         // ── Waveform ── PERF: bar shape comes from the shared static
@@ -160,9 +184,12 @@ final class AudioRenderer {
         // past the waveform; empty (idle) until playback actually starts,
         // same as the legacy tv_audio_dur.
         if (!host.audioElapsedText.isEmpty()) {
-            float baselineY = host.audioWaveformRect.centerY()
-                    - (host.audioDurPaint.ascent() + host.audioDurPaint.descent()) / 2f;
+            // v1238: label sits in the top half of the right column; the speed pill takes the bottom half
+            float labelCy = host.audioSpeedRect.isEmpty() ? host.audioWaveformRect.centerY()
+                    : host.audioBtnRect.top + 11f * host.density;
+            float baselineY = labelCy - (host.audioDurPaint.ascent() + host.audioDurPaint.descent()) / 2f;
             canvas.drawText(host.audioElapsedText, host.bubbleRect.right - hPad, baselineY, host.audioDurPaint);
         }
+        if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) drawSpeedPill(canvas);
     }
 }

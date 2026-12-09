@@ -128,3 +128,9 @@
 -keep class com.tom_roush.pdfbox.filter.** { *; }
 -keep class com.tom_roush.pdfbox.android.** { *; }
 -keep class com.tom_roush.fontbox.** { *; }
+
+# ── v1245: strip verbose/debug logging from release (call + its string-concat args). i/w/e are kept. ──
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

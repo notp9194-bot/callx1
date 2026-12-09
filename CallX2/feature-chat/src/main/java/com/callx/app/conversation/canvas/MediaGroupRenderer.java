@@ -36,8 +36,6 @@ final class MediaGroupRenderer {
     // v1056: play triangle built ONCE around (0,0) for the current radius and stamped per cell with a translate
     // (was Path.reset() + moveTo + 2x lineTo + close on every video cell, every re-record). Own Path: the host's
     // groupPlayTrianglePath is shared with MediaRenderer's single-video glyph.
-    private final android.graphics.Path playTriPath = new android.graphics.Path();
-    private float playTriR = -1f;
     // v1056: "+N" overflow label — string rebuilt only when N changes.
     private String moreLabel;
     private int moreLabelCount = -1;
@@ -249,18 +247,8 @@ final class MediaGroupRenderer {
                 canvas.drawCircle(cx, cy, circleR - host.groupPlayRingPaint.getStrokeWidth() / 2f, host.groupPlayRingPaint);
 
                 float triR = (MessageBubbleCanvasView.GROUP_PLAY_TRIANGLE_DP * host.density) / 2f;
-                if (playTriR != triR) {
-                    playTriPath.reset();
-                    playTriPath.moveTo(-triR * 0.5f, -triR * 0.8f);
-                    playTriPath.lineTo(-triR * 0.5f, triR * 0.8f);
-                    playTriPath.lineTo(triR * 0.9f, 0f);
-                    playTriPath.close();
-                    playTriR = triR;
-                }
-                canvas.save();
-                canvas.translate(cx, cy);
-                canvas.drawPath(playTriPath, host.groupPlayTrianglePaint);
-                canvas.restore();
+                // v1237: shared rounded play glyph (same shape as the UserReelsActivity grid button)
+                PlayGlyph.draw(canvas, cx, cy, triR * 1.6f, host.groupPlayTrianglePaint);
 
                 boolean hasItemCaption = item.caption != null && !item.caption.isEmpty();
                 if (item.duration != null && !item.duration.isEmpty()) {

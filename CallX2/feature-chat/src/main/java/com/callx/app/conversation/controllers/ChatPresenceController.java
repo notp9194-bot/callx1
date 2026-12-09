@@ -181,7 +181,10 @@ public class ChatPresenceController {
         // and typing strip on first open. User sees these on the very first frame.
         watchPartnerStatus();
         watchTyping();
-        markMessagesRead();
+        // v1242: markMessagesRead() is NOT called here any more. ChatActivity.onDbReady() already calls it (via
+        // markMessagesReadOnOpen) right after the first pager attaches - with the DB guaranteed ready. This early
+        // call ran too (before the DB on a cold open, so its Room update was silently skipped) and sent a SECOND
+        // contacts/{me}/{partner}/unread = 0 write for every open with unread > 0.
         setupBannerTap();
         refreshPrivacyFlagsAsync();
 
