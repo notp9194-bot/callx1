@@ -5291,7 +5291,9 @@ public class MessagePagingAdapter
         if (isCanvasEligible(m, sentFlag)) {
             return sentFlag ? TYPE_CANVAS_SENT : TYPE_CANVAS_RECEIVED;
         }
-        return sentFlag ? TYPE_SENT : TYPE_RECEIVED;
+        if (sentFlag) { sLegacySentSeen = true; return TYPE_SENT; }
+        sLegacyRecvSeen = true;
+        return TYPE_RECEIVED;
     }
 
     /**
@@ -5567,7 +5569,7 @@ public class MessagePagingAdapter
         int haveSent     = pool.getRecycledViewCount(TYPE_CANVAS_SENT);
         int haveReceived = pool.getRecycledViewCount(TYPE_CANVAS_RECEIVED);
         for (int i = haveSent; i < countPerType; i++) {
-            VH svh = onCreateViewHolder(parent, TYPE_CANVAS_SENT);
+            VH svh = createViewHolder(parent, TYPE_CANVAS_SENT);
             if (svh.canvasView != null) svh.canvasView.presetGroupSenderAvatarPlaceholder();
             pool.putRecycledView(svh);
         }
@@ -5581,7 +5583,7 @@ public class MessagePagingAdapter
         com.callx.app.conversation.canvas.MessageBubbleCanvasView
                 .prewarmGroupAvatarPlaceholder(parent.getContext());
         for (int i = haveReceived; i < countPerType; i++) {
-            VH vh = onCreateViewHolder(parent, TYPE_CANVAS_RECEIVED);
+            VH vh = createViewHolder(parent, TYPE_CANVAS_RECEIVED);
             if (vh.canvasView != null) {
                 vh.canvasView.presetGroupSenderAvatarPlaceholder();
             }
@@ -5592,7 +5594,7 @@ public class MessagePagingAdapter
         // instead of inside the first fling.
         final int haveDate = pool.getRecycledViewCount(TYPE_DATE_SEPARATOR);
         for (int i = haveDate; i < Math.min(2, countPerType); i++) {
-            pool.putRecycledView(onCreateViewHolder(parent, TYPE_DATE_SEPARATOR));
+            pool.putRecycledView(createViewHolder(parent, TYPE_DATE_SEPARATOR));
         }
     }
 
@@ -5606,7 +5608,9 @@ public class MessagePagingAdapter
                                               @NonNull RecyclerView.RecycledViewPool pool,
                                               int countPerType) {
         if (pool.getRecycledViewCount(TYPE_CANVAS_SENT) < countPerType) {
-            VH svh = onCreateViewHolder(parent, TYPE_CANVAS_SENT);
+            sWarmCreate = true;
+            VH svh;
+            try { svh = createViewHolder(parent, TYPE_CANVAS_SENT); } finally { sWarmCreate = false; }
             if (svh.canvasView != null) svh.canvasView.presetGroupSenderAvatarPlaceholder();
             pool.putRecycledView(svh);
             return true;
@@ -5614,13 +5618,33 @@ public class MessagePagingAdapter
         if (pool.getRecycledViewCount(TYPE_CANVAS_RECEIVED) < countPerType) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
                     .prewarmGroupAvatarPlaceholder(parent.getContext());
-            VH vh = onCreateViewHolder(parent, TYPE_CANVAS_RECEIVED);
+            sWarmCreate = true;
+            VH vh;
+            try { vh = createViewHolder(parent, TYPE_CANVAS_RECEIVED); } finally { sWarmCreate = false; }
             if (vh.canvasView != null) vh.canvasView.presetGroupSenderAvatarPlaceholder();
             pool.putRecycledView(vh);
             return true;
         }
+        // v1280: legacy XML rows (viewType 1/2) cost ~25 ms each to inflate. Once ANY such row has been seen in this
+        // process (sLegacySentSeen/sLegacyRecvSeen are static, so a 2nd chat open already knows), keep ONE warm
+        // holder per type in the pool, built in an idle slot instead of inside a scroll frame.
+        if (sLegacySentSeen && pool.getRecycledViewCount(TYPE_SENT) < 1) {
+            sWarmCreate = true;
+            try { pool.putRecycledView(createViewHolder(parent, TYPE_SENT)); } finally { sWarmCreate = false; }
+            return true;
+        }
+        if (sLegacyRecvSeen && pool.getRecycledViewCount(TYPE_RECEIVED) < 1) {
+            sWarmCreate = true;
+            try { pool.putRecycledView(createViewHolder(parent, TYPE_RECEIVED)); } finally { sWarmCreate = false; }
+            return true;
+        }
         return false;
     }
+
+    /** v1280: true only while the idle warm-up itself is inside onCreateViewHolder (so the perf report can split warm vs scroll-time creates). */
+    private static volatile boolean sWarmCreate;
+    /** v1280: a legacy (XML) sent/received row was bound at least once in this process. */
+    private static volatile boolean sLegacySentSeen, sLegacyRecvSeen;
 
     @NonNull
     @Override
@@ -5633,7 +5657,7 @@ public class MessagePagingAdapter
             com.callx.app.debug.BubblePerfStats.create(_cdt);
             final RecyclerView.RecycledViewPool _p = sSharedCanvasPool;
             com.callx.app.debug.BubblePerfStats.createType(viewType, _cdt,
-                    _p == null ? 0 : _p.getRecycledViewCount(viewType));
+                    sWarmCreate ? -1 : (_p == null ? 0 : _p.getRecycledViewCount(viewType)));
         }
         return _r;
     }

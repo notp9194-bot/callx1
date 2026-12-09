@@ -3592,8 +3592,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 // stepped: ~3.5ms per idle slot, never one 100ms block
                 // v936: 10 per hot type (was 6) on normal-RAM devices: perf report showed ~450 onCreateViewHolder (avg 1.7 ms, 17 GCs)
                 // in one scroll; still one holder per idle slot, never a main-thread block. Low-RAM keeps 6.
+                // v1280: never build holders while the list is moving (that is exactly the jank we are avoiding);
+                // stay armed and top the pool up the moment the list is idle again.
+                if (binding.rvMessages.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return true;
                 return pagingAdapter.warmUpRecycledViewPoolStep(binding.rvMessages, warmupPool,
-                        com.callx.app.utils.DeviceTier.isLowRamDevice(ChatActivity.this) ? 6 : 10);
+                        com.callx.app.utils.DeviceTier.isLowRamDevice(ChatActivity.this) ? 6 : 12);
             }
         });
     }

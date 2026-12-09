@@ -34,11 +34,11 @@ public final class BubblePerfStats {
     /** onCreateViewHolder cost (main thread). crSlow = creations over 2 ms. */
     public static void create(long ns) { crN++; crNs += ns; if (ns > crMax) crMax = ns; if (ns > 2_000_000L) crSlow++; }
     // v937: creates by viewType + how many were made while the pool already had holders of that type (should be 0)
-    private static final java.util.HashMap<Integer, long[]> crType = new java.util.HashMap<>();   // [n, ns, poolHadSome]
+    private static final java.util.HashMap<Integer, long[]> crType = new java.util.HashMap<>();   // [n, ns, poolHadSome, warmCreates]
     public static void createType(int viewType, long ns, int pooled) {
         long[] a = crType.get(viewType);
-        if (a == null) { if (crType.size() >= 16) return; crType.put(viewType, a = new long[3]); }
-        a[0]++; a[1] += ns; if (pooled > 0) a[2]++;
+        if (a == null) { if (crType.size() >= 16) return; crType.put(viewType, a = new long[4]); }
+        a[0]++; a[1] += ns; if (pooled < 0) a[3]++; else if (pooled > 0) a[2]++;
     }
     /** RecyclerView scroll state mirror (main thread writes, frame thread reads): 0 idle, 1 drag, 2 settle. */
     private static volatile int scrollState = 0;
@@ -538,7 +538,8 @@ public final class BubblePerfStats {
         for (java.util.Map.Entry<Integer, long[]> e : crType.entrySet()) {
             long[] a = e.getValue();
             sb.append("  create viewType=").append(e.getKey()).append(": n=").append(a[0]).append(" avg=").append(us(a[0], a[1]))
-              .append(" us  poolHadSome=").append(a[2]).append('\n');
+              .append(" us  poolHadSome=").append(a[2]).append("  idleWarm=").append(a[3])
+              .append("  scrollTime=").append(a[0] - a[3]).append('\n');
         }
         sb.append("GC during run: count=").append(rtStat("art.gc.gc-count") - gcCount0)
           .append("  blocking=").append(rtStat("art.gc.blocking-gc-count") - gcBlk0)
