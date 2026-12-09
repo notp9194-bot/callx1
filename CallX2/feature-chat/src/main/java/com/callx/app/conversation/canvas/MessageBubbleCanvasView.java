@@ -1309,6 +1309,7 @@ public class MessageBubbleCanvasView extends View {
                     - (AUDIO_BTN_SIZE_DP + AUDIO_VOICE_GLYPH_GAP_DP + AUDIO_VOICE_GLYPH_SLOT_DP + AUDIO_ROW_GAP_DP + AUDIO_DUR_WIDTH_DP) * dm.density);
             sLastKnownAudioWaveformHeightPx = Math.round(AUDIO_WAVEFORM_HEIGHT_DP * dm.density);
             AudioRenderer.prewarmVoiceMicAsync(dm.density);   // v1267+: mic disc baked off-main
+            AudioRenderer.prewarmMusicTileAsync(dm.density);   // v1278 (#5): song tile too
         } catch (Exception ignored) {
             // Leave at -1 — precompute simply stays disabled until the
             // first real bind, exactly like before this fix.
@@ -3806,6 +3807,7 @@ public class MessageBubbleCanvasView extends View {
             putMediaNode(key, n);
             sRenderCacheMisses++;
             if (_pt != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt);
+            if (isAudio) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_REC_AUDIO, System.nanoTime() - _pt);   // v1278
         }
         sharedNode = n;
         sharedNodeW = w; sharedNodeH = h;
@@ -3850,6 +3852,7 @@ public class MessageBubbleCanvasView extends View {
             putAudioNode(new AudioKey(key), n);   // v1268: stored key = immutable copy; the probe is reused
             sRenderCacheMisses++;
             if (_pt != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt);
+            if (isAudio) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_REC_AUDIO, System.nanoTime() - _pt);   // v1278
         }
         sharedNode = n;
         sharedNodeW = w; sharedNodeH = h;
@@ -3893,6 +3896,7 @@ public class MessageBubbleCanvasView extends View {
             putSharedNode(key, n);
             sRenderCacheMisses++;
             if (_pt != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt);
+            if (isAudio) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_REC_AUDIO, System.nanoTime() - _pt);   // v1278
         }
         sharedNode = n;
         sharedNodeW = w; sharedNodeH = h;
@@ -5473,6 +5477,7 @@ public class MessageBubbleCanvasView extends View {
         // on every status/payload/scroll-back rebind). Every bind*() resets isAudio, so isAudio==true here means the
         // previous bind on this view WAS this audio bubble. Idle only: a playing/seeking bubble takes the full path.
         final boolean wantMusic = musicTitle != null;
+        com.callx.app.debug.BubblePerfStats.ac(wantMusic ? com.callx.app.debug.BubblePerfStats.A_BIND_MUSIC : com.callx.app.debug.BubblePerfStats.A_BIND_VOICE);   // v1278 report
         // v1264 (#4): a PLAYING bubble takes the same shortcut (reaction / tick / payload rebind): play icon, progress, elapsed
         // label and the baked node stay exactly as they are -> no re-measure, no re-record. audioBindKeptLive tells the adapter.
         audioBindKeptLive = false;
@@ -5481,11 +5486,14 @@ public class MessageBubbleCanvasView extends View {
                 && this.sent == isSent && this.read == isRead && this.delivered == isDelivered
                 && (seed != null ? seed : "").equals(this.audioSeed)
                 && (timeText != null ? timeText : "").equals(this.footerTimeText)
-                && textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)
-                && audioBtnBgPaint.getColor() == com.callx.app.utils.BubbleColorStore.goldAccent(isSent, AUDIO_BTN_BG_COLOR)) {
+                && audioColorEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)
+                && audioColorSent == isSent) {   // v1278 PERF (#4): ONE int compare replaces getTextColor() + goldAccent() on every rebind
             audioBindKeptLive = audioPlaying;
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_VIEW_FAST);
             return;
         }
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_VIEW_FULL);
+        final boolean audioWasBound = isAudio;   // v1278 (#4)
         lastBindWasPlainText = false;
         this.isMedia = false;
         this.isMediaGroup = false;
@@ -5520,9 +5528,13 @@ public class MessageBubbleCanvasView extends View {
         // a different seed goes through the shared per-seed cache so every holder of one note shares ONE array.
         final String newSeed = seed != null ? seed : "";
         if (wantMusic) this.audioLevels = NO_LEVELS;
-        else if (!(audioLevels.length == AUDIO_BAR_COUNT && newSeed.equals(this.audioSeed))) this.audioLevels = generateAudioLevels(seed, AUDIO_BAR_COUNT);
+        else if (!(audioLevels.length == AUDIO_BAR_COUNT && newSeed.equals(this.audioSeed))) {
+            final long _lt = com.callx.app.debug.BubblePerfStats.t();
+            this.audioLevels = generateAudioLevels(seed, AUDIO_BAR_COUNT);
+            com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_LEVELS_GEN, _lt);
+        } else com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_LEVELS_REUSE);
         this.audioSeed = newSeed;
-        if (wantMusic) AudioRenderer.prewarmMusicTile(density);   // v1266 (#9): tile bitmap exists before the first song draw
+        if (wantMusic) AudioRenderer.prewarmMusicTileAsync(density);   // v1278 (#5): baked off-main (was main-thread prewarmMusicTile)
         this.audioProgress = 0f;
         this.audioPlaying = false;
         this.audioElapsedText = "";
@@ -5530,9 +5542,15 @@ public class MessageBubbleCanvasView extends View {
         this.audioScrubUntilMs = 0L;
 
         Context ctx = getContext();
+        // v1278 PERF (#4): same view, same side, same theme epoch -> every colour below is already applied (they are pure
+        // functions of side + epoch). Only the tick colour depends on 'read', so it stays outside the skip.
+        final int colorEpoch = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;
+        final boolean colorsCurrent = audioWasBound && audioColorEpoch == colorEpoch && audioColorSent == sent;
+        tickPaint.setColor(ChatThemeManager.getTickColor(read));
+        com.callx.app.debug.BubblePerfStats.ac(colorsCurrent ? com.callx.app.debug.BubblePerfStats.A_COLOR_SKIP : com.callx.app.debug.BubblePerfStats.A_COLOR_APPLY);
+        if (!colorsCurrent) {
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
         applyFooterColor();
-        tickPaint.setColor(ChatThemeManager.getTickColor(read));
         // Waveform idle bars derive from the bubble's own text color so they
         // stay readable on both a colored sent bubble and a light received
         // one (the legacy AudioWaveformView hardcoded white-based colors,
@@ -5547,9 +5565,11 @@ public class MessageBubbleCanvasView extends View {
         applyAudioAccent();
         audioDurPaint.setColor(textPaint.getColor());
         audioDurPaint.setAlpha(180);
+        }   // end !colorsCurrent
 
         bubbleDrawable = sharedBubbleDrawable(ctx, sent, false, density);
         resolveReplyColors(ctx);
+        audioColorEpoch = colorEpoch; audioColorSent = sent;   // v1278 (#4)
 
         textLayout = null;
         requestLayoutIfSizeChanged();
@@ -5571,6 +5591,7 @@ public class MessageBubbleCanvasView extends View {
      * canvas view is bound — no new call site needed there).
      */
     public void setAudioPlaying(boolean playing) {
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PLAYSTATE);
         if (!isAudio && isMedia && voiceUrl != null && !voiceUrl.isEmpty()) {
             if (this.isVoicePlaying == playing) return;
             this.isVoicePlaying = playing;
@@ -5627,6 +5648,7 @@ public class MessageBubbleCanvasView extends View {
 
     /** Cheap path — called every playback tick (e.g. every 250ms). No layout/measure work, draw-only, same precedent as AudioWaveformView.setProgress(). */
     public void setAudioProgress(float fraction) {
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PROGRESS);
         // v981: while the finger is scrubbing the waveform it OWNS the progress - the 250 ms playback tick used to
         // overwrite it with the player's (not yet seeked) position -> the played fill jittered back and forth.
         if (audioScrubUntilMs != 0L) {
@@ -5715,6 +5737,7 @@ public class MessageBubbleCanvasView extends View {
     /** v1262 PERF: a playing voice note's tick only changes the played slice [oldPx, px] of the waveform (the played mask is
      *  clipped to exactly that width) -> dirty just that strip (+AA pad) instead of button + waveform + label + pill. */
     private void invalidateVoiceProgressStrip(int oldPx, int px) {
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_INV_VSTRIP);
         final float pad = 2f * density;
         final float lo, hi;
         if (oldPx < 0) { lo = 0f; hi = audioWaveformRect.width(); }   // unknown previous state (first tick / after a seek) -> whole waveform
@@ -5727,6 +5750,7 @@ public class MessageBubbleCanvasView extends View {
     /** v1262 PERF: the m:ss label changes 1x/s while playing -> repaint only its slot (voice: bottom-line left part; song: the
      *  tile, where the elapsed time is drawn) instead of the whole row. Only valid while the live overlay draws the row. */
     private void invalidateAudioLabel() {
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_INV_LABEL);
         final float pad = 3f * density;
         if (audioMusic) {
             audioDirtyRect.set((int) (audioTileRect.left - pad), (int) (audioTileRect.top - pad),
@@ -5740,6 +5764,7 @@ public class MessageBubbleCanvasView extends View {
 
     /** v1256: dirty rect = the music seekbar track + thumb (thumb radius 5.5dp, so 9dp each side covers AA bleed). */
     private void invalidateMusicSeekStrip() {
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_INV_MSEEK);
         final float padX = 9f * density, padY = 9f * density;
         final float cy = audioWaveformRect.centerY();
         audioDirtyRect.set((int) (audioWaveformRect.left - padX), (int) (cy - padY),
@@ -5835,6 +5860,7 @@ public class MessageBubbleCanvasView extends View {
      * that first layout has happened).
      */
     private void invalidateAudioRow() {
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_INV_ROW);
         // PERF ADV: the outer full-bubble cache is now only bypassed while
         // audioPlaying is true (see onDraw's audioTicking). That means once
         // playback stops, caching resumes on the very next draw — so the
@@ -7925,6 +7951,8 @@ public class MessageBubbleCanvasView extends View {
     // v1269 PERF: accent only depends on (side, BubbleColorStore epoch) -> a rebind at the same colour skips goldAccent/readableOn,
     // 4 paint writes and the mic-cache lookup. Epoch is per side and bumped on uiMode / colour change, so theme switches still re-run it.
     private int accentEpoch = -1;
+    private int audioColorEpoch = -1;       // v1278 (#4): theme epoch the audio paints were last applied at
+    private boolean audioColorSent;
     private boolean accentSent;
     private void applyAudioAccent() {
         final int ep = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;
@@ -9011,7 +9039,7 @@ public class MessageBubbleCanvasView extends View {
         }
         final long _dt = System.nanoTime() - _t;
         com.callx.app.debug.OpenPerfLog.acc("bubble.onMeasure", _dt);
-        if (com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.measure(_dt);
+        if (com.callx.app.debug.BubblePerfStats.on) { com.callx.app.debug.BubblePerfStats.measure(_dt); if (isAudio) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_MEAS_AUDIO, _dt); }
     }
 
     private void onMeasureInner(int widthMeasureSpec, int heightMeasureSpec) {
@@ -10867,6 +10895,7 @@ public class MessageBubbleCanvasView extends View {
                 fullBubbleEmptyRecord = !fullBubbleRenderNode.hasDisplayList();
                 android.os.Trace.endSection();
                 if (_pt != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt);
+                if (isAudio) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_REC_AUDIO, System.nanoTime() - _pt);   // v1278
                 if (isVideoMedia && com.callx.app.debug.BubblePerfStats.on) {
                     com.callx.app.debug.BubblePerfStats.videoRec(); // v878
                     com.callx.app.debug.BubblePerfStats.videoRecWhy(fullBubbleDirty); // v880
@@ -10893,6 +10922,7 @@ public class MessageBubbleCanvasView extends View {
             drawBubbleContent(pc);
             fullBubblePicture.endRecording();
             if (_pt2 != 0L) com.callx.app.debug.BubblePerfStats.rec(System.nanoTime() - _pt2);
+            if (isAudio) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_REC_AUDIO, System.nanoTime() - _pt2);   // v1278
             if (isVideoMedia && com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.videoRec(); // v878
             fullBubbleDirty    = false;
             fullBubblePictureW = w;

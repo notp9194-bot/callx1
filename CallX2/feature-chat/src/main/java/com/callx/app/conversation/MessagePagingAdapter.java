@@ -1045,6 +1045,7 @@ public class MessagePagingAdapter
         if (failedAt != null && android.os.SystemClock.elapsedRealtime() - failedAt < 20_000L) return;
         // v1256 PERF: one reusable Runnable per holder (was: a new lambda + capture set per bind). The params live on the
         // holder; a rebind simply overwrites them and re-posts, recycle removes the pending post.
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_ADL_SCHED);
         h.adlUrl = aUrl;
         h.adlKeyEnc = m.mediaKeyEnc;
         h.adlSender = m.senderId;
@@ -1058,6 +1059,7 @@ public class MessagePagingAdapter
                 // v1270: mid-fling -> wait (don't fetch rows that are only passing by)
                 final RecyclerView __rv = attachedRecyclerView;
                 if (__rv != null && __rv.getScrollState() == RecyclerView.SCROLL_STATE_SETTLING) {
+                    com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_ADL_FLING);
                     h.itemView.postDelayed(h.audioAutoDlRunnable, 200);
                     return;
                 }
@@ -1065,6 +1067,7 @@ public class MessagePagingAdapter
                 h.autoDlUrl = url;                                    // onViewRecycled() drops it if it never started
                 final Context app = h.itemView.getContext().getApplicationContext();
                 final int tok = h.adlToken; final String ke = h.adlKeyEnc, sd = h.adlSender, mi = h.adlMsgId;
+                com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_ADL_ENQ);
                 // v1270: a bound (= on-screen) voice note goes to the FRONT lane, ahead of image/video/doc downloads
                 MediaDownloadQueue.getInstance(app).enqueuePriority(url, null,
                         () -> runAudioAutoDownload(app, h, tok, url, ke, sd, mi));
@@ -1111,12 +1114,14 @@ public class MessagePagingAdapter
             final com.google.firebase.auth.FirebaseUser u = com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
             if (u == null || m.senderId == null || m.senderId.equals(u.getUid())) return;   // only received
             final boolean music = isMusicMsg(m);
+            if (music) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRE_SKIP_SONG); return; }   // v1278 PERF (#2): no song prefetch
             if (m.fileSize != null && m.fileSize > (music ? MUSIC_AUTODL_MAX_BYTES : AUDIO_AUTODL_MAX_BYTES)) return;
             if (!audioAutoDownloadAllowed(ctx)) return;
             if (music && m.fileSize != null && m.fileSize > AUDIO_AUTODL_MAX_BYTES && !musicUnmetered(ctx)) return;
             final Long failedAt = AUDIO_AUTODL_FAIL_AT.get(url);
             if (failedAt != null && android.os.SystemClock.elapsedRealtime() - failedAt < 20_000L) return;
             if (!AUDIO_PREFETCH_INFLIGHT.add(url)) return;   // already queued / running
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRE_ENQ);
             final Context app = ctx.getApplicationContext();
             final String keyEnc = m.mediaKeyEnc, sender = m.senderId;
             final String msgId = m.messageId != null ? m.messageId : m.id;
@@ -1152,6 +1157,7 @@ public class MessagePagingAdapter
     }
 
     private void audioAutoDlFinished(final Context app, final VH h, final int myToken, final String url, final boolean ok) {
+        com.callx.app.debug.BubblePerfStats.ac(ok ? com.callx.app.debug.BubblePerfStats.A_ADL_OK : com.callx.app.debug.BubblePerfStats.A_ADL_FAIL);
         MediaDownloadQueue.getInstance(app).markComplete(url);      // exactly once per exit path
         if (ok) { markAudioWarm(url); AUDIO_AUTODL_FAIL_AT.remove(url); }
         else    { AUDIO_AUTODL_FAIL_AT.put(url, android.os.SystemClock.elapsedRealtime()); }
@@ -3278,6 +3284,8 @@ public class MessagePagingAdapter
          *  different bubble) — lets ChatPlaybackPresenceController publish
          *  a real-time "listening…/watching…" badge to the partner. */
         default void onPlaybackStateChanged(Message m, boolean playing) {}
+        /** v1278: fired once, the first time an audio/video bubble binds in this chat (lazy presence listener). */
+        default void onMediaBubbleBound() {}
         /** Called when user taps "Info" on a message to see delivery/read receipts. */
         default void onInfo(Message m) {}
         /**
@@ -8274,6 +8282,12 @@ public class MessagePagingAdapter
         final boolean isImage = tImage, isMultiMedia = tMulti, isReelShare = tReel, isVideo = tVideo,
                 isAudio = tAudio, isContact = tContact, isLocation = tLocation, isGif = tGif,
                 isSticker = tSticker, isFile = tFile, isPoll = tPoll;
+        // v1278 PERF (#3): first audio/video bubble -> tell the chat screen to attach the partner-playback listener (lazy, once)
+        if ((isAudio || isVideo) && !mediaBubbleNotified && actionListener != null) {
+            mediaBubbleNotified = true;
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRES_TRIGGER);
+            actionListener.onMediaBubbleBound();
+        }
         final boolean isDeleted = Boolean.TRUE.equals(m.deleted);
         final boolean isStatusSeen = "status_seen".equals(m.type);
         final boolean isReelSeen = "reel_seen".equals(m.type);
@@ -9570,20 +9584,25 @@ public class MessagePagingAdapter
             // v1276 PERF: identical rebind (reaction / tick / payload) of a clip that was already local -> skip all bookkeeping below
             if (h.audioFastMsg == m && aUrl != null && aUrl.equals(h.audioFastUrl) && audioWarmDoneOrSent(sent, aUrl)) {
                 // state already applied on the view by the previous full pass
+                com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_ADP_FASTSKIP);
             } else {
             android.os.Trace.beginSection("AudioBind#bookkeeping");   // v1277 (#5)
+            final long _bk = com.callx.app.debug.BubblePerfStats.t();
             try {
             h.audioFastMsg = null; h.audioFastUrl = null;
             if (aUrl != null && !aUrl.isEmpty() && !sent && m.timestamp != null)
-                noteRecentAudio(ctx, aUrl, m.timestamp, audioIsMusic);   // v1274 (#6): feeds the post-generation-bump re-warm
+            { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_NOTE_RECENT); noteRecentAudio(ctx, aUrl, m.timestamp, audioIsMusic); }   // v1274 (#6): feeds the post-generation-bump re-warm
             if (aUrl != null && !aUrl.isEmpty() && !sent && !audioWarmDone(aUrl)) {
                 final java.io.File cachedAudio = getCachedFileMemoOnly(aUrl);
                 if (cachedAudio != null) {
                     markAudioWarm(aUrl);                         // already local: never stat again
+                    com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_LOCAL_MEMO);
                 } else {
                     audioNeedsDownload = true;
+                    com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_NEEDS_DL);
                     audioSizeLabel = compactAudioSize(m.fileSize != null ? m.fileSize : 0L);
                     if (audioNeedsDiskVerify(aUrl)) {
+                        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_DISK_VERIFY);
                         FILE_CHECK_EXEC.execute(() -> {
                             if (getCachedFileFast(ctx, aUrl) == null) return;
                             markAudioWarm(aUrl);
@@ -9597,7 +9616,8 @@ public class MessagePagingAdapter
                     }
                     final boolean small = m.fileSize == null || m.fileSize <= 0 || m.fileSize <= AUDIO_AUTODL_MAX_BYTES
                             || (audioIsMusic && m.fileSize <= MUSIC_AUTODL_MAX_BYTES && musicUnmetered(ctx));   // v1252
-                    if (small && audioAutoDownloadAllowed(ctx)) scheduleAudioAutoDownload(h, m, aUrl, myToken);
+                    if (small && !audioIsMusic && audioAutoDownloadAllowed(ctx)) scheduleAudioAutoDownload(h, m, aUrl, myToken);   // v1278 PERF (#2): songs = tap-to-download
+                    else if (small && audioIsMusic) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_ADL_SKIP_SONG);
                 }
             }
             cv.setAudioDownloadState(audioNeedsDownload, audioSizeLabel);
@@ -9605,7 +9625,7 @@ public class MessagePagingAdapter
             if (!sent && !audioNeedsDownload && aUrl != null && !aUrl.isEmpty() && m.timestamp != null)
                 noteNextClipCandidate(aUrl, m.timestamp, audioIsMusic);   // v1271: songs too (voice note wins when both exist)
             if (!audioNeedsDownload && aUrl != null && !aUrl.isEmpty()) { h.audioFastMsg = m; h.audioFastUrl = aUrl; }
-            } finally { android.os.Trace.endSection(); }   // v1277 (#5)
+            } finally { android.os.Trace.endSection(); com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_ADP_BOOK, _bk); }   // v1277 (#5)
             }   // v1276 end of skippable block
         } else if (isGif) {
             // ── v59: GIF Canvas bubble ────────────────────────────────────────
@@ -11977,14 +11997,18 @@ public class MessagePagingAdapter
         }
     }
 
+    private long perfTapNs;   // v1278: BubblePerfStats tap start (0 when not collecting)
     private void toggleAudio(@NonNull VH h, String url, int position) {
         android.os.Trace.beginSection("AudioTap#toggle");   // v1277 (#5)
-        try { toggleAudioImpl(h, url, position); } finally { android.os.Trace.endSection(); }
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP);
+        perfTapNs = com.callx.app.debug.BubblePerfStats.t();
+        try { toggleAudioImpl(h, url, position); } finally { android.os.Trace.endSection(); com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_TAP_MS, perfTapNs); }
     }
 
     private void toggleAudioImpl(@NonNull VH h, String url, int position) {
         if (url == null || url.isEmpty() || position < 0) return;   // v1257: never start a load without a source
         if (playingPos == position && player != null && isPlayerPlaying) {
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_PAUSE);
             player.pause();
             isPlayerPlaying = false;
             setPlayPauseIcon(h, false);
@@ -11997,6 +12021,7 @@ public class MessagePagingAdapter
         if (playingPos == position && player != null && playerPrepared && !isPlayerPlaying
                 && playingVH == h && seekUpdater != null) {
             try {
+                com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_RESUME);
                 audioPosEpoch++;   // seek-tick anchor must resync: elapsedRealtime kept running while paused
                 GlobalVoicePlaybackManager.getInstance().setFocusMusic(getItem(position) != null && isMusicMsg(getItem(position)));   // v1277: songs = MUSIC/GAIN, voice = SPEECH/TRANSIENT
                 GlobalVoicePlaybackManager.getInstance().requestFocus();   // v1270
@@ -12267,11 +12292,14 @@ public class MessagePagingAdapter
     private boolean nextCandMusic;   // v1271
     private String currentClipPath;
     private int lastTapKind = 0;   // v1277 (#4): 0 = no tap yet, 1 = song, 2 = voice note
+    private boolean mediaBubbleNotified;   // v1278 (#3)
     private final Runnable nextPrepRunnable = new Runnable() { @Override public void run() { prepareNextClipNow(); } };
     private final Runnable nextExpireRunnable = new Runnable() { @Override public void run() { dropNextClip(); nextCandPath = null; nextCandTs = -1L; nextCandMusic = false; } };
 
     /** Main thread. Cheap: memo lookup + two field writes; the real work is debounced. */
     private void noteNextClipCandidate(@NonNull String url, long ts, boolean music) {
+        if (music) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_NOTE_SKIP_SONG); return; }   // v1278 PERF (#1): songs are never prepared ahead on open (codec + RAM); they prepare on touch-down only
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_NOTE_NEXT);
         if (attachedRecyclerView == null) return;
         final java.io.File f = getCachedFileMemoOnly(url);
         if (f == null) return;
@@ -12302,15 +12330,17 @@ public class MessagePagingAdapter
         @Override public void run() {
             final String u = touchPrepUrl;
             touchPrepUrl = null;
-            if (u != null) prepareClipOnTouch(u, touchPrepTs, touchPrepMusic);
+            if (u != null) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TOUCH_RUN); prepareClipOnTouch(u, touchPrepTs, touchPrepMusic); }
         }
     };
     private void scheduleTouchPrepare(@NonNull String url, @Nullable Long ts, boolean music) {
         touchPrepUrl = url; touchPrepTs = ts; touchPrepMusic = music;
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TOUCH_SCHED);
         MEDIA_KEY_MAIN_HANDLER.removeCallbacks(touchPrepRunnable);
         MEDIA_KEY_MAIN_HANDLER.postDelayed(touchPrepRunnable, TOUCH_PREP_DELAY_MS);
     }
     private void cancelTouchPrepare() {
+        if (touchPrepUrl != null) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TOUCH_CANCEL);
         touchPrepUrl = null;
         MEDIA_KEY_MAIN_HANDLER.removeCallbacks(touchPrepRunnable);
     }
@@ -12335,6 +12365,7 @@ public class MessagePagingAdapter
         final RecyclerView rv = attachedRecyclerView;
         if (path == null || rv == null) return;
         if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {      // never compete with a scroll
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PREP_DEFER);
             MEDIA_KEY_MAIN_HANDLER.postDelayed(nextPrepRunnable, 400);
             return;
         }
@@ -12346,13 +12377,17 @@ public class MessagePagingAdapter
         MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextExpireRunnable);
         MEDIA_KEY_MAIN_HANDLER.postDelayed(nextExpireRunnable, 120_000L);
         final Context app = rv.getContext().getApplicationContext();
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PREP_BUILD);
+        final long _p0 = com.callx.app.debug.BubblePerfStats.t();
         AUDIO_PREP_EXEC.execute(() -> {
             MediaPlayer mp = null;
             try {
                 if (nc.dead) return;
                 mp = new MediaPlayer();   // no Looper on this thread -> events arrive on the main looper
+                com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_MP_NEW); com.callx.app.debug.BubblePerfStats.acN(com.callx.app.debug.BubblePerfStats.A_LISTENERS, 2);
                 mp.setOnPreparedListener(x -> {
                     if (nc.dead) return;
+                    com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_PREP_READY, _p0);
                     nc.ready = true;
                     // v1275 (#4): getDuration() is a binder call - read it off the main thread so the tap's prepared body skips it
                     AUDIO_PREP_EXEC.execute(() -> { try { if (!nc.dead) nc.durationMs = x.getDuration(); } catch (Throwable ignored) { } });
@@ -12383,7 +12418,7 @@ public class MessagePagingAdapter
         if (n == null) return;
         n.dead = true;
         final MediaPlayer m = n.mp;
-        if (m != null) { n.mp = null; releasePlayerAsync(m); }
+        if (m != null) { n.mp = null; com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PREP_DROP); releasePlayerAsync(m); }
     }
 
     // v1275 PERF (#3): a finished clip's player is parked (seekTo(0), listeners cleared) instead of released, so tapping the SAME
@@ -12398,7 +12433,7 @@ public class MessagePagingAdapter
         final MediaPlayer k = keptPlayer;
         keptPlayer = null; keptPath = null; keptDurationMs = 0;
         MEDIA_KEY_MAIN_HANDLER.removeCallbacks(keptExpireRunnable);
-        if (k != null) releasePlayerAsync(k);
+        if (k != null) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_KEPT_DROP); releasePlayerAsync(k); }
     }
 
     private MediaPlayer sparePlayer;
@@ -12423,7 +12458,8 @@ public class MessagePagingAdapter
     }
     private MediaPlayer takePlayer() {
         final MediaPlayer sp = sparePlayer;
-        if (sp != null) { sparePlayer = null; lazyScheduleSparePlayer(); return sp; }   // v1275: refill idle (~600 ms later), not in the start() window
+        if (sp != null) { sparePlayer = null; com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_SPARE_TAKE); lazyScheduleSparePlayer(); return sp; }   // v1275: refill idle (~600 ms later), not in the start() window
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_COLD_PLAYER); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_MP_NEW);
         return new MediaPlayer();
     }
     /** v1269 PERF: the spare is now built on a background thread (no Looper there -> MediaPlayer events still go to the main
@@ -12433,7 +12469,7 @@ public class MessagePagingAdapter
         spareBuilding = true;
         AUDIO_PREP_EXEC.execute(() -> {
             MediaPlayer mp = null;
-            try { mp = new MediaPlayer(); } catch (Throwable ignored) { mp = null; }
+            try { mp = new MediaPlayer(); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_SPARE_BUILD); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_MP_NEW); } catch (Throwable ignored) { mp = null; }
             final MediaPlayer built = mp;
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
                 spareBuilding = false;
@@ -12551,7 +12587,9 @@ public class MessagePagingAdapter
             }
             // v1275 (#3): replay of the clip that just finished -> parked player, already at 0
             int preDurTmp = 0;
+            boolean keptHit = false;
             if (preparedAhead == null && ds == null && keptPlayer != null && path.equals(keptPath)) {
+                keptHit = true;
                 preparedAhead = keptPlayer; preDurTmp = keptDurationMs;
                 keptPlayer = null; keptPath = null; keptDurationMs = 0;
                 MEDIA_KEY_MAIN_HANDLER.removeCallbacks(keptExpireRunnable);
@@ -12560,6 +12598,9 @@ public class MessagePagingAdapter
             }
             final int preDur = preDurTmp;
             final MediaPlayer preReady = preparedAhead;
+            if (preparedAhead == null) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_FRESH);
+            else if (keptHit) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_KEPT); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_KEPT_USED); }
+            else { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_PREPARED); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PREP_USED); }
             player = preparedAhead != null ? preparedAhead : takePlayer();   // v1255: pre-built spare when available
             currentClipPath = path;   // v1270
             { final Message __tm = getItem(position); if (__tm != null) lastTapKind = isMusicMsg(__tm) ? 1 : 2; }   // v1277 (#4)
@@ -12602,6 +12643,7 @@ public class MessagePagingAdapter
                 if (h.btnAudioSpeed != null) h.btnAudioSpeed.setText(speedLbl);
                 if (h.canvasView != null) { h.canvasView.setVoiceSpeedLabel(speedLbl); h.canvasView.setAudioSpeedLabel(speedLbl); }
                 mp.start();   // v1271: start first - audio focus (binder) moved after it, see the post below
+                com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_TAP_TO_SOUND, perfTapNs);   // v1278: tap -> start() latency
                 isPlayerPlaying = true;
                 if (player == mp) playerPrepared = true;   // v1269
                 if (h.canvasView != null) h.canvasView.setAudioBuffering(false);   // v1257
@@ -12738,8 +12780,10 @@ public class MessagePagingAdapter
             };
             final MediaPlayer.OnPreparedListener prepListener = mp -> {   // v1277 (#5): Perfetto section around the whole prepared body
                 android.os.Trace.beginSection("AudioTap#prepared");
-                try { prepListenerBody.onPrepared(mp); } finally { android.os.Trace.endSection(); }
+                final long _pb = com.callx.app.debug.BubblePerfStats.t();
+                try { prepListenerBody.onPrepared(mp); } finally { android.os.Trace.endSection(); com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_PREP_BODY, _pb); }
             };
+            com.callx.app.debug.BubblePerfStats.acN(com.callx.app.debug.BubblePerfStats.A_LISTENERS, 3);   // prepared + completion + error (+ seek listener on the view)
             player.setOnPreparedListener(prepListener);
             player.setOnCompletionListener(mp -> {
                 isPlayerPlaying = false;
@@ -12758,6 +12802,7 @@ public class MessagePagingAdapter
                         mp.seekTo(0);
                         final MediaPlayer old = keptPlayer;
                         keptPlayer = mp; keptPath = path; keptDurationMs = playingDurationMs;
+                        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_KEPT_PARK);
                         if (old != null && old != mp) releasePlayerAsync(old);
                         MEDIA_KEY_MAIN_HANDLER.removeCallbacks(keptExpireRunnable);
                         MEDIA_KEY_MAIN_HANDLER.postDelayed(keptExpireRunnable, keptTtlMs);
@@ -13939,7 +13984,7 @@ public class MessagePagingAdapter
         if (holder.autoDlUrl != null) {
             final String dropUrl = holder.autoDlUrl;
             holder.autoDlUrl = null;
-            if (MediaDownloadQueue.cancelPending(dropUrl)) downloadingMediaUrls.remove(dropUrl);
+            if (MediaDownloadQueue.cancelPending(dropUrl)) { downloadingMediaUrls.remove(dropUrl); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_ADL_DROP_REC); }
         }
         // v59: reset GIF and file bubble state so a recycled holder can't
         // bleed stale badge/icon/progress into the next item it's bound to.

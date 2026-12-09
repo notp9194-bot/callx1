@@ -148,8 +148,9 @@ final class AudioRenderer {
 
     // v1257 PERF: the tile (orange disc + headphones) never changes -> baked ONCE into a small bitmap and blitted with a
     // single drawBitmap instead of drawCircle + drawArc + 2x drawRoundRect on every scroll frame / playback repaint.
-    private static android.graphics.Bitmap sTileBmp;
-    private static float sTileBmpDensity = -1f;
+    private static volatile android.graphics.Bitmap sTileBmp;   // v1278: volatile - baked off-main, read on main
+    private static volatile float sTileBmpDensity = -1f;
+    private static volatile float sTileWarmQueuedDensity = -1f;
     private static final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final android.graphics.RectF ringOval = new android.graphics.RectF();
     // v1257 PERF: "NN%" strings pre-built lazily - no String concat per download-progress repaint.
@@ -178,11 +179,14 @@ final class AudioRenderer {
     }
 
     private static android.graphics.Bitmap tileBitmap(int size, float d) {
-        if (sTileBmp != null && sTileBmp.getWidth() == size && sTileBmpDensity == d) return sTileBmp;
+        final android.graphics.Bitmap _cur = sTileBmp;
+        if (_cur != null && _cur.getWidth() == size && sTileBmpDensity == d) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TILE_HIT); return _cur; }
+        final long _tb = com.callx.app.debug.BubblePerfStats.t();
         try {
             final android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
             paintTile(new Canvas(b), size / 2f, size / 2f, size / 2f, d);
             sTileBmp = b; sTileBmpDensity = d;
+            com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_TILE_BUILD, _tb);
             return b;
         } catch (Throwable oom) {
             return null;   // caller falls back to vector drawing
@@ -194,6 +198,52 @@ final class AudioRenderer {
         if (sMusicPaintDensity != d) initMusicPaints(d);
         final int tsz = Math.round(MessageBubbleCanvasView.AUDIO_MUSIC_ROW_HEIGHT_DP * d);
         if (tsz > 0) tileBitmap(tsz, d);
+    }
+
+    /**
+     * v1278 PERF (#5): bakes the song tile bitmap OFF the main thread with PRIVATE paints/rects (the shared static ones are
+     * main-thread only). Called from bindAudio(music) and at process start; a draw that happens before the bake finishes
+     * simply builds it itself exactly as before (tileBitmap), so nothing can show a missing tile.
+     */
+    static void prewarmMusicTileAsync(final float d) {
+        final int tsz = Math.round(MessageBubbleCanvasView.AUDIO_MUSIC_ROW_HEIGHT_DP * d);
+        if (tsz <= 0) return;
+        final android.graphics.Bitmap cur = sTileBmp;
+        if (cur != null && cur.getWidth() == tsz && sTileBmpDensity == d) return;   // already baked
+        if (sTileWarmQueuedDensity == d) return;                                    // already queued for this density
+        sTileWarmQueuedDensity = d;
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            final long _bk = com.callx.app.debug.BubblePerfStats.t();
+            try {
+                final android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(tsz, tsz, android.graphics.Bitmap.Config.ARGB_8888);
+                final Canvas c = new Canvas(b);
+                final Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG);
+                disc.setColor(MessageBubbleCanvasView.AUDIO_MUSIC_TILE_COLOR);
+                final Paint ph = new Paint(Paint.ANTI_ALIAS_FLAG);
+                ph.setColor(0xFFFFFFFF);
+                ph.setStrokeCap(Paint.Cap.ROUND);
+                ph.setStrokeWidth(2f * d);
+                final float tcx = tsz / 2f, tcy = tsz / 2f, tr = tsz / 2f;
+                final android.graphics.RectF oval = new android.graphics.RectF(), cup = new android.graphics.RectF();
+                c.drawCircle(tcx, tcy, tr, disc);
+                final float hr = 8.5f * d, hy = tcy - 5.5f * d;
+                oval.set(tcx - hr, hy - hr, tcx + hr, hy + hr);
+                ph.setStyle(Paint.Style.STROKE);
+                c.drawArc(oval, 180f, 180f, false, ph);
+                ph.setStyle(Paint.Style.FILL);
+                cup.set(tcx - hr - 2f * d, hy, tcx - hr + 2.6f * d, hy + 7f * d);
+                c.drawRoundRect(cup, 1.8f * d, 1.8f * d, ph);
+                cup.set(tcx + hr - 2.6f * d, hy, tcx + hr + 2f * d, hy + 7f * d);
+                c.drawRoundRect(cup, 1.8f * d, 1.8f * d, ph);
+                final android.graphics.Bitmap exist = sTileBmp;
+                if (exist == null || exist.getWidth() != tsz || sTileBmpDensity != d) {   // main may have built it meanwhile
+                    sTileBmp = b; sTileBmpDensity = d;
+                }
+                com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_TILE_BAKE_BG, _bk);
+            } catch (Throwable ignored) {
+                sTileWarmQueuedDensity = -1f;
+            }
+        });
     }
 
     private static void initMusicPaints(final float d) {
@@ -225,7 +275,7 @@ final class AudioRenderer {
         final int tsz = Math.round(t.width());
         final android.graphics.Bitmap tb = tsz > 0 ? tileBitmap(tsz, d) : null;
         if (tb != null) canvas.drawBitmap(tb, t.left, t.top, null);
-        else paintTile(canvas, tcx, tcy, tr, d);
+        else { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TILE_VECTOR); paintTile(canvas, tcx, tcy, tr, d); }
         final String tl = host.audioElapsedText.isEmpty() ? host.audioDurText : host.audioElapsedText;
         if (!tl.isEmpty()) canvas.drawText(tl, tcx, tcy + 15.5f * d, tileTextPaint);   // v1260: tile 52->44dp
 
@@ -326,11 +376,13 @@ final class AudioRenderer {
 
     private static android.graphics.Bitmap voiceMicBitmap(int size, int bg, int ic, float d) {
         android.graphics.Bitmap hit = micLookup(sMicTable, size, bg, ic);   // lock-free
-        if (hit != null) return hit;
+        if (hit != null) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_MIC_HIT); return hit; }
         synchronized (sMicLock) {
             hit = micLookup(sMicTable, size, bg, ic);   // re-check: another thread may have just baked it
             if (hit != null) return hit;
+            final long _mb = com.callx.app.debug.BubblePerfStats.t();
             final android.graphics.Bitmap b = bakeVoiceMic(size, bg, ic, d);
+            com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_MIC_BUILD, _mb);
             if (b == null) return null;
             final MicEntry[] next = sMicTable.clone();   // copy-on-write: readers keep a consistent snapshot
             next[sMicNext] = new MicEntry(b, size, bg, ic);
@@ -408,7 +460,13 @@ final class AudioRenderer {
         else canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, host.audioBtnBgPaint);
     }
 
-    void drawRow(Canvas canvas, int hPad, int vPad) {
+    void drawRow(Canvas canvas, int hPad, int vPad) {   // v1278: counted + timed for the Bubble Perf report
+        final long _t = com.callx.app.debug.BubblePerfStats.t();
+        try { drawRowInner(canvas, hPad, vPad); }
+        finally { com.callx.app.debug.BubblePerfStats.acT(host.audioMusic ? com.callx.app.debug.BubblePerfStats.A_DRAW_MUSIC : com.callx.app.debug.BubblePerfStats.A_DRAW_VOICE, _t); }
+    }
+
+    private void drawRowInner(Canvas canvas, int hPad, int vPad) {
         if (host.audioMusic) { drawMusicRow(canvas); return; }
         // ── v1267: mic disc (static; skipped while playing - already in the cached node) + plain play/pause glyph like the song row ──
         if (!host.audioPlaying) drawMicStatic(canvas);

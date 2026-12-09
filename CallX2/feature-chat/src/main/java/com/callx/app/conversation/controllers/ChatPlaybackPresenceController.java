@@ -64,6 +64,7 @@ public class ChatPlaybackPresenceController {
     // ── Init / teardown ──────────────────────────────────────────────────
 
     public void init() {
+        if (partnerPlaybackListener != null) return;   // v1278: lazy + idempotent
         watchPartnerPlayback();
     }
 
@@ -73,6 +74,7 @@ public class ChatPlaybackPresenceController {
             FirebaseUtils.getChatPlaybackRef(delegate.getChatId())
                     .child(delegate.getPartnerUid())
                     .removeEventListener(partnerPlaybackListener);
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRES_DETACH);
             partnerPlaybackListener = null;
         }
         // Activity is going away for good — flush immediately, no debounce,
@@ -108,12 +110,15 @@ public class ChatPlaybackPresenceController {
 
         DatabaseReference ref = FirebaseUtils.getChatPlaybackRef(chatId).child(uid);
         if (messageId == null) {
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRES_CLEAR);
             ref.removeValue();
         } else {
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRES_SET);
             ref.setValue(messageId);
             // Safety net: if the app dies mid-playback (process killed, connection drop), Firebase clears the badge for us.
             // Armed once - the server keeps it until it fires or we cancel it in release().
             if (!onDisconnectArmed) {
+                com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRES_ONDISC);
                 ref.onDisconnect().removeValue();
                 onDisconnectArmed = true;
             }
@@ -138,6 +143,7 @@ public class ChatPlaybackPresenceController {
 
         partnerPlaybackListener = new ValueEventListener() {
             @Override public void onDataChange(@NonNull DataSnapshot s) {
+                com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRES_EVENT);
                 String messageId = s.getValue(String.class);
                 Set<String> ids = (messageId == null || messageId.isEmpty())
                         ? Collections.emptySet()
@@ -148,6 +154,7 @@ public class ChatPlaybackPresenceController {
             }
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         };
+        com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PRES_ATTACH);
         FirebaseUtils.getChatPlaybackRef(chatId)
                 .child(partnerUid)
                 .addValueEventListener(partnerPlaybackListener);

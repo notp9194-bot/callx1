@@ -827,6 +827,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         //   ChatRepo#syncDelta   → Firebase query taking too long
         // Trace.endSection() is called at the very end of this method.
         android.os.Trace.beginSection("ChatActivity#onCreate");
+        // v1278: Bubble Perf 'armed' -> collection starts at the very top of every chat open, so open-time audio/song costs are captured
+        if (com.callx.app.debug.BubblePerfStats.isArmed(this)) com.callx.app.debug.BubblePerfStats.start(this);
         // PERF: kick off the async XML parse of the scroll prefs NOW (non-blocking: SharedPreferencesImpl
         // loads on its own thread). By the time unreadBoundaryTs() reads it, the file is already parsed.
         getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE);
@@ -1284,7 +1286,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
         // Non-critical 300ms baad
         deferredTasks.schedule(300, () -> {
-            getPlaybackPresenceController().init();
+            // v1278 PERF (#3): playback-presence listener is attached lazily (first audio/video bubble), not on every open
             getRecordingPreviewController().init();
             getLiveTypingController().init();
             getScreenshotNotifier().init();
@@ -3082,6 +3084,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                                 (d, w) -> { if (mediaController != null) mediaController.cancelUpload(id); })
                         .setNegativeButton(com.callx.app.chat.R.string.upload_cancel_keep, null)
                         .show();
+            }
+            @Override public void onMediaBubbleBound() {
+                getPlaybackPresenceController().init();   // v1278 (#3): idempotent
             }
             @Override public void onPlaybackStateChanged(Message m, boolean playing) {
                 if (playbackPresenceController != null && m != null) {
@@ -7967,8 +7972,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     /** v863: Start collecting -> use the chat -> reopen: shows numbers + Copy. */
     private void showBubblePerfDialog() {
         if (!com.callx.app.debug.BubblePerfStats.on && !com.callx.app.debug.BubblePerfStats.hasData()) {
+            com.callx.app.debug.BubblePerfStats.setArmed(this, true);   // v1278: every next chat open auto-collects from onCreate
             com.callx.app.debug.BubblePerfStats.start(this);
-            Toast.makeText(this, "Collecting. Ab chat scroll/send karo, phir ye menu dobara kholo.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Armed. Chat band karke dobara kholo (open ka data), scroll/play karo, phir menu > Bubble Perf > Copy.", Toast.LENGTH_LONG).show();
             return;
         }
         final String text = com.callx.app.debug.BubblePerfStats.report();
@@ -7995,7 +8001,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     com.callx.app.debug.BubblePerfStats.start(this);
                     Toast.makeText(this, "Restarted", Toast.LENGTH_SHORT).show();
                 })
-                .setNegativeButton("Close", null)
+                .setNegativeButton("Disarm & Close", (d, w) -> {   // v1278: stop auto-collect on every open
+                    com.callx.app.debug.BubblePerfStats.setArmed(this, false);
+                    com.callx.app.debug.BubblePerfStats.stop(this);
+                    Toast.makeText(this, "Disarmed", Toast.LENGTH_SHORT).show();
+                })
                 .show();
     }
 

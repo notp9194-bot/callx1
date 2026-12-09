@@ -208,6 +208,7 @@ public final class BubblePerfStats {
         crN = crNs = crMax = crSlow = 0; crType.clear();
         Arrays.fill(stFrames, 0); Arrays.fill(stOver, 0); Arrays.fill(stOver2, 0); Arrays.fill(stNs, 0L);
         gcCount0 = rtStat("art.gc.gc-count"); gcTime0 = rtStat("art.gc.gc-time"); gcBlk0 = rtStat("art.gc.blocking-gc-count");
+        resetAudio();   // v1278
         startMs = System.currentTimeMillis();
         synchronized (FL) {
             frameN = 0; fTotal = fLayout = fDraw = fSync = 0; over1 = over2 = 0;
@@ -279,6 +280,167 @@ public final class BubblePerfStats {
         }
         listener = null; window = null;
         if (ht != null) { ht.quitSafely(); ht = null; }
+    }
+
+
+    // ═════════════════════════════════════════════════════════════════════════════════════════════════════════
+    // v1278: AUDIO (voice note) + SONG (music) bubble detail. Every "per chat open" cost the audio/song path can
+    // pay is a named counter: bind / allocate / draw / re-record / invalidate / MediaPlayer / listener / download /
+    // Firebase presence. Counters are atomic (some events come from bg threads), each call is ONE volatile read when
+    // collecting is off. "first=+N ms" = time since collection start (armed -> since chat open).
+    // ═════════════════════════════════════════════════════════════════════════════════════════════════════════
+    private static final java.util.ArrayList<String> A_NAMES = new java.util.ArrayList<>();
+    private static final java.util.ArrayList<String> A_HDR = new java.util.ArrayList<>();
+    private static int def(String hdr, String name) { A_NAMES.add(name); A_HDR.add(hdr); return A_NAMES.size() - 1; }
+
+    public static final int
+        A_BIND_VOICE   = def("1) BIND (every bindAudio call)", "voice bubble bindAudio calls"),
+        A_BIND_MUSIC   = def(null, "song bubble bindAudio calls"),
+        A_VIEW_FAST    = def(null, "  view fast-path (identical rebind, no work)"),
+        A_VIEW_FULL    = def(null, "  view FULL bind (state reset + requestLayout/invalidate)"),
+        A_COLOR_SKIP   = def(null, "  colour block skipped (same side + theme epoch)"),
+        A_COLOR_APPLY  = def(null, "  colour block applied (text/footer/waveform/accent/dur paints)"),
+        A_LEVELS_REUSE = def(null, "  waveform levels reused (same seed)"),
+        A_LEVELS_GEN   = def(null, "  waveform levels lookup/generate (shared cache)"),
+        A_ADP_FASTSKIP = def(null, "adapter bookkeeping skipped (identical rebind, already local)"),
+        A_ADP_BOOK     = def(null, "adapter bookkeeping FULL (AudioBind#bookkeeping)"),
+        A_NOTE_RECENT  = def(null, "  noteRecentAudio (re-warm feed)"),
+        A_LOCAL_MEMO   = def(null, "  clip already local (memo hit, no disk stat)"),
+        A_NEEDS_DL     = def(null, "  clip NOT local -> download state shown"),
+        A_DISK_VERIFY  = def(null, "  off-thread disk verify posted (FILE_CHECK_EXEC)"),
+
+        A_ADL_SCHED    = def("2) DOWNLOAD / NETWORK", "auto-download scheduled (voice, 150 ms dwell)"),
+        A_ADL_SKIP_SONG= def(null, "auto-download SKIPPED for song (tap-to-download, v1278)"),
+        A_ADL_ENQ      = def(null, "auto-download enqueued (MediaDownloadQueue front lane)"),
+        A_ADL_FLING    = def(null, "auto-download deferred (fling in progress)"),
+        A_ADL_DROP_REC = def(null, "auto-download dropped on recycle (never started)"),
+        A_ADL_OK       = def(null, "auto-download finished OK"),
+        A_ADL_FAIL     = def(null, "auto-download FAILED"),
+        A_PRE_ENQ      = def(null, "fresh voice-note prefetch enqueued (<=10 min old)"),
+        A_PRE_SKIP_SONG= def(null, "fresh prefetch SKIPPED for song (v1278)"),
+
+        A_NOTE_NEXT    = def("3) MEDIAPLAYER / PREPARE-AHEAD", "noteNextClipCandidate calls (voice)"),
+        A_NOTE_SKIP_SONG=def(null, "noteNextClipCandidate skipped for song (v1278)"),
+        A_PREP_BUILD   = def(null, "prepare-ahead player BUILT (new MediaPlayer+setDataSource+prepareAsync)"),
+        A_PREP_READY   = def(null, "  build -> prepared (codec open) time"),
+        A_PREP_DEFER   = def(null, "  prepare-ahead deferred (scroll not idle)"),
+        A_PREP_DROP    = def(null, "  prepare-ahead DROPPED unused (wasted codec)"),
+        A_PREP_USED    = def(null, "  prepare-ahead consumed by a tap (start() only)"),
+        A_TOUCH_SCHED  = def(null, "touch-down prepare scheduled (50 ms debounce)"),
+        A_TOUCH_CANCEL = def(null, "touch-down prepare cancelled (finger became scroll)"),
+        A_TOUCH_RUN    = def(null, "touch-down prepare RUN"),
+        A_SPARE_BUILD  = def(null, "spare MediaPlayer built (bg thread)"),
+        A_SPARE_TAKE   = def(null, "spare MediaPlayer taken by a tap"),
+        A_COLD_PLAYER  = def(null, "COLD MediaPlayer constructed on tap (main thread)"),
+        A_MP_NEW       = def(null, "MediaPlayer objects created, total (any thread)"),
+        A_KEPT_PARK    = def(null, "finished clip parked (replay = start() only)"),
+        A_KEPT_USED    = def(null, "parked player reused by tap"),
+        A_KEPT_DROP    = def(null, "parked player dropped (TTL / detach / other clip)"),
+        A_LISTENERS    = def(null, "MediaPlayer listeners attached (prepared/completion/error..)"),
+
+        A_TAP          = def("4) TAP / PLAYBACK", "audio taps (toggleAudio)"),
+        A_TAP_MS       = def(null, "  toggleAudio main-thread cost"),
+        A_TAP_PAUSE    = def(null, "  tap = pause"),
+        A_TAP_RESUME   = def(null, "  tap = resume (start() only)"),
+        A_TAP_PREPARED = def(null, "  tap = played from prepare-ahead"),
+        A_TAP_KEPT     = def(null, "  tap = played from parked player"),
+        A_TAP_FRESH    = def(null, "  tap = fresh player (spare/cold + prepareAsync)"),
+        A_TAP_TO_SOUND = def(null, "  tap -> sound started (AudioTap#prepared)"),
+        A_PREP_BODY    = def(null, "  prepared-listener body (UI + start)"),
+        A_PROGRESS     = def(null, "seekbar progress ticks (setAudioProgress)"),
+        A_PLAYSTATE    = def(null, "play/pause UI state flips (setAudioPlaying)"),
+
+        A_REC_AUDIO    = def("5) DRAW / RE-RECORD / INVALIDATE", "audio Bubble.record (cache-miss re-record)"),
+        A_MEAS_AUDIO   = def(null, "audio onMeasure"),
+        A_DRAW_VOICE   = def(null, "voice row drawRow calls (record or live overlay)"),
+        A_DRAW_MUSIC   = def(null, "song row drawRow calls (record or live overlay)"),
+        A_TILE_HIT     = def(null, "song tile bitmap hit (1 drawBitmap)"),
+        A_TILE_BUILD   = def(null, "song tile bitmap BUILT on main (cache miss)"),
+        A_TILE_BAKE_BG = def(null, "song tile bitmap baked OFF-main (v1278)"),
+        A_TILE_VECTOR  = def(null, "song tile VECTOR fallback draw (bitmap unavailable)"),
+        A_MIC_HIT      = def(null, "voice mic disc bitmap hit"),
+        A_MIC_BUILD    = def(null, "voice mic disc bitmap BAKED (any thread)"),
+        A_INV_ROW      = def(null, "invalidate: whole audio row rect"),
+        A_INV_VSTRIP   = def(null, "invalidate: voice progress strip only"),
+        A_INV_LABEL    = def(null, "invalidate: elapsed label only"),
+        A_INV_MSEEK    = def(null, "invalidate: song seekbar strip only"),
+
+        A_PRES_ATTACH  = def("6) FIREBASE LISTENERS", "partner-playback listener ATTACHED (addValueEventListener)"),
+        A_PRES_EVENT   = def(null, "  partner-playback onDataChange events"),
+        A_PRES_DETACH  = def(null, "  listener detached"),
+        A_PRES_SET     = def(null, "our playback state WRITE (setValue)"),
+        A_PRES_CLEAR   = def(null, "our playback state CLEAR (removeValue)"),
+        A_PRES_ONDISC  = def(null, "onDisconnect().removeValue armed"),
+        A_PRES_TRIGGER = def(null, "first audio/video bubble bound (lazy presence trigger)");
+
+    private static final int A_MAX = 128;
+    private static final java.util.concurrent.atomic.AtomicLongArray aN = new java.util.concurrent.atomic.AtomicLongArray(A_MAX),
+            aNs = new java.util.concurrent.atomic.AtomicLongArray(A_MAX), aMax = new java.util.concurrent.atomic.AtomicLongArray(A_MAX),
+            aFirst = new java.util.concurrent.atomic.AtomicLongArray(A_MAX);
+    private static volatile long openT0;   // SystemClock.elapsedRealtime() at start()
+
+    /** count one event. */
+    public static void ac(int id) { if (on) acImpl(id, 1, -1L); }
+    /** count n events (e.g. n listeners). */
+    public static void acN(int id, int n) { if (on) acImpl(id, n, -1L); }
+    /** count one event that took ns (adds to total/avg/max). */
+    public static void ac(int id, long ns) { if (on) acImpl(id, 1, ns); }
+    /** t0 from {@link #t()} (0 when collecting is off). */
+    public static void acT(int id, long t0) { if (t0 != 0L && on) acImpl(id, 1, System.nanoTime() - t0); }
+    private static void acImpl(int id, int n, long ns) {
+        if (id < 0 || id >= A_MAX) return;
+        aN.addAndGet(id, n);
+        if (aFirst.get(id) == 0L) aFirst.compareAndSet(id, 0L, android.os.SystemClock.elapsedRealtime() - openT0 + 1L);
+        if (ns >= 0L) {
+            aNs.addAndGet(id, ns);
+            long m;
+            while (ns > (m = aMax.get(id))) { if (aMax.compareAndSet(id, m, ns)) break; }
+        }
+    }
+    private static void resetAudio() {
+        for (int i = 0; i < A_MAX; i++) { aN.set(i, 0); aNs.set(i, 0); aMax.set(i, 0); aFirst.set(i, 0); }
+        openT0 = android.os.SystemClock.elapsedRealtime();
+    }
+
+    private static final String PREFS = "bubble_perf", KEY_ARMED = "armed";
+    /** v1278: armed = every chat open auto-starts collection at the very top of onCreate, so open-time costs are captured. */
+    public static boolean isArmed(android.content.Context c) {
+        try { return c.getApplicationContext().getSharedPreferences(PREFS, 0).getBoolean(KEY_ARMED, false); }
+        catch (Throwable t) { return false; }
+    }
+    public static void setArmed(android.content.Context c, boolean v) {
+        try { c.getApplicationContext().getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_ARMED, v).apply(); }
+        catch (Throwable ignored) { }
+    }
+
+    private static void reportAudio(StringBuilder sb) {
+        sb.append("\n== AUDIO + SONG BUBBLE (v1278) ==\n");
+        sb.append("(first=+N ms is measured from collection start; with 'armed' that is the moment the chat opened)\n");
+        sb.append("audio/song bubbles are pure Canvas views: INFLATE per bubble = 0 (row creation: see onCreateViewHolder above).\n");
+        sb.append("policy in this build: song prepare-ahead OFF | song auto-download OFF (tap) | song fresh-prefetch OFF |\n");
+        sb.append("  partner-playback listener lazy (first audio/video bubble) | tile bitmap baked off-main | colours by theme epoch\n");
+        for (int i = 0; i < A_NAMES.size(); i++) {
+            final String h = A_HDR.get(i);
+            if (h != null) sb.append('\n').append("-- ").append(h).append(" --\n");
+            final long n = aN.get(i), tot = aNs.get(i), mx = aMax.get(i), fs = aFirst.get(i);
+            sb.append(A_NAMES.get(i)).append(": n=").append(n);
+            if (tot > 0L || mx > 0L) sb.append(" total=").append(ms(tot)).append(" ms avg=").append(us(n, tot)).append(" us max=").append(ms(mx)).append(" ms");
+            if (fs > 0L) sb.append(" first=+").append(fs - 1L).append(" ms");
+            sb.append('\n');
+        }
+        // derived ratios
+        final long binds = aN.get(A_BIND_VOICE) + aN.get(A_BIND_MUSIC);
+        sb.append("\n-- derived --\n");
+        sb.append("bindAudio calls=").append(binds).append("  view fast-path=")
+          .append(binds == 0 ? "-" : (100 * aN.get(A_VIEW_FAST) / binds) + "%").append("  full=")
+          .append(binds == 0 ? "-" : (100 * aN.get(A_VIEW_FULL) / binds) + "%").append('\n');
+        final long recs = aN.get(A_REC_AUDIO);
+        sb.append("audio re-records per full bind=").append(aN.get(A_VIEW_FULL) == 0 ? "-" : String.format(Locale.US, "%.2f", (double) recs / aN.get(A_VIEW_FULL)))
+          .append("  (target <= 1.00)\n");
+        sb.append("MediaPlayers created in this run=").append(aN.get(A_MP_NEW))
+          .append("  built-by-open (prepare-ahead+spare)=").append(aN.get(A_PREP_BUILD) + aN.get(A_SPARE_BUILD))
+          .append("  built-on-tap-main=").append(aN.get(A_COLD_PLAYER)).append("  (open target: songs 0)\n");
+        sb.append("wasted prepare-ahead (dropped unused)=").append(aN.get(A_PREP_DROP)).append(" of ").append(aN.get(A_PREP_BUILD)).append('\n');
     }
 
     public static boolean hasData() { return startMs != 0; }
@@ -429,6 +591,7 @@ public final class BubblePerfStats {
                 sb.append('\n');
             }
         }
+        reportAudio(sb);   // v1278
         return sb.toString();
     }
 }
