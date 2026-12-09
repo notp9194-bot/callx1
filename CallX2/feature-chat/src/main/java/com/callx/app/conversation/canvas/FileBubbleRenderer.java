@@ -148,7 +148,8 @@ final class FileBubbleRenderer {
         float aRight = host.bubbleRect.right - hPad;
         float aLeft  = aRight - actCol;
         float actCx  = aLeft + actCol / 2f;
-        float actCy  = cy;
+        final float lift = MessageBubbleCanvasView.FILE_LIFT_DP * host.density;
+        float actCy  = cy - lift;
         float actR   = actCol * 0.38f;
         lastActionCx = actCx; lastActionCy = actCy; lastActionR = actR;
         final int ms = Math.round(MessageBubbleCanvasView.FILE_ACTION_COL_DP * 0.76f * host.density);   // same formula as bindFile()'s prewarm
@@ -198,15 +199,18 @@ final class FileBubbleRenderer {
         final String displayName = ellipsized(NAME_CACHE, host.fileNameText, namePaint, Math.max(1f, textColW - expW),
                 android.text.TextUtils.TruncateAt.MIDDLE, true);
         final float totalTxtH = sNameLineH + 2f * host.density + sMetaLineH;
-        final float nameY = top + (host.fileCardHeight - totalTxtH) / 2f + sNameLineH * 0.85f;
+        final float nameY = top + (host.fileCardHeight - totalTxtH) / 2f + sNameLineH * 0.85f - lift;
         canvas.drawText(displayName, textLeft, nameY, namePaint);
         final float metaY = nameY + 2f * host.density + sMetaLineH * 0.85f;
-        canvas.drawText(ellipsized(META_CACHE, host.fileSizeMimeText, metaPaint, textColW,
+        canvas.drawText(ellipsized(META_CACHE, host.fileSizeMimeText, metaPaint,
+                Math.max(1f, textColW - Math.max(0f, host.footerTimeTextWidth()
+                        + (host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0f)
+                        - actCol)),
                 android.text.TextUtils.TruncateAt.END, false), textLeft, metaY, metaPaint);
 
         // ── Footer ─────────────────────────────────────────────────────────────
-        // v1307: own row below the card, right-aligned to the bubble edge (under the action button).
-        host.drawFooter(canvas, top + host.fileCardHeight + host.fileFooterRowPx() * 0.8f, host.bubbleRect.right - hPad);
+        // v1310: bottom padding, right-aligned to the bubble edge (under the action button).
+        host.drawFooter(canvas, host.bubbleRect.bottom - 4f * host.density, host.bubbleRect.right - hPad);
         // expiry stays on the name line, left of the action target ("Open" pill can be wider than the 44dp column)
         final float footerRight = Math.min(aLeft, host.fileActionRect.left) - rowPad;
         if (expOnName) {

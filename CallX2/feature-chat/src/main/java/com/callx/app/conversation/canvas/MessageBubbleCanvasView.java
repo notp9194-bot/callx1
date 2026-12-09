@@ -3156,7 +3156,7 @@ public class MessageBubbleCanvasView extends View {
     float   fileCardHeight      = 0f;
     final RectF fileActionRect  = new RectF(); // tap target for ⬇/⬗ button
     static final float FILE_CARD_W_DP     = 240f;
-    static final float FILE_FOOTER_ROW_DP = 14f;   // v1307: time/tick row under the size line
+    static final float FILE_LIFT_DP = 3f;   // v1310: name/size + action sit this much higher; time/tick use the bottom padding
     static final float FILE_ICON_COL_DP   = 38f;   // v1291: rounded tile; its height = song tile (44dp)
     static final float FILE_ACTION_COL_DP = 44f;
     static final float FILE_ROW_PAD_DP    = 8f;
@@ -9794,9 +9794,9 @@ public class MessageBubbleCanvasView extends View {
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
             bubbleContentWidth = Math.min(Math.max(cardW, replyBoxContentWidth), maxTextWidth);
-            // v1307: time/tick get their own row at the bottom-right
+            // v1310: no footer row - time/tick are drawn in the bottom padding, under the action button
             final int vPadF = Math.round(AUDIO_MUSIC_VPAD_DP * density);
-            bubbleHeight = replyBoxHeight + replyGap + vPadF + Math.round(contentH) + fileFooterRowPx() + vPadF;
+            bubbleHeight = replyBoxHeight + replyGap + vPadF + Math.round(contentH) + fileFooterExtraPx() + vPadF;
 
         } else if (isAudio) {
             // ── Audio row (fixed-width, like the legacy ll_audio row) —
@@ -11719,9 +11719,9 @@ public class MessageBubbleCanvasView extends View {
         return true;
     }
 
-    /** v1307: height of the file bubble's footer row; grows with the font scale. */
-    int fileFooterRowPx() {
-        return Math.round(Math.max(FILE_FOOTER_ROW_DP * density, spToPx(FILE_FOOTER_ROW_DP)));
+    /** v1310: 0 at normal font size; only large font scales need extra room for the time/tick. */
+    int fileFooterExtraPx() {
+        return Math.max(0, Math.round(spToPx(12f) - 12f * density));
     }
 
     float expiryReserveWidth() {
