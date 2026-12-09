@@ -12403,35 +12403,56 @@ public class MessagePagingAdapter
         final Context app = rv.getContext().getApplicationContext();
         com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PREP_BUILD);
         final long _p0 = com.callx.app.debug.BubblePerfStats.t();
+        // v1280: reuse the idle spare MediaPlayer (already constructed off-main) instead of constructing a new one on the bg
+        // thread. nc.mp is then non-null from the very first moment, so a tap ~100 ms after touch-down can ADOPT the
+        // in-flight prepare. Listeners are attached here on main (before the bg thread starts), so a tap swapping them
+        // can never be overwritten by the bg thread.
+        final MediaPlayer spare = sparePlayer;
+        if (spare != null) {
+            sparePlayer = null;
+            com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_SPARE_TAKE);
+            attachNextClipListeners(spare, nc, _p0);
+            nc.mp = spare;
+            lazyScheduleSparePlayer();
+        }
         AUDIO_PREP_EXEC.execute(() -> {
-            MediaPlayer mp = null;
+            MediaPlayer mp = spare;
             try {
                 if (nc.dead) return;
-                mp = new MediaPlayer();   // no Looper on this thread -> events arrive on the main looper
-                com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_MP_NEW); com.callx.app.debug.BubblePerfStats.acN(com.callx.app.debug.BubblePerfStats.A_LISTENERS, 2);
-                mp.setOnPreparedListener(x -> {
-                    if (nc.dead) return;
-                    com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_PREP_READY, _p0);
-                    nc.ready = true;
-                    // v1275 (#4): getDuration() is a binder call - read it off the main thread so the tap's prepared body skips it
-                    AUDIO_PREP_EXEC.execute(() -> { try { if (!nc.dead) nc.durationMs = x.getDuration(); } catch (Throwable ignored) { } });
-                });
-                mp.setOnErrorListener((x, w, e) -> { nc.dead = true; return true; });
+                if (mp == null) {
+                    mp = new MediaPlayer();   // no Looper on this thread -> events arrive on the main looper
+                    com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_MP_NEW);
+                    attachNextClipListeners(mp, nc, _p0);
+                }
                 if (path.startsWith("content://") || path.startsWith("file://")) {
                     mp.setDataSource(app, android.net.Uri.parse(path));
                 } else {
                     final java.io.File f = new java.io.File(path);
-                    if (!f.exists()) { nc.dead = true; mp.release(); return; }
+                    if (!f.exists()) { nc.dead = true; nc.mp = null; releasePlayerAsync(mp); return; }
                     try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) { mp.setDataSource(fis.getFD()); }
                 }
-                nc.mp = mp;
-                if (nc.dead) { nc.mp = null; releasePlayerAsync(mp); return; }   // dropped while we were building
+                if (spare == null) {
+                    nc.mp = mp;
+                    if (nc.dead) { nc.mp = null; releasePlayerAsync(mp); return; }   // dropped while we were building
+                }
                 mp.prepareAsync();
             } catch (Throwable t) {
                 nc.dead = true;
                 if (mp != null) { nc.mp = null; releasePlayerAsync(mp); }
             }
         });
+    }
+
+    private void attachNextClipListeners(@NonNull MediaPlayer mp, @NonNull NextClip nc, long p0) {
+        com.callx.app.debug.BubblePerfStats.acN(com.callx.app.debug.BubblePerfStats.A_LISTENERS, 2);
+        mp.setOnPreparedListener(x -> {
+            if (nc.dead) return;
+            com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_PREP_READY, p0);
+            nc.ready = true;
+            // v1275 (#4): getDuration() is a binder call - read it off the main thread so the tap's prepared body skips it
+            AUDIO_PREP_EXEC.execute(() -> { try { if (!nc.dead) nc.durationMs = x.getDuration(); } catch (Throwable ignored) { } });
+        });
+        mp.setOnErrorListener((x, w, e) -> { nc.dead = true; return true; });
     }
 
     /** Main thread (or any): invalidates + releases the prepared-ahead player. */
