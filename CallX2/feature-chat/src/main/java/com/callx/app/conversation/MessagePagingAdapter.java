@@ -12601,12 +12601,19 @@ public class MessagePagingAdapter
             if (player != null) { releasePlayerAsync(player); }
             // v1270 PERF: the clip the user taps was prepared ahead (idle, bg thread) -> only start() is left.
             MediaPlayer preparedAhead = null;
+            MediaPlayer inFlight = null;   // v1280: touch-down prepare still running when the tap lands -> adopt it, no cold player
             {
                 final NextClip nc = nextClip;
                 if (nc != null && path.equals(nc.path)) {
                     final MediaPlayer pm = nc.mp;
                     if (ds == null && !nc.dead && nc.ready && pm != null) { nc.mp = null; nc.dead = true; nextClip = null; preparedAhead = pm; lastConsumedClip = nc; }
-                    else if (nc.dead) dropNextClip();
+                    else if (ds == null && !nc.dead && !nc.ready && pm != null) {
+                        // Prepared event is delivered on THIS (main) looper and has not run yet, so swapping the
+                        // listeners below is race-free. nc stays alive (not dead) so the bg thread still calls prepareAsync().
+                        nc.mp = null; nextClip = null; inFlight = pm; lastConsumedClip = null;
+                        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextExpireRunnable);
+                    }
+                    else if (nc.dead || !nc.ready) dropNextClip();   // v1280: dead, or still building with no player yet -> release instead of wasting a codec
                 }
             }
             // v1275 (#3): replay of the clip that just finished -> parked player, already at 0
@@ -12622,10 +12629,12 @@ public class MessagePagingAdapter
             }
             final int preDur = preDurTmp;
             final MediaPlayer preReady = preparedAhead;
-            if (preparedAhead == null) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_FRESH);
+            if (preparedAhead == null && inFlight != null) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_PREPARED);
+            else if (preparedAhead == null) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_FRESH);
             else if (keptHit) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_KEPT); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_KEPT_USED); }
             else { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_PREPARED); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PREP_USED); }
-            player = preparedAhead != null ? preparedAhead : takePlayer();   // v1255: pre-built spare when available
+            final boolean adoptedInFlight = preparedAhead == null && inFlight != null;
+            player = preparedAhead != null ? preparedAhead : (adoptedInFlight ? inFlight : takePlayer());   // v1255: pre-built spare when available
             currentClipPath = path;   // v1270
             { final Message __tm = getItem(position); if (__tm != null) lastTapKind = isMusicMsg(__tm) ? 1 : 2; }   // v1277 (#4)
             playerPrepared = false;   // v1269
@@ -12867,6 +12876,7 @@ public class MessagePagingAdapter
                 prepListener.onPrepared(preparedAhead);   // v1270: already prepared -> run the "prepared" body right now
                 return;
             }
+            if (adoptedInFlight) return;   // v1280: prepareAsync already running on the bg thread; our listener fires when it completes
             AUDIO_TAP_EXEC.execute(() -> {   // v1275 (#1): own tap thread, not the shared AppBgExecutor pool
                 try {
                     if (ds != null) {
