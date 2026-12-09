@@ -194,7 +194,7 @@ final class AudioRenderer {
         if (tb != null) canvas.drawBitmap(tb, t.left, t.top, null);
         else paintTile(canvas, tcx, tcy, tr, d);
         final String tl = host.audioElapsedText.isEmpty() ? host.audioDurText : host.audioElapsedText;
-        if (!tl.isEmpty()) canvas.drawText(tl, tcx, tcy + 17f * d, tileTextPaint);
+        if (!tl.isEmpty()) canvas.drawText(tl, tcx, tcy + 15.5f * d, tileTextPaint);   // v1260: tile 52->44dp
 
         // play / pause / download glyph (plain, in the bubble's text colour - readable on light and dark bubbles)
         glyphPaint.setColor(ink);
@@ -247,20 +247,25 @@ final class AudioRenderer {
         seekThumbPaint.setColor(accent);
         canvas.drawCircle(sl + (sr - sl) * prog, sy, (host.audioPlaying || prog > 0f ? 5.5f : 4.5f) * d, seekThumbPaint);
 
-        // file name (left) + speed pill while playing / size while a download is pending (right)
+        // v1260: file name starts under the play button; time/tick (host footer) sit at the right end of the same line,
+        // speed pill / size / % just left of them.
         final android.text.TextPaint tp = host.audioTitlePaint();
         tp.setColor(ink);
         tp.setAlpha(190);
         final float ty = host.audioSpeedRect.centerY() - (tp.ascent() + tp.descent()) / 2f;
-        if (!host.audioTitleDraw.isEmpty()) canvas.drawText(host.audioTitleDraw, s.left, ty, tp);
+        final boolean showSize = host.audioNeedsDownload && host.audioSizeLabel != null;
+        final boolean narrow = host.audioDlPct >= 0 || host.audioPlaying || showSize;   // slot on the right is in use
+        final String title = narrow ? host.audioTitleDrawNarrow : host.audioTitleDraw;
+        if (!title.isEmpty()) canvas.drawText(title, host.audioBtnRect.left, ty, tp);
+        final float slotR = host.audioSpeedRect.right;
         if (host.audioDlPct >= 0) {
             host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
-            canvas.drawText(pctText(host.audioDlPct), s.right, ty, host.audioDurPaint);   // tapped song still downloading
+            canvas.drawText(pctText(host.audioDlPct), slotR, ty, host.audioDurPaint);   // tapped song still downloading
         } else if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) {
             drawSpeedPill(canvas);
-        } else if (host.audioNeedsDownload && host.audioSizeLabel != null) {
+        } else if (showSize) {
             host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
-            canvas.drawText(host.audioSizeLabel, s.right, ty, host.audioDurPaint);
+            canvas.drawText(host.audioSizeLabel, slotR, ty, host.audioDurPaint);
         }
     }
 
@@ -357,22 +362,17 @@ final class AudioRenderer {
             }
         }
 
-        // ── Elapsed-time label ── right-aligned in its fixed slot just
-        // past the waveform; empty (idle) until playback actually starts,
-        // same as the legacy tv_audio_dur.
-        // v1246: idle + not downloaded yet -> the file size sits in the same slot (skipped if it would not fit)
+        // ── Bottom-line label ── v1261: left-aligned under the waveform. Playing/paused -> elapsed m:ss; idle + not
+        // downloaded yet -> file size; otherwise the total duration (when the message carries one).
         String label = host.audioElapsedText;
-        if (label.isEmpty() && host.audioNeedsDownload && host.audioSizeLabel != null
-                && host.audioDurPaint.measureText(host.audioSizeLabel)
-                        <= host.bubbleRect.right - hPad - host.audioWaveformRect.right) {
-            label = host.audioSizeLabel;
+        if (label.isEmpty()) {
+            label = host.audioNeedsDownload && host.audioSizeLabel != null ? host.audioSizeLabel : host.audioDurText;
         }
-        if (!label.isEmpty()) {
-            // v1238: label sits in the top half of the right column; the speed pill takes the bottom half
-            float labelCy = host.audioSpeedRect.isEmpty() ? host.audioWaveformRect.centerY()
-                    : host.audioBtnRect.top + 11f * host.density;
-            float baselineY = labelCy - (host.audioDurPaint.ascent() + host.audioDurPaint.descent()) / 2f;
-            canvas.drawText(label, host.bubbleRect.right - hPad, baselineY, host.audioDurPaint);
+        if (label != null && !label.isEmpty()) {
+            host.audioDurPaint.setTextAlign(Paint.Align.LEFT);
+            final float baselineY = host.audioSpeedRect.centerY()
+                    - (host.audioDurPaint.ascent() + host.audioDurPaint.descent()) / 2f;
+            canvas.drawText(label, host.audioWaveformRect.left, baselineY, host.audioDurPaint);
         }
         if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) drawSpeedPill(canvas);
     }

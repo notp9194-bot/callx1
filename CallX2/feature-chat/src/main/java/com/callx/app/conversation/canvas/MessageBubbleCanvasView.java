@@ -415,11 +415,16 @@ public class MessageBubbleCanvasView extends View {
     // bars — no real PCM amplitude extraction — so the same voice note
     // always renders the same bar shape across rebinds/recycling. ──
     static final float AUDIO_CONTENT_WIDTH_DP = 200f; // fixed row content width (excludes hPad)
-    static final float AUDIO_BTN_SIZE_DP       = 40f;
-    static final float AUDIO_ROW_GAP_DP        = 8f;  // button↔waveform and waveform↔duration gaps
-    static final float AUDIO_DUR_WIDTH_DP      = 36f;
-    static final float AUDIO_DUR_TEXT_SP       = 12f;
-    static final float AUDIO_WAVEFORM_HEIGHT_DP = 28f;
+    // v1261 COMPACT voice note: two lines - [play 34][waveform 26dp, full width] over [m:ss ....... pill  time tick]. The 36dp
+    // right-hand duration column and the separate footer line are gone: bubble height ~72dp -> ~53dp, waveform ~108 -> ~158dp wide.
+    static final float AUDIO_BTN_SIZE_DP       = 34f;
+    static final float AUDIO_ROW_GAP_DP        = 8f;  // button<->waveform gap
+    static final float AUDIO_DUR_WIDTH_DP      = 0f;  // v1261: no right-hand duration column any more
+    static final float AUDIO_DUR_TEXT_SP       = 11f;
+    static final float AUDIO_WAVEFORM_HEIGHT_DP = 26f;
+    static final float AUDIO_VOICE_LINE_GAP_DP  = 1f;   // waveform -> bottom line
+    static final float AUDIO_VOICE_LINE_H_DP    = 14f;  // bottom line (m:ss left, pill + time/tick right)
+    static final float AUDIO_VOICE_VPAD_DP      = 6f;
     static final int   AUDIO_BAR_COUNT         = 28;
     static final float AUDIO_BAR_GAP_RATIO     = 0.45f; // fraction of each bar's slot left as gap
     static final int   AUDIO_BTN_BG_COLOR      = 0xFFD4AF37; // COLOR/SIGNATURE: champagne-gold play button (was WhatsApp teal 0xFF008069) — waveform played-portion shares this same constant, so both stay in lockstep
@@ -1297,7 +1302,7 @@ public class MessageBubbleCanvasView extends View {
             // the very first message of a cold start (it used to wait for a real audio bubble to be laid out ->
             // the first voice note per process always built its mask synchronously inside the first draw).
             sLastKnownAudioWaveformWidthPx = Math.round(Math.round(AUDIO_CONTENT_WIDTH_DP * dm.density)
-                    - (AUDIO_BTN_SIZE_DP + 2f * AUDIO_ROW_GAP_DP + AUDIO_DUR_WIDTH_DP) * dm.density);
+                    - (AUDIO_BTN_SIZE_DP + AUDIO_ROW_GAP_DP + AUDIO_DUR_WIDTH_DP) * dm.density);
             sLastKnownAudioWaveformHeightPx = Math.round(AUDIO_WAVEFORM_HEIGHT_DP * dm.density);
         } catch (Exception ignored) {
             // Leave at -1 — precompute simply stays disabled until the
@@ -2438,17 +2443,22 @@ public class MessageBubbleCanvasView extends View {
     // v1251 MUSIC bubble: a picked audio FILE (song) is drawn WhatsApp-style (headphone tile + play + thin seekbar +
     // file name) instead of the voice-note look (waveform). Same "audio" message type / same playback engine; only the
     // draw + geometry differ. No waveform is generated or baked for these (audioLevels stays empty).
-    static final float AUDIO_MUSIC_CONTENT_WIDTH_DP = 244f;
-    static final float AUDIO_MUSIC_ROW_HEIGHT_DP    = 52f;
-    static final float AUDIO_MUSIC_PLAY_SIZE_DP     = 34f;
+    // v1260 COMPACT: row 52->44dp, play 34->30dp, own footer line removed (time/tick now share the title line at the
+    // right end), v-pad 8->6dp. Bubble height ~84dp -> ~56dp. Width 244->256dp so the title keeps room next to the time.
+    static final float AUDIO_MUSIC_CONTENT_WIDTH_DP = 256f;
+    static final float AUDIO_MUSIC_ROW_HEIGHT_DP    = 44f;
+    static final float AUDIO_MUSIC_PLAY_SIZE_DP     = 30f;
     static final float AUDIO_MUSIC_SEEK_HIT_DP      = 26f;
+    static final float AUDIO_MUSIC_VPAD_DP          = 6f;
     static final int   AUDIO_MUSIC_TILE_COLOR       = 0xFFE9692C;
     private static final float[] NO_LEVELS = new float[0];
     boolean audioMusic = false;
     @Nullable String audioTitle;                       // file name shown under the seekbar
     String audioDurText = "";                          // total duration "m:ss" shown in the tile while idle
     String audioTitleDraw = "";                        // ellipsized title, rebuilt only when width/title change (layout time)
-    private String audioTitleSrc; private int audioTitleW = -1;
+    String audioTitleDrawNarrow = "";                  // v1260: same, but leaves room for the speed pill / size / % slot (playing or download pending)
+    float audioFooterBaseY = Float.NaN;                // v1260: baseline of the time/tick footer = the title line (music bubbles only)
+    private String audioTitleSrc; private int audioTitleW = -1; private int audioTitleWNarrow = -1;
     final RectF audioTileRect = new RectF();
     private TextPaint audioTitlePaintInst;
     /** Shared by layout (ellipsize) and AudioRenderer (draw) so both measure with the exact same paint. */
@@ -5767,6 +5777,7 @@ public class MessageBubbleCanvasView extends View {
         float right = bubbleRect.right + pad;
         float bottom = Math.max(audioBtnRect.bottom, audioWaveformRect.bottom) + pad;
         if (audioMusic) bottom = Math.max(bottom, audioTileRect.bottom + pad);   // title line + pill sit below the seekbar
+        else bottom = Math.max(bottom, audioSpeedRect.bottom + pad);             // v1261: elapsed label + pill live on the bottom line
         audioDirtyRect.set((int) left, (int) top, (int) Math.ceil(right), (int) Math.ceil(bottom));
         invalidate(audioDirtyRect);
     }
@@ -9667,11 +9678,20 @@ public class MessageBubbleCanvasView extends View {
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
             int audioRowWidth = Math.round((audioMusic ? AUDIO_MUSIC_CONTENT_WIDTH_DP : AUDIO_CONTENT_WIDTH_DP) * density);
-            int audioRowHeight = Math.round((audioMusic ? AUDIO_MUSIC_ROW_HEIGHT_DP : AUDIO_BTN_SIZE_DP) * density);
+            int audioRowHeight = Math.round((audioMusic ? AUDIO_MUSIC_ROW_HEIGHT_DP
+                    : AUDIO_WAVEFORM_HEIGHT_DP + AUDIO_VOICE_LINE_GAP_DP + AUDIO_VOICE_LINE_H_DP) * density);
             bubbleContentWidth = Math.min(
                     Math.max(audioRowWidth, Math.max(replyBoxContentWidth, (int) footerReserveWidth)),
                     maxTextWidth);
-            bubbleHeight = replyBoxHeight + replyGap + vPad + audioRowHeight + vPad + footerHeight;
+            if (audioMusic) {
+                // v1260: no separate footer line (time/tick live on the title line) + tighter v-pad
+                final int vPadM = Math.round(AUDIO_MUSIC_VPAD_DP * density);
+                bubbleHeight = replyBoxHeight + replyGap + vPadM + audioRowHeight + vPadM;
+            } else {
+                // v1261: voice note too - time/tick ride the bottom line, so no separate footer + tighter v-pad
+                final int vPadV = Math.round(AUDIO_VOICE_VPAD_DP * density);
+                bubbleHeight = replyBoxHeight + replyGap + vPadV + audioRowHeight + vPadV;
+            }
 
         } else {
             // ── Plain text bubble ──
@@ -9909,58 +9929,76 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (isAudio && audioMusic) {
-            // v1251 music row: [tile 52dp][play 34dp][seekbar ........]
-            //                                        [title ............ pill/size]
-            final float rowTop = bubbleTop + replyBoxHeight + replyGap + vPad;
-            final float rowH = AUDIO_MUSIC_ROW_HEIGHT_DP * density;
+            // v1260 compact music row:   [tile 44dp][play 30dp][seekbar ........]
+            //                                        [title ........ pill/size  time tick]
+            final float vPadM = Math.round(AUDIO_MUSIC_VPAD_DP * density);
+            final float rowTop = bubbleTop + replyBoxHeight + replyGap + vPadM;
+            final float rowH = Math.round(AUDIO_MUSIC_ROW_HEIGHT_DP * density);
             final float left = bubbleLeft + hPad;
             final float right = bubbleLeft + bubbleWidth - hPad;
             audioTileRect.set(left, rowTop, left + rowH, rowTop + rowH);
             final float playSz = AUDIO_MUSIC_PLAY_SIZE_DP * density;
-            final float playTop = rowTop + 1f * density;
-            audioBtnRect.set(audioTileRect.right + 4f * density, playTop,
-                    audioTileRect.right + 4f * density + playSz, playTop + playSz);
+            final float line1Cy = rowTop + 0.34f * rowH;                 // play + seekbar share this centre line
+            audioBtnRect.set(audioTileRect.right + 4f * density, line1Cy - playSz / 2f,
+                    audioTileRect.right + 4f * density + playSz, line1Cy + playSz / 2f);
             final float seekHit = AUDIO_MUSIC_SEEK_HIT_DP * density;
-            final float seekCy = rowTop + 0.34f * rowH;
-            audioWaveformRect.set(audioBtnRect.right + 4f * density, seekCy - seekHit / 2f, right, seekCy + seekHit / 2f);
+            audioWaveformRect.set(audioBtnRect.right + 4f * density, line1Cy - seekHit / 2f, right, line1Cy + seekHit / 2f);
             final float pillW = 34f * density, pillH = 16f * density;
-            final float titleCy = rowTop + 0.80f * rowH;
-            audioSpeedRect.set(right - pillW, titleCy - pillH / 2f, right, titleCy + pillH / 2f);
-            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 8f * density,
+            final float titleCy = rowTop + 0.83f * rowH;                 // title + time/tick share this centre line
+            // right end of the title line = time + tick (+ expiry); pill / size / % sit just left of it
+            final float footerBlockW = footerTimeTextWidth()
+                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + expiryReserveWidth();
+            final float slotRight = right - footerBlockW - 6f * density;
+            audioSpeedRect.set(slotRight - pillW, titleCy - pillH / 2f, slotRight, titleCy + pillH / 2f);
+            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
                     audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
-            // title is ellipsized ONCE per (title,width) here - never inside draw (draw runs at 4 Hz while playing)
-            final int titleW = Math.max(0, Math.round(audioWaveformRect.width() - pillW - 6f * density));
+            audioFooterBaseY = titleCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
+            // title starts under the play button's left edge; ellipsized ONCE per (title,width) here - never inside draw
+            final float titleLeft = audioBtnRect.left;
+            final int titleW = Math.max(0, Math.round(slotRight + 2f * density - titleLeft));
+            final int titleWN = Math.max(0, Math.round(audioSpeedRect.left - 6f * density - titleLeft));
             final String src = audioTitle != null ? audioTitle : "";
-            if (titleW != audioTitleW || !src.equals(audioTitleSrc)) {
-                audioTitleW = titleW; audioTitleSrc = src;
+            if (titleW != audioTitleW || titleWN != audioTitleWNarrow || !src.equals(audioTitleSrc)) {
+                audioTitleW = titleW; audioTitleWNarrow = titleWN; audioTitleSrc = src;
                 audioTitleDraw = titleW <= 0 ? "" : android.text.TextUtils.ellipsize(src, audioTitlePaint(), titleW,
+                        android.text.TextUtils.TruncateAt.END).toString();
+                audioTitleDrawNarrow = titleWN <= 0 ? "" : android.text.TextUtils.ellipsize(src, audioTitlePaint(), titleWN,
                         android.text.TextUtils.TruncateAt.END).toString();
             }
         } else if (isAudio) {
-            float rowTop = bubbleTop + replyBoxHeight + replyGap + vPad;
-            float btnSize = AUDIO_BTN_SIZE_DP * density;
-            float rowGap = AUDIO_ROW_GAP_DP * density;
-            float durWidth = AUDIO_DUR_WIDTH_DP * density;
-            audioBtnRect.set(bubbleLeft + hPad, rowTop, bubbleLeft + hPad + btnSize, rowTop + btnSize);
-            float waveformTop = rowTop + (btnSize - AUDIO_WAVEFORM_HEIGHT_DP * density) / 2f;
-            audioWaveformRect.set(
-                    audioBtnRect.right + rowGap,
-                    waveformTop,
-                    bubbleLeft + bubbleWidth - hPad - rowGap - durWidth,
-                    waveformTop + AUDIO_WAVEFORM_HEIGHT_DP * density);
+            // v1261 compact voice note:  [play 34][waveform ............]
+            //                                      [m:ss ......... pill  time tick]
+            final float vPadV = Math.round(AUDIO_VOICE_VPAD_DP * density);
+            final float rowTop = bubbleTop + replyBoxHeight + replyGap + vPadV;
+            final float btnSize = AUDIO_BTN_SIZE_DP * density;
+            final float rowGap = AUDIO_ROW_GAP_DP * density;
+            final float wfH = AUDIO_WAVEFORM_HEIGHT_DP * density;
+            final float lineGap = AUDIO_VOICE_LINE_GAP_DP * density;
+            final float lineH = AUDIO_VOICE_LINE_H_DP * density;
+            final float left = bubbleLeft + hPad;
+            final float right = bubbleLeft + bubbleWidth - hPad;
+            final float blockH = wfH + lineGap + lineH;
+            final float btnTop = rowTop + (blockH - btnSize) / 2f;     // play button centred on waveform + line
+            audioBtnRect.set(left, btnTop, left + btnSize, btnTop + btnSize);
+            audioWaveformRect.set(audioBtnRect.right + rowGap, rowTop, right, rowTop + wfH);
             // PERF: seed precomputeAudioWaveformBitmapsIfPossible()'s
             // self-calibrated size, same convention as
             // sLastKnownMaxTextWidth for text (see its javadoc above).
             sLastKnownAudioWaveformWidthPx = Math.round(audioWaveformRect.width());
             sLastKnownAudioWaveformHeightPx = Math.round(audioWaveformRect.height());
-            // v1237: play glyph is the shared PlayGlyph (AudioRenderer.drawRow) -> no per-layout path build.
-            // v1238: speed pill lives in the right column (same 36dp the elapsed label uses), bottom-aligned with the
-            // button row so it sits right above the time/tick footer. Elapsed label moves to the column's top half.
-            final float pillW = 34f * density, pillH = 16f * density;
-            final float colRight = bubbleLeft + bubbleWidth - hPad;
-            audioSpeedRect.set(colRight - pillW, rowTop + btnSize - pillH, colRight, rowTop + btnSize);
-            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 8f * density,
-                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 4f * density);
+            // bottom line: elapsed/duration label starts at the waveform's left edge, time/tick (host footer) at the right
+            // end, speed pill just left of them.
+            final float lineCy = rowTop + wfH + lineGap + lineH / 2f;
+            final float pillW = 34f * density, pillH = 15f * density;
+            final float footerBlockW = footerTimeTextWidth()
+                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + expiryReserveWidth();
+            final float slotRight = right - footerBlockW - 6f * density;
+            audioSpeedRect.set(slotRight - pillW, lineCy - pillH / 2f, slotRight, lineCy + pillH / 2f);
+            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
+                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
+            audioFooterBaseY = lineCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
         }
 
         if (isMedia) {
@@ -11551,6 +11589,7 @@ public class MessageBubbleCanvasView extends View {
      * (text, photo, grid) is never re-recorded for a tick flip or an expiry countdown tick.
      */
     void drawFooter(Canvas canvas, float footerBaselineY, float footerRightX) {
+        if (isAudio && !Float.isNaN(audioFooterBaseY)) footerBaselineY = audioFooterBaseY;   // v1260/v1261: footer rides the title / bottom line (audio bubbles only)
         footerLiveValid = true;
         footerLiveBaseY = footerBaselineY;
         footerLiveRightX = footerRightX;
