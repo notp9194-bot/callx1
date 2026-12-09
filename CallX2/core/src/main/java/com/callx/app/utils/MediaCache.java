@@ -578,11 +578,11 @@ public class MediaCache {
                 try (InputStream in = ctx.getContentResolver().openInputStream(sourceUri);
                      FileOutputStream fos = new FileOutputStream(tmp)) {
                     if (in == null) return;
-                    byte[] buf = new byte[8192];
+                    byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) != -1) fos.write(buf, 0, n);
                     fos.flush();
-                    try { fos.getFD().sync(); } catch (Exception ignored) {}
+                    /* v1255 PERF: no fsync - re-downloadable cache file, tmp+rename keeps it atomic (fsync cost 50-300 ms per song) */
                 }
                 if (tmp.exists() && tmp.length() > 0) {
                     if (out.exists()) out.delete();
@@ -601,23 +601,12 @@ public class MediaCache {
      * Cache size check (bytes mein).
      */
     public static long getCacheSizeBytes(Context ctx) {
+        // v1255 PERF: no per-file Log.d (one string concat + logcat IPC per cached file, on EVERY download).
         File dir = cacheDir(ctx);
-        if (dir == null) {
-            Log.w(TAG, "getCacheSizeBytes: cache dir is null");
-            return 0;
-        }
+        if (dir == null) return 0;
         long total = 0;
         File[] files = dir.listFiles();
-        if (files != null) {
-            Log.d(TAG, "getCacheSizeBytes: " + files.length + " files in cache");
-            for (File f : files) {
-                total += f.length();
-                Log.d(TAG, "  - " + f.getName() + ": " + f.length() + " bytes");
-            }
-        } else {
-            Log.w(TAG, "getCacheSizeBytes: listFiles returned null");
-        }
-        Log.d(TAG, "getCacheSizeBytes TOTAL: " + total + " bytes (" + (total / 1024 / 1024) + " MB)");
+        if (files != null) for (File f : files) total += f.length();
         return total;
     }
 
@@ -698,12 +687,12 @@ public class MediaCache {
                 if (decryptKey != null) {
                     MediaE2ECrypto.decryptStream(in, fos, decryptKey);
                 } else {
-                    byte[] buf = new byte[8192];
+                    byte[] buf = new byte[65536];
                     int n;
                     while ((n = in.read(buf)) != -1) fos.write(buf, 0, n);
                 }
                 fos.flush();
-                try { fos.getFD().sync(); } catch (Exception ignored) {}
+                /* v1255 PERF: no fsync - re-downloadable cache file, tmp+rename keeps it atomic (fsync cost 50-300 ms per song) */
             }
 
             if (digestIn != null) {
@@ -854,7 +843,7 @@ public class MediaCache {
                     // onReady decode) take over.
                     int nextPartialIdx = 0;
                     final int[] partialMilestones = {20, 45, 70};
-                    byte[] buf = new byte[8192];
+                    byte[] buf = new byte[65536];
                     int n;
                     while ((n = rawIn.read(buf)) != -1) {
                         fos.write(buf, 0, n);
@@ -890,7 +879,7 @@ public class MediaCache {
                     }
                 }
                 fos.flush();
-                try { fos.getFD().sync(); } catch (Exception ignored) {}
+                /* v1255 PERF: no fsync - re-downloadable cache file, tmp+rename keeps it atomic (fsync cost 50-300 ms per song) */
             }
 
             if (digestIn != null) {
@@ -997,7 +986,13 @@ public class MediaCache {
         }
     }
 
+    // v1255 PERF: evictIfNeeded() used to list + stat the whole cache dir before EVERY download (voice note, song,
+    // image...). Now at most once per 20 s; the 200 MB cap is soft anyway.
+    private static volatile long sLastEvictCheckAt = 0L;
     private static void evictIfNeeded(Context ctx) {
+        final long nowMs = android.os.SystemClock.elapsedRealtime();
+        if (nowMs - sLastEvictCheckAt < 20_000L) return;
+        sLastEvictCheckAt = nowMs;
         if (getCacheSizeBytes(ctx) < MAX_CACHE) return;
         File dir = cacheDir(ctx);
         if (dir == null) return;

@@ -833,6 +833,28 @@ public class MessagePagingAdapter
         return audioPolicyOk;
     }
 
+    // v1252: a picked song is bigger than a voice note. Auto-fetch up to 10 MB, but ONLY on an unmetered (Wi-Fi) network
+    // so mobile data is never spent on it; above the cap (or on mobile data) the bubble keeps its tap-to-download glyph.
+    private static final long MUSIC_AUTODL_MAX_BYTES = 10L * 1024 * 1024;
+    private static volatile long musicNetAtMs;
+    private static volatile boolean musicNetUnmetered;
+
+    /** Memoised 3 s like audioAutoDownloadAllowed(): no ConnectivityManager binder call per bind. */
+    private static boolean musicUnmetered(Context ctx) {
+        final long now = android.os.SystemClock.elapsedRealtime();
+        if (now - musicNetAtMs > 3000L) {
+            boolean ok = false;
+            try {
+                final android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                        ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                ok = cm != null && !cm.isActiveNetworkMetered();
+            } catch (Throwable ignored) { }
+            musicNetUnmetered = ok;
+            musicNetAtMs = now;
+        }
+        return musicNetUnmetered;
+    }
+
     /** "85K" / "1.2M" - short enough for the 36dp label slot of the audio bubble. */
     private static String compactAudioSize(long bytes) {
         if (bytes <= 0) return null;
@@ -898,8 +920,10 @@ public class MessagePagingAdapter
             if (m.mediaUrl == null || m.mediaUrl.isEmpty() || Boolean.TRUE.equals(m.deleted)) return;
             final com.google.firebase.auth.FirebaseUser u = com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
             if (u == null || m.senderId == null || m.senderId.equals(u.getUid())) return;   // only received
-            if (m.fileSize != null && m.fileSize > AUDIO_AUTODL_MAX_BYTES) return;
+            final boolean music = com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName);
+            if (m.fileSize != null && m.fileSize > (music ? MUSIC_AUTODL_MAX_BYTES : AUDIO_AUTODL_MAX_BYTES)) return;
             if (!audioAutoDownloadAllowed(ctx)) return;
+            if (music && m.fileSize != null && m.fileSize > AUDIO_AUTODL_MAX_BYTES && !musicUnmetered(ctx)) return;
             final Long failedAt = AUDIO_AUTODL_FAIL_AT.get(url);
             if (failedAt != null && android.os.SystemClock.elapsedRealtime() - failedAt < 20_000L) return;
             if (!AUDIO_PREFETCH_INFLIGHT.add(url)) return;   // already queued / running
@@ -4220,6 +4244,7 @@ public class MessagePagingAdapter
             try { player.release(); } catch (Exception ignored) {}
         }
         player = null;
+        if (sparePlayer != null) { releasePlayerAsync(sparePlayer); sparePlayer = null; }   // v1255
         playingVH = null;
         playingPos = -1;
         seekHandler.removeCallbacks(seekUpdater);
@@ -7567,6 +7592,15 @@ public class MessagePagingAdapter
                 // since the canvas click callback doesn't capture durationMs.
                 if (playingPos == h.getAdapterPosition() && player != null) {
                     seekPlayerThrottled(fraction);   // v981: scrubbing fires a MOVE event per frame
+                    if (!isPlayerPlaying && h.canvasView != null) h.canvasView.setAudioProgress(fraction);   // paused: show the new spot
+                    return;
+                }
+                if (com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {
+                    // v1252: idle song, tap on the seekbar -> play from that point
+                    pendingStartSeekFraction = fraction;
+                    pendingStartSeekPos = h.getAdapterPosition();
+                    pendingStartSeekAt = android.os.SystemClock.elapsedRealtime();
+                    onAudioPlayPauseClick();
                 }
             }
 
@@ -9215,7 +9249,16 @@ public class MessagePagingAdapter
             final String aSeed = com.callx.app.utils.VoiceWave.isValid(m.wave)
                     ? com.callx.app.utils.VoiceWave.SEED_PREFIX + m.wave
                     : (aUrl != null && !aUrl.isEmpty() ? aUrl : (m.messageId != null ? m.messageId : m.id));
-            cv.bindAudio(aSeed, timeStr, sent, isRead, isDelivered);
+            // v1251: picked audio FILE (song) -> WhatsApp-style music bubble (headphone tile + seekbar + title);
+            // recorded voice note -> unchanged waveform bubble. Same playback engine either way.
+            if (com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {
+                final String mTitle = com.callx.app.utils.AudioKind.title(m.fileName);
+                final String mDur = m.duration != null && m.duration > 0 ? formatVoiceDuration(m.duration) : "";
+                // seed keys the shared RenderNode cache + identical-rebind fast path: must be unique per title/duration
+                cv.bindAudio("\u0002M|" + mTitle + "|" + mDur, timeStr, sent, isRead, isDelivered, mTitle, mDur);
+            } else {
+                cv.bindAudio(aSeed, timeStr, sent, isRead, isDelivered);
+            }
             cv.setDeletedStyle(false);
             // v1239: bindAudio() always resets to idle. If THIS holder is the one whose clip is audibly playing
             // (reaction / tick / payload rebind), put icon + speed pill + progress back instead of showing idle
@@ -9237,7 +9280,9 @@ public class MessagePagingAdapter
                 } else {
                     audioNeedsDownload = true;
                     audioSizeLabel = compactAudioSize(m.fileSize != null ? m.fileSize : 0L);
-                    final boolean small = m.fileSize == null || m.fileSize <= 0 || m.fileSize <= AUDIO_AUTODL_MAX_BYTES;
+                    final boolean music = com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName);
+                    final boolean small = m.fileSize == null || m.fileSize <= 0 || m.fileSize <= AUDIO_AUTODL_MAX_BYTES
+                            || (music && m.fileSize <= MUSIC_AUTODL_MAX_BYTES && musicUnmetered(ctx));   // v1252
                     if (small && audioAutoDownloadAllowed(ctx)) scheduleAudioAutoDownload(h, m, aUrl, myToken);
                 }
             }
@@ -11695,6 +11740,21 @@ public class MessagePagingAdapter
 
     private void fetchAudioWithKey(@NonNull VH h, String url, int position, int loadToken,
                                    boolean isVoiceCaptionClip, @Nullable byte[] audioKey, @NonNull Context tctx) {
+        // v1252: a tapped SONG is big - show its live download % in the bubble instead of a silent pause glyph.
+        final Message amsg = getItem(position);
+        if (!isVoiceCaptionClip && amsg != null && com.callx.app.utils.AudioKind.isMusic(amsg.type, amsg.wave, amsg.fileName)) {
+            // v1255 PERF: a song no longer waits for its WHOLE download before the first sound.
+            if (audioKey == null) {
+                // plaintext song: stream straight from the URL right now, warm the cache in the background (Wi-Fi only)
+                playAudioFromPath(h, url, position);
+                cacheMusicInBackground(tctx, url, null);
+                return;
+            }
+            // E2E song: decrypt 64 KB GCM chunks on demand through HTTP Range (E2eStreamingAudioSource); the verified
+            // full copy is cached in the background afterwards. Any failure falls back to the classic full download.
+            startEncryptedMusicStream(h, url, position, loadToken, audioKey, tctx);
+            return;
+        }
         if (audioKey != null) {
             // Feature: "downloading…" badge state — only the voice-caption canvas badge models this state;
             // standalone audio bubbles keep their "pause glyph shown early" look.
@@ -11731,6 +11791,92 @@ public class MessagePagingAdapter
         });
     }
 
+    /** v1255: classic path for a tapped song - full download (+decrypt) with live % in the bubble, then play the local file. */
+    private void fetchMusicViaCache(@NonNull VH h, String url, int position, int loadToken,
+                                    @Nullable byte[] audioKey, @NonNull Context tctx) {
+        com.callx.app.utils.MediaCache.getWithProgress(tctx, url, audioKey,
+                new com.callx.app.utils.MediaCache.ProgressCallback() {
+            @Override public void onProgress(int percent) {
+                if (h.canvasView != null && audioLoadStillWanted(h, loadToken, position)) {
+                    h.canvasView.setAudioDownloadProgress(percent);
+                }
+            }
+            @Override public void onReady(java.io.File file) {
+                if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
+                playAudioFromPath(h, file.getAbsolutePath(), position);
+            }
+            @Override public void onError(String reason) {
+                android.util.Log.w("AudioPlay", "music download failed: " + reason);
+                if (h.canvasView != null) h.canvasView.setAudioDownloadProgress(-1);
+                if (audioKey == null && audioLoadStillWanted(h, loadToken, position)) {
+                    playAudioFromPath(h, url, position);   // plaintext: stream straight from the URL, as before
+                } else {
+                    abortAudioLoad(h, loadToken, position);
+                }
+            }
+        });
+    }
+
+    /** v1255: Range-streams + decrypts an E2E song so playback starts after ~the first 0.8 MB instead of the whole file. */
+    private void startEncryptedMusicStream(@NonNull VH h, String url, int position, int loadToken,
+                                           @NonNull byte[] audioKey, @NonNull Context tctx) {
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            final com.callx.app.utils.E2eStreamingAudioSource src =
+                    new com.callx.app.utils.E2eStreamingAudioSource(url, audioKey);
+            try {
+                src.init();   // 1 Range request: header + first chunks; throws when streaming is impossible
+            } catch (Exception e) {
+                android.util.Log.w("AudioPlay", "stream init failed, full download: " + e.getMessage());
+                src.close();
+                MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                    if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
+                    fetchMusicViaCache(h, url, position, loadToken, audioKey, tctx);
+                });
+                return;
+            }
+            MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                if (!audioLoadStillWanted(h, loadToken, position)) { src.close(); abortAudioLoad(h, loadToken, position); return; }
+                playAudioFromPath(h, url, position, src, () -> {
+                    // mid-stream failure (network drop, tampered chunk): retry once through the full verified download
+                    final int t = ++audioLoadToken;
+                    if (audioLoadStillWanted(h, t, position)) fetchMusicViaCache(h, url, position, t, audioKey, tctx);
+                    else abortAudioLoad(h, t, position);
+                });
+                cacheMusicInBackground(tctx, url, audioKey);
+            });
+        });
+    }
+
+    /** v1255: after a streamed song started, keep a verified local copy for instant replays - Wi-Fi only (no surprise mobile data). */
+    private void cacheMusicInBackground(@NonNull Context ctx, @NonNull String url, @Nullable byte[] key) {
+        if (audioWarmDone(url) || !musicUnmetered(ctx)) return;
+        final Context app = ctx.getApplicationContext();
+        MEDIA_KEY_MAIN_HANDLER.postDelayed(() -> {
+            if (audioWarmDone(url)) return;
+            final com.callx.app.utils.MediaCache.Callback cb = new com.callx.app.utils.MediaCache.Callback() {
+                @Override public void onReady(java.io.File file) { markAudioWarm(url); }
+                @Override public void onError(String reason) { }
+            };
+            if (key != null) com.callx.app.utils.MediaCache.get(app, url, key, cb);
+            else com.callx.app.utils.MediaCache.get(app, url, cb);
+        }, 3000L);   // give the live stream the bandwidth first
+    }
+
+    // v1255 PERF: one idle MediaPlayer is kept ready so a tap never pays the constructor (binder into mediaserver) on the main thread.
+    private MediaPlayer sparePlayer;
+    private MediaPlayer takePlayer() {
+        final MediaPlayer sp = sparePlayer;
+        if (sp != null) { sparePlayer = null; return sp; }
+        return new MediaPlayer();
+    }
+    private void scheduleSparePlayer() {
+        MEDIA_KEY_MAIN_HANDLER.postDelayed(() -> {
+            if (sparePlayer == null && attachedRecyclerView != null) {
+                try { sparePlayer = new MediaPlayer(); } catch (Throwable ignored) { sparePlayer = null; }
+            }
+        }, 1500L);
+    }
+
     /** Sets the play/pause glyph on whichever UI this holder actually uses — the Canvas audio bubble (setAudioPlaying) if bound to one, else the legacy ImageButton, else (Feature: Voice Caption on Photo) the play-badge overlay on an image bubble. */
     private void setPlayPauseIcon(@NonNull VH h, boolean playing) {
         if (h.canvasView != null) {
@@ -11759,6 +11905,10 @@ public class MessagePagingAdapter
     private float pendingAudioSeekFraction = -1f;
     private boolean audioSeekFlushPosted = false;
     private int playingDurationMs = 0;
+    // v1252: tap on an idle song's seekbar = start playing from that point (applied once the player is prepared)
+    private float pendingStartSeekFraction = -1f;
+    private int pendingStartSeekPos = -1;
+    private long pendingStartSeekAt = 0L;
     private final Runnable audioSeekFlush = new Runnable() {
         @Override public void run() {
             audioSeekFlushPosted = false;
@@ -11788,26 +11938,40 @@ public class MessagePagingAdapter
         try {
             int durationMs = playingDurationMs > 0 ? playingDurationMs : p.getDuration();
             if (durationMs > 0) {
-                p.seekTo((int) (fraction * durationMs));
+                final int target = (int) (fraction * durationMs);
+                // v1252: API 26+ snaps to the nearest sync frame - far cheaper than an exact seek on a long mp3
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    p.seekTo(target, MediaPlayer.SEEK_CLOSEST_SYNC);
+                } else {
+                    p.seekTo(target);
+                }
                 lastAudioSeekAtMs = android.os.SystemClock.uptimeMillis();
             }
         } catch (Exception ignored) {}
     }
 
     private void playAudioFromPath(@NonNull VH h, String path, int position) {
+        playAudioFromPath(h, path, position, null, null);
+    }
+
+    /** @param ds when non-null (v1255) the player reads decrypted bytes from this streaming source instead of {@code path};
+     *  @param onStreamFailed runs on main if that stream errors out (fallback to the full download). */
+    private void playAudioFromPath(@NonNull VH h, String path, int position,
+                                   @Nullable final android.media.MediaDataSource ds,
+                                   @Nullable final Runnable onStreamFailed) {
         try {
             // Feature: "downloading…" badge state — clear it here (single
             // choke point for every call site: cache-hit, E2E decrypt
             // success, and MediaStreamCache success/fallback) rather than
             // duplicating the clear in each caller.
-            if (h.canvasView != null) { h.canvasView.setVoiceDownloading(false); h.canvasView.setAudioDownloadState(false, null); }
+            if (h.canvasView != null) { h.canvasView.setVoiceDownloading(false); h.canvasView.setAudioDownloadState(false, null); h.canvasView.setAudioDownloadProgress(-1); }
             // FIX [P3-1]: Reset previous VH UI so two bubbles don't show "pause" at the same time
             if (playingVH != null && playingVH != h) {
                 seekHandler.removeCallbacks(seekUpdater);
                 resetAudioUi(playingVH);
             }
             if (player != null) { releasePlayerAsync(player); }
-            player = new MediaPlayer();
+            player = takePlayer();   // v1255: pre-built spare when available
             playingDurationMs = 0;            // v981: new clip - never seek with the previous clip's duration
             pendingAudioSeekFraction = -1f;
             playingVH = h;
@@ -11833,6 +11997,9 @@ public class MessagePagingAdapter
             // the seekUpdater below (shared by both) drives the right
             // canvas fields for each (see MessageBubbleCanvasView#
             // setVoiceElapsedText vs #setAudioElapsedText).
+            // v1252: a song's thin seekbar moves ~1px per second -> half the ticks (500 ms; 250 ms at >=1.5x).
+            final boolean __isMusic = __voiceMsg != null
+                    && com.callx.app.utils.AudioKind.isMusic(__voiceMsg.type, __voiceMsg.wave, __voiceMsg.fileName);
             final boolean __isVoiceCaptionOnPhoto = __voiceMsg != null && "image".equals(__voiceMsg.type)
                     && __voiceMsg.voiceUrl != null && !__voiceMsg.voiceUrl.isEmpty();
             
@@ -11844,6 +12011,13 @@ public class MessagePagingAdapter
                 if (h.canvasView != null) { h.canvasView.setVoiceSpeedLabel(speedLbl); h.canvasView.setAudioSpeedLabel(speedLbl); }
                 mp.start();
                 isPlayerPlaying = true;
+                scheduleSparePlayer();   // v1255
+                if (pendingStartSeekPos == position && pendingStartSeekFraction >= 0f
+                        && android.os.SystemClock.elapsedRealtime() - pendingStartSeekAt < 20_000L) {
+                    final int pd = mp.getDuration();
+                    if (pd > 0) mp.seekTo((int) (pendingStartSeekFraction * pd));
+                }
+                pendingStartSeekFraction = -1f; pendingStartSeekPos = -1;
                 // Apply initial speed (API 23+) — usually 1x, but applied
                 // to match any speed set before prepare completed.
                 // v981: only apply a non-default speed (1x needs no PlaybackParams alloc / audio-track reconfigure).
@@ -11865,6 +12039,12 @@ public class MessagePagingAdapter
                 if (h.seekAudio != null || h.canvasView != null) {
                     final int durationMs = mp.getDuration();
                     playingDurationMs = durationMs;
+                    if (__isMusic && h.canvasView != null && durationMs > 0
+                            && (__voiceMsg.duration == null || __voiceMsg.duration <= 0)) {
+                        // v1252: host reported no duration -> learn it from the player so the tile shows the total
+                        __voiceMsg.duration = (long) durationMs;
+                        h.canvasView.setAudioDurationText(formatVoiceDuration(durationMs));
+                    }
                     seekHandler.removeCallbacks(seekUpdater);
                     seekUpdater = new Runnable() {
                         // v980: the label only changes once per second - format it once per second, not per 250ms tick
@@ -11897,7 +12077,8 @@ public class MessagePagingAdapter
                                 }
                                 // v1238: at >=1.5x the played-px moves faster, tick quicker so the bar stays smooth
                                 // (still px-throttled in setAudioProgress, so no extra invalidates)
-                                seekHandler.postDelayed(this, currentPlaybackSpeed >= 1.5f ? 120 : 250);
+                                seekHandler.postDelayed(this, currentPlaybackSpeed >= 1.5f
+                                        ? (__isMusic ? 250 : 120) : (__isMusic ? 500 : 250));
                             }
                         }
                     };
@@ -11924,6 +12105,15 @@ public class MessagePagingAdapter
             });
             player.setOnErrorListener((mp, what, extra) -> {
                 android.util.Log.e("AudioPlay", "Error: " + what + " extra: " + extra + " path: " + path);
+                if (ds != null && onStreamFailed != null && player == mp) {
+                    // v1255: streamed song failed -> drop this player, keep the pause glyph, retry via full download
+                    seekHandler.removeCallbacks(seekUpdater);
+                    isPlayerPlaying = false;
+                    releasePlayerAsync(mp);
+                    player = null;
+                    onStreamFailed.run();
+                    return true;
+                }
                 isPlayerPlaying = false;
                 notifyPlaybackChanged(getItem(position), false);
                 GlobalVoicePlaybackManager.getInstance().notifyStopped(__voiceMid);
@@ -11936,7 +12126,9 @@ public class MessagePagingAdapter
             // delivered on the main looper - this MediaPlayer was created on main) can't be missed.
             com.callx.app.utils.AppBgExecutor.execute(() -> {
                 try {
-                    if (path.startsWith("http")) {
+                    if (ds != null) {
+                        newPlayer.setDataSource(ds);   // v1255: on-demand chunk-decrypting stream
+                    } else if (path.startsWith("http")) {
                         newPlayer.setDataSource(path);
                     } else if (path.startsWith("content://") || path.startsWith("file://")) {
                         // v1247: own voice note straight from its local file (FileProvider / file URI)

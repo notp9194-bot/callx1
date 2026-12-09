@@ -138,7 +138,9 @@ public final class ReplyPreviewBinder {
                 p.text = hasText ? m.text : ctx.getString(R.string.chat_reply_video) + dur(m.duration); return p;
             case "audio":
                 p.iconRes = R.drawable.ic_audio;
-                p.text = ctx.getString(R.string.chat_reply_audio) + dur(m.duration); return p;
+                p.text = (com.callx.app.utils.AudioKind.isMusic("audio", m.wave, m.fileName)
+                        ? com.callx.app.utils.AudioKind.title(m.fileName)
+                        : ctx.getString(R.string.chat_reply_audio)) + dur(m.duration); return p;
             case "gif":
                 p.iconRes = R.drawable.ic_gif;
                 p.text = ctx.getString(R.string.chat_reply_gif); return p;

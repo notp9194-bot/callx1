@@ -311,6 +311,34 @@ public final class MediaE2ECrypto {
         out.flush();
     }
 
+    // ── v1255: random-access helpers (used by E2eStreamingAudioSource to play a song BEFORE it is fully downloaded) ──
+    /** Bytes before the first data chunk: magic + nonce. */
+    public static final int STREAM_HEADER_LEN = 4 + NONCE_LEN;
+    /** Bytes of one full data chunk on the wire: 4-byte length + CHUNK_SIZE ciphertext + GCM tag. */
+    public static final int FULL_FRAME_LEN = 4 + CHUNK_SIZE + GCM_TAG_LEN_BYTES;
+    /** END marker on the wire: 4-byte sentinel + GCM tag. */
+    public static final int END_MARKER_LEN = 4 + GCM_TAG_LEN_BYTES;
+    public static final int FRAME_OVERHEAD = 4 + GCM_TAG_LEN_BYTES;
+    public static final int END_SENTINEL = END_LEN_SENTINEL;
+
+    /** True when {@code header} (>= STREAM_HEADER_LEN bytes) starts with the stream magic. */
+    public static boolean hasMagic(byte[] header) {
+        if (header == null || header.length < MAGIC.length) return false;
+        for (int i = 0; i < MAGIC.length; i++) if (header[i] != MAGIC[i]) return false;
+        return true;
+    }
+
+    /** Copies the 8-byte nonce out of a stream header. */
+    public static byte[] nonceOf(byte[] header) {
+        return Arrays.copyOfRange(header, MAGIC.length, MAGIC.length + NONCE_LEN);
+    }
+
+    /** Decrypts ONE data chunk (ciphertext incl. tag) by its index. Throws on authentication failure. */
+    public static byte[] decryptChunk(byte[] key, byte[] nonce, int chunkIndex, byte[] ct)
+            throws GeneralSecurityException {
+        return gcmCrypt(Cipher.DECRYPT_MODE, key, chunkIv(nonce, chunkIndex), chunkAad(chunkIndex, false), ct);
+    }
+
     /** Convenience: encrypts {@code src} into a freshly-created {@code dst}
      *  file. Used by ChatMediaController right before upload so the file
      *  handed to CloudinaryUploader is already ciphertext. */

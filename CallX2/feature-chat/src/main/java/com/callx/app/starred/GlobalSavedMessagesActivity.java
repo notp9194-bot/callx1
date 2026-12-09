@@ -276,7 +276,8 @@ public class GlobalSavedMessagesActivity extends AppCompatActivity {
             switch (item.type) {
                 case "image":    return "📷 Photo";
                 case "video":    return "📹 Video";
-                case "audio":    return "🎙 Voice message";
+                case "audio":    return com.callx.app.utils.AudioKind.isMusic("audio", null, item.fileName)
+                        ? "🎵 " + com.callx.app.utils.AudioKind.title(item.fileName) : "🎙 Voice message";
                 case "file":
                 case "document": return "📎 " + (item.fileName != null ? item.fileName : "File");
                 case "location": return "📍 Location";

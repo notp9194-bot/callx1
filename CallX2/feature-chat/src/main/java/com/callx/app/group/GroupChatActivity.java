@@ -2759,7 +2759,8 @@ public class GroupChatActivity extends AppCompatActivity
         // so this feeds the exact same shared sAudioWaveformMaskCache. The
         // mask is colorless, so no sent/received side needs to be worked
         // out here.
-        if ("audio".equals(m.type)) {
+        if ("audio".equals(m.type)
+                && !com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {   // v1251: music has no waveform to bake
             String seed = m.mediaUrl != null ? m.mediaUrl : m.text;
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
                     .precomputeAudioWaveformBitmapsIfPossible(seed);
@@ -6474,6 +6475,11 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     private void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName) {
+        // v1251: a PICKED audio file (no recorded waveform pending) must carry its real name so the receiver draws the
+        // music bubble; recorded voice notes (nextAudioWave != null) keep the old behaviour.
+        if ("audio".equals(msgType) && fileName == null && nextAudioWave == null) {
+            fileName = FileUtils.fileName(this, uri);
+        }
         uploadAndSend(uri, msgType, resourceType, fileName, false);
     }
 
@@ -6511,6 +6517,15 @@ public class GroupChatActivity extends AppCompatActivity
         ioExecutor.execute(() -> {
             long size = FileUtils.fileSize(this, uri);
             if (size > 0) pending.fileSize = size;
+            if ("audio".equals(msgType) && pending.wave == null && (pending.duration == null || pending.duration <= 0)) {
+                // v1252: picked song - read its total duration here (IO thread) so the tile shows it even if the host reports none
+                final android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(this, uri);
+                    final String d = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (d != null) pending.duration = Long.parseLong(d);
+                } catch (Throwable ignored) { } finally { try { mmr.release(); } catch (Throwable ignored) { } }
+            }
             MessageEntity entity = modelToEntity(pending);
             entity.status = "uploading";
             db.messageDao().insertMessage(entity);
@@ -6617,7 +6632,7 @@ public class GroupChatActivity extends AppCompatActivity
                         pending.imageUrl = "image".equals(msgType) ? r.secureUrl : null;
                         pending.fileName = fileName;
                         if (r.bytes != null) pending.fileSize = r.bytes;   // else keeps the local size read earlier
-                        pending.duration = r.durationMs;
+                        if (r.durationMs != null) pending.duration = r.durationMs;   // v1252: never wipe the locally probed duration
                         finishForegroundMediaUpload(pending, mediaPreview(msgType, fileName));
                     }
                     @Override public void onError(String err) {
@@ -6678,7 +6693,8 @@ public class GroupChatActivity extends AppCompatActivity
         switch (type) {
             case "image": return "📷 Photo";
             case "video": return "🎬 Video";
-            case "audio": return "🎤 Voice";
+            case "audio": return com.callx.app.utils.AudioKind.isMusic("audio", null, fileName)
+                    ? "🎵 " + com.callx.app.utils.AudioKind.title(fileName) : "🎤 Voice";
             case "file":  return "📎 " + (fileName != null ? fileName : "File");
             default:      return "Media";
         }

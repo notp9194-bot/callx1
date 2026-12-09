@@ -5235,7 +5235,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // StaticLayout). The mask is colorless (see
         // precomputeAudioWaveformBitmapsIfPossible()'s javadoc), so no
         // sent/received side needs to be worked out here at all.
-        if (m != null && "audio".equals(m.type)) {
+        if (m != null && "audio".equals(m.type)
+                && !com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {   // v1251: music has no waveform to bake
             String seed = m.mediaUrl != null ? m.mediaUrl : m.text;
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
                     .precomputeAudioWaveformBitmapsIfPossible(seed);
@@ -8133,7 +8134,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             case "gif":    return "\uD83C\uDEDF\uFE0F GIF";
             case "sticker": return "\uD83C\uDFF7\uFE0F Sticker";
             case "video":  return "\uD83C\uDFAC Video";
-            case "audio":  return "\uD83C\uDFA4 Voice message";
+            case "audio":  return com.callx.app.utils.AudioKind.isMusic("audio", m.wave, m.fileName)
+                    ? "\uD83C\uDFB5 " + com.callx.app.utils.AudioKind.title(m.fileName) : "\uD83C\uDFA4 Voice message";
             case "file":   return "\uD83D\uDCCE " + (m.fileName != null ? m.fileName : "File");
             case "poll":   return "\uD83D\uDCCA " + (m.pollQuestion != null ? m.pollQuestion : "Poll");
             default:       return "[" + m.type + "]";

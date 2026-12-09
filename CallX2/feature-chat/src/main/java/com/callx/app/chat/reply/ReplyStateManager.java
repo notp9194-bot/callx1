@@ -56,7 +56,8 @@ public class ReplyStateManager {
         switch (t) {
             case "image":  return "\uD83D\uDCF7 Photo";
             case "video":  return "\uD83C\uDFAC Video";
-            case "audio":  return "\uD83C\uDFA4 Voice message";
+            case "audio":  return com.callx.app.utils.AudioKind.isMusic("audio", activeReplyMessage.wave, activeReplyMessage.fileName)
+                    ? "\uD83C\uDFB5 " + com.callx.app.utils.AudioKind.title(activeReplyMessage.fileName) : "\uD83C\uDFA4 Voice message";
             case "file":   return "\uD83D\uDCCE " + (activeReplyMessage.fileName != null
                                    ? activeReplyMessage.fileName : "File");
             default:       return "[" + t + "]";

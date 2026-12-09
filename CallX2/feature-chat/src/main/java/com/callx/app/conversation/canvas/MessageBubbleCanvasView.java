@@ -2435,6 +2435,30 @@ public class MessageBubbleCanvasView extends View {
     // ── Audio (voice message) bubble state — entirely separate mode from
     // isMedia/isMediaGroup/isReelShare (see AUDIO_* constants doc above). ──
     boolean isAudio = false;
+    // v1251 MUSIC bubble: a picked audio FILE (song) is drawn WhatsApp-style (headphone tile + play + thin seekbar +
+    // file name) instead of the voice-note look (waveform). Same "audio" message type / same playback engine; only the
+    // draw + geometry differ. No waveform is generated or baked for these (audioLevels stays empty).
+    static final float AUDIO_MUSIC_CONTENT_WIDTH_DP = 244f;
+    static final float AUDIO_MUSIC_ROW_HEIGHT_DP    = 52f;
+    static final float AUDIO_MUSIC_PLAY_SIZE_DP     = 34f;
+    static final float AUDIO_MUSIC_SEEK_HIT_DP      = 26f;
+    static final int   AUDIO_MUSIC_TILE_COLOR       = 0xFFE9692C;
+    private static final float[] NO_LEVELS = new float[0];
+    boolean audioMusic = false;
+    @Nullable String audioTitle;                       // file name shown under the seekbar
+    String audioDurText = "";                          // total duration "m:ss" shown in the tile while idle
+    String audioTitleDraw = "";                        // ellipsized title, rebuilt only when width/title change (layout time)
+    private String audioTitleSrc; private int audioTitleW = -1;
+    final RectF audioTileRect = new RectF();
+    private TextPaint audioTitlePaintInst;
+    /** Shared by layout (ellipsize) and AudioRenderer (draw) so both measure with the exact same paint. */
+    TextPaint audioTitlePaint() {
+        if (audioTitlePaintInst == null) {
+            audioTitlePaintInst = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            audioTitlePaintInst.setTextSize(12.5f * density);
+        }
+        return audioTitlePaintInst;
+    }
     float[] audioLevels = new float[0];
     // Raw seed string bindAudio() was called with — kept alongside
     // audioLevels purely so AudioRenderer can build the shared waveform-
@@ -5382,11 +5406,24 @@ public class MessageBubbleCanvasView extends View {
      */
     public void bindAudio(@Nullable String seed, String timeText,
                            boolean isSent, boolean isRead, boolean isDelivered) {
+        bindAudio(seed, timeText, isSent, isRead, isDelivered, null, null);
+    }
+
+    /**
+     * v1251: {@code musicTitle != null} -> MUSIC style (picked audio file): headphone tile + play + seekbar + file name.
+     * {@code musicTitle == null} -> classic voice-note waveform. {@code durText} is the total "m:ss" (may be empty).
+     * The seed MUST already be unique per (title,duration) for music (the adapter builds it) - it keys the shared
+     * RenderNode cache and the identical-rebind fast path below.
+     */
+    public void bindAudio(@Nullable String seed, String timeText,
+                           boolean isSent, boolean isRead, boolean isDelivered,
+                           @Nullable String musicTitle, @Nullable String durText) {
         // v979: identical-rebind fast path (the plain-text bubble has had one since v829; audio always re-ran this
         // whole method and ended with an unconditional invalidate() that discards the RenderNode -> full re-record
         // on every status/payload/scroll-back rebind). Every bind*() resets isAudio, so isAudio==true here means the
         // previous bind on this view WAS this audio bubble. Idle only: a playing/seeking bubble takes the full path.
-        if (isAudio && !audioPlaying && audioProgress == 0f && audioElapsedText.isEmpty()
+        final boolean wantMusic = musicTitle != null;
+        if (isAudio && audioMusic == wantMusic && !audioPlaying && audioProgress == 0f && audioElapsedText.isEmpty()
                 && this.sent == isSent && this.read == isRead && this.delivered == isDelivered
                 && (seed != null ? seed : "").equals(this.audioSeed)
                 && (timeText != null ? timeText : "").equals(this.footerTimeText)
@@ -5416,7 +5453,13 @@ public class MessageBubbleCanvasView extends View {
         this.sent = isSent;
         this.read = isRead;
         this.delivered = isDelivered;
-        this.audioLevels = generateAudioLevels(seed, AUDIO_BAR_COUNT);
+        this.audioMusic = wantMusic;
+        this.audioDlPct = -1;
+        this.musicScrubbing = false;
+        this.audioTitle = musicTitle;
+        this.audioDurText = durText != null ? durText : "";
+        // music: no waveform at all -> skip level generation (and the mask build/cache entry that would follow)
+        this.audioLevels = wantMusic ? NO_LEVELS : generateAudioLevels(seed, AUDIO_BAR_COUNT);
         this.audioSeed = seed != null ? seed : "";
         this.audioProgress = 0f;
         this.audioPlaying = false;
@@ -5529,6 +5572,40 @@ public class MessageBubbleCanvasView extends View {
         applyAudioProgress(fraction);
     }
 
+    private boolean musicScrubbing = false;
+    /** v1252: live download % while a tapped song is being fetched (-1 = none). Drawn in the title row's right slot. */
+    int audioDlPct = -1;
+
+    /** Live download percent for a tapped (not yet local) song; -1 clears. Only the live row repaints (ticks at most per 2 %). */
+    public void setAudioDownloadProgress(int pct) {
+        if (!isAudio || !audioMusic) return;
+        final int p = pct < 0 ? -1 : Math.min(100, pct);
+        if (p == audioDlPct || (p >= 0 && audioDlPct >= 0 && Math.abs(p - audioDlPct) < 2 && p < 100)) return;
+        audioDlPct = p;
+        invalidateAudioRow();
+    }
+
+    /** Total duration for a song whose message carried none; learned from the player at prepare time. */
+    public void setAudioDurationText(@Nullable String text) {
+        if (!isAudio || !audioMusic) return;
+        final String t = text != null ? text : "";
+        if (t.equals(audioDurText)) return;
+        audioDurText = t;
+        // keep the shared idle-node key in step with what the tile now shows (same format the adapter builds)
+        audioSeed = "\u0002M|" + (audioTitle != null ? audioTitle : "") + "|" + t;
+        invalidateAudioRow();   // the static node is re-recorded when playback stops (resetAudioPlayback marks it dirty)
+    }
+
+    /** v1252: maps finger x onto the music seekbar track, shows it, and lets the finger own progress for {@code holdMs}. */
+    private float musicScrubTo(float x, long holdMs) {
+        final float d = density;
+        final float l = audioWaveformRect.left + 5f * d, r = audioWaveformRect.right - 5f * d;
+        final float f = r > l ? Math.max(0f, Math.min(1f, (x - l) / (r - l))) : 0f;
+        audioScrubUntilMs = android.os.SystemClock.uptimeMillis() + holdMs;
+        applyAudioProgress(f);
+        return f;
+    }
+
     /** v981: end of the window (uptimeMillis) in which the finger owns audioProgress; 0 = not scrubbing. */
     private long audioScrubUntilMs = 0L;
 
@@ -5592,7 +5669,8 @@ public class MessageBubbleCanvasView extends View {
 
     /** Resets the bubble to its idle state (button back to ▶, progress to 0, elapsed label cleared) — call when playback stops/completes/errors, or right before rebinding a recycled holder to a different message. */
     public void resetAudioPlayback() {
-        final boolean audioStateWasSet = audioPlaying || audioProgress != 0f || !audioElapsedText.isEmpty();
+        final boolean audioStateWasSet = audioPlaying || audioProgress != 0f || !audioElapsedText.isEmpty() || audioDlPct >= 0;
+        this.audioDlPct = -1;
         this.audioPlaying = false;
         this.audioProgress = 0f;
         this.audioElapsedText = "";
@@ -5653,11 +5731,13 @@ public class MessageBubbleCanvasView extends View {
         float pad = 4f * density; // covers button/waveform stroke + AA bleed at the rect edges
         float left = Math.min(audioBtnRect.left, audioWaveformRect.left) - pad;
         float top = Math.min(audioBtnRect.top, audioWaveformRect.top) - pad;
+        if (audioMusic) { left = Math.min(left, audioTileRect.left - pad); top = Math.min(top, audioTileRect.top - pad); }
         // Right edge extends to the bubble's own right padding, not just
         // audioWaveformRect.right, since the elapsed-time label draws past
         // it, right up against the bubble's right inset.
         float right = bubbleRect.right + pad;
         float bottom = Math.max(audioBtnRect.bottom, audioWaveformRect.bottom) + pad;
+        if (audioMusic) bottom = Math.max(bottom, audioTileRect.bottom + pad);   // title line + pill sit below the seekbar
         audioDirtyRect.set((int) left, (int) top, (int) Math.ceil(right), (int) Math.ceil(bottom));
         invalidate(audioDirtyRect);
     }
@@ -9557,8 +9637,8 @@ public class MessageBubbleCanvasView extends View {
                     + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
-            int audioRowWidth = Math.round(AUDIO_CONTENT_WIDTH_DP * density);
-            int audioRowHeight = Math.round(AUDIO_BTN_SIZE_DP * density);
+            int audioRowWidth = Math.round((audioMusic ? AUDIO_MUSIC_CONTENT_WIDTH_DP : AUDIO_CONTENT_WIDTH_DP) * density);
+            int audioRowHeight = Math.round((audioMusic ? AUDIO_MUSIC_ROW_HEIGHT_DP : AUDIO_BTN_SIZE_DP) * density);
             bubbleContentWidth = Math.min(
                     Math.max(audioRowWidth, Math.max(replyBoxContentWidth, (int) footerReserveWidth)),
                     maxTextWidth);
@@ -9799,7 +9879,35 @@ public class MessageBubbleCanvasView extends View {
                     bubbleTop + replyBoxHeight - replyMargin);
         }
 
-        if (isAudio) {
+        if (isAudio && audioMusic) {
+            // v1251 music row: [tile 52dp][play 34dp][seekbar ........]
+            //                                        [title ............ pill/size]
+            final float rowTop = bubbleTop + replyBoxHeight + replyGap + vPad;
+            final float rowH = AUDIO_MUSIC_ROW_HEIGHT_DP * density;
+            final float left = bubbleLeft + hPad;
+            final float right = bubbleLeft + bubbleWidth - hPad;
+            audioTileRect.set(left, rowTop, left + rowH, rowTop + rowH);
+            final float playSz = AUDIO_MUSIC_PLAY_SIZE_DP * density;
+            final float playTop = rowTop + 1f * density;
+            audioBtnRect.set(audioTileRect.right + 4f * density, playTop,
+                    audioTileRect.right + 4f * density + playSz, playTop + playSz);
+            final float seekHit = AUDIO_MUSIC_SEEK_HIT_DP * density;
+            final float seekCy = rowTop + 0.34f * rowH;
+            audioWaveformRect.set(audioBtnRect.right + 4f * density, seekCy - seekHit / 2f, right, seekCy + seekHit / 2f);
+            final float pillW = 34f * density, pillH = 16f * density;
+            final float titleCy = rowTop + 0.80f * rowH;
+            audioSpeedRect.set(right - pillW, titleCy - pillH / 2f, right, titleCy + pillH / 2f);
+            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 8f * density,
+                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
+            // title is ellipsized ONCE per (title,width) here - never inside draw (draw runs at 4 Hz while playing)
+            final int titleW = Math.max(0, Math.round(audioWaveformRect.width() - pillW - 6f * density));
+            final String src = audioTitle != null ? audioTitle : "";
+            if (titleW != audioTitleW || !src.equals(audioTitleSrc)) {
+                audioTitleW = titleW; audioTitleSrc = src;
+                audioTitleDraw = titleW <= 0 ? "" : android.text.TextUtils.ellipsize(src, audioTitlePaint(), titleW,
+                        android.text.TextUtils.TruncateAt.END).toString();
+            }
+        } else if (isAudio) {
             float rowTop = bubbleTop + replyBoxHeight + replyGap + vPad;
             float btnSize = AUDIO_BTN_SIZE_DP * density;
             float rowGap = AUDIO_ROW_GAP_DP * density;
@@ -11354,7 +11462,8 @@ public class MessageBubbleCanvasView extends View {
         } else if (isFileBubble) {
             sb.append("|FB");
         } else if (isAudio) {
-            sb.append("|A");
+            if (audioMusic) sb.append("|AM").append(audioTitle != null ? audioTitle : "");   // title in key: same size, new name must still relayout (ellipsize)
+            else sb.append("|A");
         } else {
             // isDeletedStyle switches textPaint to an italic typeface (see
             // setDeletedStyle()), which re-measures the same messageText
@@ -12148,19 +12257,49 @@ public class MessageBubbleCanvasView extends View {
         }
         if (isAudio) {
             int action = event.getActionMasked();
+            // v1252 music seekbar: the thumb follows the finger (UI only); the real MediaPlayer.seekTo() is sent ONCE on
+            // finger-up. A large mp3 seek flushes the decoder - doing it on every MOVE made dragging stutter.
+            if (audioMusic) {
+                if (action == MotionEvent.ACTION_DOWN) musicScrubbing = false;   // a lost CANCEL must never leave a stale drag
+                if (action == MotionEvent.ACTION_DOWN && audioPlaying && audioWaveformRect.contains(event.getX(), event.getY())) {
+                    musicScrubbing = true;
+                    cancelPendingLongPress(event);
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    musicScrubTo(event.getX(), 60_000L);
+                    return true;
+                }
+                if (!audioPlaying && action == MotionEvent.ACTION_UP && audioWaveformRect.contains(event.getX(), event.getY())) {
+                    // idle / paused song: a tap on the seekbar = "start (or seek) from here"; the adapter decides which
+                    cancelPendingLongPress(event);
+                    final float l = audioWaveformRect.left + 5f * density, r = audioWaveformRect.right - 5f * density;
+                    final float f = r > l ? Math.max(0f, Math.min(1f, (event.getX() - l) / (r - l))) : 0f;
+                    if (clickListener != null) clickListener.onAudioSeek(f);
+                    return true;
+                }
+                if (musicScrubbing) {
+                    if (action == MotionEvent.ACTION_MOVE) { musicScrubTo(event.getX(), 60_000L); return true; }
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        musicScrubbing = false;
+                        final float f = musicScrubTo(event.getX(), 450L);
+                        if (action == MotionEvent.ACTION_UP && clickListener != null) clickListener.onAudioSeek(f);
+                        return true;
+                    }
+                }
+            }
             if (audioPlaying && action == MotionEvent.ACTION_UP && audioSpeedHitRect.contains(event.getX(), event.getY())) {
                 cancelPendingLongPress(event);   // v1238: speed pill (checked first: its hit rect overlaps the row's right edge)
                 if (clickListener != null) clickListener.onAudioSpeedClick();
                 return true;
             }
-            if (action == MotionEvent.ACTION_UP && audioBtnRect.contains(event.getX(), event.getY())) {
+            if (action == MotionEvent.ACTION_UP && (audioBtnRect.contains(event.getX(), event.getY())
+                    || (audioMusic && audioTileRect.contains(event.getX(), event.getY())))) {   // v1251: tile tap = play too
                 cancelPendingLongPress(event);
                 if (clickListener != null) clickListener.onAudioPlayPauseClick();
                 return true;
             }
             // Scrub the waveform like AudioWaveformView.onTouchEvent — live
             // drag, not just a tap-to-seek, so DOWN and MOVE both count.
-            if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE)
+            if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) && !audioMusic
                     && audioWaveformRect.contains(event.getX(), event.getY())) {
                 cancelPendingLongPress(event);
                 float fraction = Math.max(0f, Math.min(1f,

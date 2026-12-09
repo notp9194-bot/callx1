@@ -104,7 +104,105 @@ final class AudioRenderer {
      * While a voice note plays, the host draws this in its dynamic overlay layer so the
      * rest of the bubble (background, reply preview, footer) stays in the cached RenderNode.
      */
+    // ── v1251 MUSIC row (picked audio file): headphone tile + play glyph + thin seekbar + file name ──
+    private final Paint tilePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint phonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint seekTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint seekFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint seekThumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint tileTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.RectF arcOval = new android.graphics.RectF();
+    private final android.graphics.RectF cupRect = new android.graphics.RectF();
+    private boolean musicPaintsInited = false;
+
+    private void initMusicPaints() {
+        final float d = host.density;
+        tilePaint.setColor(MessageBubbleCanvasView.AUDIO_MUSIC_TILE_COLOR);
+        phonePaint.setColor(0xFFFFFFFF);
+        phonePaint.setStyle(Paint.Style.STROKE);
+        phonePaint.setStrokeCap(Paint.Cap.ROUND);
+        phonePaint.setStrokeWidth(2f * d);
+        seekTrackPaint.setStyle(Paint.Style.STROKE);
+        seekTrackPaint.setStrokeCap(Paint.Cap.ROUND);
+        seekTrackPaint.setStrokeWidth(2.5f * d);
+        seekFillPaint.setStyle(Paint.Style.STROKE);
+        seekFillPaint.setStrokeCap(Paint.Cap.ROUND);
+        seekFillPaint.setStrokeWidth(2.5f * d);
+        tileTextPaint.setColor(0xFFFFFFFF);
+        tileTextPaint.setTextSize(10.5f * d);
+        tileTextPaint.setTextAlign(Paint.Align.CENTER);
+        musicPaintsInited = true;
+    }
+
+    private void drawMusicRow(Canvas canvas) {
+        if (!musicPaintsInited) initMusicPaints();
+        final float d = host.density;
+        final int ink = host.textPaint.getColor();
+
+        // tile (orange disc, headphones, duration / elapsed under the icon)
+        final android.graphics.RectF t = host.audioTileRect;
+        final float tcx = t.centerX(), tcy = t.centerY(), tr = t.width() / 2f;
+        canvas.drawCircle(tcx, tcy, tr, tilePaint);
+        final float hr = 8.5f * d, hy = tcy - 5.5f * d;
+        arcOval.set(tcx - hr, hy - hr, tcx + hr, hy + hr);
+        canvas.drawArc(arcOval, 180f, 180f, false, phonePaint);
+        phonePaint.setStyle(Paint.Style.FILL);
+        cupRect.set(tcx - hr - 2f * d, hy, tcx - hr + 2.6f * d, hy + 7f * d);
+        canvas.drawRoundRect(cupRect, 1.8f * d, 1.8f * d, phonePaint);
+        cupRect.set(tcx + hr - 2.6f * d, hy, tcx + hr + 2f * d, hy + 7f * d);
+        canvas.drawRoundRect(cupRect, 1.8f * d, 1.8f * d, phonePaint);
+        phonePaint.setStyle(Paint.Style.STROKE);
+        final String tl = host.audioElapsedText.isEmpty() ? host.audioDurText : host.audioElapsedText;
+        if (!tl.isEmpty()) canvas.drawText(tl, tcx, tcy + 17f * d, tileTextPaint);
+
+        // play / pause / download glyph (plain, in the bubble's text colour - readable on light and dark bubbles)
+        glyphPaint.setColor(ink);
+        final float px = host.audioBtnRect.centerX(), py = host.audioBtnRect.centerY();
+        if (host.audioPlaying) {
+            final float barW = 3.6f * d, barH = 15f * d, gap = 4f * d;
+            canvas.drawRoundRect(px - gap / 2f - barW, py - barH / 2f, px - gap / 2f, py + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
+            canvas.drawRoundRect(px + gap / 2f, py - barH / 2f, px + gap / 2f + barW, py + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
+        } else if (host.audioNeedsDownload) {
+            drawDownloadGlyph(canvas, px, py, d, glyphPaint);
+        } else {
+            PlayGlyph.draw(canvas, px, py, 17f * d, glyphPaint);
+        }
+
+        // seekbar: thin track + played fill + thumb dot
+        final android.graphics.RectF s = host.audioWaveformRect;
+        final float sl = s.left + 5f * d, sr = s.right - 5f * d, sy = s.centerY();
+        seekTrackPaint.setColor(ink);
+        seekTrackPaint.setAlpha(70);
+        canvas.drawLine(sl, sy, sr, sy, seekTrackPaint);
+        final float prog = host.audioProgress;
+        final int accent = host.audioWaveformPlayedPaint.getColor();
+        if (prog > 0f) {
+            seekFillPaint.setColor(accent);
+            canvas.drawLine(sl, sy, sl + (sr - sl) * prog, sy, seekFillPaint);
+        }
+        seekThumbPaint.setColor(accent);
+        canvas.drawCircle(sl + (sr - sl) * prog, sy, (host.audioPlaying || prog > 0f ? 5.5f : 4.5f) * d, seekThumbPaint);
+
+        // file name (left) + speed pill while playing / size while a download is pending (right)
+        final android.text.TextPaint tp = host.audioTitlePaint();
+        tp.setColor(ink);
+        tp.setAlpha(190);
+        final float ty = host.audioSpeedRect.centerY() - (tp.ascent() + tp.descent()) / 2f;
+        if (!host.audioTitleDraw.isEmpty()) canvas.drawText(host.audioTitleDraw, s.left, ty, tp);
+        if (host.audioDlPct >= 0) {
+            host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText(host.audioDlPct + "%", s.right, ty, host.audioDurPaint);   // tapped song still downloading
+        } else if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) {
+            drawSpeedPill(canvas);
+        } else if (host.audioNeedsDownload && host.audioSizeLabel != null) {
+            host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
+            canvas.drawText(host.audioSizeLabel, s.right, ty, host.audioDurPaint);
+        }
+    }
+
     void drawRow(Canvas canvas, int hPad, int vPad) {
+        if (host.audioMusic) { drawMusicRow(canvas); return; }
         // ── Play/pause button ──
         canvas.drawCircle(host.audioBtnRect.centerX(), host.audioBtnRect.centerY(),
                 host.audioBtnRect.width() / 2f, host.audioBtnBgPaint);

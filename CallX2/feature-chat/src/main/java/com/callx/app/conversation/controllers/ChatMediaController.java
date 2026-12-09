@@ -3409,7 +3409,9 @@ public class ChatMediaController {
         pending.type              = "audio";
         pending.mediaLocalPath    = uri.toString();
         pending.mediaResourceType = resourceType != null ? resourceType : "raw";
-        pending.fileName          = fileName;
+        // v1251: a picked audio file (no recorded waveform) is stored with its real name from the very first insert, so
+        // the sender's local bubble is already the music style (no voice->music flip when the upload finalizes).
+        pending.fileName          = (fileName == null && wave == null) ? FileUtils.fileName(activity, uri) : fileName;
         if (wave != null) pending.wave = wave;
         if (durationMs > 0) pending.duration = durationMs;
 
@@ -3453,6 +3455,10 @@ public class ChatMediaController {
                 return;
             }
             if (size > 0) pending.fileSize = size;
+            if (pending.wave == null && (pending.duration == null || pending.duration <= 0)) {
+                final long probed = probeAudioDurationMs(uri);   // v1252: tile always shows the total, even if the host reports none
+                if (probed > 0) pending.duration = probed;
+            }
             // Original filename (vm_*.m4a or the picked file's name) BEFORE uploadUri may become the "*.enc" file,
             // so CloudinaryUploader still uploads under a real extension (see CloudinaryUploader#upload fileNameHint).
             final String nameHint = audioNameHint(uri, pending.fileName);
@@ -3514,7 +3520,7 @@ public class ChatMediaController {
                             // Seed the media cache with OUR plaintext so the sent bubble self-plays at once (the adapter never
                             // derives the E2E key for our own outgoing messages - see MessagePagingAdapter#toggleAudio).
                             com.callx.app.utils.MediaCache.put(activity, r.secureUrl, uri);
-                            delegate.finalizeMediaMessage(pending, mediaPreview("audio", null));
+                            delegate.finalizeMediaMessage(pending, mediaPreview("audio", pending.fileName));
                         }
                         @Override public void onError(String err) {
                             if (encrypted) com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
@@ -3526,6 +3532,20 @@ public class ChatMediaController {
                         }
                     });
         });
+    }
+
+    /** v1252: duration of a local audio file in ms (0 = unknown). Call off the main thread. */
+    private long probeAudioDurationMs(Uri uri) {
+        final android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        try {
+            r.setDataSource(activity, uri);
+            final String d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            return d != null ? Long.parseLong(d) : 0L;
+        } catch (Throwable t) {
+            return 0L;
+        } finally {
+            try { r.release(); } catch (Throwable ignored) { }
+        }
     }
 
     /** Real file name with extension for the uploader hint: the picked/recorded file's own name, else the row's name, else m4a. */
@@ -3552,6 +3572,10 @@ public class ChatMediaController {
             if (cancelledIds.contains(msgId)) return;
             final String nameHint = audioNameHint(uri, pending.fileName);
             if (pending.fileName == null || pending.fileName.lastIndexOf('.') <= 0) pending.fileName = nameHint;
+            if (pending.wave == null && (pending.duration == null || pending.duration <= 0)) {
+                final long probed = probeAudioDurationMs(uri);   // v1252
+                if (probed > 0) pending.duration = probed;
+            }
             if (partnerUid != null && !partnerUid.isEmpty()) {
                 try {
                     com.callx.app.sync.OutboxAudioE2E.Prepared prep =
@@ -3726,7 +3750,8 @@ public class ChatMediaController {
         switch (type) {
             case "image": return "\uD83D\uDCF7 Photo";
             case "video": return "\uD83C\uDFAC Video";
-            case "audio": return "\uD83C\uDFA4 Voice message";
+            case "audio": return com.callx.app.utils.AudioKind.isMusic("audio", null, fileName)
+                    ? "\uD83C\uDFB5 " + com.callx.app.utils.AudioKind.title(fileName) : "\uD83C\uDFA4 Voice message";
             case "file":  return "\uD83D\uDCCE " + (fileName != null ? fileName : "File");
             default:      return "Media";
         }
