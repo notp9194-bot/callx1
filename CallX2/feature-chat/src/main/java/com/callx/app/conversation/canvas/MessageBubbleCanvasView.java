@@ -5622,7 +5622,22 @@ public class MessageBubbleCanvasView extends View {
         } else {
             audioPlayedPx = -1;
         }
+        // v1256 PERF: a playing SONG's progress tick only moves the thin seekbar (the m:ss label has its own invalidate
+        // in setAudioElapsedText) - repaint just that strip instead of the whole tile + title + pill row.
+        if (isAudio && audioMusic && audioPlaying && !audioWaveformRect.isEmpty()) {
+            invalidateMusicSeekStrip();
+            return;
+        }
         invalidateAudioRow();
+    }
+
+    /** v1256: dirty rect = the music seekbar track + thumb (thumb radius 5.5dp, so 9dp each side covers AA bleed). */
+    private void invalidateMusicSeekStrip() {
+        final float padX = 9f * density, padY = 9f * density;
+        final float cy = audioWaveformRect.centerY();
+        audioDirtyRect.set((int) (audioWaveformRect.left - padX), (int) (cy - padY),
+                (int) Math.ceil(audioWaveformRect.right + padX), (int) Math.ceil(cy + padY));
+        invalidate(audioDirtyRect);
     }
 
     /** v980: last whole-pixel played width drawn while playing (-1 = unknown) - see setAudioProgress(). */

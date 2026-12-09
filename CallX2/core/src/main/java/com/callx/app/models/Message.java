@@ -85,6 +85,12 @@ public class Message {
      * 0 = not yet computed (every real {@code MessagePagingAdapter.TYPE_*}
      * constant is >= 1, so 0 is a safe, unambiguous sentinel).
      */
+    // v1256 PERF: song-bubble bind memo (isMusic() scans the 40-char wave on every call; title/seed were rebuilt per bind).
+    // Validated by reference identity of the source strings, so a changed fileName/wave/duration recomputes. transient = Firebase/Room skip.
+    public transient byte cachedAudioKind = 0;            // 0 unknown, 1 music, 2 voice
+    public transient String cachedAudioKindFile, cachedAudioKindWave, cachedAudioKindType;
+    public transient String cachedMusicTitle, cachedMusicDurText, cachedMusicSeed, cachedMusicFileRef;
+    public transient long cachedMusicDurKey = -1L;
     public transient int cachedAdapterViewType = 0;
 
     /** v829: memo for "text contains http(s)://" (bind-time quick-forward check).

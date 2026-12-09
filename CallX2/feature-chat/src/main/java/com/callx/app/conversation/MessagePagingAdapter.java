@@ -814,6 +814,46 @@ public class MessagePagingAdapter
         AUDIO_WARM_DONE.add(url);
     }
 
+    // v1256 PERF: a received audio/song that is not local yet used to stat the disk on the MAIN thread on EVERY bind
+    // (miss was never memoised). Now: memo-only on main + one off-thread verify per URL per 4 s window.
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> AUDIO_DISK_VERIFY_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** True when the (rare) off-thread disk verify for this URL should run now. */
+    private static boolean audioNeedsDiskVerify(String url) {
+        final long now = android.os.SystemClock.elapsedRealtime();
+        final Long at = AUDIO_DISK_VERIFY_AT.get(url);
+        if (at != null && now - at < 4000L) return false;
+        if (AUDIO_DISK_VERIFY_AT.size() > 400) AUDIO_DISK_VERIFY_AT.clear();
+        AUDIO_DISK_VERIFY_AT.put(url, now);
+        return true;
+    }
+
+    /** v1256: AudioKind.isMusic() memoised on the message (reference-identity validated). */
+    private static boolean isMusicMsg(@NonNull Message m) {
+        if (m.cachedAudioKind != 0 && m.cachedAudioKindFile == m.fileName
+                && m.cachedAudioKindWave == m.wave && m.cachedAudioKindType == m.type) {
+            return m.cachedAudioKind == 1;
+        }
+        final boolean music = com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName);
+        m.cachedAudioKindFile = m.fileName; m.cachedAudioKindWave = m.wave; m.cachedAudioKindType = m.type;
+        m.cachedAudioKind = (byte) (music ? 1 : 2);
+        return music;
+    }
+
+    /** v1256: song title / duration text / shared-node seed built once per message (rebuilt only if fileName or duration changed). */
+    private static void ensureMusicBindStrings(@NonNull Message m) {
+        final long dur = m.duration != null && m.duration > 0 ? m.duration : 0L;
+        if (m.cachedMusicSeed != null && m.cachedMusicFileRef == m.fileName && m.cachedMusicDurKey == dur) return;
+        final String title = com.callx.app.utils.AudioKind.title(m.fileName);
+        final String durText = dur > 0 ? formatVoiceDuration(dur) : "";
+        m.cachedMusicTitle = title;
+        m.cachedMusicDurText = durText;
+        m.cachedMusicSeed = "\u0002M|" + title + "|" + durText;
+        m.cachedMusicFileRef = m.fileName;
+        m.cachedMusicDurKey = dur;
+    }
+
     // ── v1246: voice-note bubble auto-download (policy + dwell + queue) ──────────────────────────────
     // AUDIO_WARM_DONE now means "this clip is LOCAL" (set only when found cached or after a successful download),
     // never "a warm-up was attempted" - a failed download is retried on a later bind (with a short backoff).
@@ -868,20 +908,30 @@ public class MessagePagingAdapter
      * onViewRecycled if it never started). Caller already checked: received, not local, policy allows.
      */
     private void scheduleAudioAutoDownload(@NonNull VH h, @NonNull Message m, @NonNull String aUrl, final int myToken) {
-        final String keyEnc = m.mediaKeyEnc;
-        final String sender = m.senderId;
-        final String msgId = m.messageId != null ? m.messageId : m.id;
         final Long failedAt = AUDIO_AUTODL_FAIL_AT.get(aUrl);
         if (failedAt != null && android.os.SystemClock.elapsedRealtime() - failedAt < 20_000L) return;
-        h.itemView.postDelayed(() -> {
-            if (h.canvasBindToken != myToken || !h.itemView.isAttachedToWindow()) return;
-            if (audioWarmDone(aUrl)) return;
-            if (!downloadingMediaUrls.add(aUrl)) return;          // already queued / running for this url
-            h.autoDlUrl = aUrl;                                     // onViewRecycled() drops it if it never started
-            final Context app = h.itemView.getContext().getApplicationContext();
-            MediaDownloadQueue.getInstance(app).enqueue(aUrl, null,
-                    () -> runAudioAutoDownload(app, h, myToken, aUrl, keyEnc, sender, msgId));
-        }, 400);
+        // v1256 PERF: one reusable Runnable per holder (was: a new lambda + capture set per bind). The params live on the
+        // holder; a rebind simply overwrites them and re-posts, recycle removes the pending post.
+        h.adlUrl = aUrl;
+        h.adlKeyEnc = m.mediaKeyEnc;
+        h.adlSender = m.senderId;
+        h.adlMsgId = m.messageId != null ? m.messageId : m.id;
+        h.adlToken = myToken;
+        if (h.audioAutoDlRunnable == null) {
+            h.audioAutoDlRunnable = () -> {
+                final String url = h.adlUrl;
+                if (url == null || h.canvasBindToken != h.adlToken || !h.itemView.isAttachedToWindow()) return;
+                if (audioWarmDone(url)) return;
+                if (!downloadingMediaUrls.add(url)) return;          // already queued / running for this url
+                h.autoDlUrl = url;                                    // onViewRecycled() drops it if it never started
+                final Context app = h.itemView.getContext().getApplicationContext();
+                final int tok = h.adlToken; final String ke = h.adlKeyEnc, sd = h.adlSender, mi = h.adlMsgId;
+                MediaDownloadQueue.getInstance(app).enqueue(url, null,
+                        () -> runAudioAutoDownload(app, h, tok, url, ke, sd, mi));
+            };
+        }
+        h.itemView.removeCallbacks(h.audioAutoDlRunnable);
+        h.itemView.postDelayed(h.audioAutoDlRunnable, 400);
     }
 
     /** Runs on the queue thread: starts the (decrypting) download; the queue slot is released in audioAutoDlFinished(). */
@@ -920,7 +970,7 @@ public class MessagePagingAdapter
             if (m.mediaUrl == null || m.mediaUrl.isEmpty() || Boolean.TRUE.equals(m.deleted)) return;
             final com.google.firebase.auth.FirebaseUser u = com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
             if (u == null || m.senderId == null || m.senderId.equals(u.getUid())) return;   // only received
-            final boolean music = com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName);
+            final boolean music = isMusicMsg(m);
             if (m.fileSize != null && m.fileSize > (music ? MUSIC_AUTODL_MAX_BYTES : AUDIO_AUTODL_MAX_BYTES)) return;
             if (!audioAutoDownloadAllowed(ctx)) return;
             if (music && m.fileSize != null && m.fileSize > AUDIO_AUTODL_MAX_BYTES && !musicUnmetered(ctx)) return;
@@ -7595,7 +7645,7 @@ public class MessagePagingAdapter
                     if (!isPlayerPlaying && h.canvasView != null) h.canvasView.setAudioProgress(fraction);   // paused: show the new spot
                     return;
                 }
-                if (com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {
+                if (isMusicMsg(m)) {
                     // v1252: idle song, tap on the seekbar -> play from that point
                     pendingStartSeekFraction = fraction;
                     pendingStartSeekPos = h.getAdapterPosition();
@@ -9244,19 +9294,19 @@ public class MessagePagingAdapter
             // be the one currently playing (a rare rebind-mid-playback
             // edge case the legacy View path doesn't handle either).
             final String aUrl = m.mediaUrl != null ? m.mediaUrl : m.text;
-            // v1247: waveform seed = the sender's real recorded waveform when present (Message#wave), else the old
-            // stable URL seed. A voice note that is still uploading has no URL yet -> its message id keeps the shape stable.
-            final String aSeed = com.callx.app.utils.VoiceWave.isValid(m.wave)
-                    ? com.callx.app.utils.VoiceWave.SEED_PREFIX + m.wave
-                    : (aUrl != null && !aUrl.isEmpty() ? aUrl : (m.messageId != null ? m.messageId : m.id));
             // v1251: picked audio FILE (song) -> WhatsApp-style music bubble (headphone tile + seekbar + title);
             // recorded voice note -> unchanged waveform bubble. Same playback engine either way.
-            if (com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName)) {
-                final String mTitle = com.callx.app.utils.AudioKind.title(m.fileName);
-                final String mDur = m.duration != null && m.duration > 0 ? formatVoiceDuration(m.duration) : "";
-                // seed keys the shared RenderNode cache + identical-rebind fast path: must be unique per title/duration
-                cv.bindAudio("\u0002M|" + mTitle + "|" + mDur, timeStr, sent, isRead, isDelivered, mTitle, mDur);
+            // v1256 PERF: kind / title / seed are memoised on the Message - no per-bind scan, substring or concat.
+            final boolean audioIsMusic = isMusicMsg(m);
+            if (audioIsMusic) {
+                ensureMusicBindStrings(m);
+                cv.bindAudio(m.cachedMusicSeed, timeStr, sent, isRead, isDelivered, m.cachedMusicTitle, m.cachedMusicDurText);
             } else {
+                // v1247: waveform seed = the sender's real recorded waveform when present (Message#wave), else the old
+                // stable URL seed. A voice note that is still uploading has no URL yet -> its message id keeps the shape stable.
+                final String aSeed = com.callx.app.utils.VoiceWave.isValid(m.wave)
+                        ? com.callx.app.utils.VoiceWave.SEED_PREFIX + m.wave
+                        : (aUrl != null && !aUrl.isEmpty() ? aUrl : (m.messageId != null ? m.messageId : m.id));
                 cv.bindAudio(aSeed, timeStr, sent, isRead, isDelivered);
             }
             cv.setDeletedStyle(false);
@@ -9266,23 +9316,29 @@ public class MessagePagingAdapter
             if (player != null && isPlayerPlaying && playingVH == h && playingPos == h.getAdapterPosition()) {
                 restoreAudioPlaybackUi(cv);
             }
-            // v1246: received voice note that is not local yet.
-            //  - policy (Settings > auto-download > audio) is now honoured: it was ignored here before, so clips were pulled
-            //    on mobile data / "Never" too (only the voice-caption prefetch checked it);
-            //  - policy allows -> download after a 400 ms dwell through the shared MediaDownloadQueue (not on every bind);
-            //  - policy says no (or a big picked audio file) -> download glyph + size in the bubble, tap = download + play.
+            // v1246: received voice note that is not local yet (policy + dwell + queue, see scheduleAudioAutoDownload).
+            // v1256 PERF: NO disk stat on the main thread any more - memo-only check; a miss is verified once off-thread
+            // and flips the bubble to "local" if the file is actually there.
             boolean audioNeedsDownload = false;
             String audioSizeLabel = null;
             if (aUrl != null && !aUrl.isEmpty() && !sent && !audioWarmDone(aUrl)) {
-                final java.io.File cachedAudio = getCachedFileFast(ctx, aUrl);
+                final java.io.File cachedAudio = getCachedFileMemoOnly(aUrl);
                 if (cachedAudio != null) {
                     markAudioWarm(aUrl);                         // already local: never stat again
                 } else {
                     audioNeedsDownload = true;
                     audioSizeLabel = compactAudioSize(m.fileSize != null ? m.fileSize : 0L);
-                    final boolean music = com.callx.app.utils.AudioKind.isMusic(m.type, m.wave, m.fileName);
+                    if (audioNeedsDiskVerify(aUrl)) {
+                        FILE_CHECK_EXEC.execute(() -> {
+                            if (getCachedFileFast(ctx, aUrl) == null) return;
+                            markAudioWarm(aUrl);
+                            BubbleBitmapPipeline.postMain(() -> {
+                                if (h.canvasBindToken == myToken) cv.setAudioDownloadState(false, null);
+                            });
+                        });
+                    }
                     final boolean small = m.fileSize == null || m.fileSize <= 0 || m.fileSize <= AUDIO_AUTODL_MAX_BYTES
-                            || (music && m.fileSize <= MUSIC_AUTODL_MAX_BYTES && musicUnmetered(ctx));   // v1252
+                            || (audioIsMusic && m.fileSize <= MUSIC_AUTODL_MAX_BYTES && musicUnmetered(ctx));   // v1252
                     if (small && audioAutoDownloadAllowed(ctx)) scheduleAudioAutoDownload(h, m, aUrl, myToken);
                 }
             }
@@ -11742,7 +11798,7 @@ public class MessagePagingAdapter
                                    boolean isVoiceCaptionClip, @Nullable byte[] audioKey, @NonNull Context tctx) {
         // v1252: a tapped SONG is big - show its live download % in the bubble instead of a silent pause glyph.
         final Message amsg = getItem(position);
-        if (!isVoiceCaptionClip && amsg != null && com.callx.app.utils.AudioKind.isMusic(amsg.type, amsg.wave, amsg.fileName)) {
+        if (!isVoiceCaptionClip && amsg != null && isMusicMsg(amsg)) {
             // v1255 PERF: a song no longer waits for its WHOLE download before the first sound.
             if (audioKey == null) {
                 // plaintext song: stream straight from the URL right now, warm the cache in the background (Wi-Fi only)
@@ -11802,6 +11858,7 @@ public class MessagePagingAdapter
                 }
             }
             @Override public void onReady(java.io.File file) {
+                CACHED_FILE_CHECK.put(url, file); markAudioWarm(url);   // v1256: next bind sees it local without a disk stat
                 if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
                 playAudioFromPath(h, file.getAbsolutePath(), position);
             }
@@ -11854,7 +11911,7 @@ public class MessagePagingAdapter
         MEDIA_KEY_MAIN_HANDLER.postDelayed(() -> {
             if (audioWarmDone(url)) return;
             final com.callx.app.utils.MediaCache.Callback cb = new com.callx.app.utils.MediaCache.Callback() {
-                @Override public void onReady(java.io.File file) { markAudioWarm(url); }
+                @Override public void onReady(java.io.File file) { CACHED_FILE_CHECK.put(url, file); markAudioWarm(url); }
                 @Override public void onError(String reason) { }
             };
             if (key != null) com.callx.app.utils.MediaCache.get(app, url, key, cb);
@@ -11999,7 +12056,7 @@ public class MessagePagingAdapter
             // setVoiceElapsedText vs #setAudioElapsedText).
             // v1252: a song's thin seekbar moves ~1px per second -> half the ticks (500 ms; 250 ms at >=1.5x).
             final boolean __isMusic = __voiceMsg != null
-                    && com.callx.app.utils.AudioKind.isMusic(__voiceMsg.type, __voiceMsg.wave, __voiceMsg.fileName);
+                    && isMusicMsg(__voiceMsg);
             final boolean __isVoiceCaptionOnPhoto = __voiceMsg != null && "image".equals(__voiceMsg.type)
                     && __voiceMsg.voiceUrl != null && !__voiceMsg.voiceUrl.isEmpty();
             
@@ -13252,6 +13309,7 @@ public class MessagePagingAdapter
         // CustomTarget calls — invalidate any in-flight canvas image/reply-
         // thumb load the instant this holder is recycled.
         holder.canvasBindToken++;
+        if (holder.audioAutoDlRunnable != null) holder.itemView.removeCallbacks(holder.audioAutoDlRunnable);   // v1256
         // v821: cancel this row's pending chat-avatar load (see loadChatAvatar).
         cancelChatAvatarLoad(holder);
         // v426 PERF: this row was scrolled away — if its auto-download is
@@ -14458,6 +14516,10 @@ public class MessagePagingAdapter
         // v426 PERF: url of the auto-download this holder queued (if any) —
         // see onViewRecycled().
         String autoDlUrl;
+        // v1256: reusable audio auto-download post (see scheduleAudioAutoDownload)
+        Runnable audioAutoDlRunnable;
+        String adlUrl, adlKeyEnc, adlSender, adlMsgId;
+        int adlToken;
         // v425 PERF: lazily-inflated legacy voice/caption overlay — see
         // ensureLegacyVoiceOverlay(). Null once inflated (or if the layout
         // has no such stub, e.g. Canvas holders).

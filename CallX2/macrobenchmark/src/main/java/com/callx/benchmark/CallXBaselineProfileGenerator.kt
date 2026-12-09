@@ -208,6 +208,20 @@ class CallXBaselineProfileGenerator {
     // classes the on-device perf work (CameraProviderCache, resolution
     // capping, MediaEditPreloadCache, VideoCaptureWarmPool) targets, but
     // none of that on-device work gets AOT help without an entry here.
+    // v1256: chat with song / voice-note bubbles - cold chat open binds (isMusicMsg, ensureMusicBindStrings, bindAudio),
+    // measures, records the shared audio RenderNode and draws the music row (AudioRenderer#drawMusicRow); the scrolls
+    // re-bind them. Needs a chat that contains a picked audio file for the music paths to be hit (voice-note paths
+    // are hit by any chat that has one).
+    @Test
+    fun generateChatSongBubbleFlow() = baselineProfileRule.collect(
+        packageName = TARGET_PACKAGE, stableIterations = 3, maxIterations = 8,
+    ) {
+        journeyChatListStartup()
+        journeyOpenFirstChat()
+        journeyScrollMessages()
+        journeyScrollMessages()
+    }
+
     @Test
     fun generateCameraCaptureFlow() = baselineProfileRule.collect(
         packageName = TARGET_PACKAGE, stableIterations = 3, maxIterations = 8,

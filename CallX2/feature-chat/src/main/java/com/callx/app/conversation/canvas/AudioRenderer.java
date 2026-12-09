@@ -105,16 +105,19 @@ final class AudioRenderer {
      * rest of the bubble (background, reply preview, footer) stays in the cached RenderNode.
      */
     // ── v1251 MUSIC row (picked audio file): headphone tile + play glyph + thin seekbar + file name ──
-    private final Paint tilePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint phonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint seekTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint seekFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint seekThumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint tileTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final android.graphics.RectF arcOval = new android.graphics.RectF();
-    private final android.graphics.RectF cupRect = new android.graphics.RectF();
-    private boolean musicPaintsInited = false;
+    // v1256 PERF: the music-row paints / rects are STATIC - drawing is main-thread only, colours are set per draw, and the
+    // fixed geometry (stroke widths, text size) only depends on density. Before: 7 Paints + 2 RectFs were allocated per
+    // holder renderer on its first song draw (i.e. during chat open); now once per process.
+    private static final Paint tilePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint phonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint seekTrackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint seekFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint seekThumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint tileTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final android.graphics.RectF arcOval = new android.graphics.RectF();
+    private static final android.graphics.RectF cupRect = new android.graphics.RectF();
+    private static float sMusicPaintDensity = -1f;
 
     private void initMusicPaints() {
         final float d = host.density;
@@ -132,11 +135,11 @@ final class AudioRenderer {
         tileTextPaint.setColor(0xFFFFFFFF);
         tileTextPaint.setTextSize(10.5f * d);
         tileTextPaint.setTextAlign(Paint.Align.CENTER);
-        musicPaintsInited = true;
+        sMusicPaintDensity = d;
     }
 
     private void drawMusicRow(Canvas canvas) {
-        if (!musicPaintsInited) initMusicPaints();
+        if (sMusicPaintDensity != host.density) initMusicPaints();
         final float d = host.density;
         final int ink = host.textPaint.getColor();
 

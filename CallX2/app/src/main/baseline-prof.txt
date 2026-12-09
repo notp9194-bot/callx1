@@ -3111,3 +3111,23 @@ HSPLcom/callx/app/conversation/ChatActivity;->precomputeBindWork(Lcom/callx/app/
 HSPLcom/callx/app/conversation/ChatActivity;->buildModelUncached(Lcom/callx/app/db/entity/MessageEntity;)Lcom/callx/app/models/Message;
 HSPLcom/callx/app/repository/ChatRepository;->warmLastMessagesCaches(Ljava/util/List;)V
 Lcom/callx/app/conversation/ChatOpenPrefetch;
+
+# ── v1256: song/music bubble + streaming playback hot paths ──
+HSPLcom/callx/app/conversation/MessagePagingAdapter;->isMusicMsg(Lcom/callx/app/models/Message;)Z
+HSPLcom/callx/app/conversation/MessagePagingAdapter;->ensureMusicBindStrings(Lcom/callx/app/models/Message;)V
+HSPLcom/callx/app/conversation/MessagePagingAdapter;->audioNeedsDiskVerify(Ljava/lang/String;)Z
+HSPLcom/callx/app/conversation/MessagePagingAdapter;->scheduleAudioAutoDownload(Lcom/callx/app/conversation/MessagePagingAdapter$VH;Lcom/callx/app/models/Message;Ljava/lang/String;I)V
+HSPLcom/callx/app/conversation/MessagePagingAdapter;->takePlayer()Landroid/media/MediaPlayer;
+HSPLcom/callx/app/conversation/MessagePagingAdapter;->startEncryptedMusicStream(Lcom/callx/app/conversation/MessagePagingAdapter$VH;Ljava/lang/String;II[BLandroid/content/Context;)V
+HPLcom/callx/app/conversation/MessagePagingAdapter;->playAudioFromPath(Lcom/callx/app/conversation/MessagePagingAdapter$VH;Ljava/lang/String;ILandroid/media/MediaDataSource;Ljava/lang/Runnable;)V
+HPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->bindAudio(Ljava/lang/String;Ljava/lang/String;ZZZLjava/lang/String;Ljava/lang/String;)V
+HSPLcom/callx/app/conversation/canvas/MessageBubbleCanvasView;->invalidateMusicSeekStrip()V
+HSPLcom/callx/app/conversation/canvas/AudioRenderer;->drawMusicRow(Landroid/graphics/Canvas;)V
+HSPLcom/callx/app/conversation/canvas/AudioRenderer;->initMusicPaints()V
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;-><init>(Ljava/lang/String;[B)V
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->init()V
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->getSize()J
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->readAt(J[BII)I
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->load(I)V
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->decodeFrames([BII)V
+HSPLcom/callx/app/utils/MediaE2ECrypto;->decryptChunk([B[BI[B)[B
