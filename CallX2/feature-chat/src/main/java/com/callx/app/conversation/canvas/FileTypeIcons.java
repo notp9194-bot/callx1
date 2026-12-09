@@ -28,7 +28,7 @@ final class FileTypeIcons {
     static final int K_OTHER = 0, K_PDF = 1, K_ZIP = 2, K_APK = 3, K_DOC = 4, K_XLS = 5, K_PPT = 6,
             K_CODE = 7, K_IMAGE = 8, K_VIDEO = 9, K_AUDIO = 10, K_TXT = 11, KINDS = 12;
 
-    static final int M_DOWNLOAD = 0, M_OPEN = 1, M_STOP = 2, MASKS = 3;
+    static final int M_DOWNLOAD = 0, M_OPEN = 1, M_STOP = 2, M_TRACK = 3, MASKS = 4;   // v1296: STOP = bare X, TRACK = the ring (dimmed under the live progress arc)
 
     private static final int[] COLORS = {
             0xFF607D8B, 0xFFE53935, 0xFF3B82F6, 0xFF66BB6A, 0xFF6B7BA8, 0xFF2E9F5B,
@@ -41,6 +41,29 @@ final class FileTypeIcons {
     private static volatile float sIconDensity;
     private static volatile int sMaskSize;
     private static volatile float sQueuedDensity;
+    // v1294: only the kinds that show up in nearly every chat are baked at start-up; the rest are baked per kind, off-main,
+    // the first time a name of that kind is warmed/bound (ensureKindAsync) instead of 12 bitmaps (~700 KB) up front.
+    private static final int[] COMMON_KINDS = { K_OTHER, K_PDF, K_ZIP, K_DOC, K_XLS, K_PPT };
+    private static volatile int sQueuedKinds;
+    private static volatile float sQueuedKindsD;
+
+    /** Off-main bake of ONE kind (no-op when baked / queued). Called from bindFile() and the IO-thread name warm-up. */
+    static void ensureKindAsync(final int kind, final float d) {
+        if (sIconDensity == d && ICONS.get(kind) != null) return;
+        if (sQueuedKindsD != d) { sQueuedKinds = 0; sQueuedKindsD = d; }
+        final int bit = 1 << kind;
+        if ((sQueuedKinds & bit) != 0) return;
+        sQueuedKinds |= bit;
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            try {
+                if (sIconDensity != d) { for (int i = 0; i < KINDS; i++) ICONS.set(i, null); sIconDensity = d; }
+                if (ICONS.get(kind) == null) {
+                    final Bitmap b = toHw(bakeIcon(kind, d));   // v1297
+                    ICONS.compareAndSet(kind, null, b);
+                }
+            } catch (Throwable ignored) { sQueuedKinds &= ~bit; }
+        });
+    }
 
     static int color(int kind) { return COLORS[kind]; }
     static String label(int kind) { return LABELS[kind]; }
@@ -48,7 +71,19 @@ final class FileTypeIcons {
     static int iconH(float d) { return Math.round(MessageBubbleCanvasView.AUDIO_MUSIC_ROW_HEIGHT_DP * d); }   // = song tile height
 
     // ── extension -> kind (bind time only) ──────────────────────────────────────────────────────────────────────────
+    private static final android.util.LruCache<String, Integer> NAME_KIND = new android.util.LruCache<>(256);
+
+    /** v1294: name -> kind is memoised (the extension split + toLowerCase allocated on every non-skipped bind). */
     static int kindOf(@Nullable String name, @Nullable String mime) {
+        if (mime != null || name == null) return resolveKind(name, mime);
+        final Integer hit = NAME_KIND.get(name);
+        if (hit != null) return hit;
+        final int k = resolveKind(name, null);
+        NAME_KIND.put(name, k);
+        return k;
+    }
+
+    private static int resolveKind(@Nullable String name, @Nullable String mime) {
         if (name != null) {
             final int dot = name.lastIndexOf('.');
             if (dot >= 0 && dot < name.length() - 1) {
@@ -116,7 +151,7 @@ final class FileTypeIcons {
         } catch (Throwable oom) { return null; }
     }
 
-    /** Off-main bake of every icon + action mask for this density. Idempotent per density. */
+    /** Off-main bake of the common icons + every action mask for this density. Idempotent per density. */
     static void prewarmAsync(final float d, final int maskSize) {
         if (sQueuedDensity == d) return;
         sQueuedDensity = d;
@@ -124,9 +159,9 @@ final class FileTypeIcons {
             try {
                 final long t0 = com.callx.app.debug.BubblePerfStats.t();
                 if (sIconDensity != d) { for (int i = 0; i < KINDS; i++) ICONS.set(i, null); sIconDensity = d; }
-                for (int k = 0; k < KINDS; k++) if (ICONS.get(k) == null) {
-                    final Bitmap b = bakeIcon(k, d);
-                    b.prepareToDraw();   // v1287: GPU upload ahead of the first draw
+                for (int k : COMMON_KINDS) if (ICONS.get(k) == null) {   // v1294: common kinds only, the rest lazily
+                    final Bitmap b = toHw(bakeIcon(k, d));   // v1297: GPU-resident (API 29+); older: software + v1287 prepareToDraw below
+                    if (!isHw(b)) b.prepareToDraw();   // v1287: GPU upload ahead of the first draw
                     ICONS.compareAndSet(k, null, b);
                 }
                 if (sMaskSize != maskSize) { for (int i = 0; i < MASKS; i++) MASK_BMPS.set(i, null); sMaskSize = maskSize; }
@@ -261,7 +296,7 @@ final class FileTypeIcons {
     /** v1294: Open = a baked "Open" text pill (outline + label in ONE ALPHA_8 bitmap), not a play-like chevron ring.
      *  Drawn exactly like the other masks: one drawBitmap tinted by the bubble text colour, zero measureText per draw. */
     private static Bitmap bakeOpenPill(int size) {
-        final int w = Math.round(size * 1.28f), h = Math.round(size * 0.72f);
+        final int w = Math.round(size * PILL_W), h = Math.round(size * PILL_H);
         final Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8);
         final Canvas c = new Canvas(b);
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -286,6 +321,33 @@ final class FileTypeIcons {
 
     private static final String OPEN_LABEL = "Open";
 
+    /**
+     * v1297: off-main only. Moves a baked ARGB icon to a GPU-resident HARDWARE bitmap (API 29+, where every bubble is recorded
+     * into a RenderNode): no Java-heap copy, no texture upload at first draw. Any failure keeps the software bitmap.
+     * A HARDWARE bitmap cannot be drawn on a software canvas, so the renderer checks {@link #usableOn}.
+     */
+    private static Bitmap toHw(Bitmap b) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return b;
+        try {
+            final Bitmap h = b.copy(Bitmap.Config.HARDWARE, false);
+            if (h != null) { b.recycle(); return h; }
+        } catch (Throwable ignored) { }
+        return b;
+    }
+
+    private static boolean isHw(Bitmap b) {   // Config.HARDWARE only exists from API 26: never touch it below that
+        return android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && b.getConfig() == Bitmap.Config.HARDWARE;
+    }
+
+    /** False only for a HARDWARE icon meeting a software canvas (Picture / bitmap-backed fallbacks) -> caller draws the flat tile. */
+    static boolean usableOn(Bitmap b, Canvas c) {
+        return !isHw(b) || c.isHardwareAccelerated();
+    }
+    /** v1296: Open pill proportions vs the action mask size (one place; the tap rect is read from the baked bitmap). */
+    static final float PILL_W = 1.28f, PILL_H = 0.72f;
+    /** v1296: ring stroke of the action masks; the live progress arc is drawn at the same radius/stroke. */
+    static float ringStroke(int size) { return Math.max(1.5f, size * 0.055f); }
+
     private static Bitmap bakeMask(int which, int size) {
         if (which == M_OPEN) return bakeOpenPill(size);
         final Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8);
@@ -296,15 +358,14 @@ final class FileTypeIcons {
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
         final float r = size / 2f;
-        final float sw = Math.max(1.5f, size * 0.055f);
+        final float sw = ringStroke(size);
         p.setStrokeWidth(sw);
-        c.drawCircle(r, r, r - sw, p);                 // ring
+        if (which != M_STOP) c.drawCircle(r, r, r - sw, p);   // ring (Stop = bare X over the TRACK ring)
+        if (which == M_TRACK) return b;
         p.setStrokeWidth(Math.max(2f, size * 0.07f));
         final float a = r * 0.42f;
         final Path path = new Path();
-        if (which == M_OPEN) {
-            path.moveTo(r - a, r - a * 0.7f); path.lineTo(r + a, r); path.lineTo(r - a, r + a * 0.7f);
-        } else if (which == M_STOP) {
+        if (which == M_STOP) {   // M_OPEN is the text pill (bakeOpenPill), returned above
             path.moveTo(r - a * 0.7f, r - a * 0.7f); path.lineTo(r + a * 0.7f, r + a * 0.7f);
             path.moveTo(r + a * 0.7f, r - a * 0.7f); path.lineTo(r - a * 0.7f, r + a * 0.7f);
         } else {

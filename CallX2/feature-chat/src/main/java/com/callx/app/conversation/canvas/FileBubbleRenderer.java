@@ -27,13 +27,19 @@ final class FileBubbleRenderer {
     private final Paint iconBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint actionIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     // v1283: one filtered bitmap paint (icon + action masks), medium-weight name face built once per process
-    private final Paint bmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private static final Typeface NAME_FACE = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private final Paint bmpPaint = new Paint();   // v1296: every icon/mask/pill is drawn 1:1 at whole pixels -> no bitmap filtering
+    private int lastMaskSize;
+    private float ringPaintStroke = -1f;
+    static final Typeface NAME_FACE = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     // v1285: ellipsize results are process-wide, so a recycled row does not measure the same name again.
+    // v1297: each entry holds TWO (width -> result) slots - the 240dp card width (prewarm) and a reply-widened bubble - so
+    // they no longer overwrite each other. Immutable: the IO-thread prewarm and the main thread share entries safely.
     private static final class Ell {
-        final float width, textSize; final String out;
-        Ell(float width, float textSize, String out) { this.width = width; this.textSize = textSize; this.out = out; }
+        final float w0, w1, textSize; final String o0, o1;
+        Ell(float w0, String o0, float w1, String o1, float textSize) {
+            this.w0 = w0; this.o0 = o0; this.w1 = w1; this.o1 = o1; this.textSize = textSize;
+        }
     }
     private static final android.util.LruCache<String, Ell> NAME_CACHE = new android.util.LruCache<>(200);
     private static final android.util.LruCache<String, Ell> META_CACHE = new android.util.LruCache<>(64);
@@ -42,16 +48,29 @@ final class FileBubbleRenderer {
 
     private static String ellipsized(android.util.LruCache<String, Ell> cache, String raw, android.text.TextPaint paint,
                                      float width, android.text.TextUtils.TruncateAt at, boolean count) {
+        final float ts = paint.getTextSize();
         final Ell hit = cache.get(raw);
-        if (hit != null && Math.abs(hit.width - width) < 0.5f && hit.textSize == paint.getTextSize()) {
-            if (count) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_TXT_HIT);
-            return hit.out;
+        if (hit != null && hit.textSize == ts) {
+            String r = null;
+            if (Math.abs(hit.w0 - width) < 0.5f) r = hit.o0;
+            else if (hit.o1 != null && Math.abs(hit.w1 - width) < 0.5f) r = hit.o1;
+            if (r != null) {
+                if (count) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_TXT_HIT);
+                return r;
+            }
         }
         String out = raw;
         if (paint.measureText(raw) > width) {
             out = android.text.TextUtils.ellipsize(raw, paint, width, at).toString();
         }
-        cache.put(raw, new Ell(width, paint.getTextSize(), out));
+        final Ell next;
+        if (hit != null && hit.textSize == ts) {
+            next = Math.abs(hit.w0 - width) < 0.5f ? new Ell(width, out, hit.w1, hit.o1, ts)
+                                                   : new Ell(hit.w0, hit.o0, width, out, ts);
+        } else {
+            next = new Ell(width, out, Float.NaN, null, ts);
+        }
+        cache.put(raw, next);
         if (count) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_TXT_MISS);
         return out;
     }
@@ -75,6 +94,7 @@ final class FileBubbleRenderer {
         final float cardW = Math.round(MessageBubbleCanvasView.FILE_CARD_W_DP * dm.density);
         ellipsized(NAME_CACHE, name, sWarmPaint, textColWidth(cardW, dm.density),
                 android.text.TextUtils.TruncateAt.MIDDLE, false);
+        FileTypeIcons.ensureKindAsync(FileTypeIcons.kindOf(name, null), dm.density);   // v1294: this kind's icon is baked before the bind
     }
 
     // ── Action-button geometry, cached for drawRingLive() ──
@@ -106,9 +126,10 @@ final class FileBubbleRenderer {
 
         // ── Icon: one pre-baked per-extension bitmap (v1283) ───────────────────────────────────────────────────────────
         final float cy = top + host.fileCardHeight / 2f;
-        final Bitmap ic = FileTypeIcons.icon(host.fileKind, host.density);
+        final Bitmap ic0 = FileTypeIcons.icon(host.fileKind, host.density);
+        final Bitmap ic = (ic0 != null && FileTypeIcons.usableOn(ic0, canvas)) ? ic0 : null;   // v1297: HARDWARE icon never meets a software canvas
         if (ic != null) {
-            canvas.drawBitmap(ic, left, cy - ic.getHeight() / 2f, bmpPaint);
+            canvas.drawBitmap(ic, Math.round(left), Math.round(cy - ic.getHeight() / 2f), bmpPaint);
         } else {   // OOM fallback: flat rounded tile in the kind colour
             iconBgPaint.setColor(host.fileIconColor);
             final float fw = FileTypeIcons.iconW(host.density), fh = FileTypeIcons.iconH(host.density);
@@ -124,6 +145,7 @@ final class FileBubbleRenderer {
         float actR   = actCol * 0.38f;
         lastActionCx = actCx; lastActionCy = actCy; lastActionR = actR;
         final int ms = Math.round(MessageBubbleCanvasView.FILE_ACTION_COL_DP * 0.76f * host.density);   // same formula as bindFile()'s prewarm
+        lastMaskSize = ms;
         final boolean openPill = !host.fileIsDownloading && host.fileIsCached;   // v1294: "Open" text pill
         final Bitmap mk = FileTypeIcons.mask(host.fileIsDownloading ? FileTypeIcons.M_STOP
                 : (host.fileIsCached ? FileTypeIcons.M_OPEN : FileTypeIcons.M_DOWNLOAD), ms);
@@ -134,8 +156,15 @@ final class FileBubbleRenderer {
             host.fileActionRect.set(actCx - actR, actCy - actR, actCx + actR, actCy + actR);
         }
         if (mk != null) {
+            if (host.fileIsDownloading) {   // v1296: dimmed ring = the progress track; the live arc (drawRingLive) fills it
+                final Bitmap tr = FileTypeIcons.mask(FileTypeIcons.M_TRACK, ms);
+                if (tr != null) {
+                    bmpPaint.setColor((base & 0x00FFFFFF) | 0x55000000);
+                    canvas.drawBitmap(tr, Math.round(actCx - tr.getWidth() / 2f), Math.round(actCy - tr.getHeight() / 2f), bmpPaint);
+                }
+            }
             bmpPaint.setColor(base);
-            canvas.drawBitmap(mk, actCx - mk.getWidth() / 2f, actCy - mk.getHeight() / 2f, bmpPaint);
+            canvas.drawBitmap(mk, Math.round(actCx - mk.getWidth() / 2f), Math.round(actCy - mk.getHeight() / 2f), bmpPaint);
         }
         // (progress / spinner ring while downloading is drawn live from the overlay layer: drawRingLive())
 
@@ -174,9 +203,17 @@ final class FileBubbleRenderer {
 
     /** v853: progress / spinner ring on the action button, painted from the host's overlay layer. */
     void drawRingLive(Canvas canvas) {
-        if (!host.fileIsDownloading) return;
+        if (!host.fileIsDownloading || lastMaskSize <= 0) return;
+        // v1296: was FILL style with no stroke set -> drawArc painted a filled wedge. Now a STROKE arc on the mask's own
+        // ring radius (same stroke, a touch bolder), over the dimmed TRACK ring. Paint configured once per mask size.
+        final float sw = FileTypeIcons.ringStroke(lastMaskSize);
+        if (ringPaintStroke != sw) {
+            actionIconPaint.setStyle(Paint.Style.STROKE);
+            actionIconPaint.setStrokeCap(Paint.Cap.ROUND);
+            actionIconPaint.setStrokeWidth(sw * 1.25f);
+            ringPaintStroke = sw;
+        }
         actionIconPaint.setColor(host.fileTextColor);
-        actionIconPaint.setStyle(Paint.Style.FILL);
-        host.drawProgressRing(canvas, lastActionCx, lastActionCy, lastActionR * 1.4f, actionIconPaint, host.fileDownloadPercent);
+        host.drawProgressRing(canvas, lastActionCx, lastActionCy, lastMaskSize - 2f * sw, actionIconPaint, host.fileDownloadPercent);
     }
 }

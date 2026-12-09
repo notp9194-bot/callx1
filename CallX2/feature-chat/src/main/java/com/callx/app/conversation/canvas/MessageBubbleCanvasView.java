@@ -1310,7 +1310,7 @@ public class MessageBubbleCanvasView extends View {
             sLastKnownAudioWaveformHeightPx = Math.round(AUDIO_WAVEFORM_HEIGHT_DP * dm.density);
             AudioRenderer.prewarmVoiceMicAsync(dm.density);   // v1267+: mic disc baked off-main
             AudioRenderer.prewarmMusicTileAsync(dm.density);   // v1278 (#5): song tile too
-            FileTypeIcons.prewarmAsync(dm.density, Math.round(FILE_ACTION_COL_DP * 0.76f * dm.density));   // v1284: file icons too
+            FileTypeIcons.prewarmAsync(dm.density, Math.round(MessageBubbleCanvasView.FILE_ACTION_COL_DP * 0.76f * dm.density));   // v1284: file icons too (v1298: qualified - this static block runs before the constant's declaration)
         } catch (Exception ignored) {
             // Leave at -1 — precompute simply stays disabled until the
             // first real bind, exactly like before this fix.
@@ -3142,6 +3142,7 @@ public class MessageBubbleCanvasView extends View {
     String  fileSizeMimeText    = "";
     int     fileIconColor       = 0xFF607D8B;
     int     fileKind            = FileTypeIcons.K_OTHER;   // v1283: resolved once in bindFile()
+    int     fileTextEpoch       = -1;                      // v1294: BubbleColorStore.sEpoch the text colour was resolved at
     int     fileTextColor       = 0xFF1A1A1A;              // v1283: bubble text colour, kept current by bindFile()/refreshThemeColors()
     boolean fileIsCached        = false;
     boolean fileIsDownloading   = false;
@@ -7005,7 +7006,7 @@ public class MessageBubbleCanvasView extends View {
                 && boundEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)
                 && newName.equals(fileNameText) && newTime.equals(footerTimeText)
                 && fileSizeMimeText.equals(hasSize ? formattedSize : FileTypeIcons.label(fileKind))
-                && fileTextColor == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)) {
+                && fileTextEpoch == com.callx.app.utils.BubbleColorStore.sEpoch) {   // v1294: one int compare (getTextColor is a pure function of sEpoch)
             com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_BIND_SKIP);
             if (requestLayoutIfSizeChanged()) invalidate();
             return;
@@ -7038,6 +7039,7 @@ public class MessageBubbleCanvasView extends View {
         // v1283: size only (the badge already says the type); no size -> the kind label
         this.fileSizeMimeText    = hasSize ? formattedSize : FileTypeIcons.label(fileKind);
         FileTypeIcons.prewarmAsync(density, Math.round(FILE_ACTION_COL_DP * 0.76f * density));
+        FileTypeIcons.ensureKindAsync(fileKind, density);   // v1294: lazy per-kind bake (no-op once baked)
 
         this.sent        = isSent;
         this.read        = isRead;
@@ -7045,6 +7047,7 @@ public class MessageBubbleCanvasView extends View {
         this.footerTimeText = newTime;   // v1284: was "" -> file bubbles showed no time
 
         Context ctx = getContext();
+        this.fileTextEpoch = com.callx.app.utils.BubbleColorStore.sEpoch;
         this.fileTextColor = ChatThemeManager.get(ctx).getTextColor(ctx, sent);
         // v1292: the footer paint was never coloured for file rows (default black / left over from the recycled bind).
         textPaint.setColor(fileTextColor);
@@ -9769,12 +9772,12 @@ public class MessageBubbleCanvasView extends View {
         } else if (isFileBubble) {
             // ── File card (fixed 240dp wide) ─────────────────────────────────
             int cardW = Math.round(FILE_CARD_W_DP * density);
-            final float spKey = spToPx(13f);
+            final float spKey = spToPx(14f);   // v1294: same size + face as FileBubbleRenderer (was 13sp bold / 10sp -> text clipped at big font scales)
             if (sFileCardH <= 0f || sFileCardKeyD != density || sFileCardKeySp != spKey) {
                 textPaint.setTextSize(spKey);
-                textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+                textPaint.setTypeface(FileBubbleRenderer.NAME_FACE);
                 float nameLineH = textPaint.getFontSpacing();
-                textPaint.setTextSize(spToPx(10f));
+                textPaint.setTextSize(spToPx(11.5f));
                 textPaint.setTypeface(Typeface.DEFAULT);
                 float metaLineH = textPaint.getFontSpacing();
                 sFileCardH    = Math.max(AUDIO_MUSIC_ROW_HEIGHT_DP * density, nameLineH + 2f * density + metaLineH);

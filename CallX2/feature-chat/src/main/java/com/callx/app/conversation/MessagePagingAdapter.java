@@ -938,7 +938,11 @@ public class MessagePagingAdapter
 
     // v1290: small received documents are fetched ahead of the tap. Follows the image auto-download setting.
     private static final long FILE_AUTODL_MAX_BYTES = 2L * 1024 * 1024;
-    private final java.util.HashSet<String> fileAutoTried = new java.util.HashSet<>();   // one try per url (main thread)
+    // one try per url (main thread). v1294: bounded (oldest dropped past 512) - it used to grow for the whole session.
+    private final java.util.Set<String> fileAutoTried = java.util.Collections.newSetFromMap(
+            new java.util.LinkedHashMap<String, Boolean>(64, 0.75f, false) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Boolean> e) { return size() > 512; }
+            });
     private static long filePolicyAtMs;
     private static boolean filePolicyOk;
 
@@ -9929,11 +9933,17 @@ public class MessagePagingAdapter
             if (!sent && !fileCached && !fileUrl.isEmpty() && m.mediaKeyEnc == null
                     && sizeRaw > 0 && sizeRaw <= FILE_AUTODL_MAX_BYTES && !Boolean.TRUE.equals(m.deleted)
                     && !fileAutoTried.contains(fileUrl) && fileAutoDownloadAllowed(ctx)) {
-                h.itemView.postDelayed(() -> {   // dwell: rows only flung past are skipped
-                    if (h.canvasBindToken != myToken || !h.itemView.isAttachedToWindow()
-                            || getCachedFileMemoOnly(fileUrl) != null || !fileAutoTried.add(fileUrl)) return;
-                    startFileDownload(h, m);
-                }, 300);
+                h.fileAdlUrl = fileUrl; h.fileAdlMsg = m; h.fileAdlToken = myToken;   // v1294: one reusable Runnable per holder (no lambda per bind)
+                if (h.fileAutoDlRunnable == null) {
+                    h.fileAutoDlRunnable = () -> {   // dwell: rows only flung past are skipped
+                        final String url = h.fileAdlUrl; final Message fm = h.fileAdlMsg;
+                        if (url == null || fm == null || h.canvasBindToken != h.fileAdlToken || !h.itemView.isAttachedToWindow()
+                                || getCachedFileMemoOnly(url) != null || !fileAutoTried.add(url)) return;
+                        startFileDownload(h, fm);
+                    };
+                }
+                h.itemView.removeCallbacks(h.fileAutoDlRunnable);
+                h.itemView.postDelayed(h.fileAutoDlRunnable, 300);
             }
             cv.setDeletedStyle(false);
             // NOTE: the download button (onFileDownloadClick) and open
@@ -14181,6 +14191,7 @@ public class MessagePagingAdapter
         // thumb load the instant this holder is recycled.
         holder.canvasBindToken++;
         if (holder.audioAutoDlRunnable != null) holder.itemView.removeCallbacks(holder.audioAutoDlRunnable);   // v1256
+        if (holder.fileAutoDlRunnable != null) { holder.itemView.removeCallbacks(holder.fileAutoDlRunnable); holder.fileAdlUrl = null; holder.fileAdlMsg = null; }   // v1294
         // v821: cancel this row's pending chat-avatar load (see loadChatAvatar).
         cancelChatAvatarLoad(holder);
         // v426 PERF: this row was scrolled away — if its auto-download is
@@ -15389,6 +15400,7 @@ public class MessagePagingAdapter
         String autoDlUrl;
         // v1256: reusable audio auto-download post (see scheduleAudioAutoDownload)
         Runnable audioAutoDlRunnable;
+        Runnable fileAutoDlRunnable; String fileAdlUrl; Message fileAdlMsg; int fileAdlToken;   // v1294: reusable document auto-download post
         Message audioFastMsg; String audioFastUrl;   // v1276: last audio bind that ended 'local, nothing pending' -> identical rebind skips the whole bookkeeping block
         String adlUrl, adlKeyEnc, adlSender, adlMsgId;
         int adlToken;
