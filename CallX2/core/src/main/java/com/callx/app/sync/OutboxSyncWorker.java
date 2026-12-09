@@ -22,6 +22,7 @@ import com.google.android.gms.tasks.Task;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
+import java.io.File;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +58,7 @@ public class OutboxSyncWorker extends Worker {
     public Result doWork() {
         AppDatabase db = AppDatabase.getInstance(getApplicationContext());
         long now = System.currentTimeMillis();
+        OutboxAudioE2E.sweepOrphans(getApplicationContext());   // week-old ciphertext nobody will upload
         db.outboxOperationDao().recoverStaleProcessing(
                 now - TimeUnit.MINUTES.toMillis(5), now);
         List<OutboxOperationEntity> operations =
@@ -236,21 +238,74 @@ public class OutboxSyncWorker extends Worker {
                 entity.status = "uploading";
             }
             if (needMain) {
+                Uri uploadUri = Uri.parse(localPath);
+                String uploadName = op.mediaFileName;
+                boolean encryptedUpload = false;
+                final boolean e2eAudio = "audio".equals(entity.type) && !Boolean.TRUE.equals(op.isGroup);
+                if (e2eAudio) {
+                    // v1248: 1:1 voice / audio is E2E here too (it used to go out as plaintext). The ciphertext + key were
+                    // prepared at tap time (OutboxAudioE2E); only when they are missing (op queued by an older build, or the
+                    // .enc file is gone) is it rebuilt here, with a fresh key.
+                    uploadName = audioFileName(op.mediaFileName, uploadUri);
+                    CloudinaryUploader.prefetchSign("callx/audio", op.mediaResourceType != null && !op.mediaResourceType.isEmpty()
+                            ? op.mediaResourceType : "auto");   // parallel with the encrypt below
+                    File enc = OutboxAudioE2E.encFile(getApplicationContext(), entity.id);
+                    boolean haveKey = entity.mediaKeyEnc != null && !entity.mediaKeyEnc.isEmpty();
+                    if (!(haveKey && enc.isFile() && enc.length() > 0)) {
+                        String partner = OutboxAudioE2E.partnerFromChatId(entity.chatId, entity.senderId);
+                        if (partner == null) {
+                            Log.w(TAG, "Audio E2E: partner not derivable from chatId, will retry: " + entity.id);
+                            return false;   // never guess a partner and never fall back to plaintext on a 1:1 chat
+                        }
+                        try {
+                            OutboxAudioE2E.Prepared prep = OutboxAudioE2E.prepare(
+                                    getApplicationContext(), entity.id, uploadUri, partner);
+                            entity.mediaKeyEnc = prep.keyEnc;
+                            enc = prep.encFile;
+                            haveKey = true;
+                        } catch (OutboxAudioE2E.NoSessionException noSession) {
+                            // Same rule as 1:1 text: no ratchet session yet -> clear (never silently dropped).
+                            Log.w(TAG, "Audio E2E: no session yet, uploading plaintext: " + noSession.getMessage());
+                            entity.mediaKeyEnc = null;
+                            haveKey = false;
+                        }
+                    }
+                    if (haveKey) {
+                        uploadUri = Uri.fromFile(enc);
+                        encryptedUpload = true;
+                    }
+                }
                 CloudinaryUploader.Result result = uploadFile(
-                        Uri.parse(localPath), entity.type, op.mediaResourceType, op.mediaFileName, entity.id);
+                        uploadUri, entity.type, op.mediaResourceType, uploadName, entity.id, encryptedUpload);
                 if (result == null || result.secureUrl == null) return false;
-                if (isCancelled(op, db)) return true;   // user cancelled while uploading: don't resurrect the message
+                if (isCancelled(op, db)) {   // user cancelled while uploading: don't resurrect the message
+                    if (e2eAudio) OutboxAudioE2E.delete(getApplicationContext(), entity.id);
+                    return true;
+                }
                 entity.mediaUrl = result.secureUrl;
+                if (e2eAudio) {
+                    if (result.bytes != null) entity.fileSize = result.bytes;
+                    if (result.durationMs != null && entity.duration == null) entity.duration = result.durationMs;
+                    // Our own bubble keeps playing from the plaintext; seed the cache so it also works once the local
+                    // file is gone (the adapter never derives the key for our own outgoing messages).
+                    if (encryptedUpload) {
+                        try {
+                            com.callx.app.utils.MediaCache.put(getApplicationContext(), entity.mediaUrl, Uri.parse(localPath));
+                        } catch (Exception ignored) {}
+                    }
+                }
                 if (entity.thumbnailUrl == null && "image".equals(entity.type)) {
                     entity.thumbnailUrl = CloudinaryUploader.deriveThumbUrl(entity.mediaUrl, 480);
                 }
                 // Stage checkpoint: if the voice part / send fails, the retry resumes there instead of
                 // re-uploading the (possibly large) main file.
                 db.messageDao().insertMessage(entity);
+                // URL + key are persisted now: the ciphertext file has done its job.
+                if (e2eAudio) OutboxAudioE2E.delete(getApplicationContext(), entity.id);
             }
             if (needVoice) {
                 CloudinaryUploader.Result voice = uploadFile(
-                        Uri.parse(entity.voiceLocalPath), "audio", "auto", "voice.m4a", entity.id);
+                        Uri.parse(entity.voiceLocalPath), "audio", "auto", "voice.m4a", entity.id, false);
                 if (voice == null || voice.secureUrl == null) return false;
                 if (isCancelled(op, db)) return true;
                 entity.voiceUrl = voice.secureUrl;
@@ -264,6 +319,15 @@ public class OutboxSyncWorker extends Worker {
         db.messageDao().insertMessage(entity);
         OfflineOutbox.enqueueSend(getApplicationContext(), entity);
         return true;
+    }
+
+    /** Upload file name WITH a real extension (recorded notes are queued with fileName == null): Cloudinary's raw
+     *  upload rejects the generic "bin" extension, and the hint must name the ORIGINAL file, not the .enc blob. */
+    private String audioFileName(String queuedName, Uri localUri) {
+        if (queuedName != null && queuedName.lastIndexOf('.') > 0) return queuedName;
+        String n = com.callx.app.utils.FileUtils.fileName(getApplicationContext(), localUri);
+        if (n != null && n.lastIndexOf('.') > 0) return n;
+        return "voice.m4a";
     }
 
     /** cancelUpload() deletes the journal row; if it is gone mid-run the upload result must be discarded. */
@@ -281,7 +345,8 @@ public class OutboxSyncWorker extends Worker {
     private CloudinaryUploader.Result uploadFile(Uri uri, String type,
                                                   String resourceType,
                                                   String fileName,
-                                                  String messageId) throws InterruptedException {
+                                                  String messageId,
+                                                  boolean skipDedup) throws InterruptedException {
         final CloudinaryUploader.Result[] result = {null};
         final long[] lastProgressAt = {SystemClock.elapsedRealtime()};
         final int[] lastPercent = {-1};
@@ -291,7 +356,7 @@ public class OutboxSyncWorker extends Worker {
         CloudinaryUploader.upload(
                 getApplicationContext(), uri,
                 "callx/" + (type != null ? type : "media"),
-                resource, fileName,
+                resource, fileName, false, skipDedup,
                 new CloudinaryUploader.UploadCallback() {
                     @Override public void onSuccess(CloudinaryUploader.Result value) {
                         result[0] = value; latch.countDown();

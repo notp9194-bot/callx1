@@ -814,6 +814,134 @@ public class MessagePagingAdapter
         AUDIO_WARM_DONE.add(url);
     }
 
+    // ── v1246: voice-note bubble auto-download (policy + dwell + queue) ──────────────────────────────
+    // AUDIO_WARM_DONE now means "this clip is LOCAL" (set only when found cached or after a successful download),
+    // never "a warm-up was attempted" - a failed download is retried on a later bind (with a short backoff).
+    private static final long AUDIO_AUTODL_MAX_BYTES = 2L * 1024 * 1024;   // bigger = a picked audio file, tap to fetch
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> AUDIO_AUTODL_FAIL_AT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile long audioPolicyAtMs;
+    private static volatile boolean audioPolicyOk;
+
+    /** Policy answer memoised for 3 s: a bind never pays a ConnectivityManager binder call per row. */
+    private static boolean audioAutoDownloadAllowed(Context ctx) {
+        final long now = android.os.SystemClock.elapsedRealtime();
+        if (now - audioPolicyAtMs > 3000L) {
+            audioPolicyOk = com.callx.app.utils.MediaAutoDownloadPolicy.shouldAutoDownload(ctx, "audio");
+            audioPolicyAtMs = now;
+        }
+        return audioPolicyOk;
+    }
+
+    /** "85K" / "1.2M" - short enough for the 36dp label slot of the audio bubble. */
+    private static String compactAudioSize(long bytes) {
+        if (bytes <= 0) return null;
+        if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024.0)) + "K";
+        return String.format(java.util.Locale.US, "%.1fM", bytes / (1024.0 * 1024.0));
+    }
+
+    /**
+     * After the row has stayed bound for 400 ms (skips fast flings) put the clip into the shared
+     * {@link com.callx.app.conversation.controllers.MediaDownloadQueue} (max 3 at a time, dropped for free by
+     * onViewRecycled if it never started). Caller already checked: received, not local, policy allows.
+     */
+    private void scheduleAudioAutoDownload(@NonNull VH h, @NonNull Message m, @NonNull String aUrl, final int myToken) {
+        final String keyEnc = m.mediaKeyEnc;
+        final String sender = m.senderId;
+        final String msgId = m.messageId != null ? m.messageId : m.id;
+        final Long failedAt = AUDIO_AUTODL_FAIL_AT.get(aUrl);
+        if (failedAt != null && android.os.SystemClock.elapsedRealtime() - failedAt < 20_000L) return;
+        h.itemView.postDelayed(() -> {
+            if (h.canvasBindToken != myToken || !h.itemView.isAttachedToWindow()) return;
+            if (audioWarmDone(aUrl)) return;
+            if (!downloadingMediaUrls.add(aUrl)) return;          // already queued / running for this url
+            h.autoDlUrl = aUrl;                                     // onViewRecycled() drops it if it never started
+            final Context app = h.itemView.getContext().getApplicationContext();
+            MediaDownloadQueue.getInstance(app).enqueue(aUrl, null,
+                    () -> runAudioAutoDownload(app, h, myToken, aUrl, keyEnc, sender, msgId));
+        }, 400);
+    }
+
+    /** Runs on the queue thread: starts the (decrypting) download; the queue slot is released in audioAutoDlFinished(). */
+    private void runAudioAutoDownload(final Context app, final VH h, final int myToken, final String url,
+                                      @Nullable final String keyEnc, final String sender, final String msgId) {
+        final com.callx.app.utils.MediaCache.Callback cb = new com.callx.app.utils.MediaCache.Callback() {
+            @Override public void onReady(java.io.File file) { audioAutoDlFinished(app, h, myToken, url, true); }
+            @Override public void onError(String reason)     { audioAutoDlFinished(app, h, myToken, url, false); }
+        };
+        try {
+            if (keyEnc == null) { com.callx.app.utils.MediaCache.get(app, url, cb); return; }
+            com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+                byte[] key = null;
+                try { key = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(app, keyEnc, sender, msgId); }
+                catch (Throwable ignored) { }
+                if (key == null) { audioAutoDlFinished(app, h, myToken, url, false); return; }
+                com.callx.app.utils.MediaCache.get(app, url, key, cb);
+            });
+        } catch (Throwable t) {
+            audioAutoDlFinished(app, h, myToken, url, false);
+        }
+    }
+
+    /**
+     * v1247: start downloading a FRESH received voice note as soon as the message is mapped (IO thread), not when its
+     * row first scrolls into view - so tap-to-play is instant. Same rules as the bubble path: received only, not local,
+     * auto-download policy allows, clip <= 2 MB (or size unknown), shared MediaDownloadQueue (max 3), failure backoff.
+     * Only messages from the last 10 minutes qualify, so opening a chat never bulk-downloads old history.
+     */
+    private static final java.util.Set<String> AUDIO_PREFETCH_INFLIGHT =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    private static void prefetchFreshVoiceNote(Context ctx, Message m, final String url) {
+        try {
+            if (m.timestamp == null || System.currentTimeMillis() - m.timestamp > 10 * 60_000L) return;
+            if (m.mediaUrl == null || m.mediaUrl.isEmpty() || Boolean.TRUE.equals(m.deleted)) return;
+            final com.google.firebase.auth.FirebaseUser u = com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
+            if (u == null || m.senderId == null || m.senderId.equals(u.getUid())) return;   // only received
+            if (m.fileSize != null && m.fileSize > AUDIO_AUTODL_MAX_BYTES) return;
+            if (!audioAutoDownloadAllowed(ctx)) return;
+            final Long failedAt = AUDIO_AUTODL_FAIL_AT.get(url);
+            if (failedAt != null && android.os.SystemClock.elapsedRealtime() - failedAt < 20_000L) return;
+            if (!AUDIO_PREFETCH_INFLIGHT.add(url)) return;   // already queued / running
+            final Context app = ctx.getApplicationContext();
+            final String keyEnc = m.mediaKeyEnc, sender = m.senderId;
+            final String msgId = m.messageId != null ? m.messageId : m.id;
+            com.callx.app.conversation.controllers.MediaDownloadQueue.getInstance(app).enqueue(url, null, () -> {
+                final com.callx.app.utils.MediaCache.Callback cb = new com.callx.app.utils.MediaCache.Callback() {
+                    @Override public void onReady(java.io.File f) { prefetchFinished(app, url, true); }
+                    @Override public void onError(String r)       { prefetchFinished(app, url, false); }
+                };
+                try {
+                    if (keyEnc == null) { com.callx.app.utils.MediaCache.get(app, url, cb); return; }
+                    com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+                        byte[] key = null;
+                        try { key = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(app, keyEnc, sender, msgId); }
+                        catch (Throwable ignored) { }
+                        if (key == null) { prefetchFinished(app, url, false); return; }
+                        com.callx.app.utils.MediaCache.get(app, url, key, cb);
+                    });
+                } catch (Throwable t) { prefetchFinished(app, url, false); }
+            });
+        } catch (Throwable ignored) { /* best effort: the bubble path still downloads on view / tap */ }
+    }
+
+    private static void prefetchFinished(Context app, String url, boolean ok) {
+        com.callx.app.conversation.controllers.MediaDownloadQueue.getInstance(app).markComplete(url);
+        if (ok) { markAudioWarm(url); AUDIO_AUTODL_FAIL_AT.remove(url); }
+        else    { AUDIO_AUTODL_FAIL_AT.put(url, android.os.SystemClock.elapsedRealtime()); }
+        MEDIA_KEY_MAIN_HANDLER.post(() -> AUDIO_PREFETCH_INFLIGHT.remove(url));
+    }
+
+    private void audioAutoDlFinished(final Context app, final VH h, final int myToken, final String url, final boolean ok) {
+        MediaDownloadQueue.getInstance(app).markComplete(url);      // exactly once per exit path
+        if (ok) { markAudioWarm(url); AUDIO_AUTODL_FAIL_AT.remove(url); }
+        else    { AUDIO_AUTODL_FAIL_AT.put(url, android.os.SystemClock.elapsedRealtime()); }
+        MEDIA_KEY_MAIN_HANDLER.post(() -> {
+            downloadingMediaUrls.remove(url);
+            if (ok && h.canvasBindToken == myToken && h.canvasView != null) h.canvasView.setAudioDownloadState(false, null);
+        });
+    }
+
     // v1059: sent-album cells keep their original local path (item "localPath") -> decode that instead of
     // re-fetching the remote thumb. Only plain file paths / file:// are used (content:// may have lost permission).
     private static final android.util.LruCache<String, java.io.File> LOCAL_ITEM_FILE =
@@ -4396,6 +4524,7 @@ public class MessagePagingAdapter
                 final String au = m.mediaUrl != null ? m.mediaUrl : m.text;
                 if (au != null && !au.isEmpty() && !audioWarmDone(au)) {
                     if (getCachedFileFast(ctx, au) != null) markAudioWarm(au);
+                    else prefetchFreshVoiceNote(ctx, m, au);   // v1247
                 }
                 return;
             }
@@ -7332,6 +7461,15 @@ public class MessagePagingAdapter
                 boolean isAudio = "audio".equals(type);
                 if (!isAudio) return;
                 String aUrl = m.mediaUrl != null ? m.mediaUrl : m.text;
+                // v1247: local-first voice note of mine that has no URL yet (still uploading / failed).
+                if ((m.mediaUrl == null || m.mediaUrl.isEmpty()) && m.mediaLocalPath != null && !m.mediaLocalPath.isEmpty()
+                        && currentUid != null && currentUid.equals(m.senderId)) {
+                    if ("failed".equals(m.status)) {
+                        if (actionListener != null) actionListener.onRetry(m);   // same tap-to-retry as image/video
+                        return;
+                    }
+                    aUrl = m.mediaLocalPath;   // content:// / file:// -> played by playAudioFromPath's Uri branch
+                }
                 toggleAudio(h, aUrl, h.getAdapterPosition());
             }
 
@@ -9072,7 +9210,12 @@ public class MessagePagingAdapter
             // be the one currently playing (a rare rebind-mid-playback
             // edge case the legacy View path doesn't handle either).
             final String aUrl = m.mediaUrl != null ? m.mediaUrl : m.text;
-            cv.bindAudio(aUrl, timeStr, sent, isRead, isDelivered);
+            // v1247: waveform seed = the sender's real recorded waveform when present (Message#wave), else the old
+            // stable URL seed. A voice note that is still uploading has no URL yet -> its message id keeps the shape stable.
+            final String aSeed = com.callx.app.utils.VoiceWave.isValid(m.wave)
+                    ? com.callx.app.utils.VoiceWave.SEED_PREFIX + m.wave
+                    : (aUrl != null && !aUrl.isEmpty() ? aUrl : (m.messageId != null ? m.messageId : m.id));
+            cv.bindAudio(aSeed, timeStr, sent, isRead, isDelivered);
             cv.setDeletedStyle(false);
             // v1239: bindAudio() always resets to idle. If THIS holder is the one whose clip is audibly playing
             // (reaction / tick / payload rebind), put icon + speed pill + progress back instead of showing idle
@@ -9080,40 +9223,25 @@ public class MessagePagingAdapter
             if (player != null && isPlayerPlaying && playingVH == h && playingPos == h.getAdapterPosition()) {
                 restoreAudioPlaybackUi(cv);
             }
-            java.io.File cachedAudio = null;
-            final boolean audioNeedsWarmCheck = aUrl != null && !aUrl.isEmpty() && !audioWarmDone(aUrl);
-            if (audioNeedsWarmCheck) {
-                cachedAudio = getCachedFileFast(ctx, aUrl);
-                if (cachedAudio != null) markAudioWarm(aUrl);   // already local: nothing to warm, never stat again
-            }
-            if (audioNeedsWarmCheck && cachedAudio == null) {
-                // Media E2E (audio): MediaStreamCache doesn't know how to
-                // decrypt, so an E2E voice note skips the "stream first
-                // 512KB while downloading" fast-start trick and instead
-                // warms the plain decrypting MediaCache download (full
-                // file — voice notes are small, so the wait is
-                // negligible). See ChatMediaController#doUpload's audio
-                // branch / MediaE2ECrypto.
-                // v375: moved off the main thread — see resolveFullMediaKeyOnlyAsync's javadoc.
-                resolveFullMediaKeyOnlyAsync(ctx, m, sent, h, myToken, aWarmKey -> {
-                if (aWarmKey != null) {
-                    markAudioWarm(aUrl);
-                    com.callx.app.utils.MediaCache.get(ctx, aUrl, aWarmKey,
-                            new com.callx.app.utils.MediaCache.Callback() {
-                        @Override public void onReady(java.io.File file) {}
-                        @Override public void onError(String reason) {}
-                    });
+            // v1246: received voice note that is not local yet.
+            //  - policy (Settings > auto-download > audio) is now honoured: it was ignored here before, so clips were pulled
+            //    on mobile data / "Never" too (only the voice-caption prefetch checked it);
+            //  - policy allows -> download after a 400 ms dwell through the shared MediaDownloadQueue (not on every bind);
+            //  - policy says no (or a big picked audio file) -> download glyph + size in the bubble, tap = download + play.
+            boolean audioNeedsDownload = false;
+            String audioSizeLabel = null;
+            if (aUrl != null && !aUrl.isEmpty() && !sent && !audioWarmDone(aUrl)) {
+                final java.io.File cachedAudio = getCachedFileFast(ctx, aUrl);
+                if (cachedAudio != null) {
+                    markAudioWarm(aUrl);                         // already local: never stat again
                 } else {
-                    markAudioWarm(aUrl);
-                    com.callx.app.cache.MediaStreamCache.getInstance(ctx)
-                        .preloadPartial(aUrl, new com.callx.app.cache.MediaStreamCache.DownloadCallback() {
-                            @Override public void onComplete(java.io.File file) {}
-                            @Override public void onError(String error) {}
-                            @Override public void onProgress(int percent) {}
-                        });
+                    audioNeedsDownload = true;
+                    audioSizeLabel = compactAudioSize(m.fileSize != null ? m.fileSize : 0L);
+                    final boolean small = m.fileSize == null || m.fileSize <= 0 || m.fileSize <= AUDIO_AUTODL_MAX_BYTES;
+                    if (small && audioAutoDownloadAllowed(ctx)) scheduleAudioAutoDownload(h, m, aUrl, myToken);
                 }
-                }); // end resolveFullMediaKeyOnlyAsync
             }
+            cv.setAudioDownloadState(audioNeedsDownload, audioSizeLabel);
         } else if (isGif) {
             // ── v59: GIF Canvas bubble ────────────────────────────────────────
             // Reuses the single-image slot (same 180dp square, same download-gate)
@@ -11508,6 +11636,12 @@ public class MessagePagingAdapter
         final int loadToken = ++audioLoadToken;
         setPlayPauseIcon(h, true);
 
+        // v1247: own local-first voice note (no URL yet) - play the local file directly, no cache/network/E2E lookup.
+        if (url != null && (url.startsWith("content://") || url.startsWith("file://"))) {
+            playAudioFromPath(h, url, position);
+            return;
+        }
+
         // v1240: the tap path no longer touches disk / crypto on the main thread.
         //  1) memo-only cache check (zero I/O) -> instant play for an already-warm clip
         //  2) otherwise: disk stat on FILE_CHECK_EXEC, E2E key decrypt on the sender-serial E2eeDecryptExecutor,
@@ -11579,25 +11713,22 @@ public class MessagePagingAdapter
             });
             return;
         }
-        // FIX v14: MediaStreamCache - first 512KB streams for a fast start, the rest downloads in the background.
+        // v1246: the old MediaStreamCache.preloadPartial() saved only the first 512 KB under the cache key and then
+        // treated that as the complete file (later calls returned it as "existing"), so a longer clip played cut-off.
+        // Voice notes are small: fetch the whole file once into MediaCache (the same cache the bubble bind/auto-download
+        // use). If that fails, stream straight from the URL as before.
         if (isVoiceCaptionClip && h.canvasView != null) h.canvasView.setVoiceDownloading(true);
-        com.callx.app.cache.MediaStreamCache.getInstance(tctx)
-            .preloadPartial(url, new com.callx.app.cache.MediaStreamCache.DownloadCallback() {
-                @Override public void onComplete(java.io.File file) {
-                    android.util.Log.d("AudioPlay", "MediaStreamCache ready, playing: " + file.getName());
-                    if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
-                    playAudioFromPath(h, file.getAbsolutePath(), position);
-                }
-                @Override public void onError(String error) {
-                    // Fallback: stream directly from URL
-                    android.util.Log.w("AudioPlay", "MediaStreamCache failed, streaming URL: " + error);
-                    if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
-                    playAudioFromPath(h, url, position);
-                }
-                @Override public void onProgress(int percent) {
-                    android.util.Log.v("AudioPlay", "Audio preload: " + percent + "%");
-                }
-            });
+        com.callx.app.utils.MediaCache.get(tctx, url, new com.callx.app.utils.MediaCache.Callback() {
+            @Override public void onReady(java.io.File file) {
+                if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
+                playAudioFromPath(h, file.getAbsolutePath(), position);
+            }
+            @Override public void onError(String reason) {
+                android.util.Log.w("AudioPlay", "MediaCache failed, streaming URL: " + reason);
+                if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
+                playAudioFromPath(h, url, position);
+            }
+        });
     }
 
     /** Sets the play/pause glyph on whichever UI this holder actually uses — the Canvas audio bubble (setAudioPlaying) if bound to one, else the legacy ImageButton, else (Feature: Voice Caption on Photo) the play-badge overlay on an image bubble. */
@@ -11669,7 +11800,7 @@ public class MessagePagingAdapter
             // choke point for every call site: cache-hit, E2E decrypt
             // success, and MediaStreamCache success/fallback) rather than
             // duplicating the clear in each caller.
-            if (h.canvasView != null) h.canvasView.setVoiceDownloading(false);
+            if (h.canvasView != null) { h.canvasView.setVoiceDownloading(false); h.canvasView.setAudioDownloadState(false, null); }
             // FIX [P3-1]: Reset previous VH UI so two bubbles don't show "pause" at the same time
             if (playingVH != null && playingVH != h) {
                 seekHandler.removeCallbacks(seekUpdater);
@@ -11807,6 +11938,9 @@ public class MessagePagingAdapter
                 try {
                     if (path.startsWith("http")) {
                         newPlayer.setDataSource(path);
+                    } else if (path.startsWith("content://") || path.startsWith("file://")) {
+                        // v1247: own voice note straight from its local file (FileProvider / file URI)
+                        newPlayer.setDataSource(h.itemView.getContext().getApplicationContext(), android.net.Uri.parse(path));
                     } else {
                         final java.io.File f = new java.io.File(path);
                         if (f.exists()) {

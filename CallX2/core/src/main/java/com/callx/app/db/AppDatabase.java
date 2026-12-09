@@ -83,7 +83,7 @@ import com.callx.app.db.entity.*;
         // ThumbHashCacheEntity's class doc.
         ThumbHashCacheEntity.class
     },
-    version = 74,
+    version = 75,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -1130,6 +1130,14 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    // v75: messages.wave - real waveform of a voice note (28 chars). Nullable: old rows keep the seeded fallback shape.
+    static final Migration MIGRATION_74_75 = new Migration(74, 75) {
+        @Override
+        public void migrate(@NonNull SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN wave TEXT");
+        }
+    };
+
     // ─── Singleton ────────────────────────────────────────────────────────────
 
     private static final String DB_NAME = "callx_database";
@@ -1199,7 +1207,8 @@ public abstract class AppDatabase extends RoomDatabase {
                                     MIGRATION_66_67, MIGRATION_67_68,
                                     MIGRATION_68_69, MIGRATION_69_70,
                                     MIGRATION_70_71, MIGRATION_71_72,
-                                    MIGRATION_72_73, MIGRATION_73_74)
+                                    MIGRATION_72_73, MIGRATION_73_74,
+                                    MIGRATION_74_75)
                             .fallbackToDestructiveMigrationFrom(1, 2, 3, 4, 5, 6, 7, 8,
                                     9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
                                     21, 22, 23, 24, 25, 26, 27, 28, 29)

@@ -2453,6 +2453,10 @@ public class MessageBubbleCanvasView extends View {
     final Paint audioWaveformIdlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint audioWaveformPlayedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     final TextPaint audioDurPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    // v1246: received voice note not on the device yet -> download glyph instead of ▶ (+ short size label in the
+    // elapsed-time slot while idle). Set by the adapter right after bindAudio(); never touched while playing.
+    boolean audioNeedsDownload;
+    @Nullable String audioSizeLabel;
     final RectF audioBtnRect = new RectF();
     final RectF audioWaveformRect = new RectF();
     final android.graphics.Path audioPlayTrianglePath = new android.graphics.Path();
@@ -5576,6 +5580,16 @@ public class MessageBubbleCanvasView extends View {
         if (hasVoiceStrip()) invalidateVoiceTick(); else invalidateVoiceBadgeRegion();
     }
 
+    /** v1246: shows the download glyph (+ optional size label) on a voice-note bubble whose file is not local yet. */
+    public void setAudioDownloadState(boolean needsDownload, @Nullable String sizeLabel) {
+        if (!isAudio) return;
+        if (needsDownload == audioNeedsDownload && java.util.Objects.equals(sizeLabel, audioSizeLabel)) return;
+        audioNeedsDownload = needsDownload;
+        audioSizeLabel = sizeLabel;
+        markBubbleDirty();
+        invalidateAudioRow();
+    }
+
     /** Resets the bubble to its idle state (button back to ▶, progress to 0, elapsed label cleared) — call when playback stops/completes/errors, or right before rebinding a recycled holder to a different message. */
     public void resetAudioPlayback() {
         final boolean audioStateWasSet = audioPlaying || audioProgress != 0f || !audioElapsedText.isEmpty();
@@ -5743,11 +5757,23 @@ public class MessageBubbleCanvasView extends View {
             float[] hit = sAudioLevelsCache.get(key);
             if (hit != null) return hit;
         }
-        long s = (seed == null || seed.isEmpty()) ? 0L : seed.hashCode();
-        java.util.Random r = new java.util.Random(s);
-        float[] out = new float[count];
-        for (int i = 0; i < count; i++) {
-            out[i] = 0.25f + r.nextFloat() * 0.7f;
+        float[] out = null;
+        // v1247: seed "w|<28 chars>" = the sender's REAL recorded waveform (Message#wave), not a URL.
+        if (seed != null && seed.startsWith(com.callx.app.utils.VoiceWave.SEED_PREFIX)) {
+            float[] real = com.callx.app.utils.VoiceWave.decode(
+                    seed.substring(com.callx.app.utils.VoiceWave.SEED_PREFIX.length()), count);
+            if (real != null) {
+                out = new float[count];
+                for (int i = 0; i < count; i++) out[i] = 0.14f + real[i] * 0.81f;   // quiet bars stay visible, loud = 0.95 like before
+            }
+        }
+        if (out == null) {
+            long s = (seed == null || seed.isEmpty()) ? 0L : seed.hashCode();
+            java.util.Random r = new java.util.Random(s);
+            out = new float[count];
+            for (int i = 0; i < count; i++) {
+                out[i] = 0.25f + r.nextFloat() * 0.7f;
+            }
         }
         synchronized (sAudioLevelsCacheLock) {
             sAudioLevelsCache.put(key, out);

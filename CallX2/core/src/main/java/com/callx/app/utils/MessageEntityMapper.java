@@ -88,6 +88,7 @@ public final class MessageEntityMapper {
         m.voiceDuration = e.voiceDuration;
         // v68: Media E2E (voice caption) — see MessageEntity#voiceKeyEnc.
         m.voiceKeyEnc = e.voiceKeyEnc;
+        m.wave = e.wave;   // v1247
         m.mediaResourceType = e.mediaResourceType;
         // Durable offline-send wire copy. It is transient on Message and is
         // only consumed by the outbox worker; the normal UI always renders
@@ -181,6 +182,7 @@ public final class MessageEntityMapper {
         e.voiceUrl = m.voiceUrl;
         e.voiceLocalPath = m.voiceLocalPath;
         e.voiceDuration = m.voiceDuration;
+        e.wave = m.wave;   // v1247
         e.mediaWidth = m.mediaWidth;
         e.mediaHeight = m.mediaHeight;
         // Advance #6 — precompute once, here, at the single choke point every

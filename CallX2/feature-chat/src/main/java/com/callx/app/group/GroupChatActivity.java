@@ -2700,6 +2700,7 @@ public class GroupChatActivity extends AppCompatActivity
         m.mediaKeyEnc = e.mediaKeyEnc;
         m.voiceUrl = e.voiceUrl;
         m.voiceDuration = e.voiceDuration;
+        m.wave = e.wave;   // v1247
         m.mediaWidth = e.mediaWidth;
         m.mediaHeight = e.mediaHeight;
         m.blurHash = e.blurHash;
@@ -2821,6 +2822,7 @@ public class GroupChatActivity extends AppCompatActivity
         e.voiceUrl               = m.voiceUrl;
         e.voiceLocalPath         = m.voiceLocalPath;
         e.voiceDuration          = m.voiceDuration;
+        e.wave                   = m.wave;   // v1247
         e.mediaWidth             = m.mediaWidth;
         e.mediaHeight            = m.mediaHeight;
         // BUG FIX (v44): blurHash — see AppDatabase.MIGRATION_43_44.
@@ -6501,6 +6503,7 @@ public class GroupChatActivity extends AppCompatActivity
         pending.mediaLocalPath = uri.toString();
         pending.mediaResourceType = resourceType;
         pending.fileName = fileName;
+        if ("audio".equals(msgType)) { pending.wave = nextAudioWave; nextAudioWave = null; }
         clearReply();
         if (online) com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
 
@@ -7137,6 +7140,9 @@ public class GroupChatActivity extends AppCompatActivity
         float trimStart = rb.waveformPreview.getTrimStart();
         float trimEnd = rb.waveformPreview.getTrimEnd();
 
+        // v1247: real waveform from the amplitude history (snapshot before resetRecordingUi() clears it).
+        final float[] waveSamples = new float[allAmplitudeSamples.size()];
+        for (int i = 0; i < waveSamples.length; i++) waveSamples[i] = allAmplitudeSamples.get(i);
         previewPlayer.release();
         File finalFile = recorder.stopToFile(this);
         resetRecordingUi();
@@ -7160,8 +7166,13 @@ public class GroupChatActivity extends AppCompatActivity
         }
 
         Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", toSend);
+        nextAudioWave = com.callx.app.utils.VoiceWave.encode(
+                waveSamples, waveSamples.length, trimmed ? trimStart : 0f, trimmed ? trimEnd : 1f);
         uploadAndSend(uri, "audio", "raw", null);
     }
+
+    /** v1247: waveform of the voice note being sent right now; consumed (and cleared) by uploadAndSend(). */
+    private String nextAudioWave;
 
     /** Release happened before MIN_RECORD_DURATION_MS — treat like a
      *  cancel (discard the clip) but with a distinct hint. */

@@ -551,6 +551,12 @@ public class Message {
      * ChatMediaController#uploadVoiceCaptionThenFinalize's fallback).
      */
     public String voiceKeyEnc;
+    /**
+     * v1247: real waveform of a standalone voice note (type "audio"): 28 chars, one per bar, each char a
+     * 0..63 level from the VoiceWave alphabet. Null for picked audio files and for old messages - the bubble then
+     * falls back to the old URL-seeded shape. Sent to Firebase (small, plaintext, carries no audio content).
+     */
+    public String wave;
     /** Local file path of a recorded-but-not-yet-uploaded voice caption, set
      *  by MediaEditActivity's mic button. Never sent to Firebase (@Exclude);
      *  ChatMediaController reads this once, after the image itself finishes

@@ -265,6 +265,19 @@ public class CloudinaryUploader {
     public static void upload(Context ctx, Uri uri, String folder,
                               String resourceType, String fileNameHint,
                               boolean alreadyCompressed, UploadCallback cb) {
+        upload(ctx, uri, folder, resourceType, fileNameHint, alreadyCompressed, false, cb);
+    }
+
+    /**
+     * v1249: {@code skipDedup = true} is for E2E ciphertext (unique per key, so a dedup hit is impossible): no content
+     * hash is computed, no local/server dedup lookup is made, nothing is registered afterwards - and the signature
+     * comes from {@link SignCache} (prefetched via {@link #prefetchSign}) when there is a fresh one, so the upload
+     * starts with ZERO extra round trips. A stale cached signature (401/403 from Cloudinary) is dropped and the
+     * upload transparently retried once with a freshly signed request.
+     */
+    public static void upload(Context ctx, Uri uri, String folder,
+                              String resourceType, String fileNameHint,
+                              boolean alreadyCompressed, boolean skipDedup, UploadCallback cb) {
         // PERF: shared bounded pool instead of a raw `new Thread()` per
         // upload — see MediaUploadExecutor's class doc (unbounded thread
         // creation under a big multi-select send is wasted overhead, not
@@ -288,7 +301,7 @@ public class CloudinaryUploader {
                 // /cloudinary/sign call below instead of costing its own
                 // round trip. Not used for E2E paths (ciphertext is unique
                 // per key, so it never dedups).
-                final String contentHash = MediaHashUtil.sha256(bytes);
+                final String contentHash = skipDedup ? null : MediaHashUtil.sha256(bytes);
                 if (contentHash != null) {
                     MediaDedupManager.Result cached = MediaDedupManager.lookupLocal(ctx, contentHash);
                     if (cached != null) {
@@ -369,25 +382,31 @@ public class CloudinaryUploader {
                 // needing a separate /media/dedup-lookup round trip first —
                 // one network call now covers both a possible dedup hit AND
                 // (on a miss) the signature this upload needed anyway.
-                JSONObject payload = new JSONObject()
-                    .put("folder", folder == null ? "callx" : folder)
-                    .put("resource_type", rType);
-                if (contentHash != null) payload.put("hash", contentHash);
-                Request signReq = new Request.Builder()
-                    .url(Constants.SERVER_URL + "/cloudinary/sign")
-                    .post(RequestBody.create(payload.toString(),
-                        MediaType.parse("application/json")))
-                    .build();
-                Response signRes = client.newCall(signReq).execute();
-                String signBody = signRes.body() != null ? signRes.body().string() : "";
-                signRes.close();
-                if (!signRes.isSuccessful()) {
-                    Log.e(TAG, "Sign failed (" + signRes.code() + "): " + signBody);
-                    post(cb, null, "Server error " + signRes.code() +
-                        ". Image bhejne mein dikkat. Server pe Cloudinary configure nahi hai shayad.");
-                    return;
+                final String signKey = SignCache.key(folder, rType);
+                JSONObject signJson = skipDedup ? SignCache.get(signKey) : null;
+                final boolean usedCachedSign = signJson != null;
+                if (signJson == null) {
+                    JSONObject payload = new JSONObject()
+                        .put("folder", folder == null ? "callx" : folder)
+                        .put("resource_type", rType);
+                    if (contentHash != null) payload.put("hash", contentHash);
+                    Request signReq = new Request.Builder()
+                        .url(Constants.SERVER_URL + "/cloudinary/sign")
+                        .post(RequestBody.create(payload.toString(),
+                            MediaType.parse("application/json")))
+                        .build();
+                    Response signRes = client.newCall(signReq).execute();
+                    String signBody = signRes.body() != null ? signRes.body().string() : "";
+                    signRes.close();
+                    if (!signRes.isSuccessful()) {
+                        Log.e(TAG, "Sign failed (" + signRes.code() + "): " + signBody);
+                        post(cb, null, "Server error " + signRes.code() +
+                            ". Image bhejne mein dikkat. Server pe Cloudinary configure nahi hai shayad.");
+                        return;
+                    }
+                    signJson = new JSONObject(signBody);
+                    if (skipDedup && !signJson.optBoolean("dedup", false)) SignCache.put(signKey, signJson);
                 }
-                JSONObject signJson = new JSONObject(signBody);
 
                 // Server-wide dedup hit — someone else already uploaded this
                 // exact file. Skip the multipart upload entirely; just warm
@@ -432,6 +451,13 @@ public class CloudinaryUploader {
                 Response upRes = client.newCall(upReq).execute();
                 String body = upRes.body() != null ? upRes.body().string() : "";
                 upRes.close();
+                if (!upRes.isSuccessful() && usedCachedSign && (upRes.code() == 401 || upRes.code() == 403)) {
+                    // Prefetched signature went stale: drop it and redo this upload once with a fresh one.
+                    Log.w(TAG, "Cached signature rejected (" + upRes.code() + "), re-signing");
+                    SignCache.invalidate(signKey);
+                    upload(ctx, uri, folder, resourceType, fileNameHint, alreadyCompressed, true, cb);
+                    return;
+                }
                 if (!upRes.isSuccessful()) {
                     // FIX: Cloudinary/server always sends WHY it rejected the
                     // upload in the JSON body — {"error":{"message":"..."}}
@@ -500,6 +526,92 @@ public class CloudinaryUploader {
         return readBytes(ctx, uri, false);
     }
 
+    // ── v1249: signature prefetch ──────────────────────────────────────────────────────────────────────────────
+    // /cloudinary/sign signs only (folder, timestamp) - no per-file nonce - and Cloudinary accepts a signature for
+    // about an hour. A short TTL cache therefore lets an E2E upload (no dedup, no hash) skip the sign round trip, which
+    // is the biggest network wait of a small voice note (and a cold-start hit on a sleeping Render server).
+
+    /** Freshness window for a cached signature; far below Cloudinary's timestamp tolerance. */
+    private static final long SIGN_TTL_MS = 10L * 60 * 1000;
+
+    private static final class SignCache {
+        private static final java.util.concurrent.ConcurrentHashMap<String, Object[]> MAP =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        private static final java.util.Set<String> INFLIGHT = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        static String key(String folder, String rType) { return (folder == null ? "callx" : folder) + "|" + rType; }
+
+        static JSONObject get(String key) {
+            Object[] e = MAP.get(key);
+            if (e == null) return null;
+            if (android.os.SystemClock.elapsedRealtime() - (Long) e[1] > SIGN_TTL_MS) { MAP.remove(key); return null; }
+            return (JSONObject) e[0];
+        }
+
+        static void put(String key, JSONObject json) {
+            MAP.put(key, new Object[]{json, android.os.SystemClock.elapsedRealtime()});
+        }
+
+        static void invalidate(String key) { MAP.remove(key); }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong LAST_WARM = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * v1249: opens (and parks in OkHttp's connection pool) the TLS connection to api.cloudinary.com so the real upload
+     * skips DNS + TCP + TLS handshakes (a few hundred ms on mobile). Throttled to once per 2 minutes (the pool keeps an idle
+     * connection ~5 min); best effort, response ignored.
+     */
+    private static void warmCloudinaryConnection() {
+        final long now = android.os.SystemClock.elapsedRealtime();
+        final long last = LAST_WARM.get();
+        if (last != 0 && now - last < 2 * 60 * 1000L) return;
+        if (!LAST_WARM.compareAndSet(last, now)) return;
+        MediaUploadExecutor.execute(() -> {
+            try {
+                Request req = new Request.Builder().url("https://api.cloudinary.com/").head().build();
+                try (Response res = client.newCall(req).execute()) { /* handshake is the point */ }
+            } catch (Exception ignored) {
+                LAST_WARM.set(0);   // allow another try on the next prefetch
+            }
+        });
+    }
+
+    /**
+     * Fetches (and caches) a signature for {@code folder}/{@code resourceType} in the background so a later
+     * {@code upload(..., skipDedup=true, ...)} needs no sign request. Call when the user starts recording and again when
+     * the send starts (runs in parallel with the E2E encrypt). No-op when a fresh one is cached or a fetch is running;
+     * failures are silent - the upload then just signs normally.
+     */
+    public static void prefetchSign(String folder, String resourceType) {
+        warmCloudinaryConnection();
+        final String rType = (resourceType == null || resourceType.isEmpty()) ? "auto" : resourceType;
+        final String key = SignCache.key(folder, rType);
+        if (SignCache.get(key) != null || !SignCache.INFLIGHT.add(key)) return;
+        MediaUploadExecutor.execute(() -> {
+            try {
+                JSONObject payload = new JSONObject()
+                    .put("folder", folder == null ? "callx" : folder)
+                    .put("resource_type", rType);
+                Request req = new Request.Builder()
+                    .url(Constants.SERVER_URL + "/cloudinary/sign")
+                    .post(RequestBody.create(payload.toString(), MediaType.parse("application/json")))
+                    .build();
+                try (Response res = client.newCall(req).execute()) {
+                    String body = res.body() != null ? res.body().string() : "";
+                    if (res.isSuccessful()) {
+                        JSONObject j = new JSONObject(body);
+                        if (!j.optBoolean("dedup", false) && j.has("signature")) SignCache.put(key, j);
+                    }
+                }
+            } catch (Exception ignored) {
+                // best effort
+            } finally {
+                SignCache.INFLIGHT.remove(key);
+            }
+        });
+    }
+
     /** @param alreadyCompressed true = skip the MediaCompressor re-encode
      *  below entirely (uri already points at an ImageCompressor/similar
      *  pre-compressed file) — see the alreadyCompressed upload() overload's
@@ -515,11 +627,32 @@ public class CloudinaryUploader {
                 return compressed;
             }
         }
-        // Other types: read as-is
+        // Other types: read as-is.
+        // v1249: when the size is known (nearly always), read straight into ONE exactly-sized array. The old
+        // ByteArrayOutputStream + 8 KB reads re-copied the whole buffer on every doubling (a 25 MB audio file was
+        // copied ~2x over before upload even started).
+        long len = -1;
+        try (android.content.res.AssetFileDescriptor afd = ctx.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null) len = afd.getLength();
+        } catch (Exception ignored) { /* unknown size: fall back to the growing buffer below */ }
         try (InputStream is = ctx.getContentResolver().openInputStream(uri)) {
             if (is == null) return null;
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192]; int n;
+            final byte[] buf = new byte[64 * 1024];
+            if (len > 0 && len < Integer.MAX_VALUE - 8) {
+                byte[] data = new byte[(int) len];
+                int off = 0, n;
+                while (off < data.length && (n = is.read(data, off, data.length - off)) > 0) off += n;
+                if (off < data.length) return java.util.Arrays.copyOf(data, off);   // file shorter than reported
+                int extra = is.read();
+                if (extra < 0) return data;                                          // the normal, exact case
+                ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + 64 * 1024);   // longer than reported
+                out.write(data, 0, data.length);
+                out.write(extra);
+                while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+                return out.toByteArray();
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(64 * 1024);
+            int n;
             while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
             return out.toByteArray();
         }
@@ -535,7 +668,7 @@ public class CloudinaryUploader {
         @Override public MediaType contentType() { return type; }
         @Override public long contentLength() { return bytes.length; }
         @Override public void writeTo(okio.BufferedSink sink) throws IOException {
-            final int segment = 16 * 1024;
+            final int segment = 64 * 1024;   // v1249: was 16 KB - fewer sink writes per upload
             final Handler main = new Handler(Looper.getMainLooper());
             int off = 0, lastPct = -1;
             while (off < bytes.length) {

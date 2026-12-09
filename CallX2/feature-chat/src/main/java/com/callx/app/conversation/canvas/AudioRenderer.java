@@ -80,6 +80,20 @@ final class AudioRenderer {
                 r.centerY() - (pillTextPaint.ascent() + pillTextPaint.descent()) / 2f, pillTextPaint);
     }
 
+    // v1246: download glyph (arrow + tray), one reused Path -> no allocation per draw
+    private final android.graphics.Path arrowPath = new android.graphics.Path();
+
+    private void drawDownloadGlyph(Canvas c, float cx, float cy, float d, Paint p) {
+        c.drawRoundRect(cx - 1.2f * d, cy - 7f * d, cx + 1.2f * d, cy + 1f * d, d, d, p);
+        arrowPath.reset();
+        arrowPath.moveTo(cx - 5f * d, cy - 1.5f * d);
+        arrowPath.lineTo(cx + 5f * d, cy - 1.5f * d);
+        arrowPath.lineTo(cx, cy + 4f * d);
+        arrowPath.close();
+        c.drawPath(arrowPath, p);
+        c.drawRoundRect(cx - 6f * d, cy + 6f * d, cx + 6f * d, cy + 7.6f * d, 0.8f * d, 0.8f * d, p);
+    }
+
     void draw(Canvas canvas, int hPad, int vPad) {
         drawRow(canvas, hPad, vPad);
         host.drawFooter(canvas, host.bubbleRect.bottom - vPad * 0.4f, host.bubbleRect.right - hPad);
@@ -103,6 +117,8 @@ final class AudioRenderer {
                     barW / 3f, barW / 3f, host.audioBtnIconPaint);
             canvas.drawRoundRect(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f,
                     barW / 3f, barW / 3f, host.audioBtnIconPaint);
+        } else if (host.audioNeedsDownload) {
+            drawDownloadGlyph(canvas, cx, cy, host.density, host.audioBtnIconPaint);
         } else {
             // v1237: shared rounded play glyph; nothing to build per layout pass any more
             PlayGlyph.draw(canvas, cx, cy, (MessageBubbleCanvasView.AUDIO_PLAY_TRIANGLE_DP * host.density) * 0.85f, host.audioBtnIconPaint);
@@ -183,12 +199,19 @@ final class AudioRenderer {
         // ── Elapsed-time label ── right-aligned in its fixed slot just
         // past the waveform; empty (idle) until playback actually starts,
         // same as the legacy tv_audio_dur.
-        if (!host.audioElapsedText.isEmpty()) {
+        // v1246: idle + not downloaded yet -> the file size sits in the same slot (skipped if it would not fit)
+        String label = host.audioElapsedText;
+        if (label.isEmpty() && host.audioNeedsDownload && host.audioSizeLabel != null
+                && host.audioDurPaint.measureText(host.audioSizeLabel)
+                        <= host.bubbleRect.right - hPad - host.audioWaveformRect.right) {
+            label = host.audioSizeLabel;
+        }
+        if (!label.isEmpty()) {
             // v1238: label sits in the top half of the right column; the speed pill takes the bottom half
             float labelCy = host.audioSpeedRect.isEmpty() ? host.audioWaveformRect.centerY()
                     : host.audioBtnRect.top + 11f * host.density;
             float baselineY = labelCy - (host.audioDurPaint.ascent() + host.audioDurPaint.descent()) / 2f;
-            canvas.drawText(host.audioElapsedText, host.bubbleRect.right - hPad, baselineY, host.audioDurPaint);
+            canvas.drawText(label, host.bubbleRect.right - hPad, baselineY, host.audioDurPaint);
         }
         if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) drawSpeedPill(canvas);
     }

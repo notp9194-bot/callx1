@@ -314,6 +314,8 @@ public class MessageEntity {
      *  itself, separate from mediaKeyEnc (the photo's own envelope). See
      *  AppDatabase.MIGRATION_67_68. */
     public String voiceKeyEnc;
+    /** Mirrors Message#wave (v1247 - real voice-note waveform, 28 chars). See AppDatabase.MIGRATION_74_75. */
+    public String wave;
 
     // ── Media dimensions (v43) ──────────────────────────────────────────────
     /**

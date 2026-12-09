@@ -324,6 +324,7 @@ public class ChatMediaController {
                     AppDatabase.getInstance(activity).outboxOperationDao();
             od.deleteForMessage(messageId, com.callx.app.sync.OfflineOutbox.OP_MEDIA_UPLOAD);
             od.deleteForMessage(messageId, com.callx.app.sync.OfflineOutbox.OP_SEND);
+            com.callx.app.sync.OutboxAudioE2E.delete(activity, messageId);   // durable E2E ciphertext, if any
         });
         // Immediately flip the bubble to "failed" so the UI shows the retry
         // affordance without waiting for the (now-cancelled) task to finish.
@@ -1652,6 +1653,17 @@ public class ChatMediaController {
             pending.type           = "video";
             pending.mediaLocalPath = uri.toString();
             sendVideoLocalFirst(uri, pending, true);
+            return;
+        }
+
+        // v1247: AUDIO (picked file) is local-first like image/video: bubble now, encrypt+upload in the background.
+        // (A recorded voice note takes the same path through sendVoiceLocalFirst(), which also carries its waveform.)
+        if ("audio".equals(msgType)) {
+            if (FileUtils.fileSize(activity, uri) > AUDIO_MAX_BYTES) {
+                Toast.makeText(activity, "Audio too large \u2014 max 25 MB allowed", Toast.LENGTH_LONG).show();
+                return;
+            }
+            sendAudioLocalFirst(uri, null, 0L, resourceType, fileName);
             return;
         }
 
@@ -3346,6 +3358,15 @@ public class ChatMediaController {
             // Re-extract thumbnail in case it was a local file:// path that
             // got cleared, then re-run the full video upload pipeline.
             startVideoUploadLocalFirst(videoUri, m);
+        } else if ("audio".equals(m.type)) {
+            // v1247: voice note / picked audio - same prepare+upload pipeline against the same row.
+            if (m.mediaLocalPath == null || m.mediaLocalPath.isEmpty()) {
+                delegate.markMediaFailed(m.id);
+                Toast.makeText(activity, "Original file not found \u2014 cannot retry",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            startAudioUpload(Uri.parse(m.mediaLocalPath), m);
         } else {
             // Image (or unknown type) — original behaviour.
             if (m.mediaLocalPath == null || m.mediaLocalPath.isEmpty()) {
@@ -3356,6 +3377,211 @@ public class ChatMediaController {
             }
             startImageUpload(Uri.parse(m.mediaLocalPath), m, false /* standard quality on retry */);
         }
+    }
+
+    // ── v1247: local-first voice / audio send ───────────────────────────────
+    //
+    // Before: a voice note had NO bubble until read + AES-encrypt + SHA-256 + ratchet-encrypt (all on the MAIN thread)
+    // and the whole Cloudinary upload were done; the sender only saw one global progress bar.
+    // Now (same shape as image/video): the bubble is inserted from the local file immediately (clock tick, tappable -
+    // plays the local clip), the heavy prepare step runs on ONE background thread (so notes keep tap order), the upload
+    // runs on the shared uploader pool, and the SAME row is finalized in place when the URL is known. Failure flips
+    // the row to "failed" -> tap = retry (ChatActivity#onRetry -> retryFailedMediaUpload), X = cancel.
+
+    private static final long AUDIO_MAX_BYTES = 25L * 1024 * 1024;   // matches the old doUpload() limit + Firebase rules (26 MB)
+
+    /** Lazy single-thread executor: created on the first voice send only, never at chat open. */
+    private static final class VoicePrep {
+        static final ExecutorService EXEC = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "voice-prep");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    /** Entry for a freshly RECORDED voice note. {@code wave} = VoiceWave string (nullable), {@code durationMs} 0 = unknown. */
+    private void sendVoiceLocalFirst(Uri uri, String wave, long durationMs) {
+        sendAudioLocalFirst(uri, wave, durationMs, "raw", null);
+    }
+
+    private void sendAudioLocalFirst(Uri uri, String wave, long durationMs, String resourceType, String fileName) {
+        final Message pending = delegate.buildOutgoing();
+        pending.type              = "audio";
+        pending.mediaLocalPath    = uri.toString();
+        pending.mediaResourceType = resourceType != null ? resourceType : "raw";
+        pending.fileName          = fileName;
+        if (wave != null) pending.wave = wave;
+        if (durationMs > 0) pending.duration = durationMs;
+
+        String id = delegate.insertLocalPendingMedia(pending);
+        if (id == null) {
+            Toast.makeText(activity, "Couldn't send voice message", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        delegate.clearReply();
+        if (!delegate.isOnline()) {
+            queueOfflineAudio(pending);   // E2E-prepare (tap order) -> outbox worker owns the upload; clock tick + banner show the state
+            return;
+        }
+        startAudioUpload(uri, pending);
+    }
+
+    /**
+     * Encrypt (E2E, when there is a session) + upload + finalize the SAME row. Safe to call again for a retry.
+     * v1248: encryption is single-pass (ciphertext + SHA-256 together, see OutboxAudioE2E) into a DURABLE file, and a
+     * real encrypt failure no longer silently degrades to a plaintext upload (only "no E2E session yet" does, like text).
+     */
+    private void startAudioUpload(final Uri uri, final Message pending) {
+        final String msgId = pending.messageId != null ? pending.messageId : pending.id;
+        if (msgId == null) return;
+        final String partnerUid = delegate.getPartnerUid();       // read on main
+        final String resource = pending.mediaResourceType != null && !pending.mediaResourceType.isEmpty()
+                ? pending.mediaResourceType : "raw";
+        // The outbox worker must not upload this same file in parallel (retry after an offline-queued attempt).
+        com.callx.app.sync.OfflineOutbox.markForegroundUpload(msgId);
+        // v1249: sign request runs in parallel with the encrypt below (no-op when recording already prefetched it).
+        CloudinaryUploader.prefetchSign("callx/audio", resource);
+        VoicePrep.EXEC.execute(() -> {
+            if (cancelledIds.contains(msgId)) { com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId); return; }
+            final long size = FileUtils.fileSize(activity, uri);
+            if (size > AUDIO_MAX_BYTES) {
+                com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+                activity.runOnUiThread(() -> {
+                    Toast.makeText(activity, "Audio too large \u2014 max 25 MB allowed", Toast.LENGTH_LONG).show();
+                    delegate.markMediaFailed(msgId);
+                });
+                return;
+            }
+            if (size > 0) pending.fileSize = size;
+            // Original filename (vm_*.m4a or the picked file's name) BEFORE uploadUri may become the "*.enc" file,
+            // so CloudinaryUploader still uploads under a real extension (see CloudinaryUploader#upload fileNameHint).
+            final String nameHint = audioNameHint(uri, pending.fileName);
+
+            Uri uploadUri = uri;
+            java.io.File encFile = null;
+            String keyEnc = null;
+            if (partnerUid != null && !partnerUid.isEmpty()) {
+                try {
+                    com.callx.app.sync.OutboxAudioE2E.Prepared prep =
+                            com.callx.app.sync.OutboxAudioE2E.prepare(activity, msgId, uri, partnerUid);
+                    encFile = prep.encFile;
+                    keyEnc = prep.keyEnc;
+                    uploadUri = Uri.fromFile(prep.encFile);
+                } catch (com.callx.app.sync.OutboxAudioE2E.NoSessionException noSession) {
+                    android.util.Log.w("ChatMediaController",
+                            "Audio E2E: no session yet, uploading plaintext (same as text): " + noSession.getMessage());
+                } catch (Exception e) {
+                    // Real crypto / IO failure: never leak the clip in the clear - fail the row, tap = retry.
+                    android.util.Log.w("ChatMediaController", "Audio E2E encrypt failed: " + e.getMessage());
+                    com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+                    activity.runOnUiThread(() -> {
+                        Toast.makeText(activity, "Couldn't encrypt voice message \u2014 tap to retry", Toast.LENGTH_LONG).show();
+                        delegate.markMediaFailed(msgId);
+                    });
+                    return;
+                }
+            }
+            if (cancelledIds.contains(msgId)) {
+                com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
+                com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+                return;
+            }
+
+            final String finalKeyEnc = keyEnc;
+            final Uri finalUploadUri = uploadUri;
+            final boolean encrypted = encFile != null;
+            // CloudinaryUploader returns its callbacks on the main thread.
+            CloudinaryUploader.upload(activity, finalUploadUri, "callx/audio", resource, nameHint,
+                    false, encrypted /* ciphertext never dedups: no hash, cached signature */,
+                    new CloudinaryUploader.UploadCallback() {
+                        @Override public void onProgress(int percent) {
+                            reportUploadProgress(pending, percent);
+                        }
+                        @Override public void onSuccess(CloudinaryUploader.Result r) {
+                            if (encrypted) com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
+                            com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+                            if (delegate.getPagingAdapter() != null) delegate.getPagingAdapter().onMediaUploadFinished(msgId);
+                            if (cancelledIds.contains(msgId)) return;   // cancelled while uploading: row already "failed", do not send
+                            pending.mediaUrl    = r.secureUrl;
+                            if (r.bytes != null) pending.fileSize = r.bytes;
+                            else if (size > 0) pending.fileSize = size;
+                            if (r.durationMs != null) pending.duration = r.durationMs;
+                            pending.mediaKeyEnc = finalKeyEnc;
+                            // This foreground upload now owns the send: drop any stale offline-outbox upload row for it.
+                            com.callx.app.utils.AppBgExecutor.execute(() ->
+                                    AppDatabase.getInstance(activity).outboxOperationDao()
+                                            .deleteForMessage(msgId, com.callx.app.sync.OfflineOutbox.OP_MEDIA_UPLOAD));
+                            // Seed the media cache with OUR plaintext so the sent bubble self-plays at once (the adapter never
+                            // derives the E2E key for our own outgoing messages - see MessagePagingAdapter#toggleAudio).
+                            com.callx.app.utils.MediaCache.put(activity, r.secureUrl, uri);
+                            delegate.finalizeMediaMessage(pending, mediaPreview("audio", null));
+                        }
+                        @Override public void onError(String err) {
+                            if (encrypted) com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
+                            com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+                            if (delegate.getPagingAdapter() != null) delegate.getPagingAdapter().onMediaUploadFinished(msgId);
+                            if (cancelledIds.contains(msgId)) return;
+                            Toast.makeText(activity, err != null ? err : "Upload failed", Toast.LENGTH_LONG).show();
+                            delegate.markMediaFailed(msgId);   // tap-to-retry on the bubble
+                        }
+                    });
+        });
+    }
+
+    /** Real file name with extension for the uploader hint: the picked/recorded file's own name, else the row's name, else m4a. */
+    private String audioNameHint(Uri uri, String rowFileName) {
+        String n = FileUtils.fileName(activity, uri);
+        if (n != null && n.lastIndexOf('.') > 0) return n;
+        if (rowFileName != null && rowFileName.lastIndexOf('.') > 0) return rowFileName;
+        return "voice.m4a";
+    }
+
+    /**
+     * v1248: OFFLINE voice / audio. Runs the same single-pass E2E prepare as the online path, at TAP time and in tap
+     * order on the voice-prep thread (ratchet counters follow message order, like offline text), then persists
+     * {@code mediaKeyEnc} on the row and hands the durable .enc file to the outbox. Without this the worker uploaded the
+     * clip as plaintext.
+     */
+    private void queueOfflineAudio(final Message pending) {
+        if (pending == null || pending.id == null) return;
+        final String msgId = pending.id;
+        final String partnerUid = delegate.getPartnerUid();           // read on main
+        final String chatId = delegate.getChatId();
+        final Uri uri = Uri.parse(pending.mediaLocalPath);
+        VoicePrep.EXEC.execute(() -> {
+            if (cancelledIds.contains(msgId)) return;
+            final String nameHint = audioNameHint(uri, pending.fileName);
+            if (pending.fileName == null || pending.fileName.lastIndexOf('.') <= 0) pending.fileName = nameHint;
+            if (partnerUid != null && !partnerUid.isEmpty()) {
+                try {
+                    com.callx.app.sync.OutboxAudioE2E.Prepared prep =
+                            com.callx.app.sync.OutboxAudioE2E.prepare(activity, msgId, uri, partnerUid);
+                    pending.mediaKeyEnc = prep.keyEnc;
+                } catch (com.callx.app.sync.OutboxAudioE2E.NoSessionException noSession) {
+                    android.util.Log.w("ChatMediaController",
+                            "Offline audio E2E: no session yet, queued as plaintext (same as text): " + noSession.getMessage());
+                } catch (Exception e) {
+                    android.util.Log.w("ChatMediaController", "Offline audio E2E prepare failed: " + e.getMessage());
+                    activity.runOnUiThread(() -> {
+                        Toast.makeText(activity, "Couldn't encrypt voice message \u2014 tap to retry", Toast.LENGTH_LONG).show();
+                        delegate.markMediaFailed(msgId);
+                    });
+                    return;
+                }
+            }
+            if (cancelledIds.contains(msgId)) {
+                com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
+                return;
+            }
+            // REPLACE-by-id with the key on it. A partial UPDATE could run before insertLocalPendingMedia's async
+            // insert has landed and silently hit zero rows.
+            com.callx.app.db.entity.MessageEntity entity =
+                    com.callx.app.utils.MessageEntityMapper.fromModel(pending, chatId);
+            entity.status = "uploading";
+            entity.mediaLocalPath = pending.mediaLocalPath;
+            AppDatabase.getInstance(activity).messageDao().insertMessage(entity);
+            com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(activity, entity);
+        });
     }
 
     private void doUpload(Uri uri, String msgType, String resourceType, String fileName) {
@@ -3646,6 +3872,8 @@ public class ChatMediaController {
         ActivityChatBinding binding = delegate.getBinding();
         // v1033: MediaRecorder prepare()+start() runs on a background thread — the UI below reacts in the same frame.
         final int token = ++startToken;
+        // v1249: while the user is still talking, warm the voice-upload signature (and wake a cold server).
+        CloudinaryUploader.prefetchSign("callx/audio", "raw");
         recorder.startAsync(activity, ok -> {
             if (ok || token != startToken || recordState == RecordState.IDLE) return;
             abortFailedStart();
@@ -3993,6 +4221,9 @@ public class ChatMediaController {
         // start/end drag handles) before resetRecordingUi() wipes it.
         final float trimStart = rb.waveformPreview.getTrimStart();
         final float trimEnd = rb.waveformPreview.getTrimEnd();
+        // v1247: amplitude history -> real waveform for the bubble. Snapshot NOW (resetRecordingUi() below clears ampCount);
+        // the 28-bar reduction itself runs on the background thread.
+        final float[] ampSnap = java.util.Arrays.copyOf(ampBuf, ampCount);
 
         // Must release the preview MediaPlayer before recorder.stop() —
         // both would otherwise hold the same file at once (only matters if
@@ -4033,8 +4264,22 @@ public class ChatMediaController {
             final Uri uri = FileProvider.getUriForFile(
                     activity, activity.getPackageName() + ".fileprovider", toSend);
 
+            // v1247: real waveform + exact duration, both off the main thread (a few ms for a normal note).
+            final String wave = com.callx.app.utils.VoiceWave.encode(
+                    ampSnap, ampSnap.length, trimmed ? trimStart : 0f, trimmed ? trimEnd : 1f);
+            long durMs = 0L;
+            try {
+                android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(toSend.getAbsolutePath());
+                    String d = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (d != null) durMs = Long.parseLong(d);
+                } finally { mmr.release(); }
+            } catch (Exception ignored) { /* duration is optional: Cloudinary's value fills it in after upload */ }
+            final long durationMs = durMs;
+
             activity.runOnUiThread(() -> {
-                uploadAndSend(uri, "audio", "raw", null);
+                sendVoiceLocalFirst(uri, wave, durationMs);
                 if (recordingListener != null) recordingListener.onRecordingStateChanged(false);
             });
         });

@@ -113,7 +113,7 @@
               ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 512)"
             },
             "fileSize": {
-              ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0)"
+              ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0 && (newData.parent().child('type').val() !== 'audio' || newData.val() <= 27262976))"
             },
             "duration": {
               ".validate": "!newData.exists() || (newData.isNumber() && (newData.parent().child('fileName').val() !== 'callx_vnote' || newData.val() <= 65000))"
@@ -129,6 +129,9 @@
             },
             "voiceDuration": {
               ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0)"
+            },
+            "wave": {
+              ".validate": "!newData.exists() || (newData.isString() && newData.val().length === 28)"
             },
             "status": {
               ".write": "auth != null && $chatId.contains(auth.uid)",
@@ -244,7 +247,7 @@
             ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 512)"
           },
           "fileSize": {
-            ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0)"
+            ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0 && (newData.parent().child('type').val() !== 'audio' || newData.val() <= 27262976))"
           },
           "duration": {
             ".validate": "!newData.exists() || (newData.isNumber() && (newData.parent().child('fileName').val() !== 'callx_vnote' || newData.val() <= 65000))"
@@ -260,6 +263,9 @@
           },
           "voiceDuration": {
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= 0)"
+          },
+          "wave": {
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length === 28)"
           },
           "status": {
             ".write": "auth != null && $chatId.contains(auth.uid)",
@@ -2780,6 +2786,9 @@
           ".validate": "newData.hasChildren(['senderId','timestamp']) && newData.child('timestamp').val() <= now + 5000",
           "senderId": {
             ".validate": "newData.val() === auth.uid || newData.val() === 'system'"
+          },
+          "wave": {
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length === 28)"
           }
         }
       }

@@ -426,6 +426,7 @@ public class ChatMessageSender {
         e.voiceDuration       = m.voiceDuration;
         // v68: Media E2E (voice caption) — see MessageEntity#voiceKeyEnc.
         e.voiceKeyEnc         = m.voiceKeyEnc;
+        e.wave                = m.wave;   // v1247
         return e;
     }
 
