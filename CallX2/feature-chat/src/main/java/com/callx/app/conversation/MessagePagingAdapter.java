@@ -803,13 +803,15 @@ public class MessagePagingAdapter
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static volatile int audioWarmGenSeen = -1;
 
-    private static boolean audioWarmDone(String url) {
+    private static boolean audioWarmDone(@Nullable String url) {
+        if (url == null) return false;   // v1257: ConcurrentHashMap rejects null keys (NPE crash on song tap)
         final int gen = com.callx.app.utils.MediaCache.generation();
         if (gen != audioWarmGenSeen) { AUDIO_WARM_DONE.clear(); audioWarmGenSeen = gen; }
         return AUDIO_WARM_DONE.contains(url);
     }
 
-    private static void markAudioWarm(String url) {
+    private static void markAudioWarm(@Nullable String url) {
+        if (url == null) return;
         if (AUDIO_WARM_DONE.size() > 600) AUDIO_WARM_DONE.clear();
         AUDIO_WARM_DONE.add(url);
     }
@@ -7545,7 +7547,21 @@ public class MessagePagingAdapter
                     }
                     aUrl = m.mediaLocalPath;   // content:// / file:// -> played by playAudioFromPath's Uri branch
                 }
-                toggleAudio(h, aUrl, h.getAdapterPosition());
+                // v1257: no usable source (URL not set yet / lost) used to reach toggleAudio with null -> NPE crash
+                // in ConcurrentHashMap. Fall back to the sender's local copy, else tell the user instead of crashing.
+                if (aUrl == null || aUrl.isEmpty()) {
+                    if (m.mediaLocalPath != null && !m.mediaLocalPath.isEmpty()
+                            && currentUid != null && currentUid.equals(m.senderId)) {
+                        aUrl = m.mediaLocalPath;
+                    } else {
+                        android.widget.Toast.makeText(h.itemView.getContext(),
+                                "Audio isn't ready yet", android.widget.Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+                final int tapPos = h.getAdapterPosition();
+                if (tapPos == RecyclerView.NO_POSITION) return;
+                toggleAudio(h, aUrl, tapPos);
             }
 
             @Override
@@ -11714,6 +11730,7 @@ public class MessagePagingAdapter
     }
 
     private void toggleAudio(@NonNull VH h, String url, int position) {
+        if (url == null || url.isEmpty() || position < 0) return;   // v1257: never start a load without a source
         if (playingPos == position && player != null && isPlayerPlaying) {
             player.pause();
             isPlayerPlaying = false;
@@ -11777,6 +11794,20 @@ public class MessagePagingAdapter
         final boolean incoming = audioMsg != null && uid != null && !uid.equals(audioMsg.senderId);
         final boolean needsStandaloneKey = incoming && "audio".equals(audioMsg.type) && audioMsg.mediaKeyEnc != null;
         final boolean needsCaptionKey = !needsStandaloneKey && isVoiceCaptionClip && incoming && audioMsg.voiceKeyEnc != null;
+        // v1257: OWN E2E clip that is not in the local cache. The ratchet cannot decrypt our own outgoing key, and the
+        // old code then STREAMED THE CIPHERTEXT URL into MediaPlayer (silent failure = "send ke baad play nahi hota").
+        // Play the original local file instead; if that is gone, stop cleanly.
+        final boolean ownEncrypted = audioMsg != null && uid != null && uid.equals(audioMsg.senderId)
+                && ((!isVoiceCaptionClip && "audio".equals(audioMsg.type) && audioMsg.mediaKeyEnc != null)
+                    || (isVoiceCaptionClip && audioMsg.voiceKeyEnc != null));
+        if (ownEncrypted) {
+            final String lp = isVoiceCaptionClip ? audioMsg.voiceLocalPath : audioMsg.mediaLocalPath;
+            if (lp != null && !lp.isEmpty()) { playAudioFromPath(h, lp, position); return; }
+            android.widget.Toast.makeText(tctx, "Original file not available on this device",
+                    android.widget.Toast.LENGTH_SHORT).show();
+            abortAudioLoad(h, loadToken, position);
+            return;
+        }
         if (needsStandaloneKey || needsCaptionKey) {
             final String encKey = needsStandaloneKey ? audioMsg.mediaKeyEnc : audioMsg.voiceKeyEnc;
             final String senderId = audioMsg.senderId;
@@ -11786,6 +11817,14 @@ public class MessagePagingAdapter
                         : com.callx.app.utils.MediaE2ECrypto.decryptVoiceCaptionKeyOnly(tctx, encKey, senderId, audioMsgId);
                 MEDIA_KEY_MAIN_HANDLER.post(() -> {
                     if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
+                    if (key == null) {
+                        // v1257: key could not be decrypted (no session / ratchet miss). Never fall through to the
+                        // plaintext path - that would stream the ciphertext blob and fail silently.
+                        android.util.Log.w("AudioPlay", "E2E audio key decrypt failed for " + audioMsgId);
+                        android.widget.Toast.makeText(tctx, "Couldn't decrypt audio", android.widget.Toast.LENGTH_SHORT).show();
+                        abortAudioLoad(h, loadToken, position);
+                        return;
+                    }
                     fetchAudioWithKey(h, url, position, loadToken, isVoiceCaptionClip, key, tctx);
                 });
             });
@@ -11906,7 +11945,7 @@ public class MessagePagingAdapter
 
     /** v1255: after a streamed song started, keep a verified local copy for instant replays - Wi-Fi only (no surprise mobile data). */
     private void cacheMusicInBackground(@NonNull Context ctx, @NonNull String url, @Nullable byte[] key) {
-        if (audioWarmDone(url) || !musicUnmetered(ctx)) return;
+        if (url == null || url.isEmpty() || audioWarmDone(url) || !musicUnmetered(ctx)) return;
         final Context app = ctx.getApplicationContext();
         MEDIA_KEY_MAIN_HANDLER.postDelayed(() -> {
             if (audioWarmDone(url)) return;

@@ -35,6 +35,9 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
 
     /** Chunks fetched per HTTP request (~0.78 MB). */
     static final int READ_AHEAD_CHUNKS = 12;
+    /** v1257 PERF: the very first request only needs the header + a few chunks (~0.26 MB) -> sound starts sooner;
+     *  later cache misses still fetch READ_AHEAD_CHUNKS at once. */
+    static final int INITIAL_CHUNKS = 4;
     private static final int CHUNK = MediaE2ECrypto.CHUNK_SIZE;
 
     /** Small seam so the logic can be unit-tested without a network. */
@@ -65,7 +68,7 @@ public final class E2eStreamingAudioSource extends MediaDataSource {
     public synchronized void init() throws IOException {
         if (plainSize >= 0) return;
         final long[] total = {-1};
-        final long want = MediaE2ECrypto.STREAM_HEADER_LEN + (long) READ_AHEAD_CHUNKS * MediaE2ECrypto.FULL_FRAME_LEN;
+        final long want = MediaE2ECrypto.STREAM_HEADER_LEN + (long) INITIAL_CHUNKS * MediaE2ECrypto.FULL_FRAME_LEN;
         final byte[] head = fetcher.fetch(0, want - 1, total);
         if (head == null || head.length < MediaE2ECrypto.STREAM_HEADER_LEN || !MediaE2ECrypto.hasMagic(head)) {
             throw new IOException("not an encrypted-media stream");
