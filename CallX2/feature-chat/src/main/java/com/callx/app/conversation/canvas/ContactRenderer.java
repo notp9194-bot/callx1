@@ -46,28 +46,6 @@ final class ContactRenderer {
     private final Paint.FontMetrics phoneFm = new Paint.FontMetrics();
     private final Paint.FontMetrics buttonFm = new Paint.FontMetrics();
 
-    // PERF: cached rounded-rect clip path — was `new Path()` + addRoundRect()
-    // on every single draw() during scroll. Same recompute-on-change pattern
-    // as ReelShareRenderer's clipPath: only rebuilt when contactCardRect's
-    // bounds (or the corner radius) actually change since the last draw.
-    private final android.graphics.Path clipPath = new android.graphics.Path();
-    private float lastClipLeft = Float.NaN, lastClipTop, lastClipRight, lastClipBottom, lastClipR;
-
-    private void ensureClipPath(float r) {
-        android.graphics.RectF rect = host.contactCardRect;
-        if (rect.left == lastClipLeft && rect.top == lastClipTop && rect.right == lastClipRight
-                && rect.bottom == lastClipBottom && r == lastClipR) {
-            return;
-        }
-        clipPath.reset();
-        clipPath.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW);
-        lastClipLeft = rect.left;
-        lastClipTop = rect.top;
-        lastClipRight = rect.right;
-        lastClipBottom = rect.bottom;
-        lastClipR = r;
-    }
-
     // PERF: cached avatar BitmapShader — was `new BitmapShader(...)` on
     // every single draw() while a photo avatar is showing. Same pattern as
     // MediaGroupRenderer's cellShaders: rebuilt only when the bitmap
@@ -79,14 +57,9 @@ final class ContactRenderer {
 
     void draw(Canvas canvas) {
         float r = MessageBubbleCanvasView.CONTACT_CORNER_RADIUS_DP * host.density;
-        canvas.save();
-        // Clip to the card's rounded shape (android:clipToOutline on the
-        // legacy ll_contact_card) so the flat divider/button-row rects
-        // drawn below don't square off the bottom corners.
-        ensureClipPath(r);
-        canvas.clipPath(clipPath);
-
-        canvas.drawRect(host.contactCardRect, host.contactCardBgPaint);
+        // PERF (v1299): no canvas.clipPath(). The card bg is one AA round-rect; the divider and
+        // button row sit inset from the corners, so nothing paints outside the rounded shape.
+        canvas.drawRoundRect(host.contactCardRect, r, r, host.contactCardBgPaint);
 
         // ── Avatar (photo or placeholder) ──
         if (host.contactAvatarBitmap != null) {
@@ -166,8 +139,6 @@ final class ContactRenderer {
         Paint.FontMetrics bfm = buttonFm;
         float btnBaselineY = host.contactButtonRect.centerY() - (bfm.ascent + bfm.descent) / 2f;
         canvas.drawText(MessageBubbleCanvasView.CONTACT_BUTTON_TEXT, host.contactButtonRect.centerX(), btnBaselineY, host.contactButtonTextPaint);
-
-        canvas.restore();
 
         // ── Disappearing-message countdown — this card has no regular
         // timestamp/tick row (matches item_msg_contact.xml having none), so

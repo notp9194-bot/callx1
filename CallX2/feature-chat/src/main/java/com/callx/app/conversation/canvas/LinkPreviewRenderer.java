@@ -28,23 +28,26 @@ final class LinkPreviewRenderer {
     // every call — same GC-pressure-at-60fps class of bug already fixed
     // for the reactions badge / audio waveform.
     private final Paint.FontMetrics domainFm = new Paint.FontMetrics();
+    // PERF (v1300): uppercase domain cached, was a new String every draw/re-record.
+    private String lastDomainRaw;
+    private String domainUpper = "";
 
-    // PERF: cached rounded-top-corner clip path — was `new Path()` +
-    // addRoundRect() on every single draw() during scroll (both the
-    // decoded-thumb and placeholder branches). Same recompute-on-change
-    // pattern as ReelShareRenderer's clipPath: only rebuilt when
-    // linkCardRect's bounds or the corner radius actually change.
-    private final android.graphics.Path clipPath = new android.graphics.Path();
+    // PERF (v1299): no canvas.clipPath(). The thumb band is filled with a cached top-rounded Path
+    // (BitmapShader / placeholder paint, AA) so there is no per-frame clip/stencil + save/restore.
+    // Rebuilt only when linkThumbRect's bounds or the corner radius change.
+    private final android.graphics.Path thumbPath = new android.graphics.Path();
+    private final float[] thumbRadii = new float[8];
     private float lastClipLeft = Float.NaN, lastClipTop, lastClipRight, lastClipBottom, lastClipR;
 
-    private void ensureClipPath(float r) {
-        android.graphics.RectF rect = host.linkCardRect;
+    private void ensureThumbPath(float r) {
+        android.graphics.RectF rect = host.linkThumbRect;
         if (rect.left == lastClipLeft && rect.top == lastClipTop && rect.right == lastClipRight
                 && rect.bottom == lastClipBottom && r == lastClipR) {
             return;
         }
-        clipPath.reset();
-        clipPath.addRoundRect(rect, r, r, android.graphics.Path.Direction.CW);
+        thumbRadii[0] = r; thumbRadii[1] = r; thumbRadii[2] = r; thumbRadii[3] = r;
+        thumbPath.rewind();
+        thumbPath.addRoundRect(rect, thumbRadii, android.graphics.Path.Direction.CW);
         lastClipLeft = rect.left;
         lastClipTop = rect.top;
         lastClipRight = rect.right;
@@ -94,18 +97,12 @@ final class LinkPreviewRenderer {
                     lastThumbDy = dy;
                 }
                 host.linkThumbPaint.setShader(thumbShader);
-                int saveCount = canvas.save();
-                ensureClipPath(r);
-                canvas.clipPath(clipPath);
-                canvas.drawRect(host.linkThumbRect, host.linkThumbPaint);
-                canvas.restoreToCount(saveCount);
+                ensureThumbPath(r);
+                canvas.drawPath(thumbPath, host.linkThumbPaint);
             } else {
                 // Not decoded yet — plain placeholder band, same rounded-top shape.
-                int saveCount = canvas.save();
-                ensureClipPath(r);
-                canvas.clipPath(clipPath);
-                canvas.drawRect(host.linkThumbRect, host.linkThumbPlaceholderPaint);
-                canvas.restoreToCount(saveCount);
+                ensureThumbPath(r);
+                canvas.drawPath(thumbPath, host.linkThumbPlaceholderPaint);
             }
             cursorY = host.linkThumbRect.bottom + MessageBubbleCanvasView.LINK_PREVIEW_PAD_TOP_DP * host.density;
         } else {
@@ -116,7 +113,11 @@ final class LinkPreviewRenderer {
             host.linkDomainPaint.getFontMetrics(domainFm);
             Paint.FontMetrics dfm = domainFm;
             float baselineY = cursorY - dfm.ascent;
-            canvas.drawText(host.linkDomain.toUpperCase(java.util.Locale.getDefault()), textLeft, baselineY, host.linkDomainPaint);
+            if (!host.linkDomain.equals(lastDomainRaw)) {
+                lastDomainRaw = host.linkDomain;
+                domainUpper = lastDomainRaw.toUpperCase(java.util.Locale.getDefault());
+            }
+            canvas.drawText(domainUpper, textLeft, baselineY, host.linkDomainPaint);
             cursorY = baselineY + dfm.descent + MessageBubbleCanvasView.LINK_PREVIEW_TITLE_GAP_DP * host.density;
         }
 

@@ -29,6 +29,13 @@ final class FileBubbleRenderer {
     // v1283: one filtered bitmap paint (icon + action masks), medium-weight name face built once per process
     private final Paint bmpPaint = new Paint();   // v1296: every icon/mask/pill is drawn 1:1 at whole pixels -> no bitmap filtering
     private int lastMaskSize;
+    // v1304: dedicated text paints (was: mutating the host's shared textPaint - size + typeface + colour - twice per record).
+    // Typeface is set once; size/colour only when they actually change.
+    private final android.text.TextPaint namePaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final android.text.TextPaint metaPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private float namePaintSize = -1f, metaPaintSize = -1f;
+    private int namePaintColor, metaPaintColor;
+    private boolean paintColorsSet;
     private float ringPaintStroke = -1f;
     static final Typeface NAME_FACE = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
@@ -106,6 +113,8 @@ final class FileBubbleRenderer {
 
     FileBubbleRenderer(MessageBubbleCanvasView host) {
         this.host = host;
+        namePaint.setTypeface(NAME_FACE);
+        metaPaint.setTypeface(Typeface.DEFAULT);
     }
 
     void draw(Canvas canvas) {
@@ -172,33 +181,40 @@ final class FileBubbleRenderer {
         float textLeft = left + iconCol + rowPad;
         float textColW = textColWidth(contentW, host.density);
         final float nameSize = host.spToPx(14f), metaSize = host.spToPx(11.5f);
+        // v1304: dedicated paints - size/colour are set only when they changed (typeface once, in the constructor).
+        if (namePaintSize != nameSize) { namePaint.setTextSize(nameSize); namePaintSize = nameSize; }
+        if (metaPaintSize != metaSize) { metaPaint.setTextSize(metaSize); metaPaintSize = metaSize; }
         if (sNameSize != nameSize) {
-            host.textPaint.setTextSize(metaSize);
-            host.textPaint.setTypeface(Typeface.DEFAULT);
-            sMetaLineH = host.textPaint.getFontSpacing();
-            host.textPaint.setTextSize(nameSize);
-            host.textPaint.setTypeface(NAME_FACE);
-            sNameLineH = host.textPaint.getFontSpacing();
+            sMetaLineH = metaPaint.getFontSpacing();
+            sNameLineH = namePaint.getFontSpacing();
             sNameSize = nameSize;
         }
-        host.textPaint.setTextSize(nameSize);
-        host.textPaint.setTypeface(NAME_FACE);
-        host.textPaint.setColor(base);
-        final String displayName = ellipsized(NAME_CACHE, host.fileNameText, host.textPaint, textColW,
+        final int metaColor = (base & 0x00FFFFFF) | 0xB3000000;   // dimmed meta, follows the bubble's text colour
+        if (!paintColorsSet || namePaintColor != base) { namePaint.setColor(base); namePaintColor = base; }
+        if (!paintColorsSet || metaPaintColor != metaColor) { metaPaint.setColor(metaColor); metaPaintColor = metaColor; }
+        paintColorsSet = true;
+        // v1303/v1304: expiry countdown rides the name line (live, right-aligned) so the size label is never squeezed by it.
+        // The reserve is STABLE (digits measured as '8'), so a ticking countdown never changes the name's ellipsis width.
+        final boolean expOnName = host.hasExpiry && host.expiryText != null && !host.expiryText.isEmpty();
+        final float expW = expOnName ? host.expiryStableReserveWidth() : 0f;
+        final String displayName = ellipsized(NAME_CACHE, host.fileNameText, namePaint, Math.max(1f, textColW - expW),
                 android.text.TextUtils.TruncateAt.MIDDLE, true);
         final float totalTxtH = sNameLineH + 2f * host.density + sMetaLineH;
         final float nameY = top + (host.fileCardHeight - totalTxtH) / 2f + sNameLineH * 0.85f;
-        canvas.drawText(displayName, textLeft, nameY, host.textPaint);
-        host.textPaint.setTextSize(metaSize);
-        host.textPaint.setTypeface(Typeface.DEFAULT);
-        host.textPaint.setColor((base & 0x00FFFFFF) | 0xB3000000);   // dimmed meta, follows the bubble's text colour
+        canvas.drawText(displayName, textLeft, nameY, namePaint);
         final float metaY = nameY + 2f * host.density + sMetaLineH * 0.85f;
-        final float footerW = host.footerReserveWidth;   // time + tick (+ expiry), set in measure
-        canvas.drawText(ellipsized(META_CACHE, host.fileSizeMimeText, host.textPaint, Math.max(1f, textColW - footerW),
-                android.text.TextUtils.TruncateAt.END, false), textLeft, metaY, host.textPaint);
+        final float footerW = host.footerTimeTickReserve();   // time + tick only (expiry lives on the name line)
+        canvas.drawText(ellipsized(META_CACHE, host.fileSizeMimeText, metaPaint, Math.max(1f, textColW - footerW),
+                android.text.TextUtils.TruncateAt.END, false), textLeft, metaY, metaPaint);
 
         // ── Footer ─────────────────────────────────────────────────────────────
-        host.drawFooter(canvas, metaY, aLeft - rowPad);   // v1289: same line as the size, like the song bubble
+        // v1303: right edge follows the real action target ("Open" pill can be wider than the 44dp column) -> no overlap.
+        final float footerRight = Math.min(aLeft, host.fileActionRect.left) - rowPad;
+        host.drawFooter(canvas, metaY, footerRight);   // v1289: same line as the size, like the song bubble
+        if (expOnName) {
+            host.footerExpiryBaseY = nameY;
+            host.footerExpiryRightX = footerRight;
+        }
     }
 
     /** v853: progress / spinner ring on the action button, painted from the host's overlay layer. */

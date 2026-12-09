@@ -283,6 +283,7 @@ public class MessageBubbleCanvasView extends View {
     /** Inline footer (time+tick) drops this far below the last text baseline. Draw-only: bubble measure/size untouched.
      *  Max safe ~6dp (text descent + vPad below the baseline). */
     static final float FOOTER_INLINE_DROP_DP = 3f;
+    static final int   FILE_FOOTER_TIME_ALPHA = 179; // 0.70 * 255 — matches the file meta line
     static final int   FOOTER_TIME_ALPHA = 153; // 0.60 * 255 — WhatsApp-like muted time
     static final float TICK_GAP_DP       = 3f;
     static final float TICK_SIZE_DP      = 14f;
@@ -1715,7 +1716,7 @@ public class MessageBubbleCanvasView extends View {
 
     // NOTE: reelCaptionPaint is sized with `* density` at bind time (not
     // scaledDensity/true sp) and carries a drop shadow — both must match
-    // exactly via dp2pxStatic()/setShadowLayer(), not just size/bold,
+    // exactly via dp2pxStatic(), not just size/bold,
     // since ReelShareRenderer draws this layout directly via
     // reelCaptionLayout.draw(canvas) using whatever paint it was built with.
     private static StaticLayout buildReelCaptionLayout(String caption, int width) {
@@ -1723,7 +1724,6 @@ public class MessageBubbleCanvasView extends View {
             TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             paint.setColor(REEL_CAPTION_COLOR);
             paint.setTextSize(dp2pxStatic(REEL_CAPTION_TEXT_SP));
-            paint.setShadowLayer(dp2pxStatic(3f), 0f, dp2pxStatic(1f), REEL_SHADOW_COLOR);
             return StaticLayout.Builder
                     .obtain(caption, 0, caption.length(), paint, width)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
@@ -2263,14 +2263,20 @@ public class MessageBubbleCanvasView extends View {
     // overlay layer. The cached bubble node therefore never contains time / expiry / tick.
     boolean footerLiveValid = false;
     float footerLiveBaseY, footerLiveRightX;
+    // v1303: file bubbles draw the expiry countdown on the NAME line (right-aligned) so the size label keeps its room.
+    float footerExpiryBaseY = Float.NaN, footerExpiryRightX;
+    private float innerExpiryBaseY = Float.NaN, innerExpiryRightX;
+    private String fileExpLiveStr; private float fileExpLiveW;
     // inner (media/file/group) cache keeps its own copy: an inner-cache hit does not re-run drawFooter()
     private boolean innerFooterValid;
     private float innerFooterBaseY, innerFooterRightX;
     private void saveInnerFooterAnchor() {
         innerFooterValid = footerLiveValid; innerFooterBaseY = footerLiveBaseY; innerFooterRightX = footerLiveRightX;
+        innerExpiryBaseY = footerExpiryBaseY; innerExpiryRightX = footerExpiryRightX;
     }
     private void restoreInnerFooterAnchor() {
         footerLiveValid = innerFooterValid; footerLiveBaseY = innerFooterBaseY; footerLiveRightX = innerFooterRightX;
+        footerExpiryBaseY = innerExpiryBaseY; footerExpiryRightX = innerExpiryRightX;
     }
     private final RectF liveFooterRectF = new RectF();
     // Feature: Playback speed control on the voice caption badge — mirrors
@@ -4474,7 +4480,6 @@ public class MessageBubbleCanvasView extends View {
 
 
         reactionsTextPaint.setTextSize(spToPx(REACTIONS_TEXT_SP));
-        reactionsTextPaint.setShadowLayer(2f * density, 0f, 1f * density, REACTIONS_SHADOW_COLOR);
         reactionsTextFM = null; // PERF ADV: invalidate cached FM after size change
 
         pinnedLabelPaint.setTextSize(spToPx(PINNED_LABEL_TEXT_SP));
@@ -4576,17 +4581,14 @@ public class MessageBubbleCanvasView extends View {
         reelUsernamePaint.setColor(Color.WHITE);
         reelUsernamePaint.setFakeBoldText(true);
         reelUsernamePaint.setTextSize(REEL_USERNAME_TEXT_SP * density);
-        reelUsernamePaint.setShadowLayer(3f * density, 0f, 1f * density, REEL_SHADOW_COLOR);
         reelPlayIconPaint.setColor(REEL_PLAY_ICON_COLOR);
         reelPlayIconPaint.setTextSize(REEL_PLAY_ICON_SP * density);
         reelPlayIconPaint.setTextAlign(Paint.Align.CENTER);
         reelCaptionPaint.setColor(REEL_CAPTION_COLOR);
         reelCaptionPaint.setTextSize(REEL_CAPTION_TEXT_SP * density);
-        reelCaptionPaint.setShadowLayer(3f * density, 0f, 1f * density, REEL_SHADOW_COLOR);
         reelLabelPaint.setColor(REEL_LABEL_COLOR);
         reelLabelPaint.setFakeBoldText(true);
         reelLabelPaint.setTextSize(REEL_LABEL_TEXT_SP * density);
-        reelLabelPaint.setShadowLayer(3f * density, 0f, 1f * density, REEL_SHADOW_COLOR);
         // Gradients mirror gradient_reel_top/gradient_reel_bottom exactly
         // (dark → transparent at top, transparent → dark at bottom) so the
         // header/caption overlays stay readable over any thumbnail.
@@ -4602,25 +4604,26 @@ public class MessageBubbleCanvasView extends View {
             reelBottomGradient.setCornerRadii(new float[]{0f, 0f, 0f, 0f, reelCr, reelCr, reelCr, reelCr});
         }
 
+        contactCardBgPaint.setAntiAlias(true);
         contactCardBgPaint.setColor(CONTACT_BG_COLOR);
         contactDividerPaint.setColor(CONTACT_DIVIDER_COLOR);
         contactAvatarPlaceholderPaint.setColor(CONTACT_AVATAR_PLACEHOLDER_COLOR);
         contactNamePaint.setColor(CONTACT_NAME_COLOR);
         contactNamePaint.setFakeBoldText(true);
         contactNamePaint.setTextSize(CONTACT_NAME_TEXT_SP * density);
-        contactNamePaint.setShadowLayer(3f * density, 0f, 1f * density, CONTACT_TEXT_SHADOW_COLOR);
         contactPhonePaint.setColor(CONTACT_PHONE_COLOR);
         contactPhonePaint.setTextSize(CONTACT_PHONE_TEXT_SP * density);
-        contactPhonePaint.setShadowLayer(3f * density, 0f, 1f * density, CONTACT_TEXT_SHADOW_COLOR);
         contactButtonTextPaint.setColor(CONTACT_BUTTON_TEXT_COLOR);
         contactButtonTextPaint.setFakeBoldText(true);
         contactButtonTextPaint.setTextSize(CONTACT_BUTTON_TEXT_SP * density);
         contactButtonTextPaint.setTextAlign(Paint.Align.CENTER);
 
+        locationMapBgPaint.setAntiAlias(true);
         locationMapBgPaint.setColor(LOCATION_MAP_BG_COLOR);
         locationPinPaint.setColor(LOCATION_PIN_COLOR);
         locationDividerPaint.setColor(LOCATION_DIVIDER_COLOR);
         locationAddressBgPaint.setColor(LOCATION_ADDRESS_BG_COLOR);
+        locationButtonBgPaint.setAntiAlias(true);
         locationButtonBgPaint.setColor(LOCATION_ADDRESS_BG_COLOR); // same #6A1B9A bg as the address strip, matches the legacy layout
         locationAddressTextPaint.setColor(LOCATION_ADDRESS_TEXT_COLOR);
         locationAddressTextPaint.setTextSize(LOCATION_ADDRESS_TEXT_SP * density);
@@ -10934,6 +10937,8 @@ public class MessageBubbleCanvasView extends View {
      *  into either a Picture-recording canvas or the real canvas. */
     private void drawBubbleContent(Canvas canvas) {
         footerLiveValid = false; // v853: re-armed by drawFooter() only if this bind really has a footer row
+        footerExpiryBaseY = Float.NaN; // v1303: re-armed by FileBubbleRenderer only
+        fileExpLiveStr = null;         // v1304: re-measure after a re-record (font scale / size change)
         if (!isContact && !isLocation && !isReelShare && !isViewOnce && !isSeenBubble && !isCallEntry
                 && !(isMedia && (isVideoNote || isStickerBubble))) {
             // Contact, location, and reel-share cards are bubbleless
@@ -11210,6 +11215,13 @@ public class MessageBubbleCanvasView extends View {
         if (hasReply && replyPressed) drawReplyPressedOverlay(canvas);
         if (hasGroupSenderAvatar && groupSenderAvatarShown) drawGroupSenderAvatar(canvas); // v854: live
         if (footerLiveValid) drawFooterLive(canvas);
+        if (isContact) { // v1301: time + tick, bottom-right of the card's top section (dark card -> white text, no pill)
+            drawCardFooterLive(canvas, contactCardRect.right - 8f * density,
+                    contactCardRect.top + CONTACT_TOP_HEIGHT_DP * density - 6f * density, false);
+        } else if (isLocation) { // v1301: time + tick, glass pill at the map header's bottom-right
+            drawCardFooterLive(canvas, locationMapRect.right - 6f * density,
+                    locationMapRect.bottom - 6f * density, true);
+        }
         if (hasExpiry) { // v858: contact/location corner countdown pill is live (was baked into the cached node)
             if (isContact) drawCornerExpiryPill(canvas, contactCardRect);
             else if (isLocation) drawCornerExpiryPill(canvas, locationMapRect);
@@ -11679,6 +11691,28 @@ public class MessageBubbleCanvasView extends View {
     // text (measured + a small gap), drawn just to the left of the
     // timestamp. Returns 0 when there's no expiry to show so callers can
     // add it unconditionally without an extra hasExpiry check.
+    // v1304: stable expiry reserve for the file name line - every digit measured as '8', cached per masked string,
+    // so the ticking countdown ("10:00" -> "9:59") never changes the cached node's name-ellipsis width.
+    private String stableExpMasked; private float stableExpSize = -1f, stableExpW;
+    float expiryStableReserveWidth() {
+        if (!hasExpiry || expiryText == null || expiryText.isEmpty()) return 0f;
+        final String t = expiryText;
+        final char[] c = t.toCharArray();
+        for (int i = 0; i < c.length; i++) if (c[i] >= '0' && c[i] <= '9') c[i] = '8';
+        final String masked = new String(c);
+        final float sz = expiryPaint.getTextSize();
+        if (sz != stableExpSize || !masked.equals(stableExpMasked)) {
+            stableExpMasked = masked; stableExpSize = sz;
+            stableExpW = expiryPaint.measureText(masked);
+        }
+        return stableExpW + EXPIRY_GAP_DP * density;
+    }
+
+    /** v1304: time + tick + gap (no expiry) - the file meta line's footer reserve; same formula as the measure pass. */
+    float footerTimeTickReserve() {
+        return footerTimeTextWidth() + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0f) + FOOTER_GAP_DP * density;
+    }
+
     float expiryReserveWidth() {
         if (!hasExpiry || expiryText == null || expiryText.isEmpty()) return 0f;
         return expiryWidthCache.get(expiryPaint, expiryText) + EXPIRY_GAP_DP * density;   // PERF: measured once per countdown string, not per call/frame
@@ -11860,7 +11894,8 @@ public class MessageBubbleCanvasView extends View {
     /** WhatsApp-style dull timestamp: message text color at ~60% alpha so the time
      *  stays readable but never competes with the text (works for light, dark and custom themes). */
     private void applyFooterColor() {
-        final int c = (textPaint.getColor() & 0x00FFFFFF) | (FOOTER_TIME_ALPHA << 24);
+        // v1303: file rows sit next to a 70%-alpha size label -> time at the same 70% so it is not the dimmest thing on the line.
+        final int c = (textPaint.getColor() & 0x00FFFFFF) | ((isFileBubble ? FILE_FOOTER_TIME_ALPHA : FOOTER_TIME_ALPHA) << 24);
         if (footerPaint.getColor() != c) footerPaint.setColor(c);
     }
 
@@ -11881,6 +11916,18 @@ public class MessageBubbleCanvasView extends View {
                 timeX + footerTimeTextWidth(), footerBaselineY + footerFmScratch.descent);
     }
 
+    // PERF (v1302): footerPaint ascent/descent cached per text size (sticker pill path, was getFontMetrics per frame).
+    private float footerMetricsSize = Float.NaN, footerAscCache, footerDescCache;
+    private void footerMetricsEnsure() {
+        final float sz = footerPaint.getTextSize();
+        if (sz != footerMetricsSize) {
+            footerMetricsSize = sz;
+            footerPaint.getFontMetrics(cornerExpiryFmScratch);
+            footerAscCache = cornerExpiryFmScratch.ascent;
+            footerDescCache = cornerExpiryFmScratch.descent;
+        }
+    }
+
     /** v853: paints the footer row at the anchor recorded by drawFooter() (overlay layer, never cached). */
     void drawFooterLive(Canvas canvas) {
         final float footerBaselineY = footerLiveBaseY, footerRightX = footerLiveRightX;
@@ -11889,20 +11936,64 @@ public class MessageBubbleCanvasView extends View {
         final boolean bareSticker = isMedia && isStickerBubble;
         if (bareSticker) {
             // no bubble behind a sticker -> translucent glass pill keeps time + ticks readable on any wallpaper
-            footerPaint.getFontMetrics(cornerExpiryFmScratch);
+            footerMetricsEnsure();
             final float padH = 6f * density, padV = 2f * density;
-            stickerFooterRect.set(timeX - padH, footerBaselineY + cornerExpiryFmScratch.ascent - padV,
-                    footerRightX + padH, footerBaselineY + cornerExpiryFmScratch.descent + padV);
+            stickerFooterRect.set(timeX - padH, footerBaselineY + footerAscCache - padV,
+                    footerRightX + padH, footerBaselineY + footerDescCache + padV);
             final float rr = stickerFooterRect.height() / 2f;
             canvas.drawRoundRect(stickerFooterRect, rr, rr, mediaPillBgPaint);
         }
         canvas.drawText(footerTimeText, timeX, footerBaselineY, bareSticker ? mediaPillTextPaint : footerPaint);
         if (hasExpiry) {
-            canvas.drawText(expiryText, timeX - expiryReserveWidth(), footerBaselineY, expiryPaint);
+            if (isFileBubble && !Float.isNaN(footerExpiryBaseY)) {   // v1303: name-line expiry (file bubble)
+                if (expiryText != fileExpLiveStr) {   // PERF: identity check - measured only when the countdown string changes
+                    fileExpLiveStr = expiryText;
+                    fileExpLiveW = expiryWidthCache.get(expiryPaint, expiryText);
+                }
+                canvas.drawText(expiryText, footerExpiryRightX - fileExpLiveW, footerExpiryBaseY, expiryPaint);
+            } else {
+                canvas.drawText(expiryText, timeX - expiryReserveWidth(), footerBaselineY, expiryPaint);
+            }
         }
         if (sent && !isDeletedStyle) {
             // v811: text-aligned — tick centre sits on the time digits' centre (same footer row).
             drawTick(canvas, footerRightX - TICK_SIZE_DP * density, footerBaselineY, false, true);
+        }
+    }
+
+    /**
+     * v1301: time + tick for the bubbleless contact/location cards (they had none). Live overlay, never baked
+     * into the cached card node. {@code rightX}/{@code bottomY} = the anchor corner; white text on the card's
+     * dark surface, with the same translucent glass pill as the reel/sticker footer when drawn over a map.
+     */
+    void drawCardFooterLive(Canvas canvas, float rightX, float bottomY, boolean pill) {
+        if (footerTimeText == null || footerTimeText.isEmpty()) return;
+        final float tickReserve = (sent && !isDeletedStyle) ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0f;
+        final float timeW = pillTimeWidth();
+        final float padH = 6f * density, padV = 2f * density;
+        pillMetricsEnsure();
+        final float desc = pillDescCache, asc = pillAscCache;
+        final float baseline = bottomY - (pill ? padV : 0f) - desc;
+        final float timeX = rightX - (pill ? padH : 0f) - tickReserve - timeW;
+        if (pill) {
+            stickerFooterRect.set(timeX - padH, baseline + asc - padV, rightX, baseline + desc + padV);
+            final float rr = stickerFooterRect.height() / 2f;
+            canvas.drawRoundRect(stickerFooterRect, rr, rr, mediaPillBgPaint);
+        }
+        canvas.drawText(footerTimeText, timeX, baseline, mediaPillTextPaint);
+        if (tickReserve > 0f) {
+            drawTick(canvas, rightX - (pill ? padH : 0f) - TICK_SIZE_DP * density, baseline);   // bitmap blit: no paint colour involved
+        }
+    }
+
+    // PERF (v1302): ascent/descent of the pill text paint cached per text size (was 2 JNI calls per frame).
+    private float pillMetricsSize = Float.NaN, pillAscCache, pillDescCache;
+    private void pillMetricsEnsure() {
+        final float sz = mediaPillTextPaint.getTextSize();
+        if (sz != pillMetricsSize) {
+            pillMetricsSize = sz;
+            pillAscCache = mediaPillTextPaint.ascent();
+            pillDescCache = mediaPillTextPaint.descent();
         }
     }
 

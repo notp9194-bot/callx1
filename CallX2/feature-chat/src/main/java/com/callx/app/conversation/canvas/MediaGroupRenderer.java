@@ -91,6 +91,10 @@ final class MediaGroupRenderer {
     private final float[][] cellRadii = new float[MessageBubbleCanvasView.GROUP_MAX_VISIBLE][8];
     private final float[][] cellSig = new float[MessageBubbleCanvasView.GROUP_MAX_VISIBLE][12];
     private final Path[] cellPaths = new Path[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
+    // v1299: caption-strip paths (bottom corners follow the cell) - replaces the per-frame cell clip.
+    private final Path[] stripPaths = new Path[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
+    private final float[][] stripSig = new float[MessageBubbleCanvasView.GROUP_MAX_VISIBLE][6];
+    private final float[] stripRadii = new float[8];
     private final RectF gridShapeRect = new RectF();
     private final Path gridPath = new Path();
     private final float[] gridRadii = new float[8];
@@ -299,10 +303,16 @@ final class MediaGroupRenderer {
                     canvas.drawRect(rect.left, stripTop, rect.right, rect.bottom, host.groupItemCaptionScrimPaint);
                 } else {
                     // v1059: outer cell with a big corner radius — keep the strip inside the rounded shape.
-                    canvas.save();
-                    canvas.clipPath(cellPaths[i]);
-                    canvas.drawRect(rect.left, stripTop, rect.right, rect.bottom, host.groupItemCaptionScrimPaint);
-                    canvas.restore();
+                    final float[] ss = stripSig[i];
+                    final float brR = cellRadii[i][4], blR = cellRadii[i][6];
+                    if (stripPaths[i] == null || ss[0] != rect.left || ss[1] != stripTop || ss[2] != rect.right
+                            || ss[3] != rect.bottom || ss[4] != brR || ss[5] != blR) {
+                        ss[0] = rect.left; ss[1] = stripTop; ss[2] = rect.right; ss[3] = rect.bottom; ss[4] = brR; ss[5] = blR;
+                        stripRadii[4] = brR; stripRadii[5] = brR; stripRadii[6] = blR; stripRadii[7] = blR;
+                        if (stripPaths[i] == null) stripPaths[i] = new Path(); else stripPaths[i].rewind();
+                        stripPaths[i].addRoundRect(rect.left, stripTop, rect.right, rect.bottom, stripRadii, Path.Direction.CW);
+                    }
+                    canvas.drawPath(stripPaths[i], host.groupItemCaptionScrimPaint);
                 }
 
                 float margin = MessageBubbleCanvasView.GROUP_ITEM_CAPTION_MARGIN_DP * host.density;

@@ -83,29 +83,10 @@ final class SeenBubbleRenderer {
         lastCardFold = fold;
     }
 
-    // PERF: cached thumb round-rect clip path + BitmapShader — same
-    // recompute-on-change treatment as the card clip path / avatar shader
-    // above, keyed off seenThumbRect's bounds and the thumb bitmap.
-    private final android.graphics.Path thumbClipPath = new android.graphics.Path();
-    private float lastThumbClipLeft = Float.NaN, lastThumbClipTop, lastThumbClipRight, lastThumbClipBottom, lastThumbClipR;
+    // PERF (v1299): thumb is drawn with drawRoundRect (no clip path), shader cached below.
     private android.graphics.BitmapShader thumbShader;
     private android.graphics.Bitmap lastThumbBitmap;
     private float lastThumbScale = Float.NaN, lastThumbDx, lastThumbDy;
-
-    private void ensureThumbClipPath(float thumbR) {
-        android.graphics.RectF rect = host.seenThumbRect;
-        if (rect.left == lastThumbClipLeft && rect.top == lastThumbClipTop && rect.right == lastThumbClipRight
-                && rect.bottom == lastThumbClipBottom && thumbR == lastThumbClipR) {
-            return;
-        }
-        thumbClipPath.reset();
-        thumbClipPath.addRoundRect(rect, thumbR, thumbR, android.graphics.Path.Direction.CW);
-        lastThumbClipLeft = rect.left;
-        lastThumbClipTop = rect.top;
-        lastThumbClipRight = rect.right;
-        lastThumbClipBottom = rect.bottom;
-        lastThumbClipR = thumbR;
-    }
 
     SeenBubbleRenderer(MessageBubbleCanvasView host) {
         this.host = host;
@@ -151,9 +132,8 @@ final class SeenBubbleRenderer {
         // create the folded-corner silhouette.
         ensureCardClipPath(r, fold);
 
-        canvas.save();
-        canvas.clipPath(cardClipPath);
-        canvas.drawRect(host.seenCardRect, host.seenCardBgPaint);
+        // PERF (v1299): fill the cached folded-corner path directly (no clipPath, no save/restore).
+        canvas.drawPath(cardClipPath, host.seenCardBgPaint);
 
         float padH = MessageBubbleCanvasView.SEEN_CARD_PAD_H_DP * host.density;
         float padEnd = MessageBubbleCanvasView.SEEN_CARD_PAD_END_DP * host.density;
@@ -171,10 +151,7 @@ final class SeenBubbleRenderer {
             // side — see seenThumbRect's measure — so a full round-rect
             // reads correctly, no need to match it to any card edge).
             float thumbR = MessageBubbleCanvasView.SEEN_THUMB_CORNER_DP * host.density;
-            ensureThumbClipPath(thumbR);
-            int thumbSaveCount = canvas.save();
-            canvas.clipPath(thumbClipPath);
-            canvas.drawRect(host.seenThumbRect, host.seenThumbBgPaint);
+            canvas.drawRoundRect(host.seenThumbRect, thumbR, thumbR, host.seenThumbBgPaint);
             if (host.seenThumbBitmap != null) {
                 float scale = Math.max(host.seenThumbRect.width() / host.seenThumbBitmap.getWidth(),
                         host.seenThumbRect.height() / host.seenThumbBitmap.getHeight());
@@ -195,9 +172,8 @@ final class SeenBubbleRenderer {
                     lastThumbDy = dy;
                 }
                 host.seenThumbPaint.setShader(thumbShader);
-                canvas.drawRect(host.seenThumbRect, host.seenThumbPaint);
+                canvas.drawRoundRect(host.seenThumbRect, thumbR, thumbR, host.seenThumbPaint);
             }
-            canvas.restoreToCount(thumbSaveCount);
             if (host.seenIsReel) {
                 // v1237: shared rounded play glyph (same shape as the UserReelsActivity grid button)
                 playFillPaint.setColor(host.seenOverlayIconPaint.getColor());
@@ -261,7 +237,5 @@ final class SeenBubbleRenderer {
         Paint.FontMetrics tfm = timeFm;
         cursorY += MessageBubbleCanvasView.SEEN_TIME_GAP_TOP_DP * host.density;
         canvas.drawText(host.footerTimeText, left, cursorY - tfm.ascent, host.seenTimePaint);
-
-        canvas.restore();
     }
 }
