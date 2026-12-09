@@ -37,6 +37,10 @@ public interface OnBubbleClickListener {
     default void onReactionsClick() {}
     /** Tapped the play/pause button on an audio bubble (bindAudio only) — caller should toggle MediaPlayer playback for this message. */
     default void onAudioPlayPauseClick() {}
+    /** v1271 PERF: finger just went DOWN on an idle audio bubble's play zone - the tap's UP follows ~60-120 ms later. */
+    default void onAudioPlayDown() {}
+    /** v1277 PERF: the touch that started with onAudioPlayDown turned into a scroll / drag / cancel (or ended) - drop the pending prepare-on-touch. */
+    default void onAudioPlayCancel() {}
     /** Feature: Voice Caption on Photo (Canvas). Tapped the play/pause badge overlaid on an image
      *  bubble that also carries an attached voice note (setVoiceCaption only) — caller should
      *  toggle MediaPlayer playback for this message's voiceUrl, same as onAudioPlayPauseClick does

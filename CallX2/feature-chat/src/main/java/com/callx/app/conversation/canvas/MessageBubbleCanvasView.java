@@ -5637,6 +5637,10 @@ public class MessageBubbleCanvasView extends View {
     }
 
     private boolean musicScrubbing = false;
+    // v1277: pending prepare-on-touch bookkeeping (see onTouchEvent audio block)
+    private boolean audioDownPending;
+    private float audioDownX, audioDownY, audioTouchSlopPx;
+
     /** v1252: live download % while a tapped song is being fetched (-1 = none). Drawn in the title row's right slot. */
     int audioDlPct = -1;
     /** v1257: song tapped, MediaPlayer not prepared yet -> spinner ring around the glyph (cleared on prepare / stop / rebind). */
@@ -12572,6 +12576,29 @@ public class MessageBubbleCanvasView extends View {
         }
         if (isAudio) {
             int action = event.getActionMasked();
+            // v1271 PERF (#1): prepare the clip the moment the finger lands on the play zone (not consumed) - the player is
+            // already prepared by the time ACTION_UP delivers the tap.
+            // v1277: the adapter now delays that prepare ~50 ms; a drag past touch slop / CANCEL / UP cancels it, so a
+            // finger that starts a scroll on a song bubble never builds a MediaPlayer (and never drops the ready one).
+            if (action == MotionEvent.ACTION_DOWN && !audioPlaying && clickListener != null
+                    && (audioBtnRect.contains(event.getX(), event.getY())
+                        || (audioMusic && audioTileRect.contains(event.getX(), event.getY()))
+                        || (!audioMusic && audioMicRect.contains(event.getX(), event.getY())))) {
+                audioDownX = event.getX(); audioDownY = event.getY();
+                audioDownPending = true;
+                clickListener.onAudioPlayDown();
+            } else if (audioDownPending) {
+                boolean cancel = action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP;
+                if (!cancel && action == MotionEvent.ACTION_MOVE) {
+                    if (audioTouchSlopPx <= 0f) audioTouchSlopPx = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    final float dx = event.getX() - audioDownX, dy = event.getY() - audioDownY;
+                    cancel = dx * dx + dy * dy > audioTouchSlopPx * audioTouchSlopPx;
+                }
+                if (cancel) {
+                    audioDownPending = false;
+                    if (clickListener != null) clickListener.onAudioPlayCancel();
+                }
+            }
             // v1252 music seekbar: the thumb follows the finger (UI only); the real MediaPlayer.seekTo() is sent ONCE on
             // finger-up. A large mp3 seek flushes the decoder - doing it on every MOVE made dragging stutter.
             if (audioMusic) {

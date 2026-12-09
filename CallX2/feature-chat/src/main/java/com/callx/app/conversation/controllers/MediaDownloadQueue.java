@@ -79,6 +79,8 @@ public class MediaDownloadQueue {
     private volatile boolean paused = false;
     private final Object lock = new Object();          // guards pending + running
     private final ArrayDeque<Job> pending = new ArrayDeque<>();
+    /** v1270: jobs the user is about to need (visible / fresh voice notes) - always dispatched before {@link #pending}. */
+    private final ArrayDeque<Job> priorityPending = new ArrayDeque<>();
     private int running = 0;
     private final ExecutorService pool = Executors.newCachedThreadPool(
             new com.callx.app.utils.PrioThreadFactory("download-queue", com.callx.app.utils.PrioThreadFactory.MILD));
@@ -142,13 +144,22 @@ public class MediaDownloadQueue {
         pump();
     }
 
+    /** v1270: same as {@link #enqueue} but runs ahead of every normal job (FIFO among priority jobs). */
+    public void enqueuePriority(String url, java.util.Set<String> cancelledUrls, Runnable downloadTask) {
+        synchronized (lock) {
+            priorityPending.addLast(new Job(url, cancelledUrls, downloadTask));
+        }
+        pump();
+    }
+
     /** Starts as many pending jobs as there are free slots (no-op while offline). */
     private void pump() {
         while (true) {
             final Job job;
             synchronized (lock) {
                 if (paused || running >= maxConcurrent) return;
-                job = pending.pollFirst();
+                Job j = priorityPending.pollFirst();
+                job = j != null ? j : pending.pollFirst();
                 if (job == null) return;
                 // Cancelled while still waiting? Drop it without ever taking a slot.
                 if (job.cancelledUrls != null && job.cancelledUrls.contains(job.url)) continue;
@@ -196,6 +207,9 @@ public class MediaDownloadQueue {
             for (Iterator<Job> it = pending.iterator(); it.hasNext(); ) {
                 if (url.equals(it.next().url)) { it.remove(); removed = true; }
             }
+            for (Iterator<Job> it = priorityPending.iterator(); it.hasNext(); ) {
+                if (url.equals(it.next().url)) { it.remove(); removed = true; }
+            }
         }
         return removed;
     }
@@ -232,7 +246,7 @@ public class MediaDownloadQueue {
      */
     public void destroy() {
         try { cm.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
-        synchronized (lock) { pending.clear(); }
+        synchronized (lock) { pending.clear(); priorityPending.clear(); }
         pool.shutdownNow();
         sInstance = null;
     }

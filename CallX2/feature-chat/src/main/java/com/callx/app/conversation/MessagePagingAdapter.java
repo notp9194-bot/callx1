@@ -788,10 +788,101 @@ public class MessagePagingAdapter
                 return t;
             });
 
+    // v1273 PERF (#4): the audio TAP path gets its own thread. FILE_CHECK_EXEC is a single thread shared by every bind-time
+    // disk verify (file / gif / audio) - on chat open a tap used to queue behind all of them.
+    private static final java.util.concurrent.ExecutorService AUDIO_TAP_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "AudioTapCheck");
+                t.setPriority(Thread.NORM_PRIORITY);
+                t.setDaemon(true);
+                return t;
+            });
+
+    // v1274 PERF (#5): MediaPlayer construction + setDataSource for the prepare-ahead slot and the spare player used to run
+    // on AppBgExecutor (shared 4-thread pool: folder writes, sends, media warm, decode). On chat open they could queue behind
+    // that traffic. Two dedicated threads: one prepare never waits for a spare build (a MediaPlayer ctor is a binder call).
+    private static final java.util.concurrent.ExecutorService AUDIO_PREP_EXEC =
+            java.util.concurrent.Executors.newFixedThreadPool(2, new java.util.concurrent.ThreadFactory() {
+                private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "AudioPrep-" + n.incrementAndGet());
+                    t.setPriority(Thread.NORM_PRIORITY);
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+
+    // v1275 PERF: stop()/release() of the previous clip (binder into mediaserver) used to sit in the shared AppBgExecutor.
+    private static final java.util.concurrent.ExecutorService AUDIO_REL_EXEC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "AudioRelease");
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                t.setDaemon(true);
+                return t;
+            });
+
+    // v1274 PERF (#6): MediaCache.generation() bump (invalidate / clearAll / LRU eviction) makes getCachedFileMemoOnly() return
+    // null for EVERY url until something re-verifies it off-thread - so no next-clip candidate and an extra thread hop on tap.
+    // We remember the newest 2 received audio urls seen at bind and, on the first stale lookup of a generation, re-verify
+    // just those off-thread (dedicated executor) and re-note the candidate. One run per generation.
+    private static final class RecentAudio {
+        final String url; final long ts; final boolean music;
+        RecentAudio(String u, long t, boolean m) { url = u; ts = t; music = m; }
+    }
+    private static final Object RECENT_AUDIO_LOCK = new Object();
+    private static RecentAudio sRecentA, sRecentB;            // sRecentA = newest
+    private static volatile Context sMemoCtx;                 // application context, set at bind
+    private static volatile int sRewarmGenQueued = -2;
+
+    /** Main thread, O(1): keep the newest two received audio urls (by timestamp). */
+    private static void noteRecentAudio(@NonNull Context ctx, @NonNull String url, long ts, boolean music) {
+        if (sMemoCtx == null) sMemoCtx = ctx.getApplicationContext();
+        synchronized (RECENT_AUDIO_LOCK) {
+            if (sRecentA != null && url.equals(sRecentA.url)) return;
+            if (sRecentB != null && url.equals(sRecentB.url)) {
+                if (sRecentA != null && ts > sRecentA.ts) { final RecentAudio t = sRecentA; sRecentA = sRecentB; sRecentB = t; }
+                return;
+            }
+            if (sRecentA == null || ts >= sRecentA.ts) { sRecentB = sRecentA; sRecentA = new RecentAudio(url, ts, music); }
+            else if (sRecentB == null || ts >= sRecentB.ts) sRecentB = new RecentAudio(url, ts, music);
+        }
+    }
+
+    /** Any thread. First stale-memo hit of a generation -> re-warm the newest 1-2 clips off the main thread. */
+    private static void scheduleMemoRewarm(final int gen) {
+        if (sRewarmGenQueued == gen) return;
+        final Context app = sMemoCtx;
+        if (app == null) return;
+        final RecentAudio a, b;
+        synchronized (RECENT_AUDIO_LOCK) {
+            if (sRewarmGenQueued == gen) return;
+            sRewarmGenQueued = gen;
+            a = sRecentA; b = sRecentB;
+        }
+        if (a == null) return;
+        AUDIO_PREP_EXEC.execute(() -> {
+            try {
+                final java.io.File fa = getCachedFileFast(app, a.url);          // also resets the stale memo for this generation
+                final java.io.File fb = b != null ? getCachedFileFast(app, b.url) : null;
+                if (fa != null) markAudioWarm(a.url);
+                if (fb != null) markAudioWarm(b.url);
+                if (fa == null && fb == null) return;
+                MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                    final java.lang.ref.WeakReference<MessagePagingAdapter> ref = sActiveAdapter;
+                    final MessagePagingAdapter ad = ref != null ? ref.get() : null;
+                    if (ad == null) return;
+                    if (fb != null) ad.noteNextClipCandidate(b.url, b.ts, b.music);
+                    if (fa != null) ad.noteNextClipCandidate(a.url, a.ts, a.music);   // newest last -> wins the slot
+                });
+            } catch (Throwable ignored) { }
+        });
+    }
+
     /** v867: main-thread-safe variant — memo only, never touches disk. */
     private static java.io.File getCachedFileMemoOnly(String url) {
         if (url == null || url.isEmpty()) return null;
-        if (com.callx.app.utils.MediaCache.generation() != cachedFileGenSeen) return null; // stale memo -> verify off-thread
+        final int gen = com.callx.app.utils.MediaCache.generation();
+        if (gen != cachedFileGenSeen) { scheduleMemoRewarm(gen); return null; } // stale memo -> re-warm newest clips + verify off-thread
         return CACHED_FILE_CHECK.get(url);
     }
 
@@ -817,17 +908,30 @@ public class MessagePagingAdapter
             final com.google.firebase.auth.FirebaseUser u = com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
             if (u == null || m.senderId.equals(u.getUid())) return;
             final String mid = m.messageId != null ? m.messageId : m.id;
-            if (mid == null || AUDIO_KEY_MEMO.get(mid) != null || !AUDIO_KEY_WARMING.add(mid)) return;
+            if (mid == null || AUDIO_KEY_MEMO.get(mid) != null) return;
+            if (AUDIO_KEY_WARMING.size() >= 2) return;   // v1271: cap - never flood the sender-serial decrypt queue on chat open
+            if (!AUDIO_KEY_WARMING.add(mid)) return;
             final Context app = ctx.getApplicationContext();
             final String keyEnc = m.mediaKeyEnc, sender = m.senderId;
-            com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+            // v1271: deferred ~1.2 s so live incoming-message decrypts never queue behind song-key warm-ups at chat open.
+            MEDIA_KEY_MAIN_HANDLER.postDelayed(() -> {
                 try {
-                    final byte[] k = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(app, keyEnc, sender, mid);
-                    if (k != null) AUDIO_KEY_MEMO.put(mid, k);
-                } catch (Throwable ignored) { }
-                finally { AUDIO_KEY_WARMING.remove(mid); }
-            });
+                    com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+                        try {
+                            if (AUDIO_KEY_MEMO.get(mid) != null) return;
+                            final byte[] k = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(app, keyEnc, sender, mid);
+                            if (k != null) AUDIO_KEY_MEMO.put(mid, k);
+                        } catch (Throwable ignored) { }
+                        finally { AUDIO_KEY_WARMING.remove(mid); }
+                    });
+                } catch (Throwable t) { AUDIO_KEY_WARMING.remove(mid); }
+            }, 1200L);
         } catch (Throwable ignored) { }
+    }
+
+    /** v1276: own clips never need the download bookkeeping; received ones must still be marked local (also covers cache-generation resets). */
+    private static boolean audioWarmDoneOrSent(boolean sent, @Nullable String url) {
+        return sent || audioWarmDone(url);
     }
 
     private static boolean audioWarmDone(@Nullable String url) {
@@ -951,16 +1055,23 @@ public class MessagePagingAdapter
                 final String url = h.adlUrl;
                 if (url == null || h.canvasBindToken != h.adlToken || !h.itemView.isAttachedToWindow()) return;
                 if (audioWarmDone(url)) return;
+                // v1270: mid-fling -> wait (don't fetch rows that are only passing by)
+                final RecyclerView __rv = attachedRecyclerView;
+                if (__rv != null && __rv.getScrollState() == RecyclerView.SCROLL_STATE_SETTLING) {
+                    h.itemView.postDelayed(h.audioAutoDlRunnable, 200);
+                    return;
+                }
                 if (!downloadingMediaUrls.add(url)) return;          // already queued / running for this url
                 h.autoDlUrl = url;                                    // onViewRecycled() drops it if it never started
                 final Context app = h.itemView.getContext().getApplicationContext();
                 final int tok = h.adlToken; final String ke = h.adlKeyEnc, sd = h.adlSender, mi = h.adlMsgId;
-                MediaDownloadQueue.getInstance(app).enqueue(url, null,
+                // v1270: a bound (= on-screen) voice note goes to the FRONT lane, ahead of image/video/doc downloads
+                MediaDownloadQueue.getInstance(app).enqueuePriority(url, null,
                         () -> runAudioAutoDownload(app, h, tok, url, ke, sd, mi));
             };
         }
         h.itemView.removeCallbacks(h.audioAutoDlRunnable);
-        h.itemView.postDelayed(h.audioAutoDlRunnable, 400);
+        h.itemView.postDelayed(h.audioAutoDlRunnable, 150);   // v1270: was 400 ms (fling guard now lives in the runnable)
     }
 
     /** Runs on the queue thread: starts the (decrypting) download; the queue slot is released in audioAutoDlFinished(). */
@@ -1009,9 +1120,14 @@ public class MessagePagingAdapter
             final Context app = ctx.getApplicationContext();
             final String keyEnc = m.mediaKeyEnc, sender = m.senderId;
             final String msgId = m.messageId != null ? m.messageId : m.id;
-            com.callx.app.conversation.controllers.MediaDownloadQueue.getInstance(app).enqueue(url, null, () -> {
+            final long clipTs = m.timestamp != null ? m.timestamp : System.currentTimeMillis();
+            com.callx.app.conversation.controllers.MediaDownloadQueue.getInstance(app).enqueuePriority(url, null, () -> {   // v1270: fresh voice note = front lane
                 final com.callx.app.utils.MediaCache.Callback cb = new com.callx.app.utils.MediaCache.Callback() {
-                    @Override public void onReady(java.io.File f) { prefetchFinished(app, url, true); }
+                    @Override public void onReady(java.io.File f) {
+                        prefetchFinished(app, url, true);
+                        final MessagePagingAdapter ad = sActiveAdapter != null ? sActiveAdapter.get() : null;   // v1270
+                        if (ad != null) MEDIA_KEY_MAIN_HANDLER.post(() -> ad.noteNextClipCandidate(url, clipTs, music));
+                    }
                     @Override public void onError(String r)       { prefetchFinished(app, url, false); }
                 };
                 try {
@@ -1042,6 +1158,8 @@ public class MessagePagingAdapter
         MEDIA_KEY_MAIN_HANDLER.post(() -> {
             downloadingMediaUrls.remove(url);
             if (ok && h.canvasBindToken == myToken && h.canvasView != null) h.canvasView.setAudioDownloadState(false, null);
+            if (ok && h.canvasBindToken == myToken && h.boundMessage != null && h.boundMessage.timestamp != null)
+                noteNextClipCandidate(url, h.boundMessage.timestamp, isMusicMsg(h.boundMessage));   // v1270
         });
     }
 
@@ -3039,7 +3157,21 @@ public class MessagePagingAdapter
             new GlobalVoicePlaybackManager.Listener() {
         @Override public void onPlaybackStarted(String messageId, String chatId, String partnerUid,
                                                   String displayName, String avatarUrl, boolean outgoing) { }
-        @Override public void onPlaybackToggled(String messageId, boolean playing) { }
+        @Override public void onPlaybackToggled(String messageId, boolean playing) {
+            // v1270: pause/resume that did NOT originate here (audio-focus loss/gain, mini-player button) -> sync flag, glyph, ticks
+            if (player == null || playingVH == null || playingPos < 0 || playingPos >= getItemCount()) return;
+            if (messageId == null || !messageId.equals(midOf(getItem(playingPos)))) return;
+            if (isPlayerPlaying == playing) return;
+            isPlayerPlaying = playing;
+            setPlayPauseIcon(playingVH, playing);
+            notifyPlaybackChanged(getItem(playingPos), playing);
+            if (playing) {
+                audioPosEpoch++;
+                if (seekUpdater != null) { seekHandler.removeCallbacks(seekUpdater); cancelSeekTick(); seekHandler.post(seekUpdater); }
+            } else if (seekUpdater != null) {
+                seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
+            }
+        }
         @Override public void onPlaybackStopped(String messageId) {
             // v1240: this callback is posted to main, so it can land after a newer clip already started here
             // (e.g. detach -> notifyStopped -> user taps another bubble). Only tear down if the clip that is
@@ -4313,13 +4445,16 @@ public class MessagePagingAdapter
         ChatAvatarPrefs.ensureLoaded(recyclerView.getContext()); // v810: before the first bind
         glideRequestManager = com.bumptech.glide.Glide.with(recyclerView.getContext());
         attachedRecyclerView = recyclerView;
-        scheduleSparePlayer();   // v1269: first tap in the chat already finds a ready player
+        // v1271 PERF: spare MediaPlayer is no longer built on every chat open - only once an audio bubble actually binds (lazy).
+        sActiveAdapter = new java.lang.ref.WeakReference<>(this);   // v1270
+        GlobalVoicePlaybackManager.getInstance().attachContext(recyclerView.getContext());   // v1270: audio focus
         // Media viewer asks this adapter, at CLOSE time, where the media it is showing sits now.
         com.callx.app.utils.MediaViewerRectProvider.register(this);
         sWarmAppContext = recyclerView.getContext().getApplicationContext();
         registerGridTrim(sWarmAppContext); // v1059
         sWarmUid = currentUid;
         sWarmDecodeBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 4 : 8);
+        keptTtlMs = com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 30_000L : 120_000L;   // v1277 (#6)
         sWarmGridBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 6 : 12); // v1058
         sWarmVideoBudget.set(com.callx.app.utils.DeviceTier.isLowRamDevice(recyclerView.getContext()) ? 3 : 6); // v878/v880
         attachMediaPreloader(recyclerView);
@@ -4343,6 +4478,7 @@ public class MessagePagingAdapter
         deferredTailCount = 0;
         attachedRecyclerView = null;
         GlobalVoicePlaybackManager.getInstance().removeListener(globalPlaybackListener);
+        cancelTouchPrepare();   // v1277
 
         // WhatsApp-style persistent mini player: if a voice note is still
         // mid-playback when this chat screen goes away, do NOT stop/release
@@ -4358,6 +4494,12 @@ public class MessagePagingAdapter
         }
         player = null;
         if (sparePlayer != null) { releasePlayerAsync(sparePlayer); sparePlayer = null; }   // v1255
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(spareLazyRunnable); spareLazyPosted = false;   // v1271
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextPrepRunnable);   // v1270
+        dropNextClip();
+        dropKeptPlayer();   // v1275
+        nextCandPath = null; nextCandTs = -1L; nextCandMusic = false;
+        if (sActiveAdapter != null && sActiveAdapter.get() == this) sActiveAdapter = null;
         playingVH = null;
         playingPos = -1;
         seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
@@ -7602,6 +7744,21 @@ public class MessagePagingAdapter
             }
 
             @Override
+            public void onAudioPlayDown() {   // v1271 PERF (#1): prepare-on-touch-down
+                final Message dm = h.boundMessage;
+                if (dm == null || !"audio".equals(dm.type)) return;
+                final String du = dm.mediaUrl != null ? dm.mediaUrl : dm.text;
+                // v1277: ~50 ms later, and only if the finger is still a tap (cancelled by onAudioPlayCancel on MOVE past slop /
+                // CANCEL / UP) - a scroll that merely starts on a song bubble no longer drops the ready clip or builds a player.
+                if (du != null && !du.isEmpty()) scheduleTouchPrepare(du, dm.timestamp, isMusicMsg(dm));
+            }
+
+            @Override
+            public void onAudioPlayCancel() {   // v1277
+                cancelTouchPrepare();
+            }
+
+            @Override
             public void onAudioPlayPauseClick() {
                 Message m = h.boundMessage;
                 if (m == null) return;
@@ -9385,6 +9542,7 @@ public class MessagePagingAdapter
             // recorded voice note -> unchanged waveform bubble. Same playback engine either way.
             // v1256 PERF: kind / title / seed are memoised on the Message - no per-bind scan, substring or concat.
             final boolean audioIsMusic = isMusicMsg(m);
+            // v1276: spare MediaPlayer no longer built at bind - it is refilled after the first tap starts (prepListener post / takePlayer)
             if (audioIsMusic) {
                 ensureMusicBindStrings(m);
                 cv.bindAudio(m.cachedMusicSeed, timeStr, sent, isRead, isDelivered, m.cachedMusicTitle, m.cachedMusicDurText);
@@ -9409,6 +9567,15 @@ public class MessagePagingAdapter
             // and flips the bubble to "local" if the file is actually there.
             boolean audioNeedsDownload = false;
             String audioSizeLabel = null;
+            // v1276 PERF: identical rebind (reaction / tick / payload) of a clip that was already local -> skip all bookkeeping below
+            if (h.audioFastMsg == m && aUrl != null && aUrl.equals(h.audioFastUrl) && audioWarmDoneOrSent(sent, aUrl)) {
+                // state already applied on the view by the previous full pass
+            } else {
+            android.os.Trace.beginSection("AudioBind#bookkeeping");   // v1277 (#5)
+            try {
+            h.audioFastMsg = null; h.audioFastUrl = null;
+            if (aUrl != null && !aUrl.isEmpty() && !sent && m.timestamp != null)
+                noteRecentAudio(ctx, aUrl, m.timestamp, audioIsMusic);   // v1274 (#6): feeds the post-generation-bump re-warm
             if (aUrl != null && !aUrl.isEmpty() && !sent && !audioWarmDone(aUrl)) {
                 final java.io.File cachedAudio = getCachedFileMemoOnly(aUrl);
                 if (cachedAudio != null) {
@@ -9421,7 +9588,10 @@ public class MessagePagingAdapter
                             if (getCachedFileFast(ctx, aUrl) == null) return;
                             markAudioWarm(aUrl);
                             BubbleBitmapPipeline.postMain(() -> {
-                                if (h.canvasBindToken == myToken) cv.setAudioDownloadState(false, null);
+                                if (h.canvasBindToken == myToken) {
+                                    cv.setAudioDownloadState(false, null);
+                                    if (m.timestamp != null) noteNextClipCandidate(aUrl, m.timestamp, audioIsMusic);   // v1274 (#6)
+                                }
                             });
                         });
                     }
@@ -9431,6 +9601,12 @@ public class MessagePagingAdapter
                 }
             }
             cv.setAudioDownloadState(audioNeedsDownload, audioSizeLabel);
+            // v1270 PERF: a received, already-local voice note is a candidate for "the clip the user taps next" (memo lookup only)
+            if (!sent && !audioNeedsDownload && aUrl != null && !aUrl.isEmpty() && m.timestamp != null)
+                noteNextClipCandidate(aUrl, m.timestamp, audioIsMusic);   // v1271: songs too (voice note wins when both exist)
+            if (!audioNeedsDownload && aUrl != null && !aUrl.isEmpty()) { h.audioFastMsg = m; h.audioFastUrl = aUrl; }
+            } finally { android.os.Trace.endSection(); }   // v1277 (#5)
+            }   // v1276 end of skippable block
         } else if (isGif) {
             // ── v59: GIF Canvas bubble ────────────────────────────────────────
             // Reuses the single-image slot (same 180dp square, same download-gate)
@@ -11700,7 +11876,7 @@ public class MessagePagingAdapter
     /** MediaPlayer.stop()/release() can block for tens of ms — never do it on the tap's main-thread path. */
     private static void releasePlayerAsync(@Nullable MediaPlayer p) {
         if (p == null) return;
-        com.callx.app.utils.AppBgExecutor.execute(() -> {
+        AUDIO_REL_EXEC.execute(() -> {   // v1275: stop()+release() are binder calls - own thread, never in the tap/prepare queues
             try { p.stop(); } catch (Exception ignored) { }
             try { p.release(); } catch (Exception ignored) { }
         });
@@ -11802,6 +11978,11 @@ public class MessagePagingAdapter
     }
 
     private void toggleAudio(@NonNull VH h, String url, int position) {
+        android.os.Trace.beginSection("AudioTap#toggle");   // v1277 (#5)
+        try { toggleAudioImpl(h, url, position); } finally { android.os.Trace.endSection(); }
+    }
+
+    private void toggleAudioImpl(@NonNull VH h, String url, int position) {
         if (url == null || url.isEmpty() || position < 0) return;   // v1257: never start a load without a source
         if (playingPos == position && player != null && isPlayerPlaying) {
             player.pause();
@@ -11817,6 +11998,8 @@ public class MessagePagingAdapter
                 && playingVH == h && seekUpdater != null) {
             try {
                 audioPosEpoch++;   // seek-tick anchor must resync: elapsedRealtime kept running while paused
+                GlobalVoicePlaybackManager.getInstance().setFocusMusic(getItem(position) != null && isMusicMsg(getItem(position)));   // v1277: songs = MUSIC/GAIN, voice = SPEECH/TRANSIENT
+                GlobalVoicePlaybackManager.getInstance().requestFocus();   // v1270
                 player.start();
                 isPlayerPlaying = true;
                 setPlayPauseIcon(h, true);
@@ -11862,7 +12045,7 @@ public class MessagePagingAdapter
         // v1257 UI: not instantly playable -> spinner ring on the song glyph until MediaPlayer is prepared
         if (h.canvasView != null && audioMsg != null && isMusicMsg(audioMsg)) h.canvasView.setAudioBuffering(true);
         final String uid = currentUid;
-        FILE_CHECK_EXEC.execute(() -> {
+        AUDIO_TAP_EXEC.execute(() -> {
             final java.io.File cached = getCachedFileFast(tctx, url);
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
                 if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
@@ -12068,11 +12251,179 @@ public class MessagePagingAdapter
     }
 
     // v1255 PERF: one idle MediaPlayer is kept ready so a tap never pays the constructor (binder into mediaserver) on the main thread.
+    // ── v1270 PERF: prepare-ahead ────────────────────────────────────────────────────────────────────────────────
+    // The most likely next tap (newest received, already-local voice note on screen) is setDataSource()+prepared on a
+    // background thread while the chat is idle. Tapping it then only costs start(). Single slot, dropped on detach, after
+    // 2 min unused, and whenever a newer candidate shows up.
+    private static final class NextClip {
+        final String path; volatile MediaPlayer mp; volatile boolean ready, dead; volatile int durationMs;
+        NextClip(String p) { path = p; }
+    }
+    private static volatile java.lang.ref.WeakReference<MessagePagingAdapter> sActiveAdapter;
+    private volatile NextClip nextClip;
+    private NextClip lastConsumedClip;   // v1275: its durationMs is read once by the tap that consumed it
+    private String nextCandPath;
+    private long nextCandTs = -1L;
+    private boolean nextCandMusic;   // v1271
+    private String currentClipPath;
+    private int lastTapKind = 0;   // v1277 (#4): 0 = no tap yet, 1 = song, 2 = voice note
+    private final Runnable nextPrepRunnable = new Runnable() { @Override public void run() { prepareNextClipNow(); } };
+    private final Runnable nextExpireRunnable = new Runnable() { @Override public void run() { dropNextClip(); nextCandPath = null; nextCandTs = -1L; nextCandMusic = false; } };
+
+    /** Main thread. Cheap: memo lookup + two field writes; the real work is debounced. */
+    private void noteNextClipCandidate(@NonNull String url, long ts, boolean music) {
+        if (attachedRecyclerView == null) return;
+        final java.io.File f = getCachedFileMemoOnly(url);
+        if (f == null) return;
+        final String path = f.getAbsolutePath();
+        if (path.equals(nextCandPath)) return;
+        if (path.equals(keptPath)) return;   // v1275: already parked, start()-only
+        // v1271: a voice note always beats a song as the candidate; among the same kind the NEWEST wins.
+        // v1277 (#4): once the user has tapped a clip in this chat, the kind they tapped LAST (song vs voice) wins instead -
+        // a song-listener's visible song is no longer pushed out by a newer voice note.
+        if (nextCandPath != null) {
+            if (lastTapKind != 0 && music != nextCandMusic) {
+                if (music != (lastTapKind == 1)) return;   // candidate is the kind they do not use -> keep the current one
+                nextCandTs = -1L;                          // candidate is their kind -> replaces the other kind
+            } else if (lastTapKind == 0 && music && !nextCandMusic) return;
+            else if (lastTapKind == 0 && !music && nextCandMusic) nextCandTs = -1L;
+            else if (ts < nextCandTs) return;
+        }
+        if (player != null && path.equals(currentClipPath)) return;   // that one is already playing / loaded
+        nextCandPath = path; nextCandTs = ts; nextCandMusic = music;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextPrepRunnable);
+        MEDIA_KEY_MAIN_HANDLER.postDelayed(nextPrepRunnable, 350);
+    }
+
+    // v1277 PERF (#1): touch-down prepare is debounced - a finger that turns into a scroll cancels it before any player is built.
+    private static final long TOUCH_PREP_DELAY_MS = 50L;
+    private String touchPrepUrl; private Long touchPrepTs; private boolean touchPrepMusic;
+    private final Runnable touchPrepRunnable = new Runnable() {
+        @Override public void run() {
+            final String u = touchPrepUrl;
+            touchPrepUrl = null;
+            if (u != null) prepareClipOnTouch(u, touchPrepTs, touchPrepMusic);
+        }
+    };
+    private void scheduleTouchPrepare(@NonNull String url, @Nullable Long ts, boolean music) {
+        touchPrepUrl = url; touchPrepTs = ts; touchPrepMusic = music;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(touchPrepRunnable);
+        MEDIA_KEY_MAIN_HANDLER.postDelayed(touchPrepRunnable, TOUCH_PREP_DELAY_MS);
+    }
+    private void cancelTouchPrepare() {
+        touchPrepUrl = null;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(touchPrepRunnable);
+    }
+
+    /** v1271 PERF (#1): main thread, memo lookup only. Finger down on a local clip's play zone -> prepare THAT clip now. */
+    private void prepareClipOnTouch(@NonNull String url, @Nullable Long ts, boolean music) {
+        if (attachedRecyclerView == null) return;
+        final java.io.File f = getCachedFileMemoOnly(url);
+        if (f == null) return;
+        final String path = f.getAbsolutePath();
+        if (player != null && path.equals(currentClipPath)) return;   // already loaded (paused / playing)
+        if (path.equals(keptPath)) return;   // v1275
+        final NextClip cur = nextClip;
+        if (cur != null && path.equals(cur.path) && !cur.dead) return;   // already preparing / ready
+        nextCandPath = path; nextCandMusic = music; nextCandTs = ts != null ? ts : -1L;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextPrepRunnable);
+        prepareNextClipNow();
+    }
+
+    private void prepareNextClipNow() {
+        final String path = nextCandPath;
+        final RecyclerView rv = attachedRecyclerView;
+        if (path == null || rv == null) return;
+        if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {      // never compete with a scroll
+            MEDIA_KEY_MAIN_HANDLER.postDelayed(nextPrepRunnable, 400);
+            return;
+        }
+        final NextClip cur = nextClip;
+        if (cur != null && path.equals(cur.path) && !cur.dead) return;    // already preparing / ready
+        dropNextClip();
+        final NextClip nc = new NextClip(path);
+        nextClip = nc;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextExpireRunnable);
+        MEDIA_KEY_MAIN_HANDLER.postDelayed(nextExpireRunnable, 120_000L);
+        final Context app = rv.getContext().getApplicationContext();
+        AUDIO_PREP_EXEC.execute(() -> {
+            MediaPlayer mp = null;
+            try {
+                if (nc.dead) return;
+                mp = new MediaPlayer();   // no Looper on this thread -> events arrive on the main looper
+                mp.setOnPreparedListener(x -> {
+                    if (nc.dead) return;
+                    nc.ready = true;
+                    // v1275 (#4): getDuration() is a binder call - read it off the main thread so the tap's prepared body skips it
+                    AUDIO_PREP_EXEC.execute(() -> { try { if (!nc.dead) nc.durationMs = x.getDuration(); } catch (Throwable ignored) { } });
+                });
+                mp.setOnErrorListener((x, w, e) -> { nc.dead = true; return true; });
+                if (path.startsWith("content://") || path.startsWith("file://")) {
+                    mp.setDataSource(app, android.net.Uri.parse(path));
+                } else {
+                    final java.io.File f = new java.io.File(path);
+                    if (!f.exists()) { nc.dead = true; mp.release(); return; }
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) { mp.setDataSource(fis.getFD()); }
+                }
+                nc.mp = mp;
+                if (nc.dead) { nc.mp = null; releasePlayerAsync(mp); return; }   // dropped while we were building
+                mp.prepareAsync();
+            } catch (Throwable t) {
+                nc.dead = true;
+                if (mp != null) { nc.mp = null; releasePlayerAsync(mp); }
+            }
+        });
+    }
+
+    /** Main thread (or any): invalidates + releases the prepared-ahead player. */
+    private void dropNextClip() {
+        final NextClip n = nextClip;
+        nextClip = null;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextExpireRunnable);
+        if (n == null) return;
+        n.dead = true;
+        final MediaPlayer m = n.mp;
+        if (m != null) { n.mp = null; releasePlayerAsync(m); }
+    }
+
+    // v1275 PERF (#3): a finished clip's player is parked (seekTo(0), listeners cleared) instead of released, so tapping the SAME
+    // clip again is start()-only. Dropped after 2 min, on detach, or when a different clip needs the slot.
+    private MediaPlayer keptPlayer;
+    private long keptTtlMs = 120_000L;   // v1277 (#6): 30 s on low-RAM devices (set at attach) - a parked decoder is the costly part
+    private String keptPath;
+    private int keptDurationMs;
+    private final Runnable keptExpireRunnable = new Runnable() { @Override public void run() { dropKeptPlayer(); } };
+
+    private void dropKeptPlayer() {
+        final MediaPlayer k = keptPlayer;
+        keptPlayer = null; keptPath = null; keptDurationMs = 0;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(keptExpireRunnable);
+        if (k != null) releasePlayerAsync(k);
+    }
+
     private MediaPlayer sparePlayer;
     private boolean spareBuilding = false;
+    private boolean spareLazyPosted = false;   // v1271
+    private final Runnable spareLazyRunnable = new Runnable() {
+        @Override public void run() {
+            spareLazyPosted = false;
+            final RecyclerView rv = attachedRecyclerView;
+            if (rv == null || sparePlayer != null || spareBuilding) return;
+            final NextClip nc = nextClip;
+            if (nc != null && !nc.dead) return;   // v1276: prepare-ahead owns the first tap; spare is re-requested after that tap starts (no 2.5 s polling)
+            if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) { spareLazyPosted = true; MEDIA_KEY_MAIN_HANDLER.postDelayed(this, 400); return; }
+            scheduleSparePlayer();
+        }
+    };
+    /** v1271 PERF: first audio bind -> build the spare ~600 ms later, only when idle and only if prepare-ahead did not take the slot. */
+    private void lazyScheduleSparePlayer() {
+        if (sparePlayer != null || spareBuilding || spareLazyPosted || attachedRecyclerView == null) return;
+        spareLazyPosted = true;
+        MEDIA_KEY_MAIN_HANDLER.postDelayed(spareLazyRunnable, 600L);
+    }
     private MediaPlayer takePlayer() {
         final MediaPlayer sp = sparePlayer;
-        if (sp != null) { sparePlayer = null; scheduleSparePlayer(); return sp; }   // v1269: refill right away
+        if (sp != null) { sparePlayer = null; lazyScheduleSparePlayer(); return sp; }   // v1275: refill idle (~600 ms later), not in the start() window
         return new MediaPlayer();
     }
     /** v1269 PERF: the spare is now built on a background thread (no Looper there -> MediaPlayer events still go to the main
@@ -12080,7 +12431,7 @@ public class MessagePagingAdapter
     private void scheduleSparePlayer() {
         if (sparePlayer != null || spareBuilding || attachedRecyclerView == null) return;
         spareBuilding = true;
-        com.callx.app.utils.AppBgExecutor.execute(() -> {
+        AUDIO_PREP_EXEC.execute(() -> {
             MediaPlayer mp = null;
             try { mp = new MediaPlayer(); } catch (Throwable ignored) { mp = null; }
             final MediaPlayer built = mp;
@@ -12188,7 +12539,30 @@ public class MessagePagingAdapter
                 resetAudioUi(playingVH);
             }
             if (player != null) { releasePlayerAsync(player); }
-            player = takePlayer();   // v1255: pre-built spare when available
+            // v1270 PERF: the clip the user taps was prepared ahead (idle, bg thread) -> only start() is left.
+            MediaPlayer preparedAhead = null;
+            {
+                final NextClip nc = nextClip;
+                if (nc != null && path.equals(nc.path)) {
+                    final MediaPlayer pm = nc.mp;
+                    if (ds == null && !nc.dead && nc.ready && pm != null) { nc.mp = null; nc.dead = true; nextClip = null; preparedAhead = pm; lastConsumedClip = nc; }
+                    else if (nc.dead) dropNextClip();
+                }
+            }
+            // v1275 (#3): replay of the clip that just finished -> parked player, already at 0
+            int preDurTmp = 0;
+            if (preparedAhead == null && ds == null && keptPlayer != null && path.equals(keptPath)) {
+                preparedAhead = keptPlayer; preDurTmp = keptDurationMs;
+                keptPlayer = null; keptPath = null; keptDurationMs = 0;
+                MEDIA_KEY_MAIN_HANDLER.removeCallbacks(keptExpireRunnable);
+            } else if (preparedAhead != null) {
+                final NextClip nc0 = lastConsumedClip; preDurTmp = nc0 != null ? nc0.durationMs : 0;
+            }
+            final int preDur = preDurTmp;
+            final MediaPlayer preReady = preparedAhead;
+            player = preparedAhead != null ? preparedAhead : takePlayer();   // v1255: pre-built spare when available
+            currentClipPath = path;   // v1270
+            { final Message __tm = getItem(position); if (__tm != null) lastTapKind = isMusicMsg(__tm) ? 1 : 2; }   // v1277 (#4)
             playerPrepared = false;   // v1269
             playingDurationMs = 0;            // v981: new clip - never seek with the previous clip's duration
             pendingAudioSeekFraction = -1f;
@@ -12222,16 +12596,15 @@ public class MessagePagingAdapter
                     && __voiceMsg.voiceUrl != null && !__voiceMsg.voiceUrl.isEmpty();
             
             final MediaPlayer newPlayer = player;   // v1240: setDataSource/prepareAsync are queued after the listeners below
-            player.setOnPreparedListener(mp -> {
+            final MediaPlayer.OnPreparedListener prepListenerBody = mp -> {
                 // v1238: speed is sticky — keep the last chosen speed for the next clip and just show it
                 final String speedLbl = speedLabelFor(currentPlaybackSpeed);
                 if (h.btnAudioSpeed != null) h.btnAudioSpeed.setText(speedLbl);
                 if (h.canvasView != null) { h.canvasView.setVoiceSpeedLabel(speedLbl); h.canvasView.setAudioSpeedLabel(speedLbl); }
-                mp.start();
+                mp.start();   // v1271: start first - audio focus (binder) moved after it, see the post below
                 isPlayerPlaying = true;
                 if (player == mp) playerPrepared = true;   // v1269
                 if (h.canvasView != null) h.canvasView.setAudioBuffering(false);   // v1257
-                scheduleSparePlayer();   // v1255
                 if (pendingStartSeekPos == position && pendingStartSeekFraction >= 0f
                         && android.os.SystemClock.elapsedRealtime() - pendingStartSeekAt < 20_000L) {
                     final int pd = mp.getDuration();
@@ -12249,15 +12622,23 @@ public class MessagePagingAdapter
                     } catch (Exception ignored) {}
                 }
                 setPlayPauseIcon(h, true);
-                notifyPlaybackChanged(getItem(position), true);
-                // WhatsApp-style persistent mini player: register this MediaPlayer +
-                // metadata as the app-wide "currently playing voice note" so it
-                // survives leaving this chat screen (see onDetachedFromRecyclerView).
-                GlobalVoicePlaybackManager.getInstance().notifyStarted(
-                        mp, __voiceMid, chatId, __voicePartnerUid, __voiceName, __voiceAvatar, __outgoing);
+                // v1271 PERF (#3): everything that is not "sound + icon" runs one message later, so the frame that shows
+                // the pause glyph is not delayed by listener fan-out, the mini-player register or the audio-focus binder.
+                MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                    if (player != mp) return;   // a newer tap already replaced this clip
+                    notifyPlaybackChanged(getItem(position), true);
+                    // WhatsApp-style persistent mini player: register this MediaPlayer +
+                    // metadata as the app-wide "currently playing voice note" so it
+                    // survives leaving this chat screen (see onDetachedFromRecyclerView).
+                    GlobalVoicePlaybackManager.getInstance().notifyStarted(
+                            mp, __voiceMid, chatId, __voicePartnerUid, __voiceName, __voiceAvatar, __outgoing);
+                    GlobalVoicePlaybackManager.getInstance().setFocusMusic(__isMusic);   // v1277
+                    GlobalVoicePlaybackManager.getInstance().requestFocus();   // v1270: call / music aware (after notifyStarted)
+                    lazyScheduleSparePlayer();   // v1275 (#2): refill the spare idle, never while playback is starting
+                });
                 // FIX: SeekBar live progress update — runs every 250ms while playing
                 if (h.seekAudio != null || h.canvasView != null) {
-                    final int durationMs = mp.getDuration();
+                    final int durationMs = (preDur > 0 && mp == preReady) ? preDur : mp.getDuration();   // v1275 (#4)
                     playingDurationMs = durationMs;
                     if (__isMusic && h.canvasView != null && durationMs > 0
                             && (__voiceMsg.duration == null || __voiceMsg.duration <= 0)) {
@@ -12354,7 +12735,12 @@ public class MessagePagingAdapter
                         });
                     }
                 }
-            });
+            };
+            final MediaPlayer.OnPreparedListener prepListener = mp -> {   // v1277 (#5): Perfetto section around the whole prepared body
+                android.os.Trace.beginSection("AudioTap#prepared");
+                try { prepListenerBody.onPrepared(mp); } finally { android.os.Trace.endSection(); }
+            };
+            player.setOnPreparedListener(prepListener);
             player.setOnCompletionListener(mp -> {
                 isPlayerPlaying = false;
                 notifyPlaybackChanged(getItem(position), false);
@@ -12362,8 +12748,30 @@ public class MessagePagingAdapter
                 playingPos = -1;
                 seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
                 resetAudioUi(h);
-                releasePlayerAsync(mp);   // v1240: release() off the main thread
                 player = null;
+                // v1275 PERF (#3): park the finished player (seekTo(0), listeners cleared) -> replay is start()-only.
+                boolean parked = false;
+                if (ds == null && attachedRecyclerView != null && !path.startsWith("http")) {
+                    try {
+                        mp.setOnPreparedListener(null); mp.setOnCompletionListener(null);
+                        mp.setOnErrorListener((x, w, e) -> true);
+                        mp.seekTo(0);
+                        final MediaPlayer old = keptPlayer;
+                        keptPlayer = mp; keptPath = path; keptDurationMs = playingDurationMs;
+                        if (old != null && old != mp) releasePlayerAsync(old);
+                        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(keptExpireRunnable);
+                        MEDIA_KEY_MAIN_HANDLER.postDelayed(keptExpireRunnable, keptTtlMs);
+                        parked = true;
+                    } catch (Throwable t) { parked = false; keptPlayer = null; keptPath = null; }
+                }
+                if (!parked) releasePlayerAsync(mp);   // v1240: release() off the main thread
+                // v1271 PERF (#2): replay of the clip that just finished = most likely next tap -> prepare it ahead again
+                // (only when the prepare-ahead slot is free, so a newer candidate is never evicted).
+                if (!parked && ds == null && nextClip == null && attachedRecyclerView != null && !path.startsWith("http")) {
+                    nextCandPath = path; nextCandMusic = __isMusic; nextCandTs = -1L;
+                    MEDIA_KEY_MAIN_HANDLER.removeCallbacks(nextPrepRunnable);
+                    MEDIA_KEY_MAIN_HANDLER.postDelayed(nextPrepRunnable, 500);
+                }
             });
             player.setOnErrorListener((mp, what, extra) -> {
                 android.util.Log.e("AudioPlay", "Error: " + what + " extra: " + extra + " path: " + path);
@@ -12386,7 +12794,11 @@ public class MessagePagingAdapter
             // v1240: file open + setDataSource (binder into mediaserver) + prepareAsync were ~tens of ms on the main
             // thread right after a tap. Listeners are already set above, so the prepared/error events (always
             // delivered on the main looper - this MediaPlayer was created on main) can't be missed.
-            com.callx.app.utils.AppBgExecutor.execute(() -> {
+            if (preparedAhead != null) {
+                prepListener.onPrepared(preparedAhead);   // v1270: already prepared -> run the "prepared" body right now
+                return;
+            }
+            AUDIO_TAP_EXEC.execute(() -> {   // v1275 (#1): own tap thread, not the shared AppBgExecutor pool
                 try {
                     if (ds != null) {
                         newPlayer.setDataSource(ds);   // v1255: on-demand chunk-decrypting stream
@@ -14723,6 +15135,7 @@ public class MessagePagingAdapter
         String autoDlUrl;
         // v1256: reusable audio auto-download post (see scheduleAudioAutoDownload)
         Runnable audioAutoDlRunnable;
+        Message audioFastMsg; String audioFastUrl;   // v1276: last audio bind that ended 'local, nothing pending' -> identical rebind skips the whole bookkeeping block
         String adlUrl, adlKeyEnc, adlSender, adlMsgId;
         int adlToken;
         // v425 PERF: lazily-inflated legacy voice/caption overlay — see
