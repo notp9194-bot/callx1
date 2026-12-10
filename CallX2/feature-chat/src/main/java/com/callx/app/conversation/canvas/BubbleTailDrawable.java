@@ -44,11 +44,6 @@ final class BubbleTailDrawable extends Drawable {
     private float shadowDy;
     private float radius;
     private float density = -1f;
-    /** v926: set by the chat while the list is flinging (SCROLL_STATE_SETTLING). Written on main only. */
-    static volatile boolean sFastScroll;
-    /** v926: true when a shadow draw was skipped during a fling -> visible rows need one idle re-draw. */
-    static volatile boolean sShadowSkipped;
-
     BubbleTailDrawable(boolean sent, boolean tail) {
         this.sent = sent;
         this.tail = tail;
@@ -81,12 +76,13 @@ final class BubbleTailDrawable extends Drawable {
         raw.lineTo(overlap * k, 0f);               // along the top edge, into the body
         raw.lineTo(overlap * k, th);
         raw.lineTo(0f, th);                        // down the body's side edge
-        raw.cubicTo(0f, th * 0.55f, -tw * 0.30f * k, th * 0.14f, -tw * k, 0f);   // concave swoosh back to the tip
+        // v1323: WhatsApp-style — near-straight, only slightly concave diagonal back to the tip.
+        raw.cubicTo(0f, th * 0.70f, -tw * 0.15f * k, th * 0.20f, -tw * k, 0f);
         raw.close();
         // Bake a slightly rounded tip once (a path effect at draw time would be CPU work per frame).
         final Paint bake = new Paint(Paint.ANTI_ALIAS_FLAG);
         bake.setStyle(Paint.Style.FILL);
-        bake.setPathEffect(new CornerPathEffect(tw * 0.22f));
+        bake.setPathEffect(new CornerPathEffect(overlap * 1.2f));   // v1323: ~1.2dp tip (overlap == 1dp)
         tailPath.reset();
         bake.getFillPath(raw, tailPath);
 
@@ -106,13 +102,8 @@ final class BubbleTailDrawable extends Drawable {
         // The fused patch is only valid while the corner radius isn't clamped by a tiny bubble.
         final boolean fused = tail && patchOk && r == radius;
         if (shadow) {                                  // soft 1dp edge under the bubble body, drawn first
-            if (sFastScroll) {
-                sShadowSkipped = true;                 // v926: skipped mid-fling; host re-invalidates on idle
-            } else {
-                // v926: body only — the 10%-black tail shadow is invisible, and skipping it saves a
-                // save/translate/drawPath/restore per light tail bubble.
-                c.drawRoundRect(b.left, b.top + shadowDy, b.right, b.bottom + shadowDy, r, r, shadowPaint);
-            }
+            // v1324: fling shadow-skip removed (disabled since v936) — no volatile read / branch per bubble.
+            c.drawRoundRect(b.left, b.top + shadowDy, b.right, b.bottom + shadowDy, r, r, shadowPaint);
         }
         drawShape(c, b.left, b.top, b.right, b.bottom, r, fused, paint);
     }

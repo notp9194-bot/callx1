@@ -314,14 +314,6 @@ public class MessageBubbleCanvasView extends View {
         sCpxDensity = density;
     }
 
-    /** v926: chat list tells the bubbles it is flinging, so light bubbles skip their 1dp shadow. */
-    public static void setFastScroll(boolean fling) { BubbleTailDrawable.sFastScroll = fling; }
-    /** True once if any shadow was skipped since the last call (caller then invalidates visible rows). */
-    public static boolean consumeShadowSkipped() {
-        if (!BubbleTailDrawable.sShadowSkipped) return false;
-        BubbleTailDrawable.sShadowSkipped = false;
-        return true;
-    }
     static final float REPLY_SENDER_SIZE_SP  = 12f;
     static final float REPLY_TEXT_SIZE_SP    = 13f;
     static final float REPLY_THUMB_SIZE_DP   = 40f;
@@ -2062,8 +2054,8 @@ public class MessageBubbleCanvasView extends View {
     // from one sender draws it (set by the adapter). Layout never depends on it — the
     // tail room is always reserved (see TAIL_W_DP in onMeasure) so bodies stay aligned.
     private boolean bubbleTailShown = false;
-    static final float TAIL_W_DP = 12f;
-    static final float TAIL_H_DP = 18f;
+    static final float TAIL_W_DP = 8f;    // v1323: was 12 (WhatsApp-style small tail)
+    static final float TAIL_H_DP = 12f;   // v1323: was 18
 
     /** Public (adapter lives in another package; MediaRenderer also squares the media corner on the tail side while true. */
     public boolean isBubbleTailShown() { return bubbleTailShown; }
@@ -2214,6 +2206,15 @@ public class MessageBubbleCanvasView extends View {
         return Math.round((isMedia || isMediaGroup ? MEDIA_TIGHT_INSET_DP : REPLY_MARGIN_DP) * density);
     }
     int replyBoxHeight = 0;
+
+    /** v1322: plain-text bubble under a reply box: the box's own 4dp bottom margin is the only gap (WhatsApp-style). */
+    static final float REPLY_TEXT_TOP_PAD_DP = 4f;
+    /** v1322: text-block top pad. 4dp below a reply box, normal vPad (8dp) otherwise. */
+    private int textTopPadPx() {
+        return hasReply ? Math.round(REPLY_TEXT_TOP_PAD_DP * density) : Math.round(V_PADDING_DP * density);
+    }
+    /** v1322: extra box->text gap for plain-text bubbles (0; was REPLY_GAP_TO_MESSAGE_DP = 2dp). */
+    private int textReplyGapPx() { return 0; }
 
     // ── Media (image) bubble state ───────────────────────────────────
     boolean isMedia = false;
@@ -3637,8 +3638,7 @@ public class MessageBubbleCanvasView extends View {
         readMoreRect.setEmpty();
         final int hPad = Math.round(H_PADDING_DP * density);
         final int vPad = Math.round(V_PADDING_DP * density);
-        final int replyGapR = hasReply ? Math.round(REPLY_GAP_TO_MESSAGE_DP * density) : 0;   // v893
-        final float textBlockTop = bubbleTop + replyBoxHeight + replyGapR + vPad;
+        final float textBlockTop = bubbleTop + replyBoxHeight + textReplyGapPx() + textTopPadPx();   // v1322
         if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();   // v893
         // v891: the node holds the "Read more" glyphs, but the tap rect is per-view live state -> set it without drawing.
         if (hasLongText) layoutReadMoreRect(bubbleLeft + hPad, textBlockTop + textLayout.getHeight());
@@ -10028,8 +10028,8 @@ public class MessageBubbleCanvasView extends View {
             // When hasLongText add an extra strip for the "Read more ▼" /
             // "Read less ▲" link — placed between the text block and the footer.
             int readMoreRowH = hasLongText ? Math.round(READ_MORE_ROW_HEIGHT_DP * density) : 0;
-            bubbleHeight = replyBoxHeight + replyGap + textLayout.getHeight()
-                    + linkGapTop + linkCardHeight + vPad * 2
+            bubbleHeight = replyBoxHeight + textReplyGapPx() + textTopPadPx() + textLayout.getHeight()
+                    + linkGapTop + linkCardHeight + vPad   // v1322: top pad is 4dp under a reply box
                     + (footerInlineWithText ? 0 : footerHeight)
                     + readMoreRowH;
         }
@@ -11028,8 +11028,7 @@ public class MessageBubbleCanvasView extends View {
         } else if (isFileBubble) {
             drawFileBubbleWithOptionalCache(canvas);
         } else {
-            int replyGap = replyGapPx();
-            float textBlockTop = bubbleTop + replyBoxHeight + replyGap + vPad;
+            float textBlockTop = bubbleTop + replyBoxHeight + textReplyGapPx() + textTopPadPx();   // v1322
             canvas.save();
             canvas.translate(bubbleLeft + hPad, textBlockTop);
             textLayout.draw(canvas);
@@ -11074,9 +11073,8 @@ public class MessageBubbleCanvasView extends View {
         if (textLayout == null || !isPlainTextBubble()) return;
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
-        int replyGap = replyGapPx();
         canvas.save();
-        canvas.translate(bubbleLeft + hPad, bubbleTop + replyBoxHeight + replyGap + vPad);
+        canvas.translate(bubbleLeft + hPad, bubbleTop + replyBoxHeight + textReplyGapPx() + textTopPadPx());   // v1322
         drawSearchHighlight(canvas);
         canvas.restore();
     }
