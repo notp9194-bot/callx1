@@ -32,7 +32,7 @@ final class GroupSenderTextMetrics {
     static final byte ROLE_ADMIN = 1;
     static final byte ROLE_CREATOR = 2;
     /** Pill text by role; index 0 = no pill. Shared constants -> setter compares by identity. */
-    static final String[] ROLE_LABEL = {null, "Admin", "Owner"}   // v1334: Telegram naming (creator == owner);
+    static final String[] ROLE_LABEL = {null, "Admin", "Owner"};   // v1334: Telegram naming (creator == owner)
 
     private GroupSenderTextMetrics() {}
 
@@ -53,7 +53,7 @@ final class GroupSenderTextMetrics {
     }
 
     // ── badge widths (main thread) ───────────────────────────────────────────
-    private static float sBadgeSize = -1f;
+    private static volatile float sBadgeSize = -1f;   // v1335: written last (volatile) so a bg prime is visible to main
     private static final float[] BADGE_W = new float[3];
 
     static float badgeWidth(TextPaint p, byte role) {
@@ -66,6 +66,13 @@ final class GroupSenderTextMetrics {
             sBadgeSize = s;
         }
         return BADGE_W[role];
+    }
+
+    /** Any thread: pre-publish the pill label widths measured off-thread (same paint size/typeface as the view). */
+    static synchronized void primeBadge(float size, float adminW, float ownerW) {
+        if (sBadgeSize == size) return;
+        BADGE_W[0] = 0f; BADGE_W[ROLE_ADMIN] = adminW; BADGE_W[ROLE_CREATOR] = ownerW;
+        sBadgeSize = size;
     }
 
     static byte roleFromLabel(@Nullable String label) {

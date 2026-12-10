@@ -1360,6 +1360,7 @@ public class MessageBubbleCanvasView extends View {
         final String[] labels = { GroupSenderTextMetrics.ROLE_LABEL[GroupSenderTextMetrics.ROLE_ADMIN],
                                   GroupSenderTextMetrics.ROLE_LABEL[GroupSenderTextMetrics.ROLE_CREATOR] };
         final float[] widths = { bp.measureText(labels[0]) + 2f * padH, bp.measureText(labels[1]) + 2f * padH };
+        GroupSenderTextMetrics.primeBadge(badgeSize, widths[0] - 2f * padH, widths[1] - 2f * padH);
         GroupBadgePillCache.prebake(bp, GROUP_SENDER_NAME_PALETTE, roles, labels, widths, pillH,
                 pillH / 2f - (bfm.ascent + bfm.descent) / 2f, padH, GROUP_BADGE_BG_ALPHA);
         sPillsBakedFor = badgeSize;
@@ -2248,6 +2249,10 @@ public class MessageBubbleCanvasView extends View {
     boolean nameInside = false;
     int nameInH = 0;
     int headH = 0;
+    /** v1335: bubble width (px) before the name row could widen it, from the last measure of THIS content. */
+    private int nameBaseBubbleW = 0;
+    /** v1335: last name-row need (px) the setters saw — lets a name/role change skip the full size signature. */
+    private int nameLastNeedW = 0;
     static final float NAME_IN_TOP_PAD_DP = 6f;
     static final float NAME_IN_GAP_DP = 3f;
     private float groupNameX = 0f;                       // x of the name text (inside: bubble left + hPad)
@@ -8285,7 +8290,7 @@ public class MessageBubbleCanvasView extends View {
      */
     public void setGroupSenderRole(byte role) {
         if (!applyRoleFields(role)) return;
-        if (hasGroupSender) { if (requestLayoutIfSizeChanged()) invalidate(); else invalidateOverlay(); } // pill width can widen the bubble
+        if (hasGroupSender) { if (nameRowNeedsLayout(true)) invalidate(); else invalidateOverlay(); } // pill width can widen the bubble
     }
 
     /** Role state only (no layout / invalidate). @return true if the role changed. */
@@ -8330,6 +8335,31 @@ public class MessageBubbleCanvasView extends View {
         setGroupSenderInternal(name, senderUid, false);
     }
 
+    /** Width the name row wants (name + gap + pill + side pads), 0 when there is no name. Pure arithmetic. */
+    private int nameNeedW() {
+        if (!hasGroupSender) return 0;
+        float rowW = groupSenderWidth;
+        if (groupSenderRole != GroupSenderTextMetrics.ROLE_NONE) {
+            rowW += GROUP_BADGE_GAP_DP * density + groupSenderBadgeTextW + 2f * GROUP_BADGE_PAD_H_DP * density;
+        }
+        return (int) Math.ceil(rowW) + Math.round(H_PADDING_DP * density) * 2;
+    }
+
+    /**
+     * v1335: a name/role change only needs a relayout when the row appeared/vanished (height) or when it can
+     * change the bubble width — i.e. the name row is wider than the content width before or after. Anything else
+     * (the common case: the name fits inside the bubble) is an overlay redraw and skips the full size signature.
+     */
+    private boolean nameRowNeedsLayout(boolean hadSender) {
+        final int need = nameNeedW();
+        final int last = nameLastNeedW;
+        nameLastNeedW = need;
+        if (hadSender != hasGroupSender || !hasGroupSender) return requestLayoutIfSizeChanged();
+        final int base = nameBaseBubbleW;
+        if (base > 0 && need <= base && last <= base) return false;
+        return requestLayoutIfSizeChanged();
+    }
+
     private void setGroupSenderInternal(@Nullable String name, @Nullable String senderUid, boolean roleChanged) {
         final boolean nextHasSender = name != null && !name.isEmpty();
         final String nextName = name != null ? name : "";
@@ -8355,8 +8385,8 @@ public class MessageBubbleCanvasView extends View {
         }
         groupBadgeGeomValid = false;
         // v1129: name row is overlay-only; re-record the node only when the row appeared/disappeared
-        // (height change). A different name / colour on the same row = overlay redraw.
-        if (requestLayoutIfSizeChanged()) invalidate();
+        // (height change) or its width can change the bubble. A different name / colour on the same row = overlay redraw.
+        if (nameRowNeedsLayout(hadSender)) invalidate();
         else invalidateOverlay();
     }
 
@@ -10103,13 +10133,10 @@ public class MessageBubbleCanvasView extends View {
         }
 
         int bubbleWidth = bubbleContentWidth + (mediaWidthPad >= 0 ? mediaWidthPad : hPad) * 2;
+        nameBaseBubbleW = bubbleWidth;
         if (nameInside && !isMedia && !isMediaGroup) {
             // v1335: bubble grows to fit [name][gap][pill] (Telegram) — capped at max width, the rest ellipsizes.
-            float rowW = groupSenderWidth;
-            if (groupSenderRole != GroupSenderTextMetrics.ROLE_NONE) {
-                rowW += GROUP_BADGE_GAP_DP * density + groupSenderBadgeTextW + 2f * GROUP_BADGE_PAD_H_DP * density;
-            }
-            final int need = (int) Math.ceil(rowW) + hPad * 2;
+            final int need = nameNeedW();
             if (need > bubbleWidth) bubbleWidth = Math.min(need, maxBubbleWidth);
         }
 
@@ -11884,7 +11911,10 @@ public class MessageBubbleCanvasView extends View {
 
         SigHash sb = new SigHash();
         sb.append(sent ? '1' : '0').append(isPinned ? 'P' : '_');
-        if (hasGroupSender) sb.append('G').append(Float.floatToIntBits(groupSenderWidth)).append((int) groupSenderRole); // v1335: name row width can widen the bubble -> int mixes only, no string hash
+        if (hasGroupSender) { // v1335: name row only matters to size when it is wider than the content (then its width is the size)
+            sb.append('G');
+            if (!isMedia && !isMediaGroup) { final int need = nameNeedW(); if (need > nameBaseBubbleW) sb.append(need); }
+        }
         if (hasGroupSenderAvatar) sb.append("|GA"); // avatar-column width affects bubbleLeft/maxTextWidth — see onMeasure
         if (hasForwarded) sb.append("|F").append(forwardedText);
         if (hasReply) {

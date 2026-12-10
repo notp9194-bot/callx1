@@ -3794,6 +3794,29 @@ public class MessagePagingAdapter
      *  cached-but-offscreen holder can't come back with a stale placeholder. */
     private static final int MEMBER_AVATAR_NOTIFY_BUFFER_ROWS = 16;
 
+    // v1335: senders that are no longer members (left / removed) are not in the member-name warm list, so their
+    // first bind would measureText on the main thread. Warm the newest loaded rows' names off-thread, once each.
+    private kotlin.jvm.functions.Function0<kotlin.Unit> pagesWarmListener;
+    private final java.util.HashSet<String> warmedSenderNames = new java.util.HashSet<>();
+    private static final int WARM_SCAN_ROWS = 80;
+
+    private kotlin.Unit warmSenderNamesFromPages() {
+        if (!isGroup) return kotlin.Unit.INSTANCE;
+        final int count = getItemCount();
+        java.util.ArrayList<String> fresh = null;
+        for (int i = count - 1, n = 0; i >= 0 && n < WARM_SCAN_ROWS; i--, n++) {
+            final Message m = peek(i);
+            if (m == null || m.senderName == null || m.senderName.isEmpty()) continue;
+            if (warmedSenderNames.contains(m.senderName)) continue;
+            if (warmedSenderNames.size() >= 512) warmedSenderNames.clear();
+            warmedSenderNames.add(m.senderName);
+            if (fresh == null) fresh = new java.util.ArrayList<>(8);
+            fresh.add(m.senderName);
+        }
+        if (fresh != null) com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeGroupSenderNames(fresh);
+        return kotlin.Unit.INSTANCE;
+    }
+
     /**
      * PERF (group avatar rebind churn): call when one or more members'
      * profile-photo URL actually changed in the live groupMemberPhotos map
@@ -4618,6 +4641,10 @@ public class MessagePagingAdapter
         ChatAvatarPrefs.ensureLoaded(recyclerView.getContext()); // v810: before the first bind
         glideRequestManager = com.bumptech.glide.Glide.with(recyclerView.getContext());
         attachedRecyclerView = recyclerView;
+        if (isGroup && pagesWarmListener == null) {
+            pagesWarmListener = this::warmSenderNamesFromPages;
+            addOnPagesUpdatedListener(pagesWarmListener);   // v1335
+        }
         // v1271 PERF: spare MediaPlayer is no longer built on every chat open - only once an audio bubble actually binds (lazy).
         sActiveAdapter = new java.lang.ref.WeakReference<>(this);   // v1270
         GlobalVoicePlaybackManager.getInstance().attachContext(recyclerView.getContext());   // v1270: audio focus
@@ -4637,6 +4664,7 @@ public class MessagePagingAdapter
     @Override
     public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
         super.onDetachedFromRecyclerView(recyclerView);
+        if (pagesWarmListener != null) { removeOnPagesUpdatedListener(pagesWarmListener); pagesWarmListener = null; }
         com.callx.app.utils.MediaViewerRectProvider.unregister(this);
         com.callx.app.utils.ChatMediaGalleryWarmer.stop();
         glideRequestManager = null;
