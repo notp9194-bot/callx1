@@ -453,12 +453,6 @@ public class MessageBubbleCanvasView extends View {
     static final String PINNED_LABEL_TEXT   = "📌 Pinned";
     static final float PINNED_LABEL_GAP_DP  = 2f; // gap between label and bubble top
     static final float GROUP_SENDER_TEXT_SP = 12f; // matches tv_sender_name in item_message_received.xml
-    // Admin/creator badge pill after the sender name (see groupSenderBadge).
-    static final float GROUP_BADGE_TEXT_SP   = 10f;
-    static final float GROUP_BADGE_GAP_DP    = 5f;   // name → pill
-    static final float GROUP_BADGE_PAD_H_DP  = 4f;
-    static final float GROUP_BADGE_PAD_V_DP  = 1.5f;
-    static final int   GROUP_BADGE_BG_ALPHA  = 0x2E; // pill fill = name color @ ~18%
 
     // ── Group-chat sender avatar (WhatsApp-style, received-only) — a small
     // circular avatar bottom-aligned to the bubble's start edge, mirrors
@@ -1327,43 +1321,7 @@ public class MessageBubbleCanvasView extends View {
         final float size = sp2pxStatic(GROUP_SENDER_TEXT_SP);
         com.callx.app.utils.AppBgExecutor.execute(() -> {
             try { GroupSenderTextMetrics.warm(copy, size); } catch (Throwable ignored) {}
-            try { prebakeGroupPills(); } catch (Throwable ignored) {}
         });
-    }
-
-    private static volatile float sPillsBakedFor = -1f;
-
-    /**
-     * v1335: rasterise every (palette colour x role) role pill off the main thread (once per text size), with the
-     * exact geometry layoutGroupBadge() will ask for, so the first scroll only ever hits the cache.
-     */
-    static void prebakeGroupPills() {
-        final float badgeSize = sp2pxStatic(GROUP_BADGE_TEXT_SP);
-        if (sPillsBakedFor == badgeSize) return;
-        final android.util.DisplayMetrics dm = sAppMetrics != null ? sAppMetrics
-                : android.content.res.Resources.getSystem().getDisplayMetrics();
-        final float d = dm.density;
-        final TextPaint np = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        np.setTextSize(sp2pxStatic(GROUP_SENDER_TEXT_SP));
-        np.setTypeface(Typeface.DEFAULT_BOLD);
-        final Paint.FontMetrics nfm = new Paint.FontMetrics();
-        np.getFontMetrics(nfm);
-        final int nameTextH = Math.round(nfm.descent - nfm.ascent);
-        final TextPaint bp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        bp.setTextSize(badgeSize);
-        bp.setTypeface(Typeface.DEFAULT_BOLD);
-        final Paint.FontMetrics bfm = new Paint.FontMetrics();
-        bp.getFontMetrics(bfm);
-        final float padH = GROUP_BADGE_PAD_H_DP * d;
-        final float pillH = Math.min((bfm.descent - bfm.ascent) + 2f * GROUP_BADGE_PAD_V_DP * d, (float) nameTextH);
-        final byte[] roles = { GroupSenderTextMetrics.ROLE_ADMIN, GroupSenderTextMetrics.ROLE_CREATOR };
-        final String[] labels = { GroupSenderTextMetrics.ROLE_LABEL[GroupSenderTextMetrics.ROLE_ADMIN],
-                                  GroupSenderTextMetrics.ROLE_LABEL[GroupSenderTextMetrics.ROLE_CREATOR] };
-        final float[] widths = { bp.measureText(labels[0]) + 2f * padH, bp.measureText(labels[1]) + 2f * padH };
-        GroupSenderTextMetrics.primeBadge(badgeSize, widths[0] - 2f * padH, widths[1] - 2f * padH);
-        GroupBadgePillCache.prebake(bp, GROUP_SENDER_NAME_PALETTE, roles, labels, widths, pillH,
-                pillH / 2f - (bfm.ascent + bfm.descent) / 2f, padH, GROUP_BADGE_BG_ALPHA);
-        sPillsBakedFor = badgeSize;
     }
 
     public static void precomputeTextLayoutIfPossible(String text, boolean deleted, String senderId) {
@@ -2253,8 +2211,8 @@ public class MessageBubbleCanvasView extends View {
     private int nameBaseBubbleW = 0;
     /** v1335: last name-row need (px) the setters saw — lets a name/role change skip the full size signature. */
     private int nameLastNeedW = 0;
-    static final float NAME_IN_TOP_PAD_DP = 6f;
-    static final float NAME_IN_GAP_DP = 3f;
+    static final float NAME_IN_TOP_PAD_DP = 4f;
+    static final float NAME_IN_GAP_DP = 1f;
     private float groupNameX = 0f;                       // x of the name text (inside: bubble left + hPad)
 
     /** v1322: plain-text bubble under a reply box: the box's own 4dp bottom margin is the only gap (WhatsApp-style). */
@@ -2791,33 +2749,13 @@ public class MessageBubbleCanvasView extends View {
     // changes the measured size (no size-signature key, no re-measure). Only
     // drawn while the name row itself is (run-head bubbles), and only if it
     // fits inside the row's width.
-    @Nullable private String groupSenderBadge = null;
-    private float groupSenderBadgeTextW = 0f;
     private float groupSenderNameCenterY = 0f;
     private float groupSenderNameCenterOffset = 0f;
-    private final TextPaint groupBadgeTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint groupBadgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint.FontMetrics groupBadgeFm = new Paint.FontMetrics();
-    private final RectF groupBadgeRect = new RectF();
-    // v1129: role as a byte (GroupSenderTextMetrics.ROLE_*) -> setter is one compare, pill width is a static
-    // lookup. Pill geometry/colours are resolved once per change (layoutGroupBadge / applyGroupBadgeColors),
-    // never per draw.
-    private byte groupSenderRole = GroupSenderTextMetrics.ROLE_NONE;
     private boolean groupBadgeGeomValid = false;
-    private boolean groupBadgeFits = false;
-    private float groupBadgePillR = 0f;
-    private float groupBadgeTextX = 0f;
-    private float groupBadgeTextY = 0f;
-    private int groupBadgeGeomW = -1;
-    private float groupBadgeGeomLeft = Float.NaN;
-    private float groupBadgeGeomRight = Float.NaN;   // v1334: pill is right-aligned to the bubble edge, so its geometry keys on it
     // v1131: what is actually drawn in the name slot — the full name, or its width-capped "Nam…" form (long
-    // names no longer hide the pill). Resolved in layoutGroupBadge() from the process-wide ellipsize cache.
+    // names no longer hide the pill). Resolved in layoutGroupName() from the process-wide ellipsize cache.
     private String groupNameShown = "";
     private float groupNameShownW = 0f;
-    // v1131: pre-baked pill (GroupBadgePillCache) + where to blit it; null -> inline rrect + text.
-    @Nullable private Bitmap groupBadgeBmp = null;
-    private float groupBadgeBmpX = 0f, groupBadgeBmpY = 0f;
     // v1130: name + pill recorded once into their own small RenderNode; every overlay redraw (footer tick,
     // seen-by, reactions, highlight...) replays it instead of re-shaping the name glyphs + pill each time.
     // Re-recorded only when the label / role / colour or the row's geometry actually changed.
@@ -4566,10 +4504,6 @@ public class MessageBubbleCanvasView extends View {
 
         reactionAvatars  = new MiniAvatarStrip(density);
         pollVoterAvatars = new MiniAvatarStrip(density);
-
-        groupBadgeTextPaint.setTextSize(spToPx(GROUP_BADGE_TEXT_SP));
-        groupBadgeTextPaint.setTypeface(Typeface.DEFAULT_BOLD); // v1130: see groupSenderPaint
-        groupBadgeTextPaint.getFontMetrics(groupBadgeFm);
 
         seenByAvatars = new MiniAvatarStrip(density, spToPx(SEEN_BY_CHIP_TEXT_SP), GROUP_AVATAR_PLACEHOLDER_COLOR);
 
@@ -8269,58 +8203,6 @@ public class MessageBubbleCanvasView extends View {
      */
     public void setGroupSender(@Nullable String name) {
         setGroupSender(name, null);
-        setGroupSenderBadge(null); // 1:1 broadcast pseudo-label — no member, no role
-    }
-
-    /**
-     * Feature: admin / creator badge. {@code label} is the pill text
-     * ("Admin" / "Creator"); null/empty removes it. Call right after
-     * setGroupSender(name, uid) on every bind (a recycled view otherwise
-     * keeps the previous sender's badge — clearGroupSender() resets it too).
-     * Draw-only, see groupSenderBadge.
-     */
-    public void setGroupSenderBadge(@Nullable String label) {
-        setGroupSenderRole(GroupSenderTextMetrics.roleFromLabel(label));
-    }
-
-    /**
-     * v1129: preferred form of setGroupSenderBadge — {@code role} is GroupSenderTextMetrics.ROLE_NONE /
-     * ROLE_ADMIN / ROLE_CREATOR (MessagePagingAdapter.groupRoleFor()). Same-role = one byte compare.
-     * The pill lives in the overlay layer: a change never re-records the cached bubble node.
-     */
-    public void setGroupSenderRole(byte role) {
-        if (!applyRoleFields(role)) return;
-        if (hasGroupSender) { if (nameRowNeedsLayout(true)) invalidate(); else invalidateOverlay(); } // pill width can widen the bubble
-    }
-
-    /** Role state only (no layout / invalidate). @return true if the role changed. */
-    private boolean applyRoleFields(byte role) {
-        if (role < GroupSenderTextMetrics.ROLE_NONE || role >= GroupSenderTextMetrics.ROLE_LABEL.length) {
-            role = GroupSenderTextMetrics.ROLE_NONE;
-        }
-        if (role == this.groupSenderRole) return false;
-        this.groupSenderRole = role;
-        this.groupSenderBadge = GroupSenderTextMetrics.ROLE_LABEL[role];
-        this.groupSenderBadgeTextW = GroupSenderTextMetrics.badgeWidth(groupBadgeTextPaint, role);
-        groupBadgeGeomValid = false;
-        if (role != GroupSenderTextMetrics.ROLE_NONE) applyGroupBadgeColors();
-        return true;
-    }
-
-    /**
-     * v1335: name + uid + role in ONE call = one size-signature pass / one invalidate per bind
-     * (setGroupSender + setGroupSenderRole used to each hash the whole bubble signature).
-     */
-    public void setGroupSender(@Nullable String name, @Nullable String senderUid, byte role) {
-        final boolean roleChanged = applyRoleFields(role);
-        setGroupSenderInternal(name, senderUid, roleChanged);
-    }
-
-    /** v1129: pill colours follow the name colour — resolved when either changes, not on every draw. */
-    private void applyGroupBadgeColors() {
-        final int nameColor = groupSenderPaint.getColor();
-        groupBadgeBgPaint.setColor((nameColor & 0x00FFFFFF) | (GROUP_BADGE_BG_ALPHA << 24));
-        groupBadgeTextPaint.setColor(nameColor);
     }
 
     /**
@@ -8332,16 +8214,13 @@ public class MessageBubbleCanvasView extends View {
      *                  pseudo-label, which has no real member behind it).
      */
     public void setGroupSender(@Nullable String name, @Nullable String senderUid) {
-        setGroupSenderInternal(name, senderUid, false);
+        setGroupSenderInternal(name, senderUid);
     }
 
     /** Width the name row wants (name + gap + pill + side pads), 0 when there is no name. Pure arithmetic. */
     private int nameNeedW() {
         if (!hasGroupSender) return 0;
         float rowW = groupSenderWidth;
-        if (groupSenderRole != GroupSenderTextMetrics.ROLE_NONE) {
-            rowW += GROUP_BADGE_GAP_DP * density + groupSenderBadgeTextW + 2f * GROUP_BADGE_PAD_H_DP * density;
-        }
         return (int) Math.ceil(rowW) + Math.round(H_PADDING_DP * density) * 2;
     }
 
@@ -8360,12 +8239,12 @@ public class MessageBubbleCanvasView extends View {
         return requestLayoutIfSizeChanged();
     }
 
-    private void setGroupSenderInternal(@Nullable String name, @Nullable String senderUid, boolean roleChanged) {
+    private void setGroupSenderInternal(@Nullable String name, @Nullable String senderUid) {
         final boolean nextHasSender = name != null && !name.isEmpty();
         final String nextName = name != null ? name : "";
         final boolean uidChanged = !java.util.Objects.equals(this.groupSenderUid, senderUid);
         final boolean nameChanged = this.hasGroupSender != nextHasSender || !this.groupSenderName.equals(nextName);
-        if (!nameChanged && !uidChanged && !roleChanged) return;
+        if (!nameChanged && !uidChanged) return;
         final boolean hadSender = this.hasGroupSender;
         this.hasGroupSender = nextHasSender;
         this.groupSenderName = nextName;
@@ -8381,7 +8260,6 @@ public class MessageBubbleCanvasView extends View {
                     ? groupSenderColorForUid(senderUid)
                     : androidx.core.content.ContextCompat.getColor(
                             getContext(), com.callx.app.core.R.color.brand_primary));
-            if (groupSenderRole != GroupSenderTextMetrics.ROLE_NONE) applyGroupBadgeColors();
         }
         groupBadgeGeomValid = false;
         // v1129: name row is overlay-only; re-record the node only when the row appeared/disappeared
@@ -8392,14 +8270,10 @@ public class MessageBubbleCanvasView extends View {
 
     /** Call for sent messages, or received messages outside a group chat — clears any stale sender-name state on a recycled view. */
     public void clearGroupSender() {
-        if (!this.hasGroupSender && this.groupSenderName.isEmpty()
-                && this.groupSenderRole == GroupSenderTextMetrics.ROLE_NONE) return;
+        if (!this.hasGroupSender && this.groupSenderName.isEmpty()) return;
         this.hasGroupSender = false;
         this.groupSenderName = "";
         this.groupSenderUid = null;
-        this.groupSenderBadge = null;
-        this.groupSenderBadgeTextW = 0f;
-        this.groupSenderRole = GroupSenderTextMetrics.ROLE_NONE;
         this.groupSenderWidth = 0f;
         groupBadgeGeomValid = false;
         if (requestLayoutIfSizeChanged()) invalidate();   // v1129: row gone = height change -> re-record
@@ -8444,7 +8318,9 @@ public class MessageBubbleCanvasView extends View {
     public void setGroupSenderAvatarBitmap(@Nullable Bitmap bitmap) {
         // A late async load can land after the row stopped being the run
         // tail (setGroupSenderAvatarShown(false)) — don't pin it then.
-        this.groupSenderAvatarBitmap = groupSenderAvatarShown ? bitmap : null;
+        if (!groupSenderAvatarShown) { this.groupSenderAvatarBitmap = null; return; } // hidden: nothing to redraw
+        if (this.groupSenderAvatarBitmap == bitmap) return;                            // same bitmap: no redraw
+        this.groupSenderAvatarBitmap = bitmap;
         invalidateGroupAvatar();
     }
 
@@ -10159,6 +10035,7 @@ public class MessageBubbleCanvasView extends View {
                           : (edgeMargin + avatarColW + tailInset);
         bubbleTop = pinnedTopExtra;
         bubbleRect.set(bubbleLeft, bubbleTop, bubbleLeft + bubbleWidth, bubbleTop + bubbleHeight);
+        groupBadgeGeomValid = false; // name slot depends on bubbleRect/width (re-resolved lazily on next draw)
         if (nameInside) { // v1335: baseline inside the bubble's top band
             groupSenderBaselineY = bubbleTop + Math.round(NAME_IN_TOP_PAD_DP * density)
                     + groupSenderTextHeight - GroupSenderTextMetrics.sNameDescent;
@@ -11512,86 +11389,28 @@ public class MessageBubbleCanvasView extends View {
         // iv_sender_avatar in the legacy layout.
         // Also used for the 📢 broadcast badge — the caller composes
         // whichever string applies (see setGroupSender()'s doc).
-        if (!groupBadgeGeomValid || groupBadgeGeomW != getWidth() || groupBadgeGeomLeft != bubbleRect.left
-                || groupBadgeGeomRight != bubbleRect.right) {
-            layoutGroupBadge();
-        }
+        if (!groupBadgeGeomValid) layoutGroupName();
         canvas.drawText(groupNameShown, groupNameX, groupSenderBaselineY, groupSenderPaint);
-        if (groupSenderBadge != null) drawGroupSenderBadge(canvas);
     }
 
-    /**
-     * Admin / creator pill right after the name, tinted with the name's own
-     * color (fill @ ~18%, text solid). v1131: the pill is a pre-baked bitmap (one blit); a long name is
-     * ellipsized to leave room for it instead of hiding it. Hidden only if even the pill cannot fit.
-     */
-    private void drawGroupSenderBadge(Canvas canvas) {
-        if (!groupBadgeFits) return;
-        if (groupBadgeBmp != null) {
-            canvas.drawBitmap(groupBadgeBmp, groupBadgeBmpX, groupBadgeBmpY, null);
-            return;
-        }
-        canvas.drawRoundRect(groupBadgeRect, groupBadgePillR, groupBadgePillR, groupBadgeBgPaint);
-        canvas.drawText(groupSenderBadge, groupBadgeTextX, groupBadgeTextY, groupBadgeTextPaint);
-    }
-
-    /**
-     * v1129/v1131: name slot + pill geometry — once per name, role, colour or layout change (never per draw).
-     * Resolves (1) the shown name (full, or width-capped ellipsized from the cache) so the pill always
-     * fits, and (2) the pill rect / bitmap position.
-     */
-    private void layoutGroupBadge() {
+    /** Name slot geometry — once per name / layout change (never per draw): resolves the shown (possibly ellipsized) text. */
+    private void layoutGroupName() {
         final int viewW = getWidth();
         groupBadgeGeomValid = viewW > 0; // not laid out yet -> retry on the next draw
-        groupBadgeGeomW = viewW;
-        groupBadgeGeomLeft = bubbleRect.left;
-        groupBadgeGeomRight = bubbleRect.right;
-        groupBadgeBmp = null;
         groupNameShown = groupSenderName;
         groupNameShownW = groupSenderWidth;
-        final boolean hasPill = groupSenderBadge != null;
-        final float padH = GROUP_BADGE_PAD_H_DP * density;
-        final float textH = groupBadgeFm.descent - groupBadgeFm.ascent;
-        // Clamped to the name's own text height so the pill can never grow the row.
-        final float pillH = Math.min(textH + 2f * GROUP_BADGE_PAD_V_DP * density, (float) groupSenderTextHeight);
-        final float pillW = hasPill ? groupSenderBadgeTextW + 2f * padH : 0f;
-        final float gap = hasPill ? GROUP_BADGE_GAP_DP * density : 0f;
-        // v1335: inside the bubble the row spans [bubble left + hPad, bubble right - hPad]; above-strip rows keep the old span.
         final float inPad = nameInside ? H_PADDING_DP * density : 0f;
         final float nameLeft = bubbleRect.left + inPad;
         final float right = nameInside ? bubbleRect.right - inPad : viewW - 4f * density;
         groupNameX = nameLeft;
-        groupBadgeFits = false;
         if (viewW <= 0) return;
-
-        // (1) long name: cap it so [name][gap][pill] stays inside the row.
-        final float avail = right - nameLeft - gap - pillW;
+        final float avail = right - nameLeft;
         if (hasGroupSender && groupSenderWidth > avail) {
             final GroupSenderTextMetrics.Ellipsized e =
                     GroupSenderTextMetrics.ellipsize(groupSenderPaint, groupSenderName, (int) Math.max(0f, avail));
             groupNameShown = e.text;
             groupNameShownW = e.width;
         }
-        if (!hasPill) return;
-
-        // (2) pill — v1334 Telegram-style: role label sits at the RIGHT end of the name row (bubble's right edge);
-        // if the bubble is narrower than name + pill it simply follows the name (same fit rule as before).
-        final float afterName = nameLeft + groupNameShownW + gap;
-        final float left = Math.max(afterName, (nameInside ? right : Math.min(right, bubbleRect.right)) - pillW);
-        groupBadgeFits = pillH > 0f && left + pillW <= right;
-        if (!groupBadgeFits) return;
-        final float cy = groupSenderNameCenterY;
-        final float top = cy - pillH / 2f;
-        groupBadgeRect.set(left, top, left + pillW, top + pillH);
-        groupBadgePillR = pillH / 2f;
-        groupBadgeTextX = left + padH;
-        groupBadgeTextY = cy - (groupBadgeFm.ascent + groupBadgeFm.descent) / 2f;
-        // pre-baked pill: baseline inside the bitmap = pill centre - font mid; snap blit origin to whole px
-        groupBadgeBmp = GroupBadgePillCache.get(groupBadgeTextPaint, groupSenderRole, groupSenderBadge,
-                groupSenderPaint.getColor(), GROUP_BADGE_BG_ALPHA, pillW, pillH,
-                pillH / 2f - (groupBadgeFm.ascent + groupBadgeFm.descent) / 2f, padH);
-        groupBadgeBmpX = Math.round(left);
-        groupBadgeBmpY = Math.round(top);
     }
 
     /**
@@ -11625,7 +11444,13 @@ public class MessageBubbleCanvasView extends View {
         // square 1:1), so a plain drawBitmap into the rect is exact. The old path wrapped it in a
         // BitmapShader (+ matrix + rebuild bookkeeping) and then clipped the circle a SECOND time
         // with drawOval — extra work per frame and a slightly eroded anti-aliased edge.
-        canvas.drawBitmap(bmp, null, groupSenderAvatarRect, groupSenderAvatarPaint);
+        if (bmp.getWidth() == Math.round(groupSenderAvatarRect.width())
+                && bmp.getHeight() == Math.round(groupSenderAvatarRect.height())) {
+            // same size as the rect: 1:1 blit at a whole-pixel origin (no scale, no filter)
+            canvas.drawBitmap(bmp, Math.round(groupSenderAvatarRect.left), Math.round(groupSenderAvatarRect.top), null);
+        } else {
+            canvas.drawBitmap(bmp, null, groupSenderAvatarRect, groupSenderAvatarPaint);
+        }
     }
 
     private void drawForwardedLabel(Canvas canvas) {
@@ -13172,7 +12997,7 @@ public class MessageBubbleCanvasView extends View {
             }
             if (avatarTouchActive) {
                 if (action == MotionEvent.ACTION_MOVE) {
-                    float slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    float slop = touchSlop();
                     if (Math.abs(event.getX() - avatarTouchDownX) > slop
                             || Math.abs(event.getY() - avatarTouchDownY) > slop) {
                         removeCallbacks(avatarLongPressRunnable);
@@ -13199,7 +13024,61 @@ public class MessageBubbleCanvasView extends View {
             }
         }
 
+        // ── Group sender-NAME tap → same member sheet as the avatar tap ──
+        // Touch-only: hit-tests the geometry draw already computed (no extra draw/paint/layout/inflate,
+        // no new rect). DOWN is NOT consumed, so scroll / long-press / selection behave exactly as before.
+        if (hasGroupSender && groupBadgeGeomValid && groupSenderUid != null && !groupSenderUid.isEmpty()) {
+            final int a = event.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                nameTouchActive = isInGroupNameHit(event.getX(), event.getY());
+                nameTouchDownX = event.getX();
+                nameTouchDownY = event.getY();
+            } else if (nameTouchActive) {
+                if (a == MotionEvent.ACTION_MOVE) {
+                    final float slop = touchSlop();
+                    if (Math.abs(event.getX() - nameTouchDownX) > slop
+                            || Math.abs(event.getY() - nameTouchDownY) > slop) nameTouchActive = false;
+                } else if (a == MotionEvent.ACTION_UP) {
+                    nameTouchActive = false;
+                    if (event.getEventTime() - event.getDownTime()
+                                < android.view.ViewConfiguration.getLongPressTimeout()
+                            && isInGroupNameHit(event.getX(), event.getY())
+                            && clickListener != null && clickListener.onGroupSenderNameClick()) {
+                        // swallow the tap so the bubble's own single-tap never fires
+                        final MotionEvent c = MotionEvent.obtain(event);
+                        c.setAction(MotionEvent.ACTION_CANCEL);
+                        gestureDetector.onTouchEvent(c);
+                        c.recycle();
+                        return true;
+                    }
+                } else if (a == MotionEvent.ACTION_CANCEL) {
+                    nameTouchActive = false;
+                }
+            }
+        } else {
+            nameTouchActive = false;
+        }
+
         return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event);
+    }
+
+    private float slopCached = -1f;
+    private float touchSlop() {
+        if (slopCached < 0f) slopCached = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        return slopCached;
+    }
+
+    private boolean nameTouchActive = false;
+    private float nameTouchDownX, nameTouchDownY;
+
+    /** Name label hit area (padded for a comfortable tap target), from already-computed layout fields. */
+    private boolean isInGroupNameHit(float x, float y) {
+        final float pad = 6f * density;
+        final float left = groupNameX - pad;
+        final float right = groupNameX + groupNameShownW + 2f * pad;
+        final float top = groupSenderBaselineY - groupSenderTextHeight - pad;
+        final float bottom = groupSenderBaselineY + pad;
+        return x >= left && x <= right && y >= top && y <= bottom;
     }
 
     // PERF: scaledDensity cached (was a getResources().getDisplayMetrics() lookup on

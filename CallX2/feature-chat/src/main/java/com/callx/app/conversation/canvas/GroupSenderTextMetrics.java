@@ -3,7 +3,6 @@ package com.callx.app.conversation.canvas;
 import android.graphics.Paint;
 import android.text.TextPaint;
 
-import androidx.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -28,12 +27,6 @@ import java.util.List;
  */
 final class GroupSenderTextMetrics {
 
-    static final byte ROLE_NONE = 0;
-    static final byte ROLE_ADMIN = 1;
-    static final byte ROLE_CREATOR = 2;
-    /** Pill text by role; index 0 = no pill. Shared constants -> setter compares by identity. */
-    static final String[] ROLE_LABEL = {null, "Admin", "Owner"};   // v1334: Telegram naming (creator == owner)
-
     private GroupSenderTextMetrics() {}
 
     // ── name row font metrics (main thread) ──────────────────────────────────
@@ -50,36 +43,6 @@ final class GroupSenderTextMetrics {
         sNameDescent = scratch.descent;
         sNameCenterOff = (scratch.ascent + scratch.descent) / 2f;
         sNameSize = s;
-    }
-
-    // ── badge widths (main thread) ───────────────────────────────────────────
-    private static volatile float sBadgeSize = -1f;   // v1335: written last (volatile) so a bg prime is visible to main
-    private static final float[] BADGE_W = new float[3];
-
-    static float badgeWidth(TextPaint p, byte role) {
-        if (role <= ROLE_NONE || role >= ROLE_LABEL.length) return 0f;
-        final float s = p.getTextSize();
-        if (s != sBadgeSize) {
-            BADGE_W[0] = 0f;
-            BADGE_W[ROLE_ADMIN] = p.measureText(ROLE_LABEL[ROLE_ADMIN]);
-            BADGE_W[ROLE_CREATOR] = p.measureText(ROLE_LABEL[ROLE_CREATOR]);
-            sBadgeSize = s;
-        }
-        return BADGE_W[role];
-    }
-
-    /** Any thread: pre-publish the pill label widths measured off-thread (same paint size/typeface as the view). */
-    static synchronized void primeBadge(float size, float adminW, float ownerW) {
-        if (sBadgeSize == size) return;
-        BADGE_W[0] = 0f; BADGE_W[ROLE_ADMIN] = adminW; BADGE_W[ROLE_CREATOR] = ownerW;
-        sBadgeSize = size;
-    }
-
-    static byte roleFromLabel(@Nullable String label) {
-        if (label == null || label.isEmpty()) return ROLE_NONE;
-        if (ROLE_LABEL[ROLE_CREATOR].equals(label)) return ROLE_CREATOR;
-        if (ROLE_LABEL[ROLE_ADMIN].equals(label)) return ROLE_ADMIN;
-        return ROLE_NONE;
     }
 
     // ── name widths (any thread) ─────────────────────────────────────────────

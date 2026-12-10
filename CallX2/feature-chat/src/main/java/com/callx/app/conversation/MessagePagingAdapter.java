@@ -3044,35 +3044,6 @@ public class MessagePagingAdapter
     }
 
     /**
-     * uid -> role ("creator" | "admin" | "member") for the group's current
-     * members — the SAME live map GroupChatActivity's membersRef listener
-     * mutates in place (memberRoles), wired once like groupMemberPhotos, so
-     * reads at bind time always see fresh roles with no extra network/DB
-     * call. Drives the admin/creator pill after the sender name.
-     */
-    private java.util.Map<String, String> groupMemberRoles = java.util.Collections.emptyMap();
-
-    public void setGroupMemberRoles(java.util.Map<String, String> roles) {
-        this.groupMemberRoles = roles != null ? roles : java.util.Collections.emptyMap();
-    }
-
-    // v1129: same values as canvas.GroupSenderTextMetrics.ROLE_* (package-private there).
-    private static final byte ROLE_NONE = 0, ROLE_ADMIN = 1, ROLE_CREATOR = 2;
-
-    /** v1129: role as a byte for MessageBubbleCanvasView.setGroupSenderRole() — one map get + a String switch
-     *  (cached hashCode + one equals), no pill String handed around, no measureText in the view. */
-    private byte groupRoleFor(@Nullable String uid) {
-        if (uid == null) return ROLE_NONE;
-        final String role = groupMemberRoles.get(uid);
-        if (role == null) return ROLE_NONE;
-        switch (role) {
-            case "creator": return ROLE_CREATOR;
-            case "admin":   return ROLE_ADMIN;
-            default:        return ROLE_NONE;
-        }
-    }
-
-    /**
      * v1129: uid -> current display name — the SAME live map GroupChatActivity's members listener mutates
      * in place (memberNames), wired once like roles/photos. The name row now shows the member's CURRENT name
      * (a rename updates on-screen rows via onMemberLabelsChanged) and falls back to the name stored on the
@@ -3470,6 +3441,8 @@ public class MessagePagingAdapter
          *  implementor should open the full-screen avatar viewer for
          *  {@code m.senderId} (e.g. via DialogFullscreenHelper.showAvatarZoom()). */
         default void onGroupSenderAvatarClick(Message m) {}
+        /** Group sender-name row tap — same member sheet as the avatar tap. */
+        default void onGroupSenderNameClick(Message m) {}
         /** Feature: group sender-avatar long-press. Called when the user
          *  long-presses the same avatar circle — implementor should insert
          *  an "@Name " mention for {@code m.senderId}/{@code m.senderName}
@@ -4149,7 +4122,7 @@ public class MessagePagingAdapter
         if (m.senderName == null || m.senderName.isEmpty()) return;
         final boolean bc = Boolean.TRUE.equals(m.broadcast);
         if (!bc && !isGroupNameRunHead(position, m)) return;
-        cv.setGroupSender(groupSenderLabel(m), m.senderId, bc ? ROLE_NONE : groupRoleFor(m.senderId));
+        cv.setGroupSender(groupSenderLabel(m), m.senderId);
     }
 
     private void bindGroupSenderOnly(@NonNull VH h, int position, @NonNull Message m) {
@@ -4166,7 +4139,7 @@ public class MessagePagingAdapter
         // re-measures only when the row's size signature actually changes.
         if (isGroup && !sent) {
             if (Boolean.TRUE.equals(m.broadcast) || isGroupNameRunHead(position, m)) {
-                cv.setGroupSender(groupSenderLabel(m), m.senderId, Boolean.TRUE.equals(m.broadcast) ? ROLE_NONE : groupRoleFor(m.senderId));
+                cv.setGroupSender(groupSenderLabel(m), m.senderId);
             } else {
                 cv.clearGroupSender();
             }
@@ -4198,7 +4171,7 @@ public class MessagePagingAdapter
         // last row wanting this url, the Glide request itself) instead of decoding for nobody.
         cancelChatAvatarLoad(h);
         h.avatarLoad = com.callx.app.cache.ChatAvatarBinder.bindBitmapCancelable(c, url, 0L, resource -> {
-            if (h.canvasBindToken != token) return; // recycled/rebound meanwhile
+            if (h.canvasBindToken != token || !cv.isGroupSenderAvatarShown()) return; // recycled/rebound or no longer the run tail
             cv.setGroupSenderAvatarBitmap(resource);
         });
     }
@@ -7282,9 +7255,23 @@ public class MessagePagingAdapter
      * so no Paging load hints; an unloaded row above counts as "head" and is
      * re-evaluated via PAYLOAD_BUBBLE_TAIL when the older page arrives.
      */
+    private int tailMemoEpoch = -1, tailMemoPos = -1;
+    @Nullable private Message tailMemoMsg, tailMemoPrev;
+    private boolean tailMemoResult;
+
+    // 1-entry memo (same keys/epoch as the name run-head memo): one bind asks this for the tail AND the avatar.
     private boolean isBubbleRunHead(int position, @NonNull Message m) {
         if (position <= 0) return true;
-        Message prev = peek(position - 1);
+        final Message prev = peek(position - 1);
+        if (tailMemoEpoch == runHeadEpoch && tailMemoPos == position
+                && tailMemoMsg == m && tailMemoPrev == prev) return tailMemoResult;
+        final boolean r = computeBubbleRunHead(m, prev);
+        tailMemoEpoch = runHeadEpoch; tailMemoPos = position;
+        tailMemoMsg = m; tailMemoPrev = prev; tailMemoResult = r;
+        return r;
+    }
+
+    private boolean computeBubbleRunHead(@NonNull Message m, @Nullable Message prev) {
         if (prev == null || prev.senderId == null || m.senderId == null) return true;
         if (!prev.senderId.equals(m.senderId)) return true;
         if (isNonGroupingRow(prev)) return true;
@@ -7578,6 +7565,15 @@ public class MessagePagingAdapter
                 Message m = h.boundMessage;
                 if (m == null) return;
                 if (actionListener != null) actionListener.onGroupSenderAvatarClick(m);
+            }
+
+            @Override
+            public boolean onGroupSenderNameClick() {
+                Message m = h.boundMessage;
+                if (m == null || multiSelectMode || actionListener == null
+                        || m.senderId == null || m.senderId.isEmpty()) return false;
+                actionListener.onGroupSenderNameClick(m);
+                return true;
             }
 
             @Override
@@ -10326,7 +10322,7 @@ public class MessagePagingAdapter
             if (isBroadcastMsg || isGroupNameRunHead(position, m)) {
                 // Admin/owner pill lives in the name row, so it follows the name's run-head gate. A broadcast
                 // row is a system-style announcement, not the member speaking — no pill. One call = one layout pass.
-                cv.setGroupSender(groupSenderLabel(m), m.senderId, isBroadcastMsg ? ROLE_NONE : groupRoleFor(m.senderId));
+                cv.setGroupSender(groupSenderLabel(m), m.senderId);
             } else {
                 cv.clearGroupSender(); // also drops any stale badge
             }

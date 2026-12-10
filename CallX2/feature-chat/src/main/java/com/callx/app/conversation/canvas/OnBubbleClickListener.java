@@ -98,6 +98,11 @@ public interface OnBubbleClickListener {
      *  "@Name " mention for that sender into the compose box. */
     default void onGroupSenderAvatarLongClick() {}
 
+    /** Group sender-NAME row tap (the name label at the top of a received group bubble).
+     *  Return true if handled (opens the same member sheet as the avatar tap); return
+     *  false to let the tap fall through to the normal bubble click (e.g. multi-select). */
+    default boolean onGroupSenderNameClick() { return false; }
+
     /** Feature: "Seen by" avatar strip tap. Tapped the small overlapping reader
      *  circles under one of MY sent group bubbles (setSeenBy only) — caller
      *  should open the readers list (GroupReadByActivity) for this message. */

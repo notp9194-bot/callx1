@@ -310,7 +310,7 @@ public final class ChatAvatarBinder {
     // list, seeds the bitmaps into hot cache + L2 and returns uid->photo so the activity can pre-fill memberPhotos.
     // The first bind of every row is then a synchronous peekInline() hit. A changed photo arrives later through
     // the normal presence diff (new url -> payload refresh); until then the previous photo is shown.
-    private static final int INLINE_PERSIST_MAX = 12;
+    private static final int INLINE_PERSIST_MAX = 32;
     private static final int INLINE_GROUPS_MAX = 30;
     private static final String INLINE_PREFS = "group_inline_avatars";
     private static final String INLINE_ORDER_KEY = "_order";

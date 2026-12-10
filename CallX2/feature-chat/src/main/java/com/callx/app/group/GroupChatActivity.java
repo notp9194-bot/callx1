@@ -558,6 +558,10 @@ public class GroupChatActivity extends AppCompatActivity
             }
             // v1127: nothing to re-persist unless a url actually changes this session.
             memberPhotosPersistDirty = savedPhotos.isEmpty();
+            // Warm every member's avatar (LOW, skips L2 hits) so scrolling never shows the gray placeholder swap.
+            if (!savedPhotos.isEmpty()) {
+                com.callx.app.cache.ChatAvatarBinder.prefetchBatch(getApplicationContext(), new java.util.ArrayList<>(savedPhotos.values()));
+            }
         } catch (Throwable ignored) { }
         // v1127: last-known names + roles, so the first members callback is a no-op diff (no role "change" for
         // every member -> no PAYLOAD_GROUP_SENDER rebind of the visible bubbles) and Info / mentions have members
@@ -976,6 +980,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        if (memberSheet != null) { memberSheet.dismiss(); memberSheet = null; }
         if (groupMoreMenu != null) groupMoreMenu.dismiss();   // v942: never leak the popup window
         chatUiEventBatcher.cancel();
         profileFlushHandler.removeCallbacks(profileFlushRunnable);   // v1125
@@ -1544,10 +1549,15 @@ public class GroupChatActivity extends AppCompatActivity
         // re-wiring needed on every presence update since the adapter reads
         // through this same map instance at bind time.
         pagingAdapter.setGroupMemberPhotos(memberPhotos);
-        // Admin/creator pill after the sender name: same live-map wiring —
-        // memberRoles is mutated in place by setupGroupMembersAndPresence()'s
-        // membersRef listener, which also calls onMemberLabelsChanged() on a diff (batched, v1129).
-        pagingAdapter.setGroupMemberRoles(memberRoles);
+        // Pre-build the member sheet when the UI thread is idle so even the first name/avatar tap is instant.
+        // Delayed so it never competes with the first message load / first frames.
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() ->
+                android.os.Looper.myQueue().addIdleHandler(() -> {
+                    if (!isFinishing() && !isDestroyed() && memberSheet == null) {
+                        try { buildMemberSheet(); } catch (Throwable ignored) {}
+                    }
+                    return false;
+                }), 600L);
         // v1129: live names too — the bubble name row shows the member's current name (rename = live update).
         pagingAdapter.setGroupMemberNames(memberNames);
 
@@ -1595,6 +1605,10 @@ public class GroupChatActivity extends AppCompatActivity
                 // from … / Mention) instead of going straight to the photo
                 // viewer — "View photo" is the first row and opens the same
                 // DialogFullscreenHelper viewer as before.
+                showMemberActionSheet(m);
+            }
+            @Override public void onGroupSenderNameClick(Message m) {
+                if (m.senderId == null || m.senderId.isEmpty()) return;
                 showMemberActionSheet(m);
             }
             @Override public void onPollVotersTap(Message m) {
@@ -3839,20 +3853,61 @@ public class GroupChatActivity extends AppCompatActivity
         ensureSearchController().openSearchForSender(uid, name, accentColor);
     }
 
+    // ── Member action sheet: built ONCE, then only re-bound per tap (no dialog / view-tree rebuild). ──
+    private BottomSheetDialog memberSheet;
+    private de.hdodenhof.circleimageview.CircleImageView msAvatar;
+    private android.widget.TextView msName, msRole, msSearchLabel, msMentionLabel;
+    private View msProfileRow, msMentionRow;
+    private String msUid, msName_, msPhoto;
+    private int msAccent;
+    private int msSelectableBg = -1;
+    private final java.util.HashSet<String> msPrefetched = new java.util.HashSet<>();
+
     /**
-     * Sender-avatar tap: compact bottom sheet — member header (avatar, name in
-     * their bubble color, Creator/Admin pill) + View photo / Messages from … /
+     * Sender-avatar / sender-name tap: compact bottom sheet — member header (avatar, name in
+     * their bubble color, Creator/Admin text) + View photo / View profile / Messages from … /
      * Mention. Long-press on the avatar still inserts the @mention directly.
      */
     private void showMemberActionSheet(Message m) {
+        if (memberSheet != null && memberSheet.isShowing()) return; // double-tap guard
         final String uid = m.senderId;
         String n = memberNames != null ? memberNames.get(uid) : null;
         if (n == null || n.isEmpty()) n = m.senderName;
         if (n == null || n.isEmpty()) n = "Member";
-        final String name = n;
         final String photoUrl = memberPhotos.get(uid);
         final String role = memberRoles.get(uid);
-        final int accent = com.callx.app.conversation.canvas.MessageBubbleCanvasView.groupSenderColorForUid(uid);
+        if (memberSheet == null) buildMemberSheet();
+
+        msUid = uid; msName_ = n; msPhoto = photoUrl;
+        msAccent = com.callx.app.conversation.canvas.MessageBubbleCanvasView.groupSenderColorForUid(uid);
+
+        msName.setText(n);
+        msName.setTextColor(msAccent);
+        if ("creator".equals(role) || "admin".equals(role)) {
+            msRole.setText("creator".equals(role) ? "Group creator" : "Group admin");
+            msRole.setVisibility(View.VISIBLE);
+        } else {
+            msRole.setVisibility(View.GONE);
+        }
+        msSearchLabel.setText("Messages from " + n);
+        msProfileRow.setVisibility(uid.equals(currentUid) ? View.GONE : View.VISIBLE);
+        if (groupMentionController != null) {
+            msMentionLabel.setText("Mention " + n);
+            msMentionRow.setVisibility(View.VISIBLE);
+        } else {
+            msMentionRow.setVisibility(View.GONE);
+        }
+        if (photoUrl != null && !photoUrl.isEmpty()) {
+            com.callx.app.cache.ChatAvatarBinder.bind(this, msAvatar, photoUrl, 0L, R.drawable.ic_person);
+            // Warm the raw full-res bytes once per url (not on every open) so "View photo" hits Glide's disk cache.
+            if (msPrefetched.add(photoUrl)) com.callx.app.cache.ChatAvatarBinder.prefetchFullPhoto(this, photoUrl);
+        } else {
+            msAvatar.setImageResource(R.drawable.ic_person);
+        }
+        memberSheet.show();
+    }
+
+    private void buildMemberSheet() {
         final int textPrimary = ContextCompat.getColor(this, R.color.text_primary);
         final int textMuted = ContextCompat.getColor(this, R.color.text_muted);
         final float d = getResources().getDisplayMetrics().density;
@@ -3865,74 +3920,79 @@ public class GroupChatActivity extends AppCompatActivity
 
         final Runnable viewPhoto = () -> {
             sheet.dismiss();
-            // Same swipe-down-to-close avatar viewer every other avatar tap
-            // in the app opens (DialogFullscreenHelper). No sourceView: the
-            // avatar is Canvas-drawn, so no Telegram-style dock animation.
             com.callx.app.utils.DialogFullscreenHelper.showAvatarZoom(
-                    GroupChatActivity.this, photoUrl, name, R.drawable.ic_person, R.drawable.ic_close);
+                    GroupChatActivity.this, msPhoto, msName_, R.drawable.ic_person, R.drawable.ic_close);
         };
 
         // ── header ──
         android.widget.LinearLayout header = new android.widget.LinearLayout(this);
         header.setOrientation(android.widget.LinearLayout.HORIZONTAL);
         header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        de.hdodenhof.circleimageview.CircleImageView iv = new de.hdodenhof.circleimageview.CircleImageView(this);
+        msAvatar = new de.hdodenhof.circleimageview.CircleImageView(this);
         android.widget.LinearLayout.LayoutParams ivLp =
                 new android.widget.LinearLayout.LayoutParams((int) (52 * d), (int) (52 * d));
         ivLp.setMarginEnd((int) (14 * d));
-        header.addView(iv, ivLp);
-        if (photoUrl != null && !photoUrl.isEmpty()) {
-            com.callx.app.cache.ChatAvatarBinder.bind(this, iv, photoUrl, 0L, R.drawable.ic_person);
-            // PERF (Feature 1 ↔ core avatar pipeline): warm the raw full-res
-            // bytes now, while the sheet is up — see prefetchFullPhoto()'s doc.
-            // "View photo" (below) then hits Glide's disk cache instead of a
-            // cold network fetch for the fullscreen viewer's own decode.
-            com.callx.app.cache.ChatAvatarBinder.prefetchFullPhoto(this, photoUrl);
-        } else {
-            iv.setImageResource(R.drawable.ic_person);
-        }
-        iv.setOnClickListener(v -> viewPhoto.run());
+        header.addView(msAvatar, ivLp);
+        msAvatar.setOnClickListener(v -> viewPhoto.run());
 
         android.widget.LinearLayout names = new android.widget.LinearLayout(this);
         names.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.widget.TextView tvName = new android.widget.TextView(this);
-        tvName.setText(name);
-        tvName.setTextSize(17);
-        tvName.setTextColor(accent);
-        tvName.setTypeface(tvName.getTypeface(), android.graphics.Typeface.BOLD);
-        tvName.setSingleLine(true);
-        tvName.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        names.addView(tvName);
-        if ("creator".equals(role) || "admin".equals(role)) {
-            android.widget.TextView tvRole = new android.widget.TextView(this);
-            tvRole.setText("creator".equals(role) ? "Group creator" : "Group admin");
-            tvRole.setTextSize(12);
-            tvRole.setTextColor(textMuted);
-            names.addView(tvRole);
-        }
+        msName = new android.widget.TextView(this);
+        msName.setTextSize(17);
+        msName.setTypeface(msName.getTypeface(), android.graphics.Typeface.BOLD);
+        msName.setSingleLine(true);
+        msName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        names.addView(msName);
+        msRole = new android.widget.TextView(this);
+        msRole.setTextSize(12);
+        msRole.setTextColor(textMuted);
+        names.addView(msRole);
         header.addView(names, new android.widget.LinearLayout.LayoutParams(
                 0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(header);
 
-        android.widget.LinearLayout.LayoutParams gapLp = new android.widget.LinearLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT, (int) (12 * d));
-        root.addView(new View(this), gapLp);
+        root.addView(new View(this), new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, (int) (12 * d)));
 
-        // ── actions ──
+        // ── actions (labels that carry the name are re-set per tap) ──
         root.addView(buildMemberSheetRow("\uD83D\uDDBC\uFE0F", "View photo", textPrimary, viewPhoto));
-        root.addView(buildMemberSheetRow("\uD83D\uDD0D", "Messages from " + name, textPrimary, () -> {
+        msProfileRow = buildMemberSheetRow("\uD83D\uDC64", "View profile", textPrimary, () -> {
             sheet.dismiss();
-            openMemberMessageSearch(uid, name, accent);
-        }));
-        if (groupMentionController != null) {
-            root.addView(buildMemberSheetRow("@", "Mention " + name, textPrimary, () -> {
-                sheet.dismiss();
-                groupMentionController.insertMention(name);
-            }));
-        }
+            openMemberProfile(msUid, msName_, msPhoto);
+        });
+        root.addView(msProfileRow);
+        View searchRow = buildMemberSheetRow("\uD83D\uDD0D", "", textPrimary, () -> {
+            sheet.dismiss();
+            openMemberMessageSearch(msUid, msName_, msAccent);
+        });
+        msSearchLabel = (android.widget.TextView) ((android.view.ViewGroup) searchRow).getChildAt(1);
+        root.addView(searchRow);
+        msMentionRow = buildMemberSheetRow("@", "", textPrimary, () -> {
+            sheet.dismiss();
+            if (groupMentionController != null) groupMentionController.insertMention(msName_);
+        });
+        msMentionLabel = (android.widget.TextView) ((android.view.ViewGroup) msMentionRow).getChildAt(1);
+        root.addView(msMentionRow);
 
         sheet.setContentView(root);
-        sheet.show();
+        // Open straight at full height: skips the collapsed -> expanded state transition.
+        sheet.getBehavior().setSkipCollapsed(true);
+        sheet.getBehavior().setState(com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED);
+        memberSheet = sheet;
+    }
+
+    /** Opens the member's profile screen (same intent GroupInfoActivity uses). */
+    private void openMemberProfile(String uid, String name, String photoUrl) {
+        try {
+            android.content.Intent i = new android.content.Intent()
+                    .setClassName(this, "com.callx.app.activities.UserProfileActivity");
+            i.putExtra("uid", uid);
+            i.putExtra("name", name != null ? name : "");
+            i.putExtra("photo", photoUrl != null ? photoUrl : "");
+            startActivity(i);
+        } catch (Exception e) {
+            android.widget.Toast.makeText(this, "Profile unavailable", android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     private View buildMemberSheetRow(String icon, String label, int textColor, Runnable onClick) {
@@ -3941,10 +4001,12 @@ public class GroupChatActivity extends AppCompatActivity
         row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.setMinimumHeight((int) (52 * d));
-        android.util.TypedValue tv = new android.util.TypedValue();
-        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
-            row.setBackgroundResource(tv.resourceId);
+        if (msSelectableBg == -1) { // resolved once, reused by every row
+            android.util.TypedValue tv = new android.util.TypedValue();
+            msSelectableBg = getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+                    ? tv.resourceId : 0;
         }
+        if (msSelectableBg != 0) row.setBackgroundResource(msSelectableBg);
         android.widget.TextView tvIcon = new android.widget.TextView(this);
         tvIcon.setText(icon);
         tvIcon.setTextSize(20);
@@ -5000,6 +5062,10 @@ public class GroupChatActivity extends AppCompatActivity
         final java.util.ArrayList<String> changed = new java.util.ArrayList<>(pendingPresencePhotoUids);
         pendingPresencePhotoUids.clear();
         if (groupMentionController != null) groupMentionController.updateMembers(memberNames, memberPhotos);
+        // Warm the changed members' avatars before the rows rebind (LOW; L2 hits skipped).
+        final java.util.ArrayList<String> urls = new java.util.ArrayList<>(changed.size());
+        for (String uid : changed) { final String u = memberPhotos.get(uid); if (u != null && !u.isEmpty()) urls.add(u); }
+        if (!urls.isEmpty()) com.callx.app.cache.ChatAvatarBinder.prefetchBatch(getApplicationContext(), urls);
         if (pagingAdapter != null) pagingAdapter.onMemberPhotosChanged(changed);
     }
 
