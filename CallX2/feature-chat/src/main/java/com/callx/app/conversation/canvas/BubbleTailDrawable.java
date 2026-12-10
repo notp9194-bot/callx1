@@ -83,7 +83,7 @@ final class BubbleTailDrawable extends Drawable {
         // Bake a slightly rounded tip once (a path effect at draw time would be CPU work per frame).
         final Paint bake = new Paint(Paint.ANTI_ALIAS_FLAG);
         bake.setStyle(Paint.Style.FILL);
-        bake.setPathEffect(new CornerPathEffect(overlap * 1.2f));   // v1323: ~1.2dp tip (overlap == 1dp)
+        bake.setPathEffect(new CornerPathEffect(overlap * 1.8f));   // v1326: ~1.8dp tip (overlap == 1dp)
         tailPath.reset();
         bake.getFillPath(raw, tailPath);
 
