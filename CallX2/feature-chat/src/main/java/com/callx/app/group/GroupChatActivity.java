@@ -6458,7 +6458,15 @@ public class GroupChatActivity extends AppCompatActivity
                     if (r.bytes != null) item.put("fileSize", r.bytes);
                     if (itemCaption != null && !itemCaption.isEmpty())
                         item.put("caption", itemCaption);
-                    done.done(item);
+                    // v1321: the compressed temp file (file://) becomes the local cache file of the uploaded url, so the
+                    // sent cell loads it like a downloaded one; a content:// original is never copied (stays remote thumb).
+                    if ("file".equals(uri.getScheme()) && r.secureUrl != null && !r.secureUrl.isEmpty()) {
+                        final java.io.File tmpFile = new java.io.File(uri.getPath());
+                        com.callx.app.utils.MediaCache.put(GroupChatActivity.this, r.secureUrl, uri,
+                                () -> { tmpFile.delete(); runOnUiThread(() -> done.done(item)); });
+                    } else {
+                        done.done(item);
+                    }
                 }
                 @Override public void onError(String err) {
                     runOnUiThread(() -> Toast.makeText(GroupChatActivity.this,

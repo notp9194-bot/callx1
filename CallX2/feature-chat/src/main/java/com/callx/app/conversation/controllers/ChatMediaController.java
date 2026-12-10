@@ -3161,8 +3161,7 @@ public class ChatMediaController {
                                         @Override public void onSuccess(
                                                 CloudinaryUploader.Result fr) {
                                             res.thumbFile.delete();
-                                            res.fullFile.delete();
-                                            if (cancelledIds.contains(groupId)) return;
+                                            if (cancelledIds.contains(groupId)) { res.fullFile.delete(); return; }
                                             liveItems.get(itemIdx).put("url", fr.secureUrl);
                                             liveItems.get(itemIdx).put("thumbUrl",
                                                     tr.secureUrl);
@@ -3172,7 +3171,10 @@ public class ChatMediaController {
                                                 liveItems.get(itemIdx).put(
                                                         "height", res.fullHeight);
                                             }
-                                            onGroupItemUploaded(session, itemIdx);
+                                            // v1321: keep the compressed copy as the local cache file of the uploaded url
+                                            // (sent cell loads it like a downloaded one), THEN flip the cell to "done".
+                                            seedSentAlbumCell(fr.secureUrl, res.fullFile,
+                                                    () -> onGroupItemUploaded(session, itemIdx));
                                         }
                                         @Override public void onError(String err) {
                                             res.thumbFile.delete(); res.fullFile.delete();
@@ -3191,10 +3193,10 @@ public class ChatMediaController {
                                         @Override public void onSuccess(
                                                 CloudinaryUploader.Result fr) {
                                             res.thumbFile.delete();
-                                            res.fullFile.delete();
-                                            if (cancelledIds.contains(groupId)) return;
+                                            if (cancelledIds.contains(groupId)) { res.fullFile.delete(); return; }
                                             liveItems.get(itemIdx).put("url", fr.secureUrl);
-                                            onGroupItemUploaded(session, itemIdx);
+                                            seedSentAlbumCell(fr.secureUrl, res.fullFile,
+                                                    () -> onGroupItemUploaded(session, itemIdx));
                                         }
                                         @Override public void onError(String err2) {
                                             res.thumbFile.delete(); res.fullFile.delete();
@@ -3227,6 +3229,19 @@ public class ChatMediaController {
                 });
             });
         }
+    }
+
+    /**
+     * v1321: after an album image uploaded, keep its compressed file as the MediaCache entry of the uploaded url
+     * (same seeding single images / voice / video already do), delete the temp file once copied, then run
+     * {@code then} on the main thread. The sent cell then loads via getCachedFileFast(url) like a downloaded one:
+     * no content:// permission risk, no network, small decode. Any failure just runs {@code then} (remote thumb fallback).
+     */
+    private void seedSentAlbumCell(String url, java.io.File f, Runnable then) {
+        if (f == null) { then.run(); return; }
+        if (url == null || url.isEmpty() || !f.exists()) { f.delete(); then.run(); return; }
+        com.callx.app.utils.MediaCache.put(activity, url, Uri.fromFile(f),
+                () -> { f.delete(); activity.runOnUiThread(then); });
     }
 
     /** Persists the session's current per-item map (url / uploading / failed flags) to Room. */

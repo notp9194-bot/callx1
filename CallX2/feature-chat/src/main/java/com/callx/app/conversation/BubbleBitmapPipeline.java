@@ -213,6 +213,111 @@ public final class BubbleBitmapPipeline {
     // ── Decode ───────────────────────────────────────────────────────────
 
     /**
+     * v1321: album-cell variant of {@link #decodeFile}: the result is center-CROPPED to exactly the cell
+     * ({@code targetW x targetH}, or the same aspect when the source is smaller than the cell), so a tall
+     * screenshot or wide photo no longer decodes ~45% more pixels than the cell can show.
+     */
+    public static void decodeFileCover(@NonNull final File file, final int targetW, final int targetH,
+                                       @Nullable final BooleanSupplier stillWanted,
+                                       @NonNull final Callback cb) {
+        VISIBLE_EXEC.execute(new Runnable() {
+            @Override public void run() {
+                if (stillWanted != null && !stillWanted.getAsBoolean()) return;
+                Bitmap b = null;
+                try { b = decodeCoverBlocking(file, targetW, targetH); } catch (Throwable ignored) {}
+                final Bitmap result = b;
+                MAIN.post(new Runnable() {
+                    @Override public void run() {
+                        if (result != null) cb.onDecoded(result); else cb.onFailed();
+                    }
+                });
+            }
+        });
+    }
+
+    /**
+     * v1321: blocking center-crop decode (see {@link #decodeFileCover}). API 28+: one ImageDecoder pass
+     * (scale + crop + EXIF in the codec, HARDWARE bitmap of exactly the cell size, nothing bigger is ever
+     * allocated). Older APIs / any ImageDecoder failure: the regular decode + a software crop.
+     */
+    @Nullable
+    public static Bitmap decodeCoverBlocking(@NonNull File file, int targetW, int targetH) {
+        android.os.Trace.beginSection("BubbleBitmap#decodeCover");
+        try {
+            if (targetW <= 0 || targetH <= 0) return null;
+            if (Build.VERSION.SDK_INT >= 28) {
+                final Bitmap b = decodeCoverImageDecoder(file, targetW, targetH);
+                if (b != null) { markOwned(b); return b; }
+            }
+            Bitmap b = decodeBlockingImpl(file, targetW, targetH);
+            if (b == null) return null;
+            final Bitmap c = cropCenterSoftware(b, targetW, targetH);
+            if (c != b) { REUSE.release(b); markOwned(c); return c; }
+            return b;
+        } finally {
+            android.os.Trace.endSection();
+        }
+    }
+
+    /** Center-crop rect in SCALED coordinates: cell-sized when the source covers the cell, else the cell's aspect. */
+    private static void coverGeometry(int dispW, int dispH, int tw, int th, int[] out) {
+        float s = Math.max(tw / (float) dispW, th / (float) dispH);
+        if (s > 1f) s = 1f;                                   // never upscale (same rule as decodeBlockingImpl)
+        final int sw = Math.max(1, Math.round(dispW * s));
+        final int sh = Math.max(1, Math.round(dispH * s));
+        final float r = Math.min(1f, Math.min(sw / (float) tw, sh / (float) th));
+        final int cw = Math.min(sw, Math.max(1, Math.round(tw * r)));
+        final int ch = Math.min(sh, Math.max(1, Math.round(th * r)));
+        out[0] = sw; out[1] = sh; out[2] = (sw - cw) / 2; out[3] = (sh - ch) / 2; out[4] = cw; out[5] = ch;
+    }
+
+    @Nullable
+    @android.annotation.TargetApi(28)
+    private static Bitmap decodeCoverImageDecoder(@NonNull File file, final int tw, final int th) {
+        try {
+            final android.graphics.ImageDecoder.Source src = android.graphics.ImageDecoder.createSource(file);
+            return android.graphics.ImageDecoder.decodeBitmap(src,
+                    new android.graphics.ImageDecoder.OnHeaderDecodedListener() {
+                        @Override public void onHeaderDecoded(@NonNull android.graphics.ImageDecoder d,
+                                                              @NonNull android.graphics.ImageDecoder.ImageInfo info,
+                                                              @NonNull android.graphics.ImageDecoder.Source s) {
+                            final android.util.Size sz = info.getSize();   // already EXIF-oriented
+                            final int[] g = new int[6];
+                            coverGeometry(sz.getWidth(), sz.getHeight(), tw, th, g);
+                            d.setTargetSize(g[0], g[1]);
+                            if (g[4] < g[0] || g[5] < g[1]) {
+                                d.setCrop(new android.graphics.Rect(g[2], g[3], g[2] + g[4], g[3] + g[5]));
+                            }
+                            d.setMemorySizePolicy(android.graphics.ImageDecoder.MEMORY_POLICY_LOW_RAM); // RGB_565 when opaque
+                            // v1321: tiny cells (3x3 grid) gain nothing from a GPU-only bitmap (same HW_MIN_DIM_PX rule as the
+                            // classic path); a mutable software bitmap stays eligible for the inBitmap reuse pool.
+                            if (Math.min(g[4], g[5]) < HW_MIN_DIM_PX) {
+                                d.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                                d.setMutableRequired(true);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            return null;   // unsupported format / OOM -> caller falls back to the classic path
+        }
+    }
+
+    /** Software-only center crop; leaves HARDWARE bitmaps alone (cannot be pixel-cropped cheaply). */
+    private static Bitmap cropCenterSoftware(@NonNull Bitmap b, int tw, int th) {
+        if (b.getConfig() == Bitmap.Config.HARDWARE || b.isRecycled()) return b;
+        final int bw = b.getWidth(), bh = b.getHeight();
+        final float r = Math.min(1f, Math.min(bw / (float) tw, bh / (float) th));
+        final int cw = Math.min(bw, Math.max(1, Math.round(tw * r)));
+        final int ch = Math.min(bh, Math.max(1, Math.round(th * r)));
+        if (bw - cw <= 2 && bh - ch <= 2) return b;           // already ~cell-sized: not worth a copy
+        try {
+            return Bitmap.createBitmap(b, (bw - cw) / 2, (bh - ch) / 2, cw, ch);
+        } catch (Throwable t) {
+            return b;
+        }
+    }
+
+    /**
      * Blocking decode. Call from a background thread only. Returns an app-owned
      * bitmap sized like Glide's CENTER_OUTSIDE (>= target on both axes, never upscaled),
      * or null on any failure.

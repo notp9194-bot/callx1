@@ -668,6 +668,11 @@ public class MessagePagingAdapter
         return url + "@" + w + "x" + h;
     }
 
+    /** v1321: true for http(s) urls only (the download-only + owned-decode path; content:// / file:// stay on Glide). */
+    private static boolean isHttpUrl(@Nullable String u) {
+        return u != null && (u.startsWith("https://") || u.startsWith("http://"));
+    }
+
     // ── FIX (decode reel-share thumbnail at its actual render size) ──────
     // Root cause: the reel-share card's thumbnail was decoded at a
     // hardcoded 330x474px regardless of device density — that pair isn't
@@ -1322,6 +1327,35 @@ public class MessagePagingAdapter
         return null;
     }
 
+    // v1321: sent album cell -> its local file. Preferred: the compressed copy seeded into MediaCache under the uploaded
+    // url (works after restart, no content:// permission). Fallback: the old file-path localPath. A MediaCache miss is
+    // remembered for 10 s so old sent albums do not stat the disk on every bind.
+    private static final android.util.LruCache<String, Long> SENT_CELL_MISS = new android.util.LruCache<>(256);
+
+    /** v1321: urls an album auto-download already tried this process (a failed one stays manual: tap the cell). */
+    private static final android.util.LruCache<String, Boolean> ALBUM_AUTO_TRIED = new android.util.LruCache<>(512);
+
+    /** v1321: only a message that arrived in the last 10 min is auto-downloaded (same rule as the voice-note prefetch). */
+    private static boolean isFreshAlbum(@NonNull Message m) {
+        return m.timestamp != null && System.currentTimeMillis() - m.timestamp <= 10L * 60_000L;
+    }
+
+    @Nullable
+    private static java.io.File sentCellFile(android.content.Context ctx, java.util.Map<String, Object> item,
+                                             @Nullable String cellUrl) {
+        if (cellUrl != null && !cellUrl.isEmpty()) {
+            final Long miss = SENT_CELL_MISS.get(cellUrl);
+            final boolean recentMiss = miss != null && android.os.SystemClock.uptimeMillis() - miss < 10_000L
+                    && CACHED_FILE_CHECK.get(cellUrl) == null;
+            if (!recentMiss) {
+                final java.io.File f = getCachedFileFast(ctx, cellUrl);
+                if (f != null) { SENT_CELL_MISS.remove(cellUrl); return f; }
+                SENT_CELL_MISS.put(cellUrl, android.os.SystemClock.uptimeMillis());
+            }
+        }
+        return localItemFile(item);
+    }
+
     private static java.io.File getCachedFileFast(android.content.Context ctx, String url) {
         if (url == null || url.isEmpty()) return null;
         final int gen = com.callx.app.utils.MediaCache.generation();
@@ -1929,19 +1963,29 @@ public class MessagePagingAdapter
     }
 
     /** v1060: CDN thumb long-side bucket for an album cell (decode px incl. 15% headroom -> 240/360/480/720/960). */
-    static int albumThumbSide(int[] cellPx) {
-        // v1320: 15% headroom stays on the CDN source only, so narrow photos/screenshots do not get softer.
-        final int need = cellPx == null ? 240 : (int) (Math.max(cellPx[0], cellPx[1]) * 1.15f);
+    static int albumThumbSide(int[] cellPx, float aspect) {
+        // v1321: the cell shows a center-CROP, so the photo must cover BOTH cell axes. c_limit sizes the photo's
+        // LONG side: landscape (ar>=1) needs max(cellW, cellH*ar); portrait needs max(cellH, cellW/ar). Sizing by the
+        // cell's long side alone left tall screenshots / wide photos short on the cropped axis (stretched, soft).
+        // 15% headroom stays on the CDN source only. Unknown aspect (1) = the old square behaviour.
+        int need = 240;
+        if (cellPx != null) {
+            final float ar = aspect > 0f ? aspect : 1f;
+            final float cw = cellPx[0], ch = cellPx[1];
+            final float longSide = ar >= 1f ? Math.max(cw, ch * ar) : Math.max(ch, cw / ar);
+            need = (int) (longSide * 1.15f);
+        }
         if (need <= 240) return 240;
         if (need <= 360) return 360;
         if (need <= 480) return 480;
         if (need <= 720) return 720;
-        return 960;
+        if (need <= 960) return 960;
+        return 1280;
     }
 
     /** v1060: the ONE derived album thumb URL (bind + look-ahead preload must agree, or the preload warms a different variant). */
-    static String albumDerivedThumbUrl(String cellUrl, int[] cellPx) {
-        return com.callx.app.utils.CloudinaryUploader.deriveLimitThumbUrl(cellUrl, albumThumbSide(cellPx), "webp");
+    static String albumDerivedThumbUrl(String cellUrl, int[] cellPx, float aspect) {
+        return com.callx.app.utils.CloudinaryUploader.deriveLimitThumbUrl(cellUrl, albumThumbSide(cellPx, aspect), "webp");
     }
 
     /** Single-cell variant (tap-to-download path). */
@@ -2097,7 +2141,7 @@ public class MessagePagingAdapter
             // were first decoded at bind time. Pre-decode them off-thread straight into MEDIA_GRID_BITMAP_CACHE
             // (same key bind() reads: path + px suffix) -> bind becomes a sync cache hit, no blank flash.
             final java.io.File localFile = !isImageCell ? null
-                    : (sentAlbum ? localItemFile(item)
+                    : (sentAlbum ? sentCellFile(ctx, item, cellUrl)
                                  : (cellUrl.isEmpty() ? null : getCachedFileFast(ctx, cellUrl)));
             if (localFile != null) {
                 final String lkey = localFile.getAbsolutePath() + gbc.sfx[i];
@@ -2109,11 +2153,21 @@ public class MessagePagingAdapter
             if (sentAlbum) continue; // sent without a usable local file: bind() loads the remote thumb itself
             final String loadUrl;
             if (!cellThumb.isEmpty()) loadUrl = cellThumb;
-            else if (isImageCell && !cellUrl.isEmpty()) loadUrl = albumDerivedThumbUrl(cellUrl, gbc.px[i]);
+            else if (isImageCell && !cellUrl.isEmpty()) loadUrl = albumDerivedThumbUrl(cellUrl, gbc.px[i], com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(item));
             else continue; // video without thumb: never pull the raw mp4 for a look-ahead
             final int[] px = gbc.px[i];
             if (MEDIA_GRID_BITMAP_CACHE.get(poolKey(loadUrl, px[0], px[1])) != null) continue;
-            gm.asBitmap().load(loadUrl).apply(THUMB_RGB565).override(px[0], px[1]).preload();
+            if (!isHttpUrl(loadUrl)) continue;
+            // v1321: download (disk) then pre-decode with the SAME cover decode + key bind() reads -> bind = sync pool hit.
+            final String pkey = poolKey(loadUrl, px[0], px[1]);
+            final int pw = px[0], ph = px[1];
+            gm.downloadOnly().load(loadUrl).into(new com.bumptech.glide.request.target.CustomTarget<java.io.File>() {
+                @Override public void onResourceReady(@NonNull java.io.File f,
+                        @Nullable com.bumptech.glide.request.transition.Transition<? super java.io.File> t) {
+                    preDecodeGridCell(pkey, f, pw, ph);
+                }
+                @Override public void onLoadCleared(@Nullable android.graphics.drawable.Drawable p) { }
+            });
         }
     }
 
@@ -4790,18 +4844,29 @@ public class MessagePagingAdapter
                                 final java.io.File file, final int tw, final int th,
                                 final int token, final BitmapReadyCallback ready,
                                 @Nullable final BitmapClearedCallback cleared) {
+        loadFileBitmap(ctx, h, slot, file, tw, th, false, token, ready, cleared);
+    }
+
+    /** v1321: {@code cover=true} -> center-cropped to exactly tw x th (album cells); false = classic CENTER_OUTSIDE. */
+    private void loadFileBitmap(final Context ctx, final VH h, final int slot,
+                                final java.io.File file, final int tw, final int th, final boolean cover,
+                                final int token, final BitmapReadyCallback ready,
+                                @Nullable final BitmapClearedCallback cleared) {
         h.cancelBitmapSlot(glide(ctx), slot); // drop any Glide load still bound to this slot
-        BubbleBitmapPipeline.decodeFile(file, tw, th, () -> h.canvasBindToken == token,
-                new BubbleBitmapPipeline.Callback() {
-                    @Override public void onDecoded(@NonNull Bitmap owned) {
-                        ready.onReady(owned);
-                    }
-                    @Override public void onFailed() {
-                        if (h.canvasBindToken != token) return;
-                        glide(ctx).asBitmap().load(file).apply(THUMB_RGB565).override(tw, th)
-                                .into(h.prepareBitmapTarget(glide(ctx), slot, ready, cleared));
-                    }
-                });
+        final BubbleBitmapPipeline.Callback cb = new BubbleBitmapPipeline.Callback() {
+            @Override public void onDecoded(@NonNull Bitmap owned) {
+                ready.onReady(owned);
+            }
+            @Override public void onFailed() {
+                if (h.canvasBindToken != token) return;
+                com.bumptech.glide.RequestBuilder<Bitmap> rb =
+                        glide(ctx).asBitmap().load(file).apply(THUMB_RGB565).override(tw, th);
+                if (cover) rb = rb.centerCrop();
+                rb.into(h.prepareBitmapTarget(glide(ctx), slot, ready, cleared));
+            }
+        };
+        if (cover) BubbleBitmapPipeline.decodeFileCover(file, tw, th, () -> h.canvasBindToken == token, cb);
+        else BubbleBitmapPipeline.decodeFile(file, tw, th, () -> h.canvasBindToken == token, cb);
     }
 
     /**
@@ -4872,7 +4937,7 @@ public class MessagePagingAdapter
                                           final int tw, final int th) {
         BubbleBitmapPipeline.runPreload(key, () -> {
             if (MEDIA_GRID_BITMAP_CACHE.get(key) != null) return;
-            final Bitmap b = BubbleBitmapPipeline.decodeBlocking(f, tw, th);
+            final Bitmap b = BubbleBitmapPipeline.decodeCoverBlocking(f, tw, th);   // v1321: same crop as bind()
             if (b == null) return;
             BubbleBitmapPipeline.postMain(() -> {
                 final Bitmap existing = MEDIA_GRID_BITMAP_CACHE.get(key);
@@ -4899,7 +4964,8 @@ public class MessagePagingAdapter
             if (mt != null && !"image".equals(mt)) continue; // video/audio/file cells: no local decode in the bind path
             final java.io.File f;
             if (sentAlbum) {
-                f = localItemFile(item);
+                final Object su = item.get("url");
+                f = sentCellFile(ctx, item, su instanceof String ? (String) su : null);
             } else {
                 final Object u = item.get("url");
                 if (!(u instanceof String) || ((String) u).isEmpty()) continue;
@@ -8709,14 +8775,15 @@ public class MessagePagingAdapter
 
                 java.io.File cachedFile = (!sent && isImageCell && !cellUrl.isEmpty())
                         ? getCachedFileFast(ctx, cellUrl) : null;
-                if (sent && isImageCell) cachedFile = localItemFile(item); // v1059: sent album -> local original
+                if (sent && isImageCell) cachedFile = sentCellFile(ctx, item, cellUrl); // v1321: MediaCache copy of the sent file, else local path
 
                 String loadUrl;
                 if (cachedFile != null) {
                     loadUrl = null; // loaded from the local File below instead
                 } else if (!cellThumb.isEmpty()) {
                     loadUrl = cellThumb;
-                } else if (!sent && isImageCell && !cellUrl.isEmpty()) {
+                } else if (isImageCell && !cellUrl.isEmpty()) {
+                    // v1321: also for SENT cells with no local file/thumb (was the raw full-res url below).
                     // No thumbUrl on a received image — same fallback
                     // MediaGroupLayoutHelper uses: a derived low-res
                     // Cloudinary transform instead of the raw full url.
@@ -8727,8 +8794,9 @@ public class MessagePagingAdapter
                     // thumbnail payload for every chat bubble.
                     // v1060: size by the REAL cell px (bucketed so the CDN keeps few variants) and keep the aspect
                     // (c_limit) — was a fixed 200px square c_fill, upscaled 2-4x into big cells and cropped twice.
-                    loadUrl = albumDerivedThumbUrl(cellUrl, gcAll[Math.min(cellIndex, gcAll.length - 1)]);
-                    cellPending[i] = true;
+                    loadUrl = albumDerivedThumbUrl(cellUrl, gcAll[Math.min(cellIndex, gcAll.length - 1)],
+                            com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(item));
+                    if (!sent) cellPending[i] = true;
                 } else {
                     loadUrl = cellUrl;
                 }
@@ -8757,10 +8825,11 @@ public class MessagePagingAdapter
                     if (cellHit != null && !cellHit.isRecycled()) {
                         cv.setMediaGroupBitmap(cellIndex, cellHit);
                     } else {
+                        h.cancelCellFile(glide(ctx), cellIndex);
                         // v829: local cell -> app-owned decode (no Glide pool bitmap, no main-thread copy);
                         // falls back to the Glide path inside loadFileBitmap() on decode failure.
                         loadFileBitmap(ctx, h, TARGET_MEDIA_GRID_BASE + cellIndex, cachedFile,
-                                gcPx[0], gcPx[1], myToken,
+                                gcPx[0], gcPx[1], true, myToken,
                                 new BitmapReadyCallback() {
                                     @Override public void onReady(@NonNull Bitmap resource) {
                                         putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, cellPoolKey, resource);
@@ -8781,20 +8850,51 @@ public class MessagePagingAdapter
                     if (cellHit != null && !cellHit.isRecycled()) {
                         cv.setMediaGroupBitmap(cellIndex, cellHit);
                     } else {
-                        glide(ctx).asBitmap().load(loadUrl).apply(THUMB_RGB565).override(gcPx[0], gcPx[1])
-                                .into(h.prepareBitmapTarget(glide(ctx), TARGET_MEDIA_GRID_BASE + cellIndex,
-                                        new BitmapReadyCallback() {
-                                    @Override public void onReady(@NonNull Bitmap resource) {
-                                        putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, remoteKey, resource);
-                                        if (h.canvasBindToken != myToken) return;
-                                        cv.setMediaGroupBitmap(cellIndex, resource);
-                                    }
-                                }, new BitmapClearedCallback() {
-                                    @Override public void onCleared() {
-                                        if (h.canvasBindToken != myToken) return;
-                                        cv.setMediaGroupBitmap(cellIndex, null);
-                                    }
-                                }));
+                        final java.lang.Runnable legacyLoad = new java.lang.Runnable() {
+                            @Override public void run() {
+                                if (h.canvasBindToken != myToken) return;
+                                glide(ctx).asBitmap().load(finalLoadUrl).apply(THUMB_RGB565).override(gcPx[0], gcPx[1]).centerCrop()
+                                        .into(h.prepareBitmapTarget(glide(ctx), TARGET_MEDIA_GRID_BASE + cellIndex,
+                                                new BitmapReadyCallback() {
+                                            @Override public void onReady(@NonNull Bitmap resource) {
+                                                putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, remoteKey, resource);
+                                                if (h.canvasBindToken != myToken) return;
+                                                cv.setMediaGroupBitmap(cellIndex, resource);
+                                            }
+                                        }, new BitmapClearedCallback() {
+                                            @Override public void onCleared() {
+                                                if (h.canvasBindToken != myToken) return;
+                                                cv.setMediaGroupBitmap(cellIndex, null);
+                                            }
+                                        }));
+                            }
+                        };
+                        if (isHttpUrl(finalLoadUrl)) {
+                            // v1321: remote thumb -> Glide only DOWNLOADS (disk cache, LOW priority), then our own cover decode
+                            // (exact cell px, owned bitmap) lands in MEDIA_GRID_BITMAP_CACHE like local cells -> every scroll-back
+                            // rebind is a sync pool hit (Glide HARDWARE results were never poolable).
+                            h.cancelBitmapSlot(glide(ctx), TARGET_MEDIA_GRID_BASE + cellIndex);
+                            glide(ctx).downloadOnly().load(finalLoadUrl)
+                                    .into(h.prepareCellFile(glide(ctx), cellIndex, new VH.CellFileTarget.Ready() {
+                                @Override public void onFile(@NonNull java.io.File f) {
+                                    if (h.canvasBindToken != myToken) return;
+                                    BubbleBitmapPipeline.decodeFileCover(f, gcPx[0], gcPx[1],
+                                            () -> h.canvasBindToken == myToken,
+                                            new BubbleBitmapPipeline.Callback() {
+                                        @Override public void onDecoded(@NonNull Bitmap owned) {
+                                            putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, remoteKey, owned);
+                                            if (h.canvasBindToken != myToken) return;
+                                            cv.setMediaGroupBitmap(cellIndex, owned);
+                                        }
+                                        @Override public void onFailed() { legacyLoad.run(); }
+                                    });
+                                }
+                                @Override public void onFail() { /* leave the placeholder, same as a failed Glide load */ }
+                            }));
+                        } else {
+                            h.cancelCellFile(glide(ctx), cellIndex);
+                            legacyLoad.run();   // content:// / file:// thumbs of a just-sent album keep the Glide path
+                        }
                     }
                 }
             }
@@ -8816,6 +8916,21 @@ public class MessagePagingAdapter
             if (!groupReuse) {
                 cv.setGroupDownloadGate(cellPending,
                         anyPending && allSizesKnown ? formatFileSize(pendingBytes) : null);
+            }
+            // v1321: received album = same auto-download policy as a single image (MediaAutoDownloadPolicy "image",
+            // e.g. Wi-Fi only) -> cells become local without a tap. Only FRESH albums (history is never bulk-downloaded),
+            // once per url per process, through the shared max-3 MediaDownloadQueue. Policy "never" / mobile data keeps
+            // the manual pill exactly as before.
+            if (!groupReuse && !sent && anyPending && isFreshAlbum(m)
+                    && MediaAutoDownloadPolicy.shouldAutoDownload(ctx, "image")) {
+                for (int ai = 0; ai < visible; ai++) {
+                    if (!cellPending[ai]) continue;
+                    final java.util.Map<String, Object> ait = items.get(ai);
+                    final Object au = ait != null ? ait.get("url") : null;
+                    if (!(au instanceof String) || ((String) au).isEmpty()) continue;
+                    if (ALBUM_AUTO_TRIED.put((String) au, Boolean.TRUE) != null) continue;
+                    downloadGroupCell(ctx, h, cv, myToken, ait, ai, items);
+                }
             }
             // v603: a SENT group that is still uploading (spinner/% per cell) or has failed cells (retry
             // arrow) — restored here after a rebind/scroll the same way a sent image's gate is.
@@ -10321,16 +10436,31 @@ public class MessagePagingAdapter
                     // instead of a flat 240×240 — this is the "tap this one
                     // cell's download badge" path, same grid the bulk-bind
                     // loop above already sizes correctly.
-                    int[] gcPx = groupCellPx(ctx, allItems, index);
-                    glide(ctx).asBitmap().load(file).apply(THUMB_RGB565).override(gcPx[0], gcPx[1])
-                            .into(h.prepareBitmapTarget(glide(ctx), TARGET_GROUP_DOWNLOAD_BASE + index,
-                                    new BitmapReadyCallback() {
-                                @Override public void onReady(@NonNull Bitmap resource) {
-                                    if (h.canvasBindToken != myToken) return;
-                                    cv.setMediaGroupBitmap(index, resource);
-                                    cv.markGroupCellDownloaded(index);
-                                }
-                            }, null));
+                    final int[] gcPx = groupCellPx(ctx, allItems, index);
+                    // v1321: owned cover decode into the SAME pool key bind() reads (path + @WxH) -> the cell shows at once
+                    // and every later rebind is a sync pool hit. No stillWanted: a recycled holder still warms the pool.
+                    final String dlKey = file.getAbsolutePath() + "@" + gcPx[0] + "x" + gcPx[1];
+                    BubbleBitmapPipeline.decodeFileCover(file, gcPx[0], gcPx[1], null,
+                            new BubbleBitmapPipeline.Callback() {
+                        @Override public void onDecoded(@NonNull Bitmap owned) {
+                            putBitmapSafely(MEDIA_GRID_BITMAP_CACHE, dlKey, owned);
+                            if (h.canvasBindToken != myToken) return;
+                            cv.setMediaGroupBitmap(index, owned);
+                            cv.markGroupCellDownloaded(index);
+                        }
+                        @Override public void onFailed() {
+                            if (h.canvasBindToken != myToken) return;
+                            glide(ctx).asBitmap().load(file).apply(THUMB_RGB565).override(gcPx[0], gcPx[1]).centerCrop()
+                                    .into(h.prepareBitmapTarget(glide(ctx), TARGET_GROUP_DOWNLOAD_BASE + index,
+                                            new BitmapReadyCallback() {
+                                        @Override public void onReady(@NonNull Bitmap resource) {
+                                            if (h.canvasBindToken != myToken) return;
+                                            cv.setMediaGroupBitmap(index, resource);
+                                            cv.markGroupCellDownloaded(index);
+                                        }
+                                    }, null));
+                        }
+                    });
                 }
                 @Override public void onError(String reason) {
                     MediaDownloadQueue.getInstance(ctx).markComplete(url);
@@ -15348,6 +15478,55 @@ public class MessagePagingAdapter
         private final ReusableBitmapTarget[] reusableBitmapTargets =
                 new ReusableBitmapTarget[TARGET_SLOT_COUNT];
 
+        /** v1321: reusable Glide download-only target for ONE album cell (remote thumb -> disk file -> owned decode). */
+        static final class CellFileTarget extends com.bumptech.glide.request.target.CustomTarget<java.io.File> {
+            interface Ready { void onFile(@NonNull java.io.File f); void onFail(); }
+            Ready ready;
+
+            CellFileTarget prepare(com.bumptech.glide.RequestManager manager, Ready next) {
+                ready = null;
+                manager.clear(this);
+                ready = next;
+                return this;
+            }
+
+            void cancel(com.bumptech.glide.RequestManager manager) {
+                ready = null;
+                manager.clear(this);
+            }
+
+            @Override
+            public void onResourceReady(@NonNull java.io.File resource,
+                    @Nullable com.bumptech.glide.request.transition.Transition<? super java.io.File> transition) {
+                Ready r = ready;
+                if (r != null) r.onFile(resource);
+            }
+
+            @Override
+            public void onLoadFailed(@Nullable android.graphics.drawable.Drawable errorDrawable) {
+                Ready r = ready;
+                if (r != null) r.onFail();
+            }
+
+            @Override
+            public void onLoadCleared(@Nullable android.graphics.drawable.Drawable placeholder) { }
+        }
+
+        private final CellFileTarget[] cellFileTargets =
+                new CellFileTarget[com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE];
+
+        CellFileTarget prepareCellFile(com.bumptech.glide.RequestManager manager, int index, CellFileTarget.Ready ready) {
+            CellFileTarget t = cellFileTargets[index];
+            if (t == null) { t = new CellFileTarget(); cellFileTargets[index] = t; }
+            return t.prepare(manager, ready);
+        }
+
+        void cancelCellFile(com.bumptech.glide.RequestManager manager, int index) {
+            if (index < 0 || index >= cellFileTargets.length) return;
+            CellFileTarget t = cellFileTargets[index];
+            if (t != null) t.cancel(manager);
+        }
+
         ReusableBitmapTarget prepareBitmapTarget(com.bumptech.glide.RequestManager manager,
                 int slot, BitmapReadyCallback ready, BitmapClearedCallback cleared) {
             ReusableBitmapTarget target = reusableBitmapTargets[slot];
@@ -15381,11 +15560,15 @@ public class MessagePagingAdapter
         boolean hasAnyBitmapTarget() {
             if (imageBindTarget != null || linkPreviewTarget != null) return true;
             for (ReusableBitmapTarget t : reusableBitmapTargets) if (t != null) return true;
+            for (CellFileTarget t : cellFileTargets) if (t != null) return true;
             return false;
         }
 
         void cancelReusableBitmapTargets(com.bumptech.glide.RequestManager manager) {
             for (ReusableBitmapTarget target : reusableBitmapTargets) {
+                if (target != null) target.cancel(manager);
+            }
+            for (CellFileTarget target : cellFileTargets) {
                 if (target != null) target.cancel(manager);
             }
         }
