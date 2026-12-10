@@ -475,6 +475,8 @@ public class MessageBubbleCanvasView extends View {
     // 28dp still fits the shared TINY (32dp) avatar tier, so no extra decode/cache entry.
     // The gap is measured from the avatar to the TAIL ZONE (tailInset is added on top).
     static final float GROUP_AVATAR_SIZE_DP = 28f;
+    /** v1328: avatar -> bubble gap, same 8dp for EVERY bubble type (media, text, file, audio, cards...). */
+    static final float AVATAR_BUBBLE_GAP_DP = 8f;
     static final float GROUP_AVATAR_GAP_DP  = 0f;   // v808: avatar touches the tail zone (was 4dp)
     static final int   GROUP_AVATAR_PLACEHOLDER_COLOR = 0xFFBDBDBD;
 
@@ -2838,6 +2840,7 @@ public class MessageBubbleCanvasView extends View {
     // drawBitmap(). This field just memoizes the shared instance so the
     // per-frame path is a field read, not a synchronized cache lookup.
     private Bitmap groupSenderAvatarPlaceholderBmp;
+    private float groupSenderAvatarPlaceholderDensity = -1f;   // v1329: density the cached placeholder was built for
     final RectF groupSenderAvatarRect = new RectF();
 
     // ── "Seen by" strip state (see SEEN_BY_* constants). hasSeenBy is the
@@ -10047,8 +10050,10 @@ public class MessageBubbleCanvasView extends View {
         // already have an 8dp gap, so they need no extra inset.
         final boolean drawsBubbleBg = !isContact && !isLocation && !isReelShare
                 && !isViewOnce && !isSeenBubble && !isCallEntry;
+        // v1328: bubbles without a background (contact/location/reel/call...) get the avatar gap as plain inset.
         final int tailInset = drawsBubbleBg
-                ? Math.max(0, Math.round(TAIL_W_DP * density) - edgeMargin) : 0;
+                ? Math.max(0, Math.round(TAIL_W_DP * density) - edgeMargin)
+                : (hasGroupSenderAvatar ? Math.round(AVATAR_BUBBLE_GAP_DP * density) : 0);
         bubbleLeft = sent ? (parentWidth - bubbleWidth - edgeMargin - avatarColW - tailInset)
                           : (edgeMargin + avatarColW + tailInset);
         bubbleTop = pinnedTopExtra;
@@ -10065,6 +10070,12 @@ public class MessageBubbleCanvasView extends View {
             float avatarSize = GROUP_AVATAR_SIZE_DP * density;
             // Received: left gutter. Sent: mirrored into the right gutter.
             float avLeft = sent ? (parentWidth - edgeMargin - avatarSize) : edgeMargin;
+            // v1327/v1328: every bubble that draws a background keeps the SAME avatar->bubble gap (8dp),
+            // measured from the bubble body. bubbleLeft/bubbleWidth are untouched, only the avatar moves.
+            if (drawsBubbleBg) {
+                final float avGap = AVATAR_BUBBLE_GAP_DP * density;   // v1328: 8dp (was 1dp)
+                avLeft = sent ? bubbleRect.right + avGap : bubbleRect.left - avGap - avatarSize;
+            }
             // v809: TOP-aligned to the bubble body, level with the tail tip (tail sits on the
             // body's top corner) — stays next to the tail for tall bubbles too.
             groupSenderAvatarRect.set(avLeft, bubbleRect.top,
@@ -11504,11 +11515,12 @@ public class MessageBubbleCanvasView extends View {
     private void drawGroupSenderAvatar(Canvas canvas) {
         Bitmap bmp = groupSenderAvatarBitmap;
         if (bmp == null || bmp.isRecycled()) {
-            int px = groupAvatarPlaceholderPx(density);
+            // v1329: steady state = one null/recycled/density compare (no per-frame size math).
             Bitmap ph = groupSenderAvatarPlaceholderBmp;
-            if (ph == null || ph.isRecycled() || ph.getWidth() != px) {
-                ph = getGroupAvatarPlaceholderBitmap(px);
+            if (ph == null || ph.isRecycled() || groupSenderAvatarPlaceholderDensity != density) {
+                ph = getGroupAvatarPlaceholderBitmap(groupAvatarPlaceholderPx(density));
                 groupSenderAvatarPlaceholderBmp = ph;
+                groupSenderAvatarPlaceholderDensity = density;
             }
             // Rounded origin keeps the pre-rendered AA edge pixel-crisp
             // (a fractional drawBitmap() offset would resample/blur it).
