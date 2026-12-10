@@ -506,11 +506,6 @@ public interface MessageDao {
     @Query("UPDATE messages SET openedAt = :openedAt WHERE id = :messageId")
     void updateOpenedAt(String messageId, long openedAt);
 
-    /** Fetch all view-once messages in OPENED state that haven't been hard-deleted
-     *  locally yet — used by SyncWorker offline flush. */
-    @Query("SELECT * FROM messages WHERE viewOnce = 1 AND viewOnceState = 'opened' AND (deleted IS NULL OR deleted = 0)")
-    List<MessageEntity> getPendingViewOnceDeletes();
-
     /** View-once tombstones (opened/expired/revoked => deleted=1) older than cutoff —
      *  used by ChatViewOnceController to purge them from Firebase after the TTL. */
     @WorkerThread

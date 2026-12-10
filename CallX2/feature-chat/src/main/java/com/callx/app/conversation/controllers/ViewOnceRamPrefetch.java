@@ -144,6 +144,8 @@ public final class ViewOnceRamPrefetch {
         final String key;
         private final Context appCtx;
         private volatile Bitmap bitmap;
+        private boolean failed;                 // main thread only
+        @Nullable private Listener listener;    // main thread only (v1374)
 
         Entry(String key, Context appCtx, int px) {
             super(px, px);
@@ -151,17 +153,35 @@ public final class ViewOnceRamPrefetch {
             this.appCtx = appCtx;
         }
 
+        /** v1374: lets the viewer join a still-loading prefetch instead of starting a 2nd download. */
+        public interface Listener {
+            void onReady(@NonNull Bitmap bitmap);
+            void onFailed();
+        }
+
+        /** Main thread. Fires at once if the result is already known, else when the load finishes. */
+        public void setListener(@Nullable Listener l) {
+            listener = l;
+            if (l == null) return;
+            final Bitmap b = bitmap;
+            if (b != null) l.onReady(b);
+            else if (failed) l.onFailed();
+        }
+
         /** The decoded bitmap, or null while still loading / after release. */
         @Nullable public Bitmap bitmap() { return bitmap; }
 
         /** Frees the bitmap back to Glide's pool. Callers must stop drawing it first. */
         public void release() {
+            listener = null;
             try { Glide.with(appCtx).clear(this); } catch (Throwable ignored) { }
             bitmap = null;
         }
 
         @Override public void onResourceReady(@NonNull Bitmap resource, @Nullable Transition<? super Bitmap> t) {
             bitmap = resource;
+            final Listener l = listener;
+            if (l != null) l.onReady(resource);
         }
 
         @Override public void onLoadCleared(@Nullable Drawable placeholder) {
@@ -169,6 +189,9 @@ public final class ViewOnceRamPrefetch {
         }
 
         @Override public void onLoadFailed(@Nullable Drawable errorDrawable) {
+            failed = true;
+            final Listener l = listener;
+            if (l != null) l.onFailed();
             synchronized (ENTRIES) {
                 if (ENTRIES.get(key) == this) ENTRIES.remove(key);
                 COOLDOWN.put(key, SystemClock.elapsedRealtime());   // v1373: no retry on every bind
@@ -257,6 +280,19 @@ public final class ViewOnceRamPrefetch {
             if (e == null || e.bitmap() == null) return null;
             ENTRIES.remove(key);
             return e;
+        }
+    }
+
+    /**
+     * v1374: like {@link #take} but ALSO hands over an entry that is still loading, so the viewer
+     * reuses the in-flight prefetch (no duplicate download). The caller attaches an
+     * {@link Entry.Listener} and must {@link Entry#release()} it when the viewer closes.
+     */
+    @Nullable
+    public static Entry claim(@NonNull String msgId, int index) {
+        final String key = msgId + "#" + index;
+        synchronized (ENTRIES) {
+            return ENTRIES.remove(key);
         }
     }
 

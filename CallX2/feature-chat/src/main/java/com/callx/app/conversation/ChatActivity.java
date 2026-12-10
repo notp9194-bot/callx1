@@ -247,7 +247,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     /** Feature 2: expiry duration chosen by sender (0 = no expiry). */
     private long selectedViewOnceExpiryMs = 0L;
     /** Feature 1: track active view-once dialog so onPause() can auto-dismiss it. */
-    private android.app.AlertDialog activeViewOnceDialog = null;
+    private android.app.Dialog activeViewOnceDialog = null;
     private AppDatabase          db;
     // PERF FIX: 2 → 4. On chat open, getMessageCount / getLastSyncTimestamp /
     // LastMessagesCache-seeding all queue on this pool; 2 threads was enough
@@ -6057,7 +6057,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // References for cleanup
         final android.widget.ImageView[] ivHolder  = {null};
         final android.media.MediaPlayer[] mpHolder = {null};
-        final android.widget.VideoView[]  vvHolder = {null};
+        // v1374: ExoPlayer (was VideoView/MediaPlayer): created + prepare()d right here, before show()
+        final androidx.media3.exoplayer.ExoPlayer[] exoHolder = {null};
         // v1372: prefetched (RAM-only) bitmap owned by this dialog + the pager to detach before releasing it
         final com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry[] preHolder = {null};
         final androidx.viewpager2.widget.ViewPager2[] pagerHolder = {null};
@@ -6079,11 +6080,25 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 container.addView(iv);
                 // v1372: use the RAM prefetch when it is ready (instant first frame); else load as before,
                 // decoded at the dialog size (was a fixed 720x720).
+                // v1374: claim() also hands over a prefetch that is STILL LOADING -> join it (no 2nd download).
                 final com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry pre =
-                        msgId != null ? com.callx.app.conversation.controllers.ViewOnceRamPrefetch.take(msgId, 0) : null;
-                if (pre != null && pre.bitmap() != null) {
+                        msgId != null ? com.callx.app.conversation.controllers.ViewOnceRamPrefetch.claim(msgId, 0) : null;
+                if (pre != null) {
                     preHolder[0] = pre;
-                    iv.setImageBitmap(pre.bitmap());
+                    pre.setListener(new com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry.Listener() {
+                        @Override public void onReady(@androidx.annotation.NonNull android.graphics.Bitmap b) {
+                            if (!dismissed[0]) iv.setImageBitmap(b);
+                        }
+                        @Override public void onFailed() {
+                            if (dismissed[0] || message.mediaUrl == null || isDestroyed()) return;
+                            com.bumptech.glide.Glide.with(ChatActivity.this)
+                                    .load(message.mediaUrl)
+                                    .skipMemoryCache(true)
+                                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.NONE)
+                                    .override(imgSize, imgSize)
+                                    .into(iv);
+                        }
+                    });
                 } else if (message.mediaUrl != null) {
                     com.bumptech.glide.Glide.with(this)
                             .load(message.mediaUrl)
@@ -6096,18 +6111,37 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             }
 
             case "video": {
-                android.widget.VideoView vv = new android.widget.VideoView(this);
-                int vidW = (int) (getResources().getDisplayMetrics().widthPixels * 0.75f);
-                int vidH = (int) (vidW * 9f / 16f);
+                // v1374: ExoPlayer on a SurfaceView, size from the real video aspect ratio.
+                final int vidMaxW = (int) (getResources().getDisplayMetrics().widthPixels * 0.75f);
+                final int vidMaxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.55f);
+                android.view.SurfaceView sv = new android.view.SurfaceView(this);
                 android.widget.LinearLayout.LayoutParams lpVid =
-                        new android.widget.LinearLayout.LayoutParams(vidW, vidH);
+                        new android.widget.LinearLayout.LayoutParams(vidMaxW, (int) (vidMaxW * 9f / 16f));
                 lpVid.gravity = android.view.Gravity.CENTER;
-                vv.setLayoutParams(lpVid);
-                vvHolder[0] = vv;
-                container.addView(vv);
+                sv.setLayoutParams(lpVid);
+                container.addView(sv);
                 if (message.mediaUrl != null) {
-                    vv.setVideoURI(android.net.Uri.parse(message.mediaUrl));
-                    vv.start();
+                    final androidx.media3.exoplayer.ExoPlayer player =
+                            new androidx.media3.exoplayer.ExoPlayer.Builder(this).build();
+                    exoHolder[0] = player;
+                    player.addListener(new androidx.media3.common.Player.Listener() {
+                        @Override public void onVideoSizeChanged(@androidx.annotation.NonNull androidx.media3.common.VideoSize vs) {
+                            if (vs.width <= 0 || vs.height <= 0) return;
+                            final float ratio = (vs.width * vs.pixelWidthHeightRatio) / vs.height;
+                            int w = vidMaxW;
+                            int h = Math.round(w / ratio);
+                            if (h > vidMaxH) { h = vidMaxH; w = Math.round(h * ratio); }
+                            final android.view.ViewGroup.LayoutParams lp = sv.getLayoutParams();
+                            if (lp.width != w || lp.height != h) {
+                                lp.width = w; lp.height = h;
+                                sv.setLayoutParams(lp);
+                            }
+                        }
+                    });
+                    player.setVideoSurfaceView(sv);
+                    player.setMediaItem(androidx.media3.common.MediaItem.fromUri(android.net.Uri.parse(message.mediaUrl)));
+                    player.setPlayWhenReady(true);
+                    player.prepare();   // starts buffering now, in parallel with dialog build/show
                 }
                 break;
             }
@@ -6173,7 +6207,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             new androidx.viewpager2.widget.ViewPager2(this);
                     pagerHolder[0] = pager;
                     if (msgId != null) {
-                        preHolder[0] = com.callx.app.conversation.controllers.ViewOnceRamPrefetch.take(msgId, 0);
+                        preHolder[0] = com.callx.app.conversation.controllers.ViewOnceRamPrefetch.claim(msgId, 0);
                     }
                     android.widget.LinearLayout.LayoutParams lpPager =
                             new android.widget.LinearLayout.LayoutParams(size, size);
@@ -6199,10 +6233,25 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             android.widget.ImageView iv = (android.widget.ImageView) h.itemView;
                             iv.setContentDescription("Photo " + (pos + 1) + " of " + items.size());
                             final com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry pre0 = preHolder[0];
-                            if (pos == 0 && pre0 != null && pre0.bitmap() != null) {
-                                // v1372: first image already in RAM — no network wait
+                            iv.setTag(pos);
+                            if (pos == 0 && pre0 != null) {
+                                // v1372/v1374: first image from RAM prefetch; if still loading, join it (no 2nd download)
                                 com.bumptech.glide.Glide.with(iv.getContext()).clear(iv);
-                                iv.setImageBitmap(pre0.bitmap());
+                                final String url0 = (urlObj instanceof String) ? (String) urlObj : null;
+                                pre0.setListener(new com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry.Listener() {
+                                    @Override public void onReady(@androidx.annotation.NonNull android.graphics.Bitmap b) {
+                                        if (!dismissed[0] && Integer.valueOf(0).equals(iv.getTag())) iv.setImageBitmap(b);
+                                    }
+                                    @Override public void onFailed() {
+                                        if (dismissed[0] || url0 == null || !Integer.valueOf(0).equals(iv.getTag())) return;
+                                        com.bumptech.glide.Glide.with(iv.getContext())
+                                                .load(url0)
+                                                .skipMemoryCache(true)
+                                                .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.NONE)
+                                                .override(size, size)
+                                                .into(iv);
+                                    }
+                                });
                             } else if (urlObj instanceof String) {
                                 com.bumptech.glide.Glide.with(iv.getContext())
                                         .load((String) urlObj)
@@ -6290,9 +6339,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             if (ivHolder[0] != null && !isDestroyed()) {
                 try { com.bumptech.glide.Glide.with(this).clear(ivHolder[0]); } catch (Exception ignored) {}
             }
-            // Release VideoView
-            if (vvHolder[0] != null) {
-                try { vvHolder[0].stopPlayback(); vvHolder[0].setVideoURI(null); } catch (Exception ignored) {}
+            // Release ExoPlayer
+            if (exoHolder[0] != null) {
+                try { exoHolder[0].stop(); exoHolder[0].release(); } catch (Exception ignored) {}
+                exoHolder[0] = null;
             }
             // Release MediaPlayer
             if (mpHolder[0] != null) {
@@ -6307,42 +6357,53 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         };
 
         // ── Build dialog ───────────────────────────────────────────────────
-        // setCancelable(false): back button and outside tap do NOT dismiss.
-        // User must explicitly tap "Close & Delete". This prevents accidental
-        // loss before user has finished viewing.
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("View Once Message")
-                .setView(container)
-                .setPositiveButton("Close & Delete", null) // wired below after show()
-                .setCancelable(false)
-                .create();
+        // v1374: plain Dialog (was AlertDialog: title panel / button panel / scroll inflate).
+        // The rounded drawable is the WINDOW background before show() (no 2nd draw in OnShowListener).
+        // setCancelable(false): back button and outside tap do NOT dismiss; user must tap "Close & Delete".
+        final android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+
+        // Title row + content + button, all in one root (no AlertDialog panels)
+        android.widget.LinearLayout root = new android.widget.LinearLayout(this);
+        root.setOrientation(android.widget.LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(8));
+
+        android.widget.TextView tvTitle = new android.widget.TextView(this);
+        tvTitle.setText("View Once Message");
+        tvTitle.setTextSize(20f);
+        tvTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tvTitle.setTextColor(androidx.core.content.ContextCompat.getColor(this, com.callx.app.core.R.color.dialog_text_primary));
+        tvTitle.setPadding(dp(8), 0, dp(8), dp(4));
+        root.addView(tvTitle);
+        root.addView(container);
+
+        android.widget.Button btnClose = new android.widget.Button(this, null, android.R.attr.borderlessButtonStyle);
+        btnClose.setText("Close & Delete");
+        android.widget.LinearLayout.LayoutParams lpBtn = new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpBtn.gravity = android.view.Gravity.END;
+        lpBtn.topMargin = dp(8);
+        btnClose.setLayoutParams(lpBtn);
+        // Manual dismiss after cleanup (no auto-dismiss race with the dismiss listener)
+        btnClose.setOnClickListener(v -> {
+            doCleanupAndDelete.run();
+            dialog.dismiss();
+        });
+        root.addView(btnClose);
+
+        dialog.setContentView(root);
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
 
         // SECURITY: Block screenshot/screen-record inside dialog too (defence-in-depth).
-        // FLAG_SECURE is already set by ChatViewOnceController, but dialog windows
-        // can have a separate surface in some OEM builds — set it here explicitly.
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-            // ROUNDED CORNERS: replace default AlertDialog background with rounded drawable.
-            // Must be set before show() so the window layout pass picks it up.
-            dialog.getWindow().setBackgroundDrawable(
-                    new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        final android.view.Window dw = dialog.getWindow();
+        if (dw != null) {
+            dw.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            dw.setBackgroundDrawable(androidx.core.content.ContextCompat.getDrawable(
+                    this, com.callx.app.chat.R.drawable.bg_view_once_dialog));
+            dw.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.9f),
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
         }
-
-        // Wire positive button AFTER show() to prevent auto-dismiss on click.
-        // We dismiss manually after cleanup so no race condition with dismiss listener.
-        dialog.setOnShowListener(d -> {
-            // Apply rounded background on the dialog's decorView after it is shown
-            if (dialog.getWindow() != null) {
-                dialog.getWindow().getDecorView().setBackground(
-                        androidx.core.content.ContextCompat.getDrawable(
-                                this, com.callx.app.chat.R.drawable.bg_view_once_dialog));
-            }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                  .setOnClickListener(v -> {
-                      doCleanupAndDelete.run();
-                      dialog.dismiss();
-                  });
-        });
 
         // Dismiss listener is a safety net: if dialog is dismissed by any other
         // means (e.g., activity finish, system), ensure cleanup still runs.

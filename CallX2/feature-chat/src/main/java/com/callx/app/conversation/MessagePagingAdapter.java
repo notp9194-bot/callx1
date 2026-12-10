@@ -12444,7 +12444,7 @@ public class MessagePagingAdapter
                                 scheduleSeekTick(this, nextDelay);
                             }
                         }
-                    };;
+                    };
     }
 
     /**
