@@ -131,7 +131,7 @@ public final class AvatarBatchPrefetcher {
                         .get(SUBMIT_TIMEOUT_SEC, TimeUnit.SECONDS);
                 if (composite == null) throw new IllegalStateException("null composite bitmap");
                 sliceAndCache(appCtx, composite, chunk, tier, cellPx, cache);
-                if (!composite.isRecycled()) composite.recycle();
+                // v1314: no recycle() here - the strip belongs to Glide, and a one-cell slice can BE this instance.
             } catch (Exception e) {
                 Log.w(TAG, "composite batch fetch failed (" + chunk.size()
                         + " avatars), falling back individually: " + e.getMessage());
@@ -152,6 +152,8 @@ public final class AvatarBatchPrefetcher {
                 int x = i * cellPx;
                 if (x + cellPx > composite.getWidth() || cellPx > composite.getHeight()) continue;
                 Bitmap cell = Bitmap.createBitmap(composite, x, 0, cellPx, cellPx);
+                if (cell == composite) cell = composite.copy(Bitmap.Config.ARGB_8888, false);   // v1314: own it
+                if (cell == null) continue;
                 Item item = chunk.get(i);
                 String url = AvatarUrlBuilder.buildResponsive(appCtx, item.photo, tier, item.avatarVersion);
                 if (url == null) continue;
@@ -176,6 +178,7 @@ public final class AvatarBatchPrefetcher {
             try {
                 Bitmap bmp = Glide.with(appCtx).asBitmap().load(url).override(px, px)
                         .submit().get(SUBMIT_TIMEOUT_SEC, TimeUnit.SECONDS);
+                if (bmp != null) bmp = bmp.copy(Bitmap.Config.ARGB_8888, false);   // v1314: not Glide's pooled one
                 if (bmp != null) {
                     cache.l2(appCtx).put(url, bmp);
                     if (cache.l3Readable()) cache.l3(appCtx).put(url, bmp);

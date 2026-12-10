@@ -364,7 +364,7 @@ public class MessageBubbleCanvasView extends View {
     // v1060: 12 -> 10 = CORNER_RADIUS_DP (12) - MEDIA_TIGHT_INSET_DP (2). The media sits 2dp inside the bubble,
     // so concentric corners need bubble radius minus inset; with 12 on both, the bubble frame bulged into a fat
     // wedge at the top-left/top-right corners. Keep MediaViewerActivity.BUBBLE_MEDIA_CORNER_RADIUS_DP in sync.
-    static final float MEDIA_CORNER_RADIUS_DP  = 10f;
+    static final float MEDIA_CORNER_RADIUS_DP  = 8f;   // v1316: CORNER_RADIUS_DP (12) - 4dp inset
     static final float MEDIA_MARGIN_DP         = 2f;   // unused (kept for reference) — the real media/bubble-edge gap is MEDIA_TIGHT_INSET_DP, applied where mediaRect is set
     // v34: WhatsApp-level approach — the image/video itself now sits
     // almost flush against the bubble edge (2dp, just enough for the
@@ -372,7 +372,7 @@ public class MessageBubbleCanvasView extends View {
     // H_PADDING_DP/V_PADDING_DP text-style gap. Only applied to the media
     // rect itself; a caption's text (if any) still uses the normal
     // hPad/vPad padding, same as a text bubble.
-    static final float MEDIA_TIGHT_INSET_DP    = 2f;
+    static final float MEDIA_TIGHT_INSET_DP    = 4f;   // v1316: was 2dp
     // v33: single image/video bubbles get a near-square tail corner (vs.
     // the 4dp TAIL_RADIUS_DP every other bubble type uses) so that corner
     // visibly "pokes out" past the media's own rounded corner — the
@@ -2190,6 +2190,17 @@ public class MessageBubbleCanvasView extends View {
     StaticLayout replySenderLayout;
     StaticLayout replyTextLayout;
     final RectF replyBoxRect = new RectF();
+
+    /** v1316: reply box -> content gap; 4dp on photo/album bubbles to match their frame. */
+    private int replyGapPx() {
+        if (!hasReply) return 0;
+        return Math.round((isMedia || isMediaGroup ? 4f : REPLY_GAP_TO_MESSAGE_DP) * density);
+    }
+
+    /** v1315: on photo/album bubbles the reply box lines up with the media's tight inset (2dp). */
+    private int replyMarginPx() {
+        return Math.round((isMedia || isMediaGroup ? MEDIA_TIGHT_INSET_DP : REPLY_MARGIN_DP) * density);
+    }
     int replyBoxHeight = 0;
 
     // ── Media (image) bubble state ───────────────────────────────────
@@ -9126,7 +9137,7 @@ public class MessageBubbleCanvasView extends View {
         // bubble. ──
         int replyBoxContentWidth = 0;
         if (hasReply) {
-            int replyMargin = Math.round(REPLY_MARGIN_DP * density);
+            int replyMargin = replyMarginPx();
             int replyBar = Math.round(REPLY_BAR_WIDTH_DP * density);
             int replyPadH = Math.round(REPLY_PADDING_H_DP * density);
             int replyPadV = Math.round(REPLY_PADDING_V_DP * density);
@@ -9184,7 +9195,7 @@ public class MessageBubbleCanvasView extends View {
         } else {
             replyBoxHeight = 0;
         }
-        int replyGap = hasReply ? Math.round(REPLY_GAP_TO_MESSAGE_DP * density) : 0;
+        int replyGap = replyGapPx();
 
         int bubbleContentWidth;
         int bubbleHeight;
@@ -10049,7 +10060,7 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (hasReply) {
-            int replyMargin = Math.round(REPLY_MARGIN_DP * density);
+            int replyMargin = replyMarginPx();
             replyBoxRect.set(
                     bubbleLeft + replyMargin,
                     bubbleTop + replyMargin,
@@ -11001,7 +11012,7 @@ public class MessageBubbleCanvasView extends View {
         } else if (isFileBubble) {
             drawFileBubbleWithOptionalCache(canvas);
         } else {
-            int replyGap = hasReply ? Math.round(REPLY_GAP_TO_MESSAGE_DP * density) : 0;
+            int replyGap = replyGapPx();
             float textBlockTop = bubbleTop + replyBoxHeight + replyGap + vPad;
             canvas.save();
             canvas.translate(bubbleLeft + hPad, textBlockTop);
@@ -11047,7 +11058,7 @@ public class MessageBubbleCanvasView extends View {
         if (textLayout == null || !isPlainTextBubble()) return;
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
-        int replyGap = hasReply ? Math.round(REPLY_GAP_TO_MESSAGE_DP * density) : 0;
+        int replyGap = replyGapPx();
         canvas.save();
         canvas.translate(bubbleLeft + hPad, bubbleTop + replyBoxHeight + replyGap + vPad);
         drawSearchHighlight(canvas);
@@ -12082,12 +12093,12 @@ public class MessageBubbleCanvasView extends View {
             replyPressedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             replyPressedPaint.setColor(0x24000000);
         }
-        float r = replyCornerPx(density);
+        float r = replyCornerPx(density) + (REPLY_MARGIN_DP * density - replyMarginPx());   // v1315: concentric with the bubble
         canvas.drawRoundRect(replyBoxRect, r, r, replyPressedPaint);
     }
 
     private void drawReplyPreview(Canvas canvas) {
-        float r = replyCornerPx(density);
+        float r = replyCornerPx(density) + (REPLY_MARGIN_DP * density - replyMarginPx());   // v1315: concentric with the bubble
         canvas.drawRoundRect(replyBoxRect, r, r, replyBgPaint);
         // v853: pressed tint is drawn in the overlay layer (drawReplyPressedOverlay)
 

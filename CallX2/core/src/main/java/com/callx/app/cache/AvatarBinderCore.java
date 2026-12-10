@@ -274,7 +274,7 @@ public final class AvatarBinderCore {
         iv.setTag(com.callx.app.core.R.id.tag_avatar_url, url);
 
         Bitmap l2Hit = cache.l2(ctx).get(url);
-        if (l2Hit != null) {
+        if (l2Hit != null && !l2Hit.isRecycled()) {   // v1314: never hand a recycled bitmap to a view
             iv.setImageBitmap(l2Hit);
             if (opts.recordDashboardStats) recordDashboardHit(ctx, url, l2Hit);
             AvatarCacheAnalytics.getInstance(ctx).recordL2Hit();
@@ -317,9 +317,13 @@ public final class AvatarBinderCore {
                     AvatarCacheAnalytics.getInstance(ctx)
                         .record(AvatarCacheAnalytics.fromGlideDataSource(dataSource));
                     if (resource instanceof BitmapDrawable) {
-                        Bitmap bmp = ((BitmapDrawable) resource).getBitmap();
-                        cache.l2(ctx).put(url, bmp);
-                        if (cache.l3Readable()) cache.l3(ctx).put(url, bmp);
+                        // v1314: cache a private copy. Glide's own bitmap goes back to its pool (reused or
+                        // recycled) once this target is cleared, while L2 would still be handing it out.
+                        Bitmap bmp = ownedCopy(((BitmapDrawable) resource).getBitmap());
+                        if (bmp != null) {
+                            cache.l2(ctx).put(url, bmp);
+                            if (cache.l3Readable()) cache.l3(ctx).put(url, bmp);
+                        }
                     }
                     return false; // let Glide still deliver the drawable into the ImageView
                 }
@@ -333,6 +337,18 @@ public final class AvatarBinderCore {
      * batches of 16 (one add), and the key string / entry bookkeeping only happens on that sampled
      * call (the entry was already recorded when Glide first decoded this bitmap).
      */
+    /** HARDWARE bitmaps are never pooled by Glide, so they can be shared; everything else is copied. */
+    private static Bitmap ownedCopy(Bitmap src) {
+        if (src == null || src.isRecycled()) return null;
+        final Bitmap.Config cfg = src.getConfig();
+        if (android.os.Build.VERSION.SDK_INT >= 26 && cfg == Bitmap.Config.HARDWARE) return src;
+        try {
+            return src.copy(cfg != null ? cfg : Bitmap.Config.ARGB_8888, false);
+        } catch (OutOfMemoryError e) {
+            return null;   // just skip caching
+        }
+    }
+
     private static final AtomicInteger sDashPendingHits = new AtomicInteger();
 
     private static void recordDashboardHit(Context ctx, String url, Bitmap l2Hit) {

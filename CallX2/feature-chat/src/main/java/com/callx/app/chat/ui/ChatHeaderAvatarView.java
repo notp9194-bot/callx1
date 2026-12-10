@@ -72,7 +72,8 @@ public final class ChatHeaderAvatarView extends ImageView {
 
         if (d instanceof BitmapDrawable) {
             final Bitmap bm = ((BitmapDrawable) d).getBitmap();
-            if (bm != null && !bm.isRecycled()) {
+            if (bm == null || bm.isRecycled()) return;   // v1314: d.draw() below would crash on a recycled bitmap
+            {
                 dst.set(l, t, r, b);
                 canvas.drawBitmap(bm, null, dst, bitmapPaint);
                 return;

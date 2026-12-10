@@ -18,7 +18,7 @@ public final class MediaGroupLayout {
 
     public static final int   MAX_VISIBLE = 6;
     public static final float WIDTH_DP    = 240f;
-    public static final float GAP_DP      = 2f;
+    public static final float GAP_DP      = 4f;   // v1316: was 2dp
 
     private static final float R_MIN = 0.6f, R_MAX = 1.8f;   // clamp extreme panoramas / tall shots
     private static final float WIDE  = 1.2f;                  // "first photo is wide" threshold
@@ -68,7 +68,7 @@ public final class MediaGroupLayout {
                 set(out, 1, 0, h0 + g, W, h0 + g + h1);
                 H = h0 + g + h1;
             } else {                                                   // side by side, width ~ ratio
-                float rh = clamp((w - g) / (r[RO] + r[RO + 1]), 0.45f * w, 0.90f * w);
+                float rh = clamp((w - g) / (r[RO] + r[RO + 1]), 0.62f * w, 0.90f * w);  // v1312: min ~149dp (keeps the 480 thumb bucket near 2.75x density)
                 row(out, r, 0, 2, 0, rh, W, g);
                 H = Math.round(rh);
             }

@@ -80,9 +80,13 @@ final class FileBubbleRenderer {
         return out;
     }
 
+    private static final float ICON_LEFT_DP = 6f;   // same as the 6dp gap above and below the icon
+
     /** v1288: one width formula for draw() and the off-main prewarm. */
     private static float textColWidth(float contentW, float d) {
-        return Math.max(1f, contentW - (MessageBubbleCanvasView.FILE_ACTION_COL_DP
+        // v1313: the icon starts ICON_LEFT_DP from the edge, so the text column gains the difference to H_PADDING_DP
+        return Math.max(1f, contentW + (MessageBubbleCanvasView.H_PADDING_DP - ICON_LEFT_DP) * d
+                - (MessageBubbleCanvasView.FILE_ACTION_COL_DP
                 + MessageBubbleCanvasView.FILE_ICON_COL_DP + 2f * MessageBubbleCanvasView.FILE_ROW_PAD_DP) * d);
     }
 
@@ -125,7 +129,7 @@ final class FileBubbleRenderer {
         int vPad = Math.round(MessageBubbleCanvasView.AUDIO_MUSIC_VPAD_DP * host.density);
         int replyGap = host.hasReply ? Math.round(MessageBubbleCanvasView.REPLY_GAP_TO_MESSAGE_DP * host.density) : 0;
         float top  = host.bubbleTop + host.replyBoxHeight + replyGap + vPad;
-        float left = host.bubbleRect.left + hPad;
+        float left = host.bubbleRect.left + Math.round(ICON_LEFT_DP * host.density);
         float rowPad  = MessageBubbleCanvasView.FILE_ROW_PAD_DP * host.density;
         float iconCol = MessageBubbleCanvasView.FILE_ICON_COL_DP * host.density;
         float actCol  = MessageBubbleCanvasView.FILE_ACTION_COL_DP * host.density;
