@@ -2,8 +2,6 @@ package com.callx.app.group;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
-import android.app.TimePickerDialog;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -18,13 +16,13 @@ import com.callx.app.db.entity.ScheduledMessageEntity;
 import com.callx.app.models.Message;
 import com.callx.app.models.ScheduledMessage;
 import com.callx.app.utils.FirebaseUtils;
-import com.google.firebase.database.DataSnapshot;
-import com.google.firebase.database.DatabaseError;
-import com.google.firebase.database.ValueEventListener;
+import com.callx.app.db.dao.ScheduledMessageDao;
+import com.callx.app.conversation.controllers.SchedulePickerHelper;
+import com.callx.app.conversation.controllers.ScheduledPendingIndex;
+import com.callx.app.chat.databinding.LayoutScheduledBannerBinding;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -49,6 +47,8 @@ import androidx.annotation.NonNull;
  */
 public class GroupScheduledSendController {
 
+    private static final long STALE_MS = 24L * 60 * 60 * 1000;
+
     // ── Delegate ──────────────────────────────────────────────────────────
 
     public interface Delegate {
@@ -69,8 +69,11 @@ public class GroupScheduledSendController {
     // ── Fields ────────────────────────────────────────────────────────────
 
     private final Delegate delegate;
-    private ValueEventListener scheduledListener;
+    /** Main-thread only — rebuilt from Room (v1369), never from a network listener. */
     private final List<ScheduledMessage> pending = new ArrayList<>();
+    private volatile boolean released;
+    private SimpleDateFormat fmt;   // lazy, main-thread only
+    private LayoutScheduledBannerBinding bannerBinding;
 
     // ── Constructor ───────────────────────────────────────────────────────
 
@@ -80,24 +83,21 @@ public class GroupScheduledSendController {
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 
-    /** Start listening for this group's scheduled messages (banner sync). */
+    /** v1369: loads the banner from Room — no Firebase listener. The activity only builds
+     *  this controller when a pending row exists (or on first schedule). */
     public void init() {
-        watchScheduledMessages();
+        reloadFromRoom();
     }
 
-    /** Remove Firebase listener. Call from onDestroy(). */
     public void release() {
-        if (scheduledListener != null && delegate.getGroupId() != null) {
-            FirebaseUtils.getScheduledMessagesRef(delegate.getGroupId())
-                    .removeEventListener(scheduledListener);
-            scheduledListener = null;
-        }
+        released = true;
     }
 
     // ── Public API ────────────────────────────────────────────────────────
 
     /**
-     * Show a date+time picker then schedule {@code text} to send at the chosen time.
+     * One-tap presets (in 1 hour / tonight / tomorrow 9 AM) or a custom date+time,
+     * then schedule {@code text}.
      *
      * @param text   The message text to schedule (must not be empty).
      * @param onSent Optional Runnable called on the UI thread after scheduling (clears input).
@@ -110,80 +110,97 @@ public class GroupScheduledSendController {
         Activity activity = delegate.getActivity();
         if (activity == null || activity.isFinishing()) return;
 
-        Calendar cal = Calendar.getInstance();
-        new DatePickerDialog(activity, (view, year, month, day) -> {
-            cal.set(Calendar.YEAR, year);
-            cal.set(Calendar.MONTH, month);
-            cal.set(Calendar.DAY_OF_MONTH, day);
-            new TimePickerDialog(activity, (tv, hour, minute) -> {
-                cal.set(Calendar.HOUR_OF_DAY, hour);
-                cal.set(Calendar.MINUTE, minute);
-                cal.set(Calendar.SECOND, 0);
-                cal.set(Calendar.MILLISECOND, 0);
-                if (cal.getTimeInMillis() <= System.currentTimeMillis() + 60_000L) {
-                    delegate.showToast("Pick a time at least 1 minute in the future");
-                    return;
-                }
-                schedule(text.trim(), cal.getTimeInMillis());
-                delegate.onMessageScheduled();
-                if (onSent != null) activity.runOnUiThread(onSent);
-            }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), false).show();
-        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show();
+        final String clean = text.trim();
+        SchedulePickerHelper.show(activity, sendAt -> {
+            schedule(clean, sendAt);
+            delegate.onMessageScheduled();
+            if (onSent != null) activity.runOnUiThread(onSent);
+        });
+        // Pre-inflate the hidden banner stub while the picker is on screen.
+        ActivityChatBinding b = delegate.getBinding();
+        if (b != null && bannerBinding == null) {
+            b.getRoot().post(() -> {
+                ActivityChatBinding bb = delegate.getBinding();
+                if (!released && bb != null) banner(bb);
+            });
+        }
     }
 
-    // ── Banner sync ───────────────────────────────────────────────────────
+    // ── Banner (Room-driven) ──────────────────────────────────────────────
 
-    private void watchScheduledMessages() {
-        String groupId = delegate.getGroupId();
-        if (groupId == null || groupId.isEmpty()) return;
+    private void reloadFromRoom() {
+        final String groupId = delegate.getGroupId();
+        final String uid = delegate.getCurrentUid();
+        if (groupId == null || groupId.isEmpty() || uid == null) return;
+        final ScheduledMessageDao dao = delegate.getDb().scheduledMessageDao();
+        delegate.getIoExecutor().execute(() -> loadAndPost(dao, groupId, uid));
+    }
 
-        scheduledListener = new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot s) {
-                pending.clear();
-                for (DataSnapshot child : s.getChildren()) {
-                    ScheduledMessage sm = child.getValue(ScheduledMessage.class);
-                    if (sm == null) continue;
-                    sm.id = child.getKey();
-                    if (sm.senderId != null && sm.senderId.equals(delegate.getCurrentUid())) {
-                        pending.add(sm);
-                    }
-                }
-                pending.sort((a, b) -> Long.compare(a.sendAt, b.sendAt));
-                updateBanner();
-            }
-            @Override public void onCancelled(@NonNull DatabaseError e) {}
-        };
-        FirebaseUtils.getScheduledMessagesRef(groupId).addValueEventListener(scheduledListener);
+    private void loadAndPost(ScheduledMessageDao dao, String groupId, String uid) {
+        dao.deleteStale(groupId, System.currentTimeMillis() - STALE_MS);
+        List<ScheduledMessageEntity> rows = dao.getPendingSync(groupId, uid);
+        final List<ScheduledMessage> list = new ArrayList<>(rows.size());
+        for (ScheduledMessageEntity e : rows) {
+            ScheduledMessage sm = new ScheduledMessage();
+            sm.id = e.id;
+            sm.chatId = e.chatId;
+            sm.senderId = e.senderId;
+            sm.senderName = e.senderName;
+            sm.text = e.text;
+            sm.type = e.type;
+            sm.sendAt = e.sendAt;
+            sm.createdAt = e.createdAt;
+            list.add(sm);
+        }
+        ScheduledPendingIndex.put(groupId, !list.isEmpty());   // keep the open-path index current
+        Activity a = delegate.getActivity();
+        if (a == null || released) return;
+        a.runOnUiThread(() -> {
+            if (released) return;
+            pending.clear();
+            pending.addAll(list);
+            updateBanner();
+        });
+    }
+
+    /** Lazily inflates the banner ViewStub (it is a stub in activity_chat.xml, so
+     *  findViewById(ll_scheduled_banner) is null until inflated — the old lookup never matched). */
+    private LayoutScheduledBannerBinding banner(ActivityChatBinding binding) {
+        if (bannerBinding == null) {
+            View inflated = binding.stubScheduledBanner.inflate();
+            inflated.setVisibility(View.GONE);
+            bannerBinding = LayoutScheduledBannerBinding.bind(inflated);
+        }
+        return bannerBinding;
+    }
+
+    private SimpleDateFormat fmt() {
+        if (fmt == null) fmt = new SimpleDateFormat("MMM d, h:mm a", Locale.getDefault());
+        return fmt;
     }
 
     private void updateBanner() {
         ActivityChatBinding binding = delegate.getBinding();
         if (binding == null) return;
 
-        // The group layout may not have a scheduled-messages banner — skip gracefully.
-        View bannerView = binding.getRoot().findViewById(
-                com.callx.app.chat.R.id.ll_scheduled_banner);
-        if (bannerView == null) return;
-
         if (pending.isEmpty()) {
-            bannerView.setVisibility(View.GONE);
-            bannerView.setOnClickListener(null);
+            if (bannerBinding != null) {
+                bannerBinding.getRoot().setVisibility(View.GONE);
+                bannerBinding.getRoot().setOnClickListener(null);
+            }
             return;
         }
 
         ScheduledMessage soonest = pending.get(0);
-        String when = new SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-                .format(new Date(soonest.sendAt));
+        String when = fmt().format(new Date(soonest.sendAt));
         String preview = pending.size() == 1
                 ? when + "  ·  " + truncate(soonest.text)
                 : pending.size() + " scheduled  ·  next " + when;
 
-        TextView tvPreview = binding.getRoot().findViewById(
-                com.callx.app.chat.R.id.tv_scheduled_preview);
-        if (tvPreview != null) tvPreview.setText(preview);
-
-        bannerView.setVisibility(View.VISIBLE);
-        bannerView.setOnClickListener(v -> showManageDialog());
+        LayoutScheduledBannerBinding sb = banner(binding);
+        sb.tvScheduledPreview.setText(preview);
+        sb.getRoot().setVisibility(View.VISIBLE);
+        sb.getRoot().setOnClickListener(v -> showManageDialog());
     }
 
     // ── Private: write + enqueue ──────────────────────────────────────────
@@ -202,6 +219,7 @@ public class GroupScheduledSendController {
         sm.text       = text;
         sm.type       = "text";
         sm.sendAt     = sendAt;
+        sm.createdAt  = System.currentTimeMillis();
 
         // Preserve reply-to linkage so the scheduled message, when it fires,
         // still appears as a reply to the original message.
@@ -214,23 +232,28 @@ public class GroupScheduledSendController {
         // Firebase: the Worker picks this up when it fires.
         FirebaseUtils.getScheduledMessagesRef(groupId).child(id).setValue(sm);
 
-        // Room: local cache so the banner works offline.
+        // Room: source of truth for the banner (v1369), then refresh it.
         ScheduledMessageEntity entity = new ScheduledMessageEntity();
-        entity.id       = id;
-        entity.chatId   = groupId;
-        entity.senderId = sm.senderId;
-        entity.text     = text;
-        entity.type     = "text";
-        entity.sendAt   = sendAt;
-        delegate.getIoExecutor().execute(() ->
-                delegate.getDb().scheduledMessageDao().insert(entity));
+        entity.id         = id;
+        entity.chatId     = groupId;
+        entity.senderId   = sm.senderId;
+        entity.senderName = sm.senderName;
+        entity.text       = text;
+        entity.type       = "text";
+        entity.sendAt     = sendAt;
+        entity.createdAt  = sm.createdAt;
+        final ScheduledMessageDao dao = delegate.getDb().scheduledMessageDao();
+        final String uid = sm.senderId;
+        delegate.getIoExecutor().execute(() -> {
+            dao.insert(entity);
+            loadAndPost(dao, groupId, uid);
+        });
 
         // WorkManager: fires at sendAt even if the app is killed.
-        ChatScheduledMessageWorker.schedule(delegate.getActivity(), id, groupId, sendAt);
+        // v1370: args were swapped (id, groupId) vs. the worker signature; isGroup=true routes to groupMessages + group E2EE.
+        ChatScheduledMessageWorker.schedule(delegate.getActivity(), groupId, id, sendAt, true);
 
-        delegate.showToast("⏱ Scheduled for "
-                + new SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-                        .format(new Date(sendAt)));
+        delegate.showToast("⏱ Scheduled for " + fmt().format(new Date(sendAt)));
     }
 
     // ── Manage dialog ─────────────────────────────────────────────────────
@@ -239,7 +262,7 @@ public class GroupScheduledSendController {
         Activity activity = delegate.getActivity();
         if (activity == null || activity.isFinishing() || pending.isEmpty()) return;
 
-        SimpleDateFormat fmt = new SimpleDateFormat("MMM d, h:mm a", Locale.getDefault());
+        SimpleDateFormat f = fmt();
 
         LinearLayout container = new LinearLayout(activity);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -254,7 +277,7 @@ public class GroupScheduledSendController {
             row.setPadding(0, dpToPx(activity, 8), 0, dpToPx(activity, 8));
 
             TextView tv = new TextView(activity);
-            tv.setText(fmt.format(new Date(sm.sendAt)) + "\n" + truncate(sm.text));
+            tv.setText(f.format(new Date(sm.sendAt)) + "\n" + truncate(sm.text));
             tv.setTextSize(14);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -266,13 +289,6 @@ public class GroupScheduledSendController {
             cancelBtn.setOnClickListener(v -> {
                 cancelScheduled(sm);
                 container.removeView(row);
-                if (container.getChildCount() == 0) {
-                    // Dismiss the dialog if there's nothing left
-                    View dialogRoot = scroll;
-                    while (dialogRoot.getParent() instanceof View) {
-                        dialogRoot = (View) dialogRoot.getParent();
-                    }
-                }
             });
             row.addView(cancelBtn);
             container.addView(row);
@@ -291,10 +307,16 @@ public class GroupScheduledSendController {
         if (groupId != null) {
             FirebaseUtils.getScheduledMessagesRef(groupId).child(sm.id).removeValue();
         }
-        delegate.getIoExecutor().execute(() ->
-                delegate.getDb().scheduledMessageDao().deleteById(sm.id));
+        final String uid = delegate.getCurrentUid();
+        delegate.getIoExecutor().execute(() -> {
+            ScheduledMessageDao dao = delegate.getDb().scheduledMessageDao();
+            dao.deleteById(sm.id);
+            if (groupId != null && uid != null)
+                ScheduledPendingIndex.put(groupId, dao.countPending(groupId, uid) > 0);
+        });
         ChatScheduledMessageWorker.cancel(delegate.getActivity(), delegate.getGroupId(), sm.id);
         pending.remove(sm);
+        updateBanner();
         delegate.showToast("Scheduled message cancelled");
     }
 

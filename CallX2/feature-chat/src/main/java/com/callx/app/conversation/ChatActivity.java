@@ -705,6 +705,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (emojiBurstController == null) emojiBurstController = new ChatEmojiBurstController(this);
         return emojiBurstController;
     }
+    private static final java.util.concurrent.atomic.AtomicBoolean VO_CONTROLLER_WARMED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private ChatViewOnceController getViewOnceController() {
         if (viewOnceController == null) viewOnceController = new ChatViewOnceController(this);
         return viewOnceController;
@@ -720,6 +723,17 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (pinController == null) pinController = new ChatPinController(this);
         return pinController;
     }
+    private void scheduleCurrentInputText() {
+        String text = binding.etMessage.getText().toString().trim();
+        getScheduledSendController().showSchedulePicker(text, () -> {
+            binding.etMessage.setText("");
+            if (presenceController != null) presenceController.clearOurTypingStatus();
+            if (liveTypingController != null) liveTypingController.clearOurPreview();
+            if (composeLinkPreview != null) composeLinkPreview.reset();
+            safeIoExecute(() -> persistDraft(""));
+        });
+    }
+
     private ChatScheduledSendController getScheduledSendController() {
         if (scheduledSendController == null) scheduledSendController = new ChatScheduledSendController(this);
         return scheduledSendController;
@@ -1120,7 +1134,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
         // View-once maintenance: flush persisted pending deletes + daily tombstone purge.
         // Cheap prefs check on a bg thread; controller is only built when work is due.
-        {
+        // v1371: in-memory memo — a chat already found clean this process skips the bg hop + prefs read entirely.
+        if (!ChatViewOnceController.Memo.isClean(chatId)) {
             final String voChatId = chatId;
             final android.content.Context voCtx = getApplicationContext();
             com.callx.app.utils.AppBgExecutor.execute(() -> {
@@ -1137,6 +1152,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         themeController.applyScreenTheme();
         mark("a13 applyScreenTheme");
         setupPagingRecyclerView();   // RecyclerView + adapter ready (no Room yet)
+        // v1373: view-once RAM prefetch only runs while the list is idle (deferred during scroll/fling).
+        com.callx.app.conversation.controllers.ViewOnceRamPrefetch.attach(binding.rvMessages);
+        // v1373: warm the controller once per process, after the first frame, so the FIRST view-once tap
+        // does not pay class load + init. Every later chat open registers nothing.
+        if (!VO_CONTROLLER_WARMED.get()) {
+            android.os.Looper.myQueue().addIdleHandler(() -> {
+                if (VO_CONTROLLER_WARMED.compareAndSet(false, true) && !isFinishing() && !isDestroyed()) {
+                    getViewOnceController();
+                }
+                return false;
+            });
+        }
         mark("toolbar+paging RV done");
         setupInputBar();
         mark("setupInputBar done");
@@ -1194,7 +1221,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         startRealtimeListenerEarly();
         // ULTRA-OPT (presence-aware throttling): one lightweight listener
         // for the whole chat lifetime — see field doc above.
-        attachPartnerPresenceListener();
+        // PERF: this listener only gates pending-tick status listeners (deferredStatusIds) - nothing on the first
+        // frame reads it, so attach it right AFTER the first traversal instead of inside onCreate's sync part.
+        binding.getRoot().post(() -> {
+            if (!isFinishing() && !isDestroyed() && binding != null) attachPartnerPresenceListener();
+        });
 
         // Presence: toolbar mein online/typing dikhane ke liye turant chahiye
         presenceController.init();
@@ -1249,6 +1280,27 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         com.callx.app.debug.OpenPerfLog.add(label + " = " + us + " µs");
     }
 
+    private boolean lastMsgCachePrimed;   // main-thread only
+
+    /** Seeds LastMessagesCache (+ disk snapshot) from Room once per open. Moved out of onDbReady() - see call site. */
+    private void primeLastMessagesCacheOnce() {
+        if (lastMsgCachePrimed || db == null || chatId == null) return;
+        lastMsgCachePrimed = true;
+        safeIoExecute(() -> {
+            if (db == null) return;
+            // FLICKER FIX: keep the Room first page at the same 20-message
+            // window used by LastMessagesCache and its disk snapshot. That
+            // makes the warm generation and real generation structurally
+            // identical when nothing changed, so reconciliation is a no-op.
+            java.util.List<MessageEntity> entities = db.messageDao().getLastMessagesAsc(chatId, INITIAL_LOAD);
+            java.util.List<Message> models = new java.util.ArrayList<>(entities.size());
+            for (MessageEntity e : entities) models.add(entityToModel(e));
+            LastMessagesCache.getInstance().setHiddenIds(chatId, db.messageDao().getHiddenMessageIds(chatId)); // v977
+            LastMessagesCache.getInstance().seed(chatId, models);
+            LastMessagesDiskCache.saveAsync(this, currentUid, chatId, models);
+        });
+    }
+
     private void onDbReady() {
         mark("db ready (onDbReady)");
         if (isFinishing() || isDestroyed()) return;
@@ -1270,19 +1322,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // accurate data NEXT time this chat is opened. Cheap indexed query
         // (DESC+LIMIT on chatId+timestamp index, see MessageDao), runs once
         // in the background and never touches the UI thread.
-        safeIoExecute(() -> {
-            if (db == null) return;
-            // FLICKER FIX: keep the Room first page at the same 20-message
-            // window used by LastMessagesCache and its disk snapshot. That
-            // makes the warm generation and real generation structurally
-            // identical when nothing changed, so reconciliation is a no-op.
-            java.util.List<MessageEntity> entities = db.messageDao().getLastMessagesAsc(chatId, INITIAL_LOAD);
-            java.util.List<Message> models = new java.util.ArrayList<>(entities.size());
-            for (MessageEntity e : entities) models.add(entityToModel(e));
-            LastMessagesCache.getInstance().setHiddenIds(chatId, db.messageDao().getHiddenMessageIds(chatId)); // v977
-            LastMessagesCache.getInstance().seed(chatId, models);
-            LastMessagesDiskCache.saveAsync(this, currentUid, chatId, models);
-        });
+        // PERF: this re-reads the same Room first page the Pager is loading right now (same SQLCipher DB) and only
+        // primes the warm cache for the NEXT open - so it runs ~1s after open (or at pause, whichever is first)
+        // instead of competing with the first page load.
+        deferredTasks.schedule(1000L, this::primeLastMessagesCacheOnce);
 
         // Non-critical 300ms baad
         deferredTasks.schedule(300, () -> {
@@ -1295,7 +1338,27 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // Low-priority 600ms baad
         deferredTasks.schedule(600, () -> {
             getPinController().init();
-            getScheduledSendController().init();
+            // v1370: scheduled-send banner — answered from an in-memory index (zero DB on the open path
+            // after the first chat in a process). The controller is only built when this chat has a
+            // pending row; no Firebase listener, no allocation for the ~99% of chats without one.
+            final String schedChatId = chatId, schedUid = currentUid;
+            if (schedChatId != null && schedUid != null) {
+                if (com.callx.app.conversation.controllers.ScheduledPendingIndex.isLoadedFor(schedUid)) {
+                    if (com.callx.app.conversation.controllers.ScheduledPendingIndex.has(schedChatId)) {
+                        getScheduledSendController().init();
+                    }
+                } else {
+                    safeIoExecute(() -> {
+                        com.callx.app.conversation.controllers.ScheduledPendingIndex
+                                .load(db.scheduledMessageDao(), schedUid);
+                        if (com.callx.app.conversation.controllers.ScheduledPendingIndex.has(schedChatId)) {
+                            runOnUiThread(() -> {
+                                if (!isFinishing() && !isDestroyed()) getScheduledSendController().init();
+                            });
+                        }
+                    });
+                }
+            }
             // (The deferred partner-node read that used to live here existed only for the
             // reel/x/YouTube toolbar badges — removed together with them. The avatar fallback
             // read is still triggered from setupToolbar() when no avatar is known.)
@@ -1466,6 +1529,26 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (pagingAdapter != null) pagingAdapter.notifyBubbleColorChanged();
     }
 
+    private boolean firstResumeWorkDone;
+
+    /** Work that must happen on resume but is not needed to draw the first frame (see onResume). */
+    private void runResumeWork() {
+        if (isFinishing() || isDestroyed() || binding == null) return;
+        // Deferred by a frame: if the user already left, publishing "in chat" now would be wrong.
+        if (!getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return;
+        if (messageSender != null && partnerUid != null && !partnerUid.isEmpty()) {
+            messageSender.insertSecurityEventIfPending(partnerUid, partnerName);
+        }
+        mark("r2b insertSecurityEventIfPending");
+        if (presenceController != null) {
+            presenceController.setOurInChatScreen(true);
+            mark("r3a setOurInChatScreen");
+            presenceController.onScreenResumed();
+        }
+        if (recordingPreviewController != null) recordingPreviewController.onScreenResumed();
+        if (screenshotNotifier != null) screenshotNotifier.onScreenResumed();
+    }
+
     @Override
     protected void onResume() {
         mark("onResume begin");
@@ -1491,10 +1574,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // partner's identity key changed). See
         // ChatMessageSender#insertSecurityEventIfPending /
         // E2EEncryptionManager#persistSecurityAlert.
-        if (!fromViewer && messageSender != null && partnerUid != null && !partnerUid.isEmpty()) {
-            messageSender.insertSecurityEventIfPending(partnerUid, partnerName);
-        }
-        mark("r2b insertSecurityEventIfPending");
 
         // v8: pick the docked mini reel player back up if the user had one
         // playing when they opened this chat (handed off in ChatListAdapter
@@ -1505,14 +1584,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
         // Publish that we currently have THIS chat screen open & foregrounded,
         // so the partner's chat header can show "active in this chat".
-        if (!fromViewer && presenceController != null) {
-            presenceController.setOurInChatScreen(true);
-            mark("r3a setOurInChatScreen");
-            presenceController.onScreenResumed();
+        // PERF: on the FIRST resume of this open, the security-event insert, the "in chat" presence write and the
+        // recording/screenshot resume hooks run right after the first traversal instead of inside the cold-open
+        // frame. Later resumes (back from background) run inline as before.
+        if (!fromViewer) {
+            if (!firstResumeWorkDone && binding != null) {
+                firstResumeWorkDone = true;
+                binding.getRoot().post(this::runResumeWork);
+            } else {
+                runResumeWork();
+            }
         }
         mark("r3 docked+presence");
-        if (!fromViewer && recordingPreviewController != null) recordingPreviewController.onScreenResumed();
-        if (!fromViewer && screenshotNotifier != null) screenshotNotifier.onScreenResumed();
 
         // Grouped-media gallery (MediaViewerActivity) swipe-up-to-reply
         // handoff — see GalleryReplyBridge for why this can't be a direct
@@ -1776,6 +1859,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     @Override
     protected void onPause() {
         super.onPause();
+        primeLastMessagesCacheOnce();   // PERF: no-op if the deferred run already happened; keeps the warm cache fresh on a quick exit
         final boolean toViewer = viewerLaunchUptimeMs != 0L
                 && android.os.SystemClock.uptimeMillis() - viewerLaunchUptimeMs < 3000L;
         viewerLaunchUptimeMs = 0L;
@@ -1909,6 +1993,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     }
 
     protected void onDestroy() {
+        // v1347: hand a playing / paused song to the app-wide player and drop every listener that points at this Activity
+        if (pagingAdapter != null) pagingAdapter.onChatScreenDestroyed();
         // v1062 LEAK FIX: StoryRingRegistry is a static map whose value (this::updateHeaderStoryRing) references this
         // Activity, and the key (avatar view) is reachable from the Activity -> a WeakHashMap can never free it.
         // Explicit unregister lets the destroyed chat Activity be collected.
@@ -2021,6 +2107,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         messageTextWatcher = null;
         if (scheduledSendController != null) scheduledSendController.release();
         if (viewOnceController != null) viewOnceController.release();
+        com.callx.app.conversation.controllers.ViewOnceRamPrefetch.detach(binding != null ? binding.rvMessages : null);   // v1373
+        com.callx.app.conversation.controllers.ViewOnceRamPrefetch.clearAll();   // v1372: no view-once bitmaps left in RAM
         if (screenshotNotifier != null) screenshotNotifier.release();
 
         // Feature: clean up search highlights + mention watcher
@@ -3208,27 +3296,32 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // Kept scoped to rv_messages only, not the shared default, so
         // slower Glide-preloading screens elsewhere don't pay extra
         // bandwidth for a speed profile they don't have.
-        com.callx.app.utils.ChatMediaPreloader.attach(this, binding.rvMessages, 200, 200, 14,
-                position -> {
-                    Message m = pagingAdapter.peek(position);
-                    if (m == null || m.type == null) return null;
-                    switch (m.type) {
-                        case "video":
-                            // v873: new videos carry an inline poster and no thumbnailUrl —
-                            // never fall back to the raw mp4 URL for scroll preloading.
-                            return (m.thumbnailUrl != null && !m.thumbnailUrl.isEmpty())
-                                    ? m.thumbnailUrl
-                                    : null;
-                        case "image":
-                        case "gif":
-                        case "sticker":
-                            return (m.thumbnailUrl != null && !m.thumbnailUrl.isEmpty())
-                                    ? m.thumbnailUrl
-                                    : m.mediaUrl;
-                        default:
-                            return null;
-                    }
-                }, position -> pagingAdapter.preloadAlbumAt(this, position)); // v1057: album cells at their real decode size
+        // PERF: scroll-ahead image preloading is only useful once the user can scroll - attach it right after the
+        // first traversal instead of inside the cold-open frame.
+        binding.rvMessages.post(() -> {
+            if (isFinishing() || isDestroyed() || binding == null || pagingAdapter == null) return;
+            com.callx.app.utils.ChatMediaPreloader.attach(this, binding.rvMessages, 200, 200, 14,
+                    position -> {
+                        Message m = pagingAdapter.peek(position);
+                        if (m == null || m.type == null) return null;
+                        switch (m.type) {
+                            case "video":
+                                // v873: new videos carry an inline poster and no thumbnailUrl —
+                                // never fall back to the raw mp4 URL for scroll preloading.
+                                return (m.thumbnailUrl != null && !m.thumbnailUrl.isEmpty())
+                                        ? m.thumbnailUrl
+                                        : null;
+                            case "image":
+                            case "gif":
+                            case "sticker":
+                                return (m.thumbnailUrl != null && !m.thumbnailUrl.isEmpty())
+                                        ? m.thumbnailUrl
+                                        : m.mediaUrl;
+                            default:
+                                return null;
+                        }
+                    }, position -> pagingAdapter.preloadAlbumAt(this, position)); // v1057: album cells at their real decode size
+        });
         SwipeOptimizer.disableChangeAnimations(binding.rvMessages);
         // WHATSAPP-STYLE FIX: kill the default ItemAnimator entirely.
         // WHATSAPP-STYLE ANIMATOR: Instead of disabling animations completely,
@@ -5394,24 +5487,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             mediaController.prewarmAttachSheet();   // idle: pre-inflate sheet + warm recents cache/thumbs
             mediaController.prewarmRecordingBar();  // idle: first mic press no longer inflates the recording bar
         }
-        Runnable scheduleCurrentText = () -> {
-            String text = binding.etMessage.getText().toString().trim();
-            getScheduledSendController().showSchedulePicker(text, () -> {
-                binding.etMessage.setText("");
-                if (presenceController != null) presenceController.clearOurTypingStatus();
-                if (liveTypingController != null) liveTypingController.clearOurPreview();
-                if (composeLinkPreview != null) composeLinkPreview.reset();
-                safeIoExecute(() -> persistDraft(""));
-            });
-        };
-        binding.chatIconBar.setOnScheduleClickListener(scheduleCurrentText);
-        binding.chatIconBar.setOnSendLongClickListener(() -> {
-            binding.chatIconBar.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-            scheduleCurrentText.run();
-        });
+        // v1369: method refs (no per-open Runnable/lambda allocs); ChatIconBarView already fires the long-press haptic.
+        binding.chatIconBar.setOnScheduleClickListener(this::scheduleCurrentInputText);
+        binding.chatIconBar.setOnSendLongClickListener(this::scheduleCurrentInputText);
         binding.chatIconBar.setScheduleAvailable(true);
         binding.chatIconBar.setOnAttachClickListener(() -> mediaController.showAttachSheet());
-        binding.btnViewOnce.setOnClickListener(v -> showViewOnceExpiryPicker());
+        binding.btnViewOnce.setOnClickListener(this::onViewOnceClick);   // v1371: method ref, no lambda alloc
         // ULTRA-OPT: icon bitmap now comes from IconTintCache (process-wide,
         // shared with ChatIconBarView) instead of XML android:src+tint —
         // 1st chat open of the app draws+caches it once, every chat open
@@ -5425,24 +5506,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         dp(22)));
         // v960: setViewOnceMode(false) at open was redundant (isViewOnceModeOn defaults to false, no colour
         // filter is set, hint comes from XML) — skipped; later toggles still call it.
-        // v834: after the chat is up (idle, then background thread) pre-draw the OPPOSITE day/night icon
-        // bitmaps so a live theme flip does no drawable tint/draw work. Once per process; off the open path.
-        {
+        // v834/v1371: pre-draw the OPPOSITE day/night icon bitmaps once per process. The idle handler + IO task
+        // are only registered when the warm-up has NOT already run (every later chat open registers nothing).
+        // The old per-open ripple attach (TypedValue + resolveAttribute + RippleDrawable inflate) is gone:
+        // ViewOnceIconView dims on press instead.
+        if (!com.callx.app.chat.ui.ChatNightModeRefresher.isWarmed()) {
             final android.content.Context appCtx = getApplicationContext();
             final com.callx.app.chat.ui.ChatIconBarView iconBar = binding.chatIconBar;
             final int viewOnceSize = dp(22);
-            final android.view.View viewOnceBtn = binding.btnViewOnce;
             android.os.Looper.myQueue().addIdleHandler(() -> {
-                // v962: ripple attached after the first frame (removed from activity_chat.xml).
-                try {
-                    android.util.TypedValue tv = new android.util.TypedValue();
-                    if (viewOnceBtn != null && viewOnceBtn.getBackground() == null
-                            && viewOnceBtn.getContext().getTheme().resolveAttribute(
-                                    android.R.attr.selectableItemBackgroundBorderless, tv, true)
-                            && tv.resourceId != 0) {
-                        viewOnceBtn.setBackgroundResource(tv.resourceId);
-                    }
-                } catch (Throwable ignored) { }
                 safeIoExecute(() -> com.callx.app.chat.ui.ChatNightModeRefresher
                         .prewarmOppositeTheme(appCtx, iconBar, viewOnceSize));
                 return false;
@@ -5683,17 +5755,22 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * selectedViewOnceExpiryMs == -1  → no timer, delete only on receiver open
      * selectedViewOnceExpiryMs >  0   → timer set; also delete on open if receiver opens before timer
      */
+    // v1371: constant tables hoisted out of the click path (were re-allocated on every tap).
+    private static final String[] VIEW_ONCE_OPTIONS = {
+        "Expire with View Once",   // delete on open, no timer
+        "1 hour", "6 hours", "24 hours", "3 days", "7 days"
+    };
+    // -1 = "expire on view" (no timer). >0 = timer duration in ms.
+    private static final long[] VIEW_ONCE_DURATIONS =
+            {-1L, 3_600_000L, 21_600_000L, 86_400_000L, 259_200_000L, 604_800_000L};
+    /** v1371: parsed once (was Color.parseColor on every toggle). */
+    private static final int VIEW_ONCE_ACTIVE_COLOR = 0xFF6200EE;
+
+    private void onViewOnceClick(android.view.View v) { showViewOnceExpiryPicker(); }
+
     private void showViewOnceExpiryPicker() {
-        String[] options  = {
-            "Expire with View Once",   // delete on open, no timer
-            "1 hour",
-            "6 hours",
-            "24 hours",
-            "3 days",
-            "7 days"
-        };
-        // -1 = "expire on view" (no timer). >0 = timer duration in ms.
-        long[] durations = {-1L, 3_600_000L, 21_600_000L, 86_400_000L, 259_200_000L, 604_800_000L};
+        final String[] options = VIEW_ONCE_OPTIONS;
+        final long[] durations = VIEW_ONCE_DURATIONS;
 
         com.callx.app.utils.AlertDialogStyler.showRounded(
             new android.app.AlertDialog.Builder(this)
@@ -5732,7 +5809,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // (setupInputBar -> setViewOnceMode(false) at onCreate). Split into explicit
         // if/else so no autoboxing/unboxing is involved.
         if (on) {
-            binding.btnViewOnce.setColorFilter(android.graphics.Color.parseColor("#FF6200EE")); // active tint
+            binding.btnViewOnce.setColorFilter(VIEW_ONCE_ACTIVE_COLOR); // active tint
         } else {
             binding.btnViewOnce.clearColorFilter(); // idle: themed base color
         }
@@ -5952,7 +6029,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * the message is permanently deleted from Firebase AND local DB on both sides.
      *
      * Supports: text, image, video, audio, file.
-     * FLAG_SECURE is already set by ChatViewOnceController before this runs.
+     * FLAG_SECURE is set on the dialog's own window below (v1372: the activity-window toggle was removed).
+     * v1372: image / first grouped image come from ViewOnceRamPrefetch (RAM only) when ready, so the
+     * dialog paints on its first frame instead of waiting for a download that started on tap.
      */
     private void showViewOnceDialog(@NonNull com.callx.app.models.Message message) {
         if (isFinishing() || isDestroyed()) return;
@@ -5963,7 +6042,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // Build dialog container
         android.widget.LinearLayout container = new android.widget.LinearLayout(this);
         container.setOrientation(android.widget.LinearLayout.VERTICAL);
-        container.setPadding(48, 32, 48, 16);
+        container.setPadding(dp(16), dp(11), dp(16), dp(5));   // v1372: was raw px (48,32,48,16) -> density-dependent
         container.setGravity(android.view.Gravity.CENTER);
 
         // ── Header icon + label ────────────────────────────────────────────
@@ -5972,13 +6051,17 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         tvHeader.setTextSize(13f);
         tvHeader.setTextColor(androidx.core.content.ContextCompat.getColor(this, com.callx.app.core.R.color.dialog_text_secondary));
         tvHeader.setGravity(android.view.Gravity.CENTER);
-        tvHeader.setPadding(0, 0, 0, 12);
+        tvHeader.setPadding(0, 0, 0, dp(4));
         container.addView(tvHeader);
 
         // References for cleanup
         final android.widget.ImageView[] ivHolder  = {null};
         final android.media.MediaPlayer[] mpHolder = {null};
         final android.widget.VideoView[]  vvHolder = {null};
+        // v1372: prefetched (RAM-only) bitmap owned by this dialog + the pager to detach before releasing it
+        final com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry[] preHolder = {null};
+        final androidx.viewpager2.widget.ViewPager2[] pagerHolder = {null};
+        final int voImgPx = com.callx.app.conversation.controllers.ViewOnceRamPrefetch.targetPx(this);
         // Guard: ensure cleanup+delete runs exactly once
         final boolean[] dismissed = {false};
 
@@ -5987,19 +6070,26 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             case "image": {
                 android.widget.ImageView iv = new android.widget.ImageView(this);
                 iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-                int imgSize = (int) (getResources().getDisplayMetrics().widthPixels * 0.75f);
+                final int imgSize = voImgPx;
                 android.widget.LinearLayout.LayoutParams lpImg =
                         new android.widget.LinearLayout.LayoutParams(imgSize, imgSize);
                 lpImg.gravity = android.view.Gravity.CENTER;
                 iv.setLayoutParams(lpImg);
                 ivHolder[0] = iv;
                 container.addView(iv);
-                if (message.mediaUrl != null) {
+                // v1372: use the RAM prefetch when it is ready (instant first frame); else load as before,
+                // decoded at the dialog size (was a fixed 720x720).
+                final com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry pre =
+                        msgId != null ? com.callx.app.conversation.controllers.ViewOnceRamPrefetch.take(msgId, 0) : null;
+                if (pre != null && pre.bitmap() != null) {
+                    preHolder[0] = pre;
+                    iv.setImageBitmap(pre.bitmap());
+                } else if (message.mediaUrl != null) {
                     com.bumptech.glide.Glide.with(this)
                             .load(message.mediaUrl)
                             .skipMemoryCache(true)
                             .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.NONE)
-                            .override(720, 720)
+                            .override(imgSize, imgSize)
                             .into(iv);
                 }
                 break;
@@ -6078,9 +6168,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 // the single image/video cases above.
                 java.util.List<java.util.Map<String, Object>> items = message.mediaItems;
                 if (items != null && !items.isEmpty()) {
-                    int size = (int) (getResources().getDisplayMetrics().widthPixels * 0.75f);
+                    final int size = voImgPx;
                     androidx.viewpager2.widget.ViewPager2 pager =
                             new androidx.viewpager2.widget.ViewPager2(this);
+                    pagerHolder[0] = pager;
+                    if (msgId != null) {
+                        preHolder[0] = com.callx.app.conversation.controllers.ViewOnceRamPrefetch.take(msgId, 0);
+                    }
                     android.widget.LinearLayout.LayoutParams lpPager =
                             new android.widget.LinearLayout.LayoutParams(size, size);
                     lpPager.gravity = android.view.Gravity.CENTER;
@@ -6104,12 +6198,17 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             Object urlObj = items.get(pos).get("url");
                             android.widget.ImageView iv = (android.widget.ImageView) h.itemView;
                             iv.setContentDescription("Photo " + (pos + 1) + " of " + items.size());
-                            if (urlObj instanceof String) {
+                            final com.callx.app.conversation.controllers.ViewOnceRamPrefetch.Entry pre0 = preHolder[0];
+                            if (pos == 0 && pre0 != null && pre0.bitmap() != null) {
+                                // v1372: first image already in RAM — no network wait
+                                com.bumptech.glide.Glide.with(iv.getContext()).clear(iv);
+                                iv.setImageBitmap(pre0.bitmap());
+                            } else if (urlObj instanceof String) {
                                 com.bumptech.glide.Glide.with(iv.getContext())
                                         .load((String) urlObj)
                                         .skipMemoryCache(true)
                                         .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.NONE)
-                                        .override(720, 720)
+                                        .override(size, size)
                                         .into(iv);
                             }
                         }
@@ -6179,6 +6278,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         Runnable doCleanupAndDelete = () -> {
             if (dismissed[0]) return;
             dismissed[0] = true;
+
+            // v1372: stop drawing any prefetched bitmap BEFORE handing it back to Glide's pool,
+            // then drop everything still held in RAM for this message.
+            if (ivHolder[0] != null) ivHolder[0].setImageDrawable(null);
+            if (pagerHolder[0] != null) { try { pagerHolder[0].setAdapter(null); } catch (Exception ignored) {} }
+            if (preHolder[0] != null) { preHolder[0].release(); preHolder[0] = null; }
+            com.callx.app.conversation.controllers.ViewOnceRamPrefetch.release(msgId);
 
             // Release Glide image
             if (ivHolder[0] != null && !isDestroyed()) {

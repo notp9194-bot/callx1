@@ -72,6 +72,17 @@ import java.util.Locale;
  */
 public class ReelPeekPreviewController {
 
+    // v1360: shared, stateless interpolator (was a new instance per animation) + one shared blur worker
+    // (was a new Thread per open).
+    private static final DecelerateInterpolator DECEL = new DecelerateInterpolator();
+    private static final java.util.concurrent.ExecutorService BLUR_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                final Thread t = new Thread(r, "peek-blur");
+                t.setDaemon(true);
+                return t;
+            });
+
+
     /**
      * Backdrop blur tuning — Instagram-style: the scrim no longer goes fully
      * opaque, it stops at SCRIM_MAX_ALPHA so the blurred screenshot behind it
@@ -306,8 +317,11 @@ public class ReelPeekPreviewController {
 
         if (btnPlay != null) {
             btnPlay.setOnClickListener(v -> {
+                // v1362 FIX: dismiss() nulls currentCallback, so the old "dismiss(); if (currentCallback != null)"
+                // order never fired onWatchFull - grab the callback first.
+                final Callback cb = currentCallback;
                 dismiss();
-                if (currentCallback != null) currentCallback.onWatchFull();
+                if (cb != null) cb.onWatchFull();
             });
         }
         if (scrim != null) scrim.setOnClickListener(v -> dismissAnimated());
@@ -443,7 +457,7 @@ public class ReelPeekPreviewController {
         peekContent.setScaleY(0.55f);
         peekContent.setAlpha(0f);
         peekContent.animate().scaleX(1f).scaleY(1f).alpha(1f)
-                .setDuration(180).setInterpolator(new DecelerateInterpolator()).start();
+                .setDuration(180).setInterpolator(DECEL).start();
     }
 
     /**
@@ -712,17 +726,38 @@ public class ReelPeekPreviewController {
      */
     private void captureAndBlurBackdrop(ImageView target, PopupWindow builtPopup) {
         if (target == null) return;
-        View decor = activity.getWindow().getDecorView();
-        int w = decor.getWidth();
-        int h = decor.getHeight();
+        final View decor = activity.getWindow().getDecorView();
+        final int w = decor.getWidth();
+        final int h = decor.getHeight();
         if (w <= 0 || h <= 0) return;
 
-        int sw = Math.max(1, w / BLUR_DOWNSCALE);
-        int sh = Math.max(1, h / BLUR_DOWNSCALE);
-
-        Bitmap small;
+        final Bitmap small;
         try {
-            small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+            small = Bitmap.createBitmap(Math.max(1, w / BLUR_DOWNSCALE), Math.max(1, h / BLUR_DOWNSCALE),
+                    Bitmap.Config.ARGB_8888);
+        } catch (Throwable t) {
+            return;   // OOM etc. - the scrim alone still dims the screen
+        }
+
+        // v1361: API 26+ grabs the (already downscaled) window copy on the render side via PixelCopy - no
+        // decor.draw() software pass on the main thread. A popup is a separate window, so it is never in the copy.
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            try {
+                android.view.PixelCopy.request(activity.getWindow(), small, copyResult -> {
+                    if (copyResult == android.view.PixelCopy.SUCCESS) blurAsync(small, target, builtPopup);
+                    else drawDecorAndBlur(decor, small, target, builtPopup);
+                }, PEEK_MAIN_HANDLER);
+                return;
+            } catch (Throwable ignored) { /* fall back to the draw path below */ }
+        }
+        drawDecorAndBlur(decor, small, target, builtPopup);
+    }
+
+    private static final Handler PEEK_MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
+    /** Fallback capture (API < 26, or PixelCopy failed): draws the decor into the downscaled bitmap on the main thread. */
+    private void drawDecorAndBlur(View decor, Bitmap small, ImageView target, PopupWindow builtPopup) {
+        try {
             Canvas canvas = new Canvas(small);
             canvas.scale(1f / BLUR_DOWNSCALE, 1f / BLUR_DOWNSCALE);
             decor.draw(canvas);
@@ -731,26 +766,28 @@ public class ReelPeekPreviewController {
             // just skip the blur, scrim alone still dims the screen fine.
             return;
         }
+        blurAsync(small, target, builtPopup);
+    }
 
-        final int fullW = w, fullH = h;
-        new Thread(() -> {
+    private void blurAsync(final Bitmap small, final ImageView target, final PopupWindow builtPopup) {
+        BLUR_EXECUTOR.execute(() -> {
             try {
                 boxBlur(small, BLUR_RADIUS);
-                final Bitmap blurred = Bitmap.createScaledBitmap(small, fullW, fullH, true);
-                if (!small.isRecycled()) small.recycle();
-                new Handler(Looper.getMainLooper()).post(() -> {
+                // v1360: the small blurred bitmap is used as-is (ImageView scales it, centerCrop) - no full-screen
+                // createScaledBitmap copy (~10MB) per open.
+                target.post(() -> {
                     // Bail if this popup isn't the one currently showing —
                     // avoids stamping a stale screenshot onto a reused/
                     // discarded content view.
                     if (popupWindow != builtPopup || !showing) return;
-                    target.setImageBitmap(blurred);
+                    target.setImageBitmap(small);
                     target.animate().alpha(1f).setDuration(160)
-                            .setInterpolator(new DecelerateInterpolator()).start();
+                            .setInterpolator(DECEL).start();
                 });
             } catch (Throwable ignored) {
                 // Best-effort — a failed blur just leaves the plain scrim.
             }
-        }).start();
+        });
     }
 
     /**
@@ -760,50 +797,46 @@ public class ReelPeekPreviewController {
      * bitmap this is called with.
      */
     private static void boxBlur(Bitmap bmp, int radius) {
-        int w = bmp.getWidth();
-        int h = bmp.getHeight();
-        int[] pix = new int[w * h];
+        // v1360: sliding-window O(w*h) per pass (was O(w*h*radius)); same clamped-window average.
+        final int w = bmp.getWidth();
+        final int h = bmp.getHeight();
+        final int[] pix = new int[w * h];
         bmp.getPixels(pix, 0, w, 0, 0, w, h);
-        int[] tmp = new int[w * h];
+        final int[] tmp = new int[w * h];
 
         for (int y = 0; y < h; y++) {
-            int rowOff = y * w;
+            final int off = y * w;
+            int rs = 0, gs = 0, bs = 0;
+            final int init = Math.min(w - 1, radius);
+            for (int i = 0; i <= init; i++) {
+                final int c = pix[off + i];
+                rs += (c >> 16) & 0xff; gs += (c >> 8) & 0xff; bs += c & 0xff;
+            }
             for (int x = 0; x < w; x++) {
-                long rsum = 0, gsum = 0, bsum = 0;
-                int count = 0;
-                int xStart = Math.max(0, x - radius);
-                int xEnd   = Math.min(w - 1, x + radius);
-                for (int nx = xStart; nx <= xEnd; nx++) {
-                    int c = pix[rowOff + nx];
-                    rsum += (c >> 16) & 0xff;
-                    gsum += (c >>  8) & 0xff;
-                    bsum +=  c        & 0xff;
-                    count++;
-                }
-                tmp[rowOff + x] = (pix[rowOff + x] & 0xff000000)
-                        | ((int) (rsum / count) << 16)
-                        | ((int) (gsum / count) <<  8)
-                        |  (int) (bsum / count);
+                final int count = Math.min(w - 1, x + radius) - Math.max(0, x - radius) + 1;
+                tmp[off + x] = (pix[off + x] & 0xff000000) | ((rs / count) << 16) | ((gs / count) << 8) | (bs / count);
+                final int add = x + radius + 1;
+                if (add < w) { final int c = pix[off + add]; rs += (c >> 16) & 0xff; gs += (c >> 8) & 0xff; bs += c & 0xff; }
+                final int sub = x - radius;
+                if (sub >= 0) { final int c = pix[off + sub]; rs -= (c >> 16) & 0xff; gs -= (c >> 8) & 0xff; bs -= c & 0xff; }
             }
         }
 
         for (int x = 0; x < w; x++) {
+            int rs = 0, gs = 0, bs = 0;
+            final int init = Math.min(h - 1, radius);
+            for (int i = 0; i <= init; i++) {
+                final int c = tmp[i * w + x];
+                rs += (c >> 16) & 0xff; gs += (c >> 8) & 0xff; bs += c & 0xff;
+            }
             for (int y = 0; y < h; y++) {
-                long rsum = 0, gsum = 0, bsum = 0;
-                int count = 0;
-                int yStart = Math.max(0, y - radius);
-                int yEnd   = Math.min(h - 1, y + radius);
-                for (int ny = yStart; ny <= yEnd; ny++) {
-                    int c = tmp[ny * w + x];
-                    rsum += (c >> 16) & 0xff;
-                    gsum += (c >>  8) & 0xff;
-                    bsum +=  c        & 0xff;
-                    count++;
-                }
-                pix[y * w + x] = (tmp[y * w + x] & 0xff000000)
-                        | ((int) (rsum / count) << 16)
-                        | ((int) (gsum / count) <<  8)
-                        |  (int) (bsum / count);
+                final int idx = y * w + x;
+                final int count = Math.min(h - 1, y + radius) - Math.max(0, y - radius) + 1;
+                pix[idx] = (tmp[idx] & 0xff000000) | ((rs / count) << 16) | ((gs / count) << 8) | (bs / count);
+                final int add = y + radius + 1;
+                if (add < h) { final int c = tmp[add * w + x]; rs += (c >> 16) & 0xff; gs += (c >> 8) & 0xff; bs += c & 0xff; }
+                final int sub = y - radius;
+                if (sub >= 0) { final int c = tmp[sub * w + x]; rs -= (c >> 16) & 0xff; gs -= (c >> 8) & 0xff; bs -= c & 0xff; }
             }
         }
 
@@ -855,12 +888,25 @@ public class ReelPeekPreviewController {
      * 720p > 1080p > original videoUrl as the last resort — covers reels
      * that only populated the higher-quality fields.
      */
-    private String pickLowDataUrl(ReelModel reel) {
+    private static String pickLowDataUrl(ReelModel reel) {
         if (reel.hlsManifestUrl != null && !reel.hlsManifestUrl.isEmpty()) return reel.hlsManifestUrl;
         if (reel.video480  != null && !reel.video480.isEmpty())  return reel.video480;
         if (reel.videoUrl  != null && !reel.videoUrl.isEmpty())  return reel.videoUrl;
         if (reel.video720  != null && !reel.video720.isEmpty())  return reel.video720;
         return reel.video1080;
+    }
+
+    /**
+     * v1361: warms the first ~300KB of the preview asset into the REELS cache (the same cache the peek player reads),
+     * so the player's first frame doesn't wait on the network. Called reflectively by ReelSharePeekBridge as soon as
+     * the reel record is known (touch-down), before the popup even opens. Safe to call repeatedly.
+     */
+    public static void preloadPreview(android.content.Context ctx, ReelModel reel) {
+        if (ctx == null || reel == null) return;
+        final String url = pickLowDataUrl(reel);
+        if (url == null || url.isEmpty()) return;
+        com.callx.app.cache.UnifiedVideoCacheManager.preloadBytes(ctx.getApplicationContext(), url,
+                com.callx.app.cache.UnifiedVideoCacheManager.Module.REELS, 300L * 1024L);
     }
 
     /** Builds one small row per PeekOption into container — tapping a row dismisses the whole peek then runs its action. */
@@ -906,7 +952,7 @@ public class ReelPeekPreviewController {
             cardOptions.setVisibility(View.VISIBLE);
             cardOptions.setScaleY(0.85f);
             cardOptions.animate().alpha(1f).scaleY(1f)
-                    .setDuration(140).setInterpolator(new DecelerateInterpolator()).start();
+                    .setDuration(140).setInterpolator(DECEL).start();
         } else {
             cardOptions.animate().alpha(0f).scaleY(0.85f)
                     .setDuration(120)

@@ -35,7 +35,7 @@ import com.callx.app.utils.StoryRingBitmapCache;
  * Geometry is identical to the old tree so ChatListTextPrecompute needs no change:
  *   view 58dp, avatar box 50dp centred, border radius (50-1.5)/2, image radius (50-3)/2, ring stroke 1.5dp inset 0.5dp.
  */
-public class ChatRowAvatarView extends View {
+public class ChatRowAvatarView extends View implements com.callx.app.utils.AvatarZoomPlaceholderSource {
 
     // ── ring state (same constants/values as ChatListStoryRingView) ─────────────
     public static final int STATE_NONE   = ChatListStoryRingView.STATE_NONE;
@@ -244,6 +244,11 @@ public class ChatRowAvatarView extends View {
         online = value;
         invalidate();
     }
+
+    /** Avatar-zoom placeholder: the circle bitmap this row is showing right now (null while it shows the person/group icon). */
+    @Override
+    @Nullable
+    public Bitmap getZoomPlaceholderBitmap() { return avatar; }
 
     /** Selection mode scrim + (optionally) the green check circle. */
     public void setSelectionOverlay(boolean on, boolean checked) {

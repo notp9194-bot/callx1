@@ -139,7 +139,8 @@ final class FileBubbleRenderer {
         // ── Icon: one pre-baked per-extension bitmap (v1283) ───────────────────────────────────────────────────────────
         final float cy = top + host.fileCardHeight / 2f;
         final Bitmap ic0 = FileTypeIcons.icon(host.fileKind, host.density);
-        final Bitmap ic = (ic0 != null && FileTypeIcons.usableOn(ic0, canvas)) ? ic0 : null;   // v1297: HARDWARE icon never meets a software canvas
+        Bitmap ic = (ic0 != null && FileTypeIcons.usableOn(ic0, canvas)) ? ic0 : null;   // v1297: HARDWARE icon never meets a software canvas
+        if (ic == null && ic0 != null) ic = FileTypeIcons.softIcon(host.fileKind, host.density);   // v1346: software copy keeps the glyph
         if (ic != null) {
             canvas.drawBitmap(ic, Math.round(left), Math.round(cy - ic.getHeight() / 2f), bmpPaint);
         } else {   // OOM fallback: flat rounded tile in the kind colour

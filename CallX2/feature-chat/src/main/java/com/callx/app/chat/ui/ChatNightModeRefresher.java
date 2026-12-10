@@ -41,6 +41,9 @@ public final class ChatNightModeRefresher {
     private static final java.util.concurrent.atomic.AtomicBoolean WARMED =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
+    /** v1371: lets callers skip registering the idle warm-up entirely once the process already did it. */
+    public static boolean isWarmed() { return WARMED.get(); }
+
     public static void refresh(@NonNull Activity a, @NonNull ActivityChatBinding b) {
         // ── Header ────────────────────────────────────────────────────────
         final int primary = ContextCompat.getColor(a, R.color.text_primary);

@@ -3,6 +3,9 @@
     <!-- Android 14+: exact, zero-polling screenshot detection (Activity.ScreenCaptureCallback) -->
     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE"/>
     <application>
+        <!-- v1370: wakes scheduled-send work at sendAt under Doze -->
+        <receiver android:name="com.callx.app.conversation.workers.ChatScheduledAlarmReceiver"
+            android:exported="false"/>
         <activity android:name="com.callx.app.conversation.ChatActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
@@ -56,14 +59,6 @@
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/zxing_CaptureTheme"/>
-
-        <!-- Feature 13: View Once viewer — FLAG_SECURE, no history -->
-        <activity
-            android:name="com.callx.app.conversation.ViewOnceViewerActivity"
-            android:theme="@style/Theme.AppCompat.NoActionBar"
-            android:screenOrientation="portrait"
-            android:excludeFromRecents="true"
-            android:noHistory="true"/>
 
         <!-- Contact share picker -->
         <activity android:name="com.callx.app.chat.ContactSharePickerActivity"

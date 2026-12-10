@@ -2529,7 +2529,10 @@ public class MessageBubbleCanvasView extends View {
     boolean audioPlaying = false;
     String audioSpeedLabel = "1\u00D7";               // v1238: speed pill text (pill only drawn while playing)
     final RectF audioSpeedRect = new RectF();         // pill bounds (right column, just above the time/tick footer)
-    final RectF audioSpeedHitRect = new RectF();      // forgiving tap target around the pill
+    final RectF audioSpeedHitRect = new RectF();
+    boolean audioLoop = false;                         // v1349: song loop on (icon drawn only while playing)
+    final RectF audioLoopRect = new RectF();          // v1349: loop icon, left of the speed pill (song row only)
+    final RectF audioLoopHitRect = new RectF();      // forgiving tap target around the pill
     String audioElapsedText = ""; // "m:ss" while playing; empty when idle (mirrors legacy tv_audio_dur, which never shows a total duration upfront)
     final Paint audioBtnBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint audioBtnIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -2541,6 +2544,15 @@ public class MessageBubbleCanvasView extends View {
     boolean audioNeedsDownload;
     @Nullable String audioSizeLabel;
     final RectF audioBtnRect = new RectF();      // v1267: now the PLAY/PAUSE glyph slot (hit + dirty area)
+
+    /** v1349: play/pause tap target grown to >= 48dp (Material min) without changing the drawn layout. Music: never steals the seekbar. */
+    private boolean audioBtnHit(float x, float y) {
+        final float min = 48f * density;
+        final float ix = Math.max(0f, (min - audioBtnRect.width()) / 2f), iy = Math.max(0f, (min - audioBtnRect.height()) / 2f);
+        float r = audioBtnRect.right + ix;
+        if (audioMusic && !audioWaveformRect.isEmpty()) r = Math.min(r, Math.max(audioBtnRect.right, audioWaveformRect.left));
+        return x >= audioBtnRect.left - ix && x < r && y >= audioBtnRect.top - iy && y < audioBtnRect.bottom + iy;
+    }
     final RectF audioMicRect = new RectF();      // v1267: static mic disc (never in the live row)
     final RectF audioWaveformRect = new RectF();
     final android.graphics.Path audioPlayTrianglePath = new android.graphics.Path();
@@ -4736,23 +4748,26 @@ public class MessageBubbleCanvasView extends View {
             // touch target so a real scroll (parent intercept -> CANCEL)
             // or a quick tap (UP) properly cancels the pending long press.
             @Override public boolean onDown(MotionEvent e) {
+                // v1362: finger landed on a reel card -> warm the reel record now (tap opens the mini player)
+                if (isReelShare && clickListener != null && reelCardRect.contains(e.getX(), e.getY())) {
+                    clickListener.onReelPeekPrefetch(false);
+                }
                 return true;
+            }
+            @Override public void onShowPress(MotionEvent e) {   // ~100ms held (not a scroll): also warm the first bytes
+                if (isReelShare && clickListener != null && reelCardRect.contains(e.getX(), e.getY())) {
+                    clickListener.onReelPeekPrefetch(true);
+                }
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
                 if (clickListener != null) clickListener.onBubbleClick();
                 return true;
             }
             @Override public void onLongPress(MotionEvent e) {
-                // Reel cards open the mini-player peek preview on long-press
-                // instead of the generic message action sheet — there is no
-                // more auto/dwell-timer trigger, so this is now the only way
-                // the peek preview appears (see onReelPeekPreview callback).
-                if (isReelShare) {
-                    reelPeekConsumedThisTouch = true;
-                    if (clickListener != null) clickListener.onReelPeekPreview(MessageBubbleCanvasView.this);
-                } else if (clickListener != null) {
-                    clickListener.onBubbleLongClick();
-                }
+                // v1362: long-press on a reel card is the normal message action again (the mini player now opens on
+                // TAP). The finger-lift that ends this long press must not also count as a tap -> swallow that UP.
+                if (isReelShare) reelPeekConsumedThisTouch = true;
+                if (clickListener != null) clickListener.onBubbleLongClick();
             }
         });
         // Belt-and-suspenders: mark the view as (long-)clickable so its
@@ -5482,6 +5497,7 @@ public class MessageBubbleCanvasView extends View {
         this.audioMusic = wantMusic;
         this.audioDlPct = -1;
         this.audioBuffering = false;   // v1257
+        this.audioLoop = false;        // v1349: recycled bubble never shows the previous message's loop state
         this.musicScrubbing = false;
         this.audioTitle = musicTitle;
         this.audioTitleMeasured = -1f;   // v1262: new title -> re-measure on next layout
@@ -5563,6 +5579,7 @@ public class MessageBubbleCanvasView extends View {
         }
         if (!playing) this.audioBuffering = false;   // v1257
         if (this.audioPlaying == playing) return;
+        if (!playing) this.audioLoop = false;        // v1349: re-synced by the adapter on the next start / rebind
         this.audioPlaying = playing;
         overlayDirty = true;
         if (trySwapCardFast()) return;   // v894: flip re-records only the audio card child node
@@ -5746,6 +5763,19 @@ public class MessageBubbleCanvasView extends View {
         if (isAudio && audioPlaying) invalidateAudioRow();
     }
 
+    /** v1349: song loop flag. No-op when unchanged; only the live audio row is redrawn (and only while playing). */
+    public void setAudioLoop(boolean on) {
+        if (on == audioLoop) return;
+        audioLoop = on;
+        if (isAudio && audioPlaying && !audioLoopRect.isEmpty()) {
+            // v1349 PERF: repaint only the 16dp icon (+AA pad), not the whole row
+            final float pad = 2f * density;
+            audioDirtyRect.set((int) (audioLoopRect.left - pad), (int) (audioLoopRect.top - pad),
+                    (int) Math.ceil(audioLoopRect.right + pad), (int) Math.ceil(audioLoopRect.bottom + pad));
+            tickInvalidate(audioDirtyRect);
+        }
+    }
+
     /** Elapsed "m:ss" label shown next to the waveform while playing; pass "" to clear it back to idle (mirrors legacy tv_audio_dur, which never shows a total duration upfront — only the live elapsed time once playback starts). */
     public void setAudioElapsedText(@Nullable String text) {
         final String next = text != null ? text : "";
@@ -5782,6 +5812,7 @@ public class MessageBubbleCanvasView extends View {
         final boolean audioStateWasSet = audioPlaying || audioProgress != 0f || !audioElapsedText.isEmpty() || audioDlPct >= 0;
         this.audioDlPct = -1;
         this.audioBuffering = false;   // v1257
+        this.audioLoop = false;        // v1349
         this.audioPlaying = false;
         this.audioProgress = 0f;
         this.audioElapsedText = "";
@@ -6521,6 +6552,14 @@ public class MessageBubbleCanvasView extends View {
     }
 
     /** Swap in a decoded per-cell thumbnail once its Glide load finishes — no re-measure needed. */
+    // v1358: "@name" strings are shared (a chat has a handful of reel owners) - no per-bind concat.
+    private static final android.util.LruCache<String, String> AT_USERNAME_CACHE = new android.util.LruCache<>(256);
+    private static String atUsername(String username) {
+        String v = AT_USERNAME_CACHE.get(username);
+        if (v == null) { v = "@" + username; AT_USERNAME_CACHE.put(username, v); }
+        return v;
+    }
+
     /**
      * Bind this view to a "reel_share"/"reel_link" message — mirrors
      * layout_msg_reel_share.xml exactly: a bubbleless 165×293dp (9:16) card (no
@@ -6553,7 +6592,7 @@ public class MessageBubbleCanvasView extends View {
         this.hasLinkPreview = false; // link-preview card is text-mode-only; a stale flag from a recycled view must not leak in here
         this.reelThumbBitmap = thumb;
         this.reelAvatarBitmap = avatar;
-        this.reelUsername = (username != null && !username.isEmpty()) ? "@" + username : REEL_DEFAULT_USERNAME;
+        this.reelUsername = (username != null && !username.isEmpty()) ? atUsername(username) : REEL_DEFAULT_USERNAME;
         this.reelCaptionText = caption != null ? caption : "";
         this.reelHasCaption = !this.reelCaptionText.isEmpty();
         this.footerTimeText = timeText != null ? timeText : "";
@@ -6605,7 +6644,7 @@ public class MessageBubbleCanvasView extends View {
      */
     public void setReelShareUsername(@Nullable String username) {
         if (username != null && !username.isEmpty()) {
-            final String next = "@" + username;
+            final String next = atUsername(username);
             if (next.equals(this.reelUsername)) return; // v856
             this.reelUsername = next;
             if (trySwapCardFast()) return;   // v894
@@ -7012,7 +7051,7 @@ public class MessageBubbleCanvasView extends View {
                 && boundEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)
                 && newName.equals(fileNameText) && newTime.equals(footerTimeText)
                 && fileSizeMimeText.equals(hasSize ? formattedSize : FileTypeIcons.label(fileKind))
-                && fileTextEpoch == com.callx.app.utils.BubbleColorStore.sEpoch) {   // v1294: one int compare (getTextColor is a pure function of sEpoch)
+                && fileTextEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)) {   // v1346: per-side epoch (same one as boundEpoch)
             com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_FILE_BIND_SKIP);
             if (requestLayoutIfSizeChanged()) invalidate();
             return;
@@ -7053,7 +7092,7 @@ public class MessageBubbleCanvasView extends View {
         this.footerTimeText = newTime;   // v1284: was "" -> file bubbles showed no time
 
         Context ctx = getContext();
-        this.fileTextEpoch = com.callx.app.utils.BubbleColorStore.sEpoch;
+        this.fileTextEpoch = isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;   // v1346
         this.fileTextColor = ChatThemeManager.get(ctx).getTextColor(ctx, sent);
         // v1292: the footer paint was never coloured for file rows (default black / left over from the recycled bind).
         textPaint.setColor(fileTextColor);
@@ -7981,6 +8020,10 @@ public class MessageBubbleCanvasView extends View {
     public void refreshThemeColors() {
         Context ctx = getContext();
         textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        if (isFileBubble) {   // v1346: file card draws with fileTextColor (name/meta/action/ring) - was left on the old theme after a refresh
+            fileTextColor = textPaint.getColor();
+            fileTextEpoch = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;
+        }
         applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
 
@@ -7998,8 +8041,12 @@ public class MessageBubbleCanvasView extends View {
         }
         if (isAudio) {
             audioWaveformIdlePaint.setColor(textPaint.getColor());
+            audioWaveformIdlePaint.setAlpha(90);   // v1348: bindAudio() uses 90 / 180 - setColor() above reset them to opaque, so a refreshed row looked brighter than a rebound one
             audioDurPaint.setColor(textPaint.getColor());
+            audioDurPaint.setAlpha(180);
             applyAudioAccent();   // v929: was missing here -> voice rows kept the old gold after Apply
+            audioColorEpoch = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;   // v1348: colours are current now
+            audioColorSent = sent;
         }
         // v929: the cached StaticLayouts carry their own paint whose colour is only written at measure time;
         // refresh doesn't re-measure, so push the new text colour into them (Layout.draw reads it live).
@@ -10098,13 +10145,19 @@ public class MessageBubbleCanvasView extends View {
             audioSpeedRect.set(slotRight - pillW, titleCy - pillH / 2f, slotRight, titleCy + pillH / 2f);
             audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
                     audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
+            // v1349: loop icon (16dp) just left of the pill, same title line -> row/bubble height unchanged
+            audioLoopRect.set(audioSpeedRect.left - 4f * density - 16f * density, titleCy - 8f * density,
+                    audioSpeedRect.left - 4f * density, titleCy + 8f * density);
+            // v1349: 40dp-wide tap target, ends exactly where the speed pill's hit rect begins (no overlap)
+            audioLoopHitRect.set(audioLoopRect.right - 2f * density - 40f * density, titleCy - 16f * density,
+                    audioLoopRect.right - 2f * density, titleCy + 16f * density);
             audioFooterBaseY = titleCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
             final TextPaint tpL = audioTitlePaint();
             audioLineBaseY = audioSpeedRect.centerY() - (tpL.ascent() + tpL.descent()) / 2f;   // v1262 PERF: was per draw
             // title starts under the play button's left edge; ellipsized ONCE per (title,width) here - never inside draw
             final float titleLeft = audioBtnRect.left;
             final int titleW = Math.max(0, Math.round(slotRight + 2f * density - titleLeft));
-            final int titleWN = Math.max(0, Math.round(audioSpeedRect.left - 6f * density - titleLeft));
+            final int titleWN = Math.max(0, Math.round(audioLoopRect.left - 6f * density - titleLeft));
             final String src = audioTitle != null ? audioTitle : "";
             sLastKnownTitleW = titleW; sLastKnownTitleWN = titleWN;   // v1266 (#8): feeds precomputeMusicTitleIfPossible
             if (titleW != audioTitleW || titleWN != audioTitleWNarrow || !src.equals(audioTitleSrc)) {
@@ -10158,6 +10211,13 @@ public class MessageBubbleCanvasView extends View {
             audioSpeedRect.set(slotRight - pillW, lineCy - pillH / 2f, slotRight, lineCy + pillH / 2f);
             audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
                     audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
+            // v1354: voice notes get the SAME loop icon, on the bottom line just left of the speed pill (line height unchanged)
+            audioLoopRect.set(audioSpeedRect.left - 4f * density - 14f * density, lineCy - 7f * density,
+                    audioSpeedRect.left - 4f * density, lineCy + 7f * density);
+            audioLoopHitRect.set(audioLoopRect.right - 2f * density - 40f * density, lineCy - 10f * density,
+                    audioLoopRect.right - 2f * density, lineCy + 12f * density);
+            // v1355: not enough room (long footer / expiry badge) next to the elapsed label -> hide the icon instead of overlapping it
+            if (audioLoopRect.left < audioWaveformRect.left + 36f * density) { audioLoopRect.setEmpty(); audioLoopHitRect.setEmpty(); }
             audioFooterBaseY = lineCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
             audioLineBaseY = lineCy - (audioDurPaint.ascent() + audioDurPaint.descent()) / 2f;   // v1262 PERF: was per draw
         }
@@ -12560,13 +12620,23 @@ public class MessageBubbleCanvasView extends View {
             info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
                     com.callx.app.chat.R.id.btn_quick_forward, "Forward"));
         }
+        if (isAudio && audioPlaying) {   // v1352: TalkBack loop toggle (icon is canvas-drawn, not a View)
+            info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                    A11Y_ACTION_LOOP, audioLoop ? "Loop off" : "Loop on"));
+        }
     }
+
+    private static final int A11Y_ACTION_LOOP = 0x7E000A11;
 
     @Override
     public boolean performAccessibilityAction(int action, android.os.Bundle arguments) {
         if (showForwardBtn && action == com.callx.app.chat.R.id.btn_quick_forward) {
             // Screen-reader users don't need the animation: forward immediately.
             if (clickListener != null) clickListener.onForwardClick();
+            return true;
+        }
+        if (action == A11Y_ACTION_LOOP && isAudio && audioPlaying) {
+            if (clickListener != null) clickListener.onAudioLoopClick();
             return true;
         }
         return super.performAccessibilityAction(action, arguments);
@@ -12666,7 +12736,7 @@ public class MessageBubbleCanvasView extends View {
             // v1277: the adapter now delays that prepare ~50 ms; a drag past touch slop / CANCEL / UP cancels it, so a
             // finger that starts a scroll on a song bubble never builds a MediaPlayer (and never drops the ready one).
             if (action == MotionEvent.ACTION_DOWN && !audioPlaying && clickListener != null
-                    && (audioBtnRect.contains(event.getX(), event.getY())
+                    && (audioBtnHit(event.getX(), event.getY())
                         || (audioMusic && audioTileRect.contains(event.getX(), event.getY()))
                         || (!audioMusic && audioMicRect.contains(event.getX(), event.getY())))) {
                 audioDownX = event.getX(); audioDownY = event.getY();
@@ -12713,12 +12783,18 @@ public class MessageBubbleCanvasView extends View {
                     }
                 }
             }
+            if (audioPlaying && action == MotionEvent.ACTION_UP && audioLoopHitRect.contains(event.getX(), event.getY())) {
+                cancelPendingLongPress(event);   // v1349/v1354: loop toggle (song + voice rows)
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);   // v1349
+                if (clickListener != null) clickListener.onAudioLoopClick();
+                return true;
+            }
             if (audioPlaying && action == MotionEvent.ACTION_UP && audioSpeedHitRect.contains(event.getX(), event.getY())) {
                 cancelPendingLongPress(event);   // v1238: speed pill (checked first: its hit rect overlaps the row's right edge)
                 if (clickListener != null) clickListener.onAudioSpeedClick();
                 return true;
             }
-            if (action == MotionEvent.ACTION_UP && (audioBtnRect.contains(event.getX(), event.getY())
+            if (action == MotionEvent.ACTION_UP && (audioBtnHit(event.getX(), event.getY())
                     || (audioMusic && audioTileRect.contains(event.getX(), event.getY()))
                     || (!audioMusic && audioMicRect.contains(event.getX(), event.getY())))) {   // v1251: tile tap = play too
                 cancelPendingLongPress(event);
@@ -12837,7 +12913,8 @@ public class MessageBubbleCanvasView extends View {
                 reelPeekConsumedThisTouch = false;
                 return true;
             }
-            if (clickListener != null) clickListener.onImageClick();
+            // v1362: tap opens the mini player (peek); its "Watch Reel" button opens the full reel.
+            if (clickListener != null) clickListener.onReelPeekPreview(MessageBubbleCanvasView.this);
             return true;
         }
         if (isContact && event.getActionMasked() == MotionEvent.ACTION_UP

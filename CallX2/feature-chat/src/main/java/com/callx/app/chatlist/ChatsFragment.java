@@ -373,6 +373,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         vsChatSearchClear  = v.findViewById(R.id.vs_chat_search_clear);
         // v949: selection bar + "loading more" spinner are ViewStubs now (inflated on first use).
         vsSelectionBar   = v.findViewById(R.id.vs_selection_bar);
+        preinflateSelectionBarWhenIdle();
         vsLoadingMore    = v.findViewById(R.id.vs_loading_more_chats);
         llSelectionBar   = null;
         tvSelectedCount  = null;
@@ -1936,6 +1937,20 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         diffUpdateContacts(new ArrayList<>(contacts));
     }
 
+    /**
+     * PERF: the selection bar (7 views + 6 listeners) used to inflate inside the FIRST long-press, i.e. on the exact
+     * frame the user is waiting for the selection to appear. Inflate it once, when the main looper is idle, instead.
+     * ensureSelectionBar() is idempotent, so a long-press that beats the idle handler still works as before.
+     */
+    private void preinflateSelectionBarWhenIdle() {
+        final android.view.ViewStub stub = vsSelectionBar;
+        if (stub == null) return;
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            if (isAdded() && getView() != null && vsSelectionBar == stub) ensureSelectionBar();
+            return false;   // one-shot
+        });
+    }
+
     /** v949: inflates the selection bar on first use and wires its buttons (was 7 views + 6 listeners per tab open). */
     private void ensureSelectionBar() {
         if (llSelectionBar != null || vsSelectionBar == null || vsSelectionBar.getParent() == null) return;
@@ -2301,6 +2316,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         isLoadingMoreChats = false;
         pbLoadingMoreChats = null;
         llSelectionBar = null; tvSelectedCount = null; vsSelectionBar = null; vsLoadingMore = null;
+        lastShownSelCount = -1; lastShownSelTotal = -1;
         chipsViewRef = null; chipsAppliedRef = null; foldersBuiltFor = null;
         if (pendingChatSearch != null) {
             mainHandler.removeCallbacks(pendingChatSearch);
@@ -2420,11 +2436,16 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         if (llSelectionBar != null) llSelectionBar.setVisibility(View.GONE);
     }
 
+    private int lastShownSelCount = -1, lastShownSelTotal = -1;
+
     private void updateSelectionCount() {
         int count = adapter == null ? 0 : adapter.getSelectedCount();
         int total = adapter == null ? contacts.size() : adapter.getItemCount();
-        if (tvSelectedCount != null)
+        // PERF: no string concat + TextView relayout when nothing changed (e.g. ensureSelectionBar re-run)
+        if (tvSelectedCount != null && (count != lastShownSelCount || total != lastShownSelTotal)) {
+            lastShownSelCount = count; lastShownSelTotal = total;
             tvSelectedCount.setText(count + " / " + total + " selected");
+        }
     }
 
     // ── WhatsApp-level PIN SELECTED ─────────────────────────────────────────
@@ -2450,7 +2471,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         }
         if (!allPinned) {
             int already = groupSource == null ? 0 : groupSource.pinnedCount();
-            for (String id : pinnedChatUids) already++;
+            already += pinnedChatUids.size();
             int adding = 0;
             for (User u : selected) {
                 boolean pinnedNow = u.isGroup ? u.localPinned
@@ -2477,7 +2498,21 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         adapter.clearSelection();
         if (llSelectionBar != null) llSelectionBar.setVisibility(View.GONE);
         sortContactsList(contacts, specialRequestUids, pinnedChatUids);
-        diffUpdateContacts(new ArrayList<>(contacts));
+        commitReorder();
+    }
+
+    /**
+     * PERF: pin/unpin only changes ORDER. diffUpdateContacts() would also copy the whole list into itself, re-sync the
+     * hearted photo and rescan every row for the oldest timestamp - none of which can change here. This does just
+     * what an order change needs: re-filter + submit (the diff runs off-thread), and refresh the cold-start caches.
+     */
+    private void commitReorder() {
+        chatSearchDataVersion++;
+        if (adapter != null) applyChatSearch(); else updateChatSearchEmptyState(false);
+        if (!contacts.isEmpty() && getContext() != null) {
+            ChatSnapshotCache.saveSnapshotAsync(getContext(), contacts, shownGroupRows());
+            if (viewModel != null) viewModel.setCachedContacts(new ArrayList<>(contacts));
+        }
     }
 
     // ── HEART → header avatar ───────────────────────────────────────────────
@@ -2567,29 +2602,32 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         for (User u : selected) if (u.isGroup && u.groupId != null) groupIds.add(u.groupId);
         if (groupSource != null && !groupIds.isEmpty()) groupSource.leave(groupIds);
 
-        // Firebase se remove
+        // Firebase se remove — PERF: one multi-path write instead of one removeValue() per chat.
+        final java.util.Map<String, Object> contactsRemoval = new java.util.HashMap<>();
+        final List<String> removedUids = new ArrayList<>();
         for (User u : selected) {
             if (u.uid != null && !u.isGroup) {
-                FirebaseUtils.getContactsRef(myUid).child(u.uid).removeValue();
+                contactsRemoval.put(u.uid, null);
+                removedUids.add(u.uid);
                 // Deleted chat can't stay as the header heart (local prefs only, no call).
                 if (getContext() != null) com.callx.app.utils.HeaderFavStore.clearIfUid(getContext(), u.uid);
             }
         }
+        if (!contactsRemoval.isEmpty()) FirebaseUtils.getContactsRef(myUid).updateChildren(contactsRemoval);
 
-        // Room DB se remove (background thread)
-        if (getContext() != null) {
+        // Room DB se remove (background thread) — PERF: chunked IN(...) deletes instead of one statement per chat.
+        if (getContext() != null && !removedUids.isEmpty()) {
             AppDatabase db = AppDatabase.getInstance(getContext());
             AppBgExecutor.execute(() -> {
-                for (User u : selected) {
-                    if (u.uid != null && !u.isGroup) {
-                        db.chatDao().deleteByPartnerUid(u.uid);
-                    }
+                final int CHUNK = 500;   // stays well under SQLite's bound-variable limit
+                for (int i = 0; i < removedUids.size(); i += CHUNK) {
+                    db.chatDao().deleteByPartnerUids(removedUids.subList(i, Math.min(removedUids.size(), i + CHUNK)));
                 }
             });
         }
 
-        // Local list update
-        contacts.removeAll(selected);
+        // Local list update — PERF: hashed removeAll (was O(n*m) ArrayList.contains per element)
+        contacts.removeAll(new HashSet<>(selected));
         adapter.clearSelection();
         // FIX #5: diffUpdate animates the removed rows instead of blinking the full list
         diffUpdateContacts(new ArrayList<>(contacts));
@@ -2607,9 +2645,13 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     // ── Group-only selection actions (mute / archive) ──────────────────────
 
     private List<String> selectedGroupIds() {
+        return adapter == null ? new ArrayList<>() : selectedGroupIds(adapter.getSelectedItems());
+    }
+
+    /** PERF: reuse the already-fetched selection instead of re-scanning the adapter list a second time. */
+    private static List<String> selectedGroupIds(List<User> selected) {
         List<String> ids = new ArrayList<>();
-        if (adapter == null) return ids;
-        for (User u : adapter.getSelectedItems()) {
+        for (User u : selected) {
             if (u.isGroup && u.groupId != null) ids.add(u.groupId);
         }
         return ids;
@@ -2629,7 +2671,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             Toast.makeText(getContext(), R.string.chat_nothing_selected, Toast.LENGTH_SHORT).show();
             return;
         }
-        List<String> groupIds = selectedGroupIds();
+        List<String> groupIds = selectedGroupIds(selected);
         boolean mute = false;
         for (User u : selected) {
             boolean muted = u.isGroup ? u.localMuted
@@ -2641,10 +2683,14 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             boolean groupMuteNow = groupSource.toggleMuted(groupIds);
             if (groupMuteNow != mute) groupSource.toggleMuted(groupIds);
         }
+        // PERF: ONE multi-path write (one round trip, one local listener event) instead of one write per chat.
+        final java.util.Map<String, Object> muteUpdate = new java.util.HashMap<>();
         for (User u : selected) {
             if (u.isGroup || u.uid == null) continue;
-            DatabaseReference ref = FirebaseUtils.db().getReference("muted").child(me).child(u.uid);
-            if (mute) ref.setValue(true); else ref.removeValue();
+            muteUpdate.put(u.uid, mute ? (Object) Boolean.TRUE : null);   // null value = delete the child
+        }
+        if (!muteUpdate.isEmpty()) {
+            FirebaseUtils.db().getReference("muted").child(me).updateChildren(muteUpdate);
         }
         finishSelectionAction();
         Toast.makeText(getContext(),
@@ -2666,7 +2712,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                     : (u.uid != null && archivedChatUids.contains(u.uid));
             if (!archivedNow) { archive = true; break; }
         }
-        List<String> groupIds = selectedGroupIds();
+        List<String> groupIds = selectedGroupIds(selected);
         if (!groupIds.isEmpty() && groupSource != null) {
             boolean groupArchiveNow = groupSource.toggleArchived(groupIds);
             if (groupArchiveNow != archive) groupSource.toggleArchived(groupIds);

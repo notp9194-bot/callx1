@@ -364,6 +364,7 @@ public final class BubblePerfStats {
         A_INV_VSTRIP   = def(null, "invalidate: voice progress strip only"),
         A_INV_LABEL    = def(null, "invalidate: elapsed label only"),
         A_INV_MSEEK    = def(null, "invalidate: song seekbar strip only"),
+        A_LOOP_TOGGLE  = def(null, "song loop toggled (v1353)"),
 
         A_PRES_ATTACH  = def("6) FIREBASE LISTENERS", "partner-playback listener ATTACHED (addValueEventListener)"),
         A_PRES_EVENT   = def(null, "  partner-playback onDataChange events"),

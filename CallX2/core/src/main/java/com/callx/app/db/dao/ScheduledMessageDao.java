@@ -37,4 +37,24 @@ public interface ScheduledMessageDao {
     @WorkerThread
     @Query("DELETE FROM scheduled_messages WHERE id = :id")
     void deleteById(String id);
+
+    /** v1368: cheap open-path check — one indexed COUNT, no row materialisation. */
+    @WorkerThread
+    @Query("SELECT COUNT(*) FROM scheduled_messages WHERE chatId = :chatId AND senderId = :senderId")
+    int countPending(String chatId, String senderId);
+
+    /** v1370: every chat/group id this sender has something queued in — feeds the in-memory open-path index. */
+    @WorkerThread
+    @Query("SELECT DISTINCT chatId FROM scheduled_messages WHERE senderId = :senderId")
+    List<String> getPendingChatIds(String senderId);
+
+    /** v1368: this sender's pending rows for one chat, soonest first (drives the banner). */
+    @WorkerThread
+    @Query("SELECT * FROM scheduled_messages WHERE chatId = :chatId AND senderId = :senderId ORDER BY sendAt ASC")
+    List<ScheduledMessageEntity> getPendingSync(String chatId, String senderId);
+
+    /** v1368: self-heal rows whose worker never cleaned them up (fired from another device etc.). */
+    @WorkerThread
+    @Query("DELETE FROM scheduled_messages WHERE chatId = :chatId AND sendAt <= :cutoff")
+    void deleteStale(String chatId, long cutoff);
 }

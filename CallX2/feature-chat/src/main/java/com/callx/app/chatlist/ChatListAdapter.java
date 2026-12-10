@@ -176,10 +176,17 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     @Override
     public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
         super.onAttachedToRecyclerView(recyclerView);
+        selRv = recyclerView;
         // Initialise TextPaint clones for the precompute cache.
         // Called once when the adapter is first attached; safe to call multiple times.
         mRes = recyclerView.getContext().getResources();
         ChatListTextPrecompute.init(mRes);
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        if (selRv == recyclerView) selRv = null;   // do not pin the RecyclerView (and its fragment) from the adapter
+        super.onDetachedFromRecyclerView(recyclerView);
     }
 
     /**
@@ -256,6 +263,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     @Override
     public void onViewAttachedToWindow(@NonNull VH h) {
         super.onViewAttachedToWindow(h);
+        // PERF: a view-cached row that was outside the notified window when selection mode flipped is refreshed here.
+        if (h.boundUser != null && h.selEpoch != selectionEpoch) applySelectionVisuals(h, h.boundUser);
         if (h.boundUser != null && h.pendingBindRunnable != null) {
             h.itemView.removeCallbacks(h.pendingBindRunnable);
             h.itemView.postDelayed(h.pendingBindRunnable, BIND_SETTLE_DELAY_MS);
@@ -313,6 +322,15 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     private final Set<String> selectedUids = new HashSet<>();
 
     private static final String PAYLOAD_SELECTION = "payload_selection";
+    // PERF: single-row check/uncheck inside selection mode. Touches ONLY row tint + avatar check overlay
+    // (no mute/ring/preview/ticks/badge work), because none of those change when one row is toggled.
+    private static final String PAYLOAD_TOGGLE = "payload_toggle";
+    // PERF: selection start/clear/select-all now rebinds only the rows around the viewport (+ margin) instead of
+    // all N rows. Rows outside that window (RecyclerView view-cache) are caught up lazily via selectionEpoch in
+    // onViewAttachedToWindow(), and everything else gets a normal bind when it scrolls in.
+    private static final int SEL_NOTIFY_MARGIN = 4;
+    private int selectionEpoch;
+    private RecyclerView selRv;
     // PERF FIX: dedicated payload for special-request badge flips — see
     // setSpecialRequestSenders() below.
     private static final String PAYLOAD_SPECIAL = "payload_special";
@@ -565,6 +583,11 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         if (payloads.contains(PAYLOAD_SELECTION) || payloads.contains(PAYLOAD_SPECIAL)
                 || payloads.contains(PAYLOAD_MUTED)) {
             applySelectionVisuals(h, differ.getCurrentList().get(pos));
+            return;
+        }
+        if (payloads.contains(PAYLOAD_TOGGLE)) {
+            if (payloads.size() == 1) { applyToggleVisuals(h, differ.getCurrentList().get(pos)); return; }
+            onBindViewHolder(h, pos);   // toggle batched with a data payload -> full bind so no change is lost
             return;
         }
 
@@ -831,7 +854,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         if (!isSelecting) {
             isSelecting = true;
             if (u.uid != null) selectedUids.add(u.uid);
-            notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
+            notifySelectionModeChanged();
             if (selectionListener != null) selectionListener.onSelectionStarted();
         } else {
             toggleSelection(h.getAdapterPosition());
@@ -891,9 +914,47 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
 
     private void applySelectionVisuals(VH h, User u) { applySelectionVisuals(h, u, true); }
 
+    /**
+     * PERF: lightest possible pass for ONE row being checked/unchecked while already in selection mode.
+     * In selection mode unread badge, ticks, preview style and call buttons are already in their "selecting"
+     * state, so only the tint and the avatar check circle can differ.
+     */
+    private void applyToggleVisuals(VH h, User u) {
+        final boolean selected  = u.uid != null && selectedUids.contains(u.uid);
+        final boolean isSpecial = u.uid != null && specialRequestSenders.contains(u.uid);
+        applyRowBg(h, selected ? 0x335B5BF6 : isSpecial ? 0x33FFC107 : 0x00000000, false);
+        h.avatarView.setSelectionOverlay(true, selected);
+    }
+
+    /**
+     * PERF: selection mode started / ended / select-all. Rebinds only the viewport window (+ margin) instead of
+     * notifyItemRangeChanged(0, itemCount): the old call ran a full applySelectionVisuals (mute, badge, preview,
+     * ticks, story-ring lookup, bg, overlay) on EVERY row of the list. Others are caught up by selectionEpoch.
+     */
+    private void notifySelectionModeChanged() {
+        selectionEpoch++;
+        final int n = getItemCount();
+        if (n == 0) return;
+        int from = 0, count = n;
+        final RecyclerView rv = selRv;
+        if (rv != null && rv.getLayoutManager() instanceof androidx.recyclerview.widget.LinearLayoutManager) {
+            final androidx.recyclerview.widget.LinearLayoutManager lm =
+                    (androidx.recyclerview.widget.LinearLayoutManager) rv.getLayoutManager();
+            final int first = lm.findFirstVisibleItemPosition();
+            final int last = lm.findLastVisibleItemPosition();
+            if (first != RecyclerView.NO_POSITION && last != RecyclerView.NO_POSITION) {
+                from = Math.max(0, first - SEL_NOTIFY_MARGIN);
+                final int to = Math.min(n - 1, last + SEL_NOTIFY_MARGIN);
+                count = to - from + 1;
+            }
+        }
+        notifyItemRangeChanged(from, count, PAYLOAD_SELECTION);
+    }
+
     /** @param refreshRing false for message/unread partial binds: the story ring cannot have changed there
      *  (StoryRingRegistry repaints attached rings on any story/seen change), so skip the status-cache lookups. */
     private void applySelectionVisuals(VH h, User u, boolean refreshRing) {
+        h.selEpoch = selectionEpoch;
         Context ctx = h.itemView.getContext();
         ensureColorsResolved(ctx);
         boolean selected  = u.uid != null && selectedUids.contains(u.uid);
@@ -1407,10 +1468,10 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
 
         if (selectedUids.isEmpty()) {
             isSelecting = false;
-            notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
+            notifySelectionModeChanged();
             if (selectionListener != null) selectionListener.onSelectionCleared();
         } else {
-            notifyItemChanged(pos, PAYLOAD_SELECTION);
+            notifyItemChanged(pos, PAYLOAD_TOGGLE);
             if (selectionListener != null) selectionListener.onSelectionChanged();
         }
     }
@@ -1418,14 +1479,15 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     public void selectAll() {
         isSelecting = true;
         for (User u : differ.getCurrentList()) if (u.uid != null) selectedUids.add(u.uid);
-        notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
+        notifySelectionModeChanged();
         if (selectionListener != null) selectionListener.onSelectionChanged();
     }
 
     public void clearSelection() {
+        final boolean wasSelecting = isSelecting || !selectedUids.isEmpty();
         isSelecting = false;
         selectedUids.clear();
-        notifyItemRangeChanged(0, getItemCount(), PAYLOAD_SELECTION);
+        if (wasSelecting) notifySelectionModeChanged();   // nothing selected -> nothing to repaint
         if (selectionListener != null) selectionListener.onSelectionCleared();
     }
 
@@ -1433,9 +1495,15 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     public int getSelectedCount() { return selectedUids.size(); }
 
     public List<User> getSelectedItems() {
-        List<User> sel = new ArrayList<>();
-        for (User u : differ.getCurrentList())
-            if (u.uid != null && selectedUids.contains(u.uid)) sel.add(u);
+        final int need = selectedUids.size();
+        List<User> sel = new ArrayList<>(need);
+        if (need == 0) return sel;
+        for (User u : differ.getCurrentList()) {
+            if (u.uid != null && selectedUids.contains(u.uid)) {
+                sel.add(u);
+                if (sel.size() == need) break;   // PERF: stop scanning once every selected row is found
+            }
+        }
         return sel;
     }
 
@@ -1500,6 +1568,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         String avPhoto, avUrl;
         // v945: preview memo + reusable typing listeners
         boolean tmValid;                                 // v948: time memo (see applyTime)
+        int selEpoch;                                    // PERF: adapter.selectionEpoch this row was last painted for
         long tmWhen;
         boolean pvValid, pvGroup;
         String pvMsg, pvType, pvSender, pvText;
@@ -1547,6 +1616,10 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             ringRefresh = () -> {
                 final String uid = ringUid;
                 if (uid == null) { avatarView.setRingState(ChatRowAvatarView.STATE_NONE); return; }
+                // PERF: in selection mode the ring is always hidden and hasStoryNow is only read by onAvatarTap
+                // when NOT selecting - so skip the two status-cache lookups per row. The pass that ends selection
+                // runs this again with ringSelecting=false and restores both the ring and hasStoryNow.
+                if (ringSelecting) { avatarView.setRingState(ChatRowAvatarView.STATE_NONE); return; }
                 StatusCacheManager scm = StatusCacheManager.getInstance(itemView.getContext());
                 boolean unseen = scm.hasUnseen(uid);
                 hasStoryNow = unseen || scm.hasStatus(uid);

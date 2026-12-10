@@ -119,6 +119,10 @@ public interface ChatDao {
     @Query("DELETE FROM chats WHERE partnerUid = :partnerUid")
     void deleteByPartnerUid(String partnerUid);
 
+    /** PERF: batch variant of deleteByPartnerUid (callers chunk to <= 500 ids per call). */
+    @Query("DELETE FROM chats WHERE partnerUid IN (:partnerUids)")
+    void deleteByPartnerUids(java.util.List<String> partnerUids);
+
     /** Saare chats delete karo (Delete All). */
     @Query("DELETE FROM chats")
     void deleteAllChats();

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="mini_player_now_playing">Now playing</string>
     <string name="app_name">CallX</string>
     <!-- Google Sign-In: replaced automatically by google-services.json plugin -->
     <string name="default_web_client_id">286173223634-c2obs8l08mmp09c0v988ad73n1gpt5h2.apps.googleusercontent.com</string>

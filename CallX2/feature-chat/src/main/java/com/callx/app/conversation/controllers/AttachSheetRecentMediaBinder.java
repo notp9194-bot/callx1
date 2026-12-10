@@ -27,6 +27,7 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.callx.app.chat.R;
+import com.callx.app.chat.ui.ViewOnceIconView;
 import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 
@@ -553,14 +554,14 @@ public final class AttachSheetRecentMediaBinder {
         // Pre-compress sync (assigned once selection exists); null-safe so the HD toggle can call it early.
         final Runnable[] syncPrecompressRef = {null};
         final boolean[] sendInFlight = {false};
-        if (viewOnceToggle instanceof ImageView) {
+        if (viewOnceToggle instanceof ViewOnceIconView) {
             if (!cfg.supportsViewOnce) {
                 viewOnceToggle.setVisibility(View.GONE);
             } else {
-                updateViewOnceToggleVisual((ImageView) viewOnceToggle, false);
+                updateViewOnceToggleVisual((ViewOnceIconView) viewOnceToggle, false);
                 viewOnceToggle.setOnClickListener(x -> {
                     viewOnceEnabled[0] = !viewOnceEnabled[0];
-                    updateViewOnceToggleVisual((ImageView) viewOnceToggle, viewOnceEnabled[0]);
+                    updateViewOnceToggleVisual((ViewOnceIconView) viewOnceToggle, viewOnceEnabled[0]);
                     if (saveDraftRef[0] != null) saveDraftRef[0].run();
                 });
             }
@@ -962,9 +963,9 @@ public final class AttachSheetRecentMediaBinder {
                 hdEnabled[0] = true;
                 updateHdToggleVisual((TextView) hdToggle, true);
             }
-            if (draft.viewOnce && cfg.supportsViewOnce && viewOnceToggle instanceof ImageView) {
+            if (draft.viewOnce && cfg.supportsViewOnce && viewOnceToggle instanceof ViewOnceIconView) {
                 viewOnceEnabled[0] = true;
-                updateViewOnceToggleVisual((ImageView) viewOnceToggle, true);
+                updateViewOnceToggleVisual((ViewOnceIconView) viewOnceToggle, true);
             }
             draftSuppressed[0] = false;
             saveDraftRef[0].run();
@@ -1607,7 +1608,11 @@ public final class AttachSheetRecentMediaBinder {
      * btn_view_once toggle, so the feature reads identically from either
      * entry point.
      */
-    private static void updateViewOnceToggleVisual(ImageView viewOnceToggle, boolean enabled) {
+    private static void updateViewOnceToggleVisual(ViewOnceIconView viewOnceToggle, boolean enabled) {
+        // v1373: shared IconTintCache bitmap (24dp = 40dp - 2*8dp old padding); setImageBitmap is a no-op when unchanged.
+        viewOnceToggle.setImageBitmap(com.callx.app.chat.ui.IconTintCache.get(viewOnceToggle.getContext(),
+                R.drawable.ic_view_once, R.color.chat_input_text,
+                Math.round(24f * viewOnceToggle.getResources().getDisplayMetrics().density)));
         viewOnceToggle.setColorFilter(ContextCompat.getColor(viewOnceToggle.getContext(),
                 enabled ? R.color.attach_view_once_active   // active tint
                         : R.color.attach_icon_idle));       // idle/grey tint

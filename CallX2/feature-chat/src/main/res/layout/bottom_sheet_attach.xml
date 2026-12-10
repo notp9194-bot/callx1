@@ -461,16 +461,14 @@
             feature reads identically whether triggered from the input bar
             or from here.
         -->
-        <ImageView
+        <!-- v1373: flat ViewOnceIconView (cached IconTintCache bitmap, press = dim) instead of ImageView +
+             vector src + borderless ripple. The bitmap is set in AttachSheetRecentMediaBinder. -->
+        <com.callx.app.chat.ui.ViewOnceIconView
             android:id="@+id/btn_selection_view_once"
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:layout_marginStart="6dp"
-            android:padding="8dp"
-            android:src="@drawable/ic_view_once"
-            android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/attach_send_view_once"
-            android:clickable="true"
             android:focusable="true"/>
 
         <FrameLayout

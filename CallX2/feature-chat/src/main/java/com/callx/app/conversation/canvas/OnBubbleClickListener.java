@@ -59,6 +59,8 @@ public interface OnBubbleClickListener {
     default void onAudioSeek(float fraction) {}
     /** Tapped the playback-speed pill on an audio bubble (only visible while it plays) — caller cycles 1x -> 1.5x -> 2x -> 0.5x and applies it to the MediaPlayer. */
     default void onAudioSpeedClick() {}
+    /** v1349: song bubble loop toggle. */
+    default void onAudioLoopClick() {}
     /** Tapped the "View Contact" row on a contact card (bindContact only) — caller should open the system Contacts app / dialer for this contact's phone number, same as the legacy btnViewContact click listener. */
     default void onContactViewClick() {}
     /** Tapped the "Open in Maps" row on a location card (bindLocation only) — caller should launch a maps app (or geo: intent) for this location's coordinates, same as the legacy btnOpenMaps click listener. */
@@ -76,9 +78,11 @@ public interface OnBubbleClickListener {
      *  ignore it for VIEW_ONCE_WAITING/VIEW_ONCE_EXPIRED (mirrors the legacy path's null click
      *  listener on those two states) and open the view-once viewer only for VIEW_ONCE_RECEIVED. */
     default void onViewOnceClick() {}
-    /** Held a shared reel card for the chat peek delay — caller should show
+    /** Tapped a shared reel card (v1362: was long-press) — caller should show
      *  the existing Reels mini-player without navigating away from chat. */
     default void onReelPeekPreview(android.view.View sourceView) {}
+    /** v1360: finger rested on a reel card (before the long-press fires) - warm the reel record. */
+    default void onReelPeekPrefetch(boolean withBytes) {}
     /** Tapped a "watched your reel" / "seen your status" system bubble (bindSeenBubble only) —
      *  caller should open the reel or the status viewer, same as the legacy tap listeners on
      *  ll_bubble/fl_reel_seen_thumb / fl_status_seen_thumb (whole card and thumbnail both open it). */

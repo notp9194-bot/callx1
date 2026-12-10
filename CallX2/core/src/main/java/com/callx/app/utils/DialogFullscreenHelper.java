@@ -348,6 +348,13 @@ public final class DialogFullscreenHelper {
             if (d != null && d.getConstantState() != null) {
                 instantPlaceholder = d.getConstantState().newDrawable(ctx.getResources()).mutate();
             }
+        } else if (sourceView instanceof AvatarZoomPlaceholderSource) {
+            // PERF: canvas avatar views (e.g. the chat-list row avatar) are not ImageViews, so they used to fall
+            // through to the generic icon. Wrap their already-decoded bitmap (read-only, no copy, no decode).
+            final android.graphics.Bitmap b = ((AvatarZoomPlaceholderSource) sourceView).getZoomPlaceholderBitmap();
+            if (b != null && !b.isRecycled()) {
+                instantPlaceholder = new android.graphics.drawable.BitmapDrawable(ctx.getResources(), b);
+            }
         }
         if (instantPlaceholder != null) {
             GlideLoader.load(ctx, photoUrl, photoView, instantPlaceholder, icPersonRes);

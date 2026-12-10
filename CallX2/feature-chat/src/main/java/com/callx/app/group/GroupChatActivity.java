@@ -564,6 +564,26 @@ public class GroupChatActivity extends AppCompatActivity
     // ── Group Scheduled Send ───────────────────────────────────────────────
     private GroupScheduledSendController groupScheduledController;
 
+    /** v1369: lazily builds the group scheduled-send controller (most groups never schedule). */
+    private GroupScheduledSendController getGroupScheduledController() {
+        if (groupScheduledController == null) {
+            groupScheduledController = new GroupScheduledSendController(
+                    new GroupScheduledSendController.Delegate() {
+                        @Override public android.app.Activity getActivity() { return GroupChatActivity.this; }
+                        @Override public String getGroupId() { return groupId; }
+                        @Override public String getCurrentUid() { return currentUid; }
+                        @Override public String getCurrentName() { return currentName; }
+                        @Override public com.callx.app.db.AppDatabase getDb() { return db; }
+                        @Override public java.util.concurrent.Executor getIoExecutor() { return ioExecutor; }
+                        @Override public com.callx.app.chat.databinding.ActivityChatBinding getBinding() { return binding; }
+                        @Override public void showToast(String msg) { runOnUiThread(() -> android.widget.Toast.makeText(GroupChatActivity.this, msg, android.widget.Toast.LENGTH_SHORT).show()); }
+                        @Override public void onMessageScheduled() { runOnUiThread(() -> { binding.etMessage.setText(""); clearReply(); }); }
+                        @Override public com.callx.app.models.Message getReplyingTo() { return replyingTo; }
+                    });
+        }
+        return groupScheduledController;
+    }
+
     // ── Edge-swipe-to-back (left/right screen edge se swipe karke back) ────
     private com.callx.app.utils.EdgeSwipeBackHelper edgeSwipeBackHelper;
 
@@ -1086,6 +1106,8 @@ public class GroupChatActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        // v1347: hand a playing / paused song to the app-wide player and drop every listener that points at this Activity
+        if (pagingAdapter != null) pagingAdapter.onChatScreenDestroyed();
         releaseGroupUploadQueue();
         if (memberSheet != null) { memberSheet.dismiss(); memberSheet = null; }
         if (groupMoreMenu != null) groupMoreMenu.dismiss();   // v942: never leak the popup window
@@ -2149,23 +2171,30 @@ public class GroupChatActivity extends AppCompatActivity
                     @Override public void markMediaFailed(String messageId) { markGroupMediaFailed(messageId); }
                 });
 
-        // ── Group Scheduled Send Controller ────────────────────────────────
-        groupScheduledController = new GroupScheduledSendController(
-                new GroupScheduledSendController.Delegate() {
-                    @Override public android.app.Activity getActivity() { return GroupChatActivity.this; }
-                    @Override public String getGroupId() { return groupId; }
-                    @Override public String getCurrentUid() { return currentUid; }
-                    @Override public String getCurrentName() { return currentName; }
-                    @Override public com.callx.app.db.AppDatabase getDb() { return db; }
-                    @Override public java.util.concurrent.Executor getIoExecutor() { return ioExecutor; }
-                    @Override public com.callx.app.chat.databinding.ActivityChatBinding getBinding() { return binding; }
-                    @Override public void showToast(String msg) { runOnUiThread(() -> android.widget.Toast.makeText(GroupChatActivity.this, msg, android.widget.Toast.LENGTH_SHORT).show()); }
-                    @Override public void onMessageScheduled() { runOnUiThread(() -> { binding.etMessage.setText(""); clearReply(); }); }
-                    @Override public com.callx.app.models.Message getReplyingTo() { return replyingTo; }
-                });
-        groupScheduledController.init();
-        // The shared composer exposes its clock action only after the
-        // group scheduling controller is ready.
+        // ── Group Scheduled Send Controller (v1369: lazy, Room-driven) ─────
+        // No Firebase listener and no controller allocation on open: one local COUNT on IO,
+        // and the controller is only built if this group has a pending scheduled row.
+        {
+            final String schedGroupId = groupId, schedUid = currentUid;
+            if (schedGroupId != null && schedUid != null) {
+                if (com.callx.app.conversation.controllers.ScheduledPendingIndex.isLoadedFor(schedUid)) {
+                    if (com.callx.app.conversation.controllers.ScheduledPendingIndex.has(schedGroupId)) {
+                        getGroupScheduledController().init();
+                    }
+                } else {
+                    ioExecutor.execute(() -> {
+                        com.callx.app.conversation.controllers.ScheduledPendingIndex
+                                .load(db.scheduledMessageDao(), schedUid);
+                        if (com.callx.app.conversation.controllers.ScheduledPendingIndex.has(schedGroupId)) {
+                            runOnUiThread(() -> {
+                                if (!isFinishing() && !isDestroyed()) getGroupScheduledController().init();
+                            });
+                        }
+                    });
+                }
+            }
+        }
+        // The shared composer exposes its clock action right away; the controller is created on first use.
         binding.chatIconBar.setScheduleAvailable(true);
 
         observePagedMessages();
@@ -3096,19 +3125,9 @@ public class GroupChatActivity extends AppCompatActivity
         binding.chatIconBar.setOnAttachClickListener(() -> showAttachSheet());
         binding.chatIconBar.setOnCameraClickListener(() -> imagePicker.launch("image/*"));
         binding.chatIconBar.setOnSendClickListener(this::sendText);
-        Runnable scheduleCurrentText = () -> {
-            if (groupScheduledController == null) return;
-            String text = binding.etMessage.getText().toString().trim();
-            groupScheduledController.showSchedulePicker(text, () -> {
-                binding.etMessage.setText("");
-                clearReply();
-            });
-        };
-        binding.chatIconBar.setOnScheduleClickListener(scheduleCurrentText);
-        binding.chatIconBar.setOnSendLongClickListener(() -> {
-            binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            scheduleCurrentText.run();
-        });
+        // v1369: method refs (no per-open lambda allocs); ChatIconBarView already fires the long-press haptic.
+        binding.chatIconBar.setOnScheduleClickListener(this::scheduleGroupCurrentText);
+        binding.chatIconBar.setOnSendLongClickListener(this::scheduleGroupCurrentText);
         attachMicGesture();
         prewarmRecordingBar();   // idle: first mic press no longer inflates the recording bar
 
@@ -7183,6 +7202,14 @@ public class GroupChatActivity extends AppCompatActivity
                 recordingBar().getRoot().setVisibility(View.GONE);
             }
             return false; // one-shot
+        });
+    }
+
+    private void scheduleGroupCurrentText() {
+        String text = binding.etMessage.getText().toString().trim();
+        getGroupScheduledController().showSchedulePicker(text, () -> {
+            binding.etMessage.setText("");
+            clearReply();
         });
     }
 

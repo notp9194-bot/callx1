@@ -563,13 +563,17 @@ public class ChatIconBarView extends View {
             changed = true;
             if (show) {
                 scheduleAlpha = 0f;
-                if (scheduleFadeAnimator != null) scheduleFadeAnimator.cancel();
-                scheduleFadeAnimator = ValueAnimator.ofFloat(0f, 1f);
-                scheduleFadeAnimator.setDuration(140);
-                scheduleFadeAnimator.addUpdateListener(a -> {
-                    scheduleAlpha = (float) a.getAnimatedValue();
-                    invalidate();
-                });
+                // v1369: one reusable animator (was a new ValueAnimator + lambda every time typing started).
+                if (scheduleFadeAnimator == null) {
+                    scheduleFadeAnimator = ValueAnimator.ofFloat(0f, 1f);
+                    scheduleFadeAnimator.setDuration(140);
+                    scheduleFadeAnimator.addUpdateListener(a -> {
+                        scheduleAlpha = (float) a.getAnimatedValue();
+                        invalidate();
+                    });
+                } else {
+                    scheduleFadeAnimator.cancel();
+                }
                 scheduleFadeAnimator.start();
             }
         }

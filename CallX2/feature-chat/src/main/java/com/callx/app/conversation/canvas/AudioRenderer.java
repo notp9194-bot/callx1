@@ -85,6 +85,39 @@ final class AudioRenderer {
     private float pillTextDy;                      // v1262 PERF: centre->baseline offset, computed once per size (was 2 FontMetrics calls per draw)
     private int pillBase = 0;                      // v1262 PERF: colours only re-applied when the base colour actually changed
 
+    // v1349: loop icon = the SAME vector data as res/drawable/ic_preview_loop.xml, parsed ONCE into a static Path (no new
+    // drawable, no VectorDrawable inflate, no Bitmap). Draw = save/translate/scale/drawPath/restore, only while a song plays.
+    private static final android.graphics.Path LOOP_PATH = buildLoopPath();
+    private final Paint loopPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private int loopColor = 0;   // v1349 PERF: setColor only when the effective colour changed
+
+    // Hard-coded (like PlayGlyph) = no PathParser / string parse on first bind. Absolute form of the two subpaths of ic_preview_loop.xml.
+    private static android.graphics.Path buildLoopPath() {
+        final android.graphics.Path p = new android.graphics.Path();
+        p.moveTo(7f, 7f); p.lineTo(15f, 7f); p.lineTo(15f, 9.5f); p.lineTo(19f, 6f); p.lineTo(15f, 2.5f); p.lineTo(15f, 5f);
+        p.lineTo(7f, 5f); p.cubicTo(5.34f, 5f, 4f, 6.34f, 4f, 8f); p.lineTo(4f, 12f); p.lineTo(6f, 12f); p.lineTo(6f, 9f);
+        p.cubicTo(6f, 7.9f, 6.9f, 7f, 8f, 7f); p.close();
+        p.moveTo(17f, 15f); p.lineTo(9f, 15f); p.lineTo(9f, 12.5f); p.lineTo(5f, 16f); p.lineTo(9f, 19.5f); p.lineTo(9f, 17f);
+        p.lineTo(17f, 17f); p.cubicTo(18.66f, 17f, 20f, 15.66f, 20f, 14f); p.lineTo(20f, 10f); p.lineTo(18f, 10f); p.lineTo(18f, 14f);
+        p.cubicTo(18f, 15.1f, 17.1f, 16f, 16f, 16f); p.close();
+        return p;
+    }
+
+    private void drawLoopIcon(Canvas canvas) {
+        final android.graphics.RectF r = host.audioLoopRect;
+        // on = the bubble's accent (same colour as the played waveform / seek fill); off = dimmed text colour
+        final int c = host.audioLoop ? (host.audioWaveformPlayedPaint.getColor() | 0xFF000000)
+                : ((host.audioDurPaint.getColor() & 0x00FFFFFF) | (110 << 24));
+        if (c != loopColor) { loopColor = c; loopPaint.setColor(c); }
+        final float s = r.width() / 24f;
+        final int save = canvas.save();
+        canvas.translate(r.left, r.centerY() - 12f * s);
+        canvas.scale(s, s);
+        canvas.drawPath(LOOP_PATH, loopPaint);
+        canvas.restoreToCount(save);
+    }
+
     private void drawSpeedPill(Canvas canvas) {
         final float d = host.density;
         if (pillTextSizePx != 10f * d) {
@@ -283,13 +316,13 @@ final class AudioRenderer {
         glyphPaint.setColor(ink);
         final float px = host.audioBtnRect.centerX(), py = host.audioBtnRect.centerY();
         if (host.audioPlaying) {
-            final float barW = 3.6f * d, barH = 15f * d, gap = 4f * d;
+            final float barW = 4.4f * d, barH = 19f * d, gap = 5f * d;
             canvas.drawRoundRect(px - gap / 2f - barW, py - barH / 2f, px - gap / 2f, py + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
             canvas.drawRoundRect(px + gap / 2f, py - barH / 2f, px + gap / 2f + barW, py + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
         } else if (host.audioNeedsDownload) {
             drawDownloadGlyph(canvas, px, py, d, glyphPaint);
         } else {
-            PlayGlyph.draw(canvas, px, py, 17f * d, glyphPaint);
+            PlayGlyph.draw(canvas, px, py, 22f * d, glyphPaint);   // v1349: 17->22dp
         }
 
         // v1257 UI: ring around the glyph - determinate while a tapped song downloads, spinning while the stream is
@@ -346,6 +379,7 @@ final class AudioRenderer {
             canvas.drawText(pctText(host.audioDlPct), slotR, ty, host.audioDurPaint);   // tapped song still downloading
         } else if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) {
             drawSpeedPill(canvas);
+            drawLoopIcon(canvas);   // v1349
         } else if (showSize) {
             host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
             canvas.drawText(host.audioSizeLabel, slotR, ty, host.audioDurPaint);
@@ -475,13 +509,13 @@ final class AudioRenderer {
         glyphPaint.setColor(host.textPaint.getColor());
         final float cx = host.audioBtnRect.centerX(), cy = host.audioBtnRect.centerY();
         if (host.audioPlaying) {
-            final float barW = 3.6f * d, barH = 15f * d, gap = 4f * d;
+            final float barW = 4.4f * d, barH = 19f * d, gap = 5f * d;
             canvas.drawRoundRect(cx - gap / 2f - barW, cy - barH / 2f, cx - gap / 2f, cy + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
             canvas.drawRoundRect(cx + gap / 2f, cy - barH / 2f, cx + gap / 2f + barW, cy + barH / 2f, barW / 3f, barW / 3f, glyphPaint);
         } else if (host.audioNeedsDownload) {
             drawDownloadGlyph(canvas, cx, cy, d, glyphPaint);
         } else {
-            PlayGlyph.draw(canvas, cx, cy, 17f * d, glyphPaint);   // same size as the song bubble
+            PlayGlyph.draw(canvas, cx, cy, 22f * d, glyphPaint);   // v1349: 17->22dp, same as song bubble
         }
 
         // ── Waveform ── PERF: bar shape comes from the shared static
@@ -569,6 +603,6 @@ final class AudioRenderer {
             host.audioDurPaint.setTextAlign(Paint.Align.LEFT);
             canvas.drawText(label, host.audioWaveformRect.left, host.audioLineBaseY, host.audioDurPaint);   // v1262 PERF: baseline precomputed
         }
-        if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) drawSpeedPill(canvas);
+        if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) { drawSpeedPill(canvas); drawLoopIcon(canvas); }   // v1354: voice loop icon
     }
 }

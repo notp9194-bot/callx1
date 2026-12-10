@@ -106,6 +106,18 @@ final class ReelShareRenderer {
                 left + MessageBubbleCanvasView.REEL_BOTTOM_PAD_H_DP * host.density, labelBaselineY, host.reelLabelPaint);
     }
 
+    // v1358: ellipsized username shared across all reel cards (recycled views re-ask for the same name/width).
+    private static final class Ell { final float w; final String s; Ell(float w, String s) { this.w = w; this.s = s; } }
+    private static final android.util.LruCache<String, Ell> ELLIPSIZE_CACHE = new android.util.LruCache<>(128);
+
+    private static String ellipsizedShared(String raw, Paint paint, float maxW) {
+        final Ell e = ELLIPSIZE_CACHE.get(raw);
+        if (e != null && e.w == maxW) return e.s;
+        final String out = TextUtils.ellipsize(raw, (android.text.TextPaint) paint, maxW, TextUtils.TruncateAt.END).toString();
+        ELLIPSIZE_CACHE.put(raw, new Ell(maxW, out));
+        return out;
+    }
+
     void draw(Canvas canvas) {
         float r = MessageBubbleCanvasView.REEL_CORNER_RADIUS_DP * host.density;
 
@@ -190,8 +202,7 @@ final class ReelShareRenderer {
         if (cachedUsernameDisplay != null && host.reelUsername.equals(lastUsernameRaw) && safeUsernameMaxW == lastUsernameMaxW) {
             usernameToDraw = cachedUsernameDisplay;
         } else {
-            usernameToDraw = TextUtils.ellipsize(host.reelUsername, host.reelUsernamePaint,
-                    safeUsernameMaxW, TextUtils.TruncateAt.END).toString();
+            usernameToDraw = ellipsizedShared(host.reelUsername, host.reelUsernamePaint, safeUsernameMaxW);
             lastUsernameRaw = host.reelUsername;
             lastUsernameMaxW = safeUsernameMaxW;
             cachedUsernameDisplay = usernameToDraw;

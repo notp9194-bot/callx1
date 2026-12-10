@@ -68,19 +68,28 @@ public class ChatMessageSender {
                 && m.viewOnceExpiresAt != null && m.viewOnceExpiresAt > 0) {
             long delayMs = m.viewOnceExpiresAt - System.currentTimeMillis();
             if (delayMs > 0) {
-                String chatId = delegate.getChatId();
-                androidx.work.Data inputData = new androidx.work.Data.Builder()
-                        .putString("messageId", key)
-                        .putString("chatId", chatId)
-                        .build();
-                androidx.work.OneTimeWorkRequest req =
-                        new androidx.work.OneTimeWorkRequest.Builder(
-                                com.callx.app.conversation.workers.ViewOnceExpiryWorker.class)
-                        .setInitialDelay(delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-                        .setInputData(inputData)
-                        .addTag("view_once_expiry_" + key)
-                        .build();
-                androidx.work.WorkManager.getInstance(delegate.getActivity()).enqueue(req);
+                // v1372: Data/Request building + WorkManager.getInstance()/enqueue() moved off the main
+                // thread (send tap path). Only cheap values are captured here.
+                final String chatId = delegate.getChatId();
+                final android.content.Context appCtx = delegate.getActivity().getApplicationContext();
+                final String workKey = key;
+                final long workDelayMs = delayMs;
+                com.callx.app.utils.AppBgExecutor.execute(() -> {
+                    try {
+                        androidx.work.Data inputData = new androidx.work.Data.Builder()
+                                .putString("messageId", workKey)
+                                .putString("chatId", chatId)
+                                .build();
+                        androidx.work.OneTimeWorkRequest req =
+                                new androidx.work.OneTimeWorkRequest.Builder(
+                                        com.callx.app.conversation.workers.ViewOnceExpiryWorker.class)
+                                .setInitialDelay(workDelayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                                .setInputData(inputData)
+                                .addTag("view_once_expiry_" + workKey)
+                                .build();
+                        androidx.work.WorkManager.getInstance(appCtx).enqueue(req);
+                    } catch (Throwable ignored) { }
+                });
             }
         }
 

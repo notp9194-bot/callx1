@@ -416,15 +416,13 @@
                          ChatInputBarContainer. Its fixed layout avoids the
                          generic row/card/ConstraintLayout measure chain on
                          every capsule height change. -->
-                        <ImageButton
+                        <!-- v1371: flat leaf View (ViewOnceIconView) instead of ImageButton — draws one cached bitmap,
+                             press feedback = 50% alpha dim, no RippleDrawable / theme-attr resolve / background at all. -->
+                        <com.callx.app.chat.ui.ViewOnceIconView
                             android:id="@+id/btn_view_once"
                             android:layout_width="34dp"
                             android:layout_height="34dp"
-                            android:padding="6dp"
-                            android:background="@null"
                             android:contentDescription="View Once"/>
-                        <!-- v962: borderless ripple background is attached AFTER the first frame (idle handler in
-                             ChatActivity.setupInputBar) — it used to be resolved + inflated on every chat open. -->
 
                         <!-- PERF (ultra-opt pass): et_message used to sit inside a
                              FrameLayout that existed only to hold its weight/

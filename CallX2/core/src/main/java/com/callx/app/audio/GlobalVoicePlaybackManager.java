@@ -170,6 +170,14 @@ public final class GlobalVoicePlaybackManager {
         } catch (Throwable ignored) { }
     }
 
+    private static void releaseAsync(final MediaPlayer p) {
+        try { p.setOnCompletionListener(null); p.setOnErrorListener(null); p.setOnPreparedListener(null); } catch (Throwable ignored) { }
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            try { p.stop(); } catch (Exception ignored) { }
+            try { p.release(); } catch (Exception ignored) { }
+        });
+    }
+
     /** Dispatches to every listener on the main thread, regardless of which thread the state change originated on (defensive — MediaPlayer callbacks are normally already on the main Looper, but this removes the assumption). */
     private void dispatchOnMain(Runnable r) {
         if (Looper.myLooper() == mainLooper) {
@@ -207,6 +215,8 @@ public final class GlobalVoicePlaybackManager {
     }
 
     public String getCurrentMessageId() { return messageId; }
+    /** v1347: the live MediaPlayer, so a re-opened chat can take it over instead of starting a second one. */
+    public MediaPlayer getActivePlayer() { return activePlayer; }
     public String getCurrentChatId()    { return chatId; }
     public String getCurrentPartnerUid(){ return partnerUid; }
     public String getDisplayName()      { return displayName; }
@@ -220,6 +230,10 @@ public final class GlobalVoicePlaybackManager {
     /** A brand-new (or restarted) voice note began playing — takes over as the active one. */
     public void notifyStarted(MediaPlayer player, String messageId, String chatId, String partnerUid,
                                String displayName, String avatarUrl, boolean outgoing) {
+        // v1347: a DIFFERENT player was still active (song of a closed chat) -> silence it; before, only the reference was
+        // replaced and the old clip kept sounding underneath the new one.
+        final MediaPlayer old = this.activePlayer;
+        if (old != null && old != player) releaseAsync(old);
         this.activePlayer = player;
         this.messageId = messageId;
         this.chatId = chatId;
@@ -303,10 +317,7 @@ public final class GlobalVoicePlaybackManager {
     /** Stops and releases the active MediaPlayer entirely, clears state, hides the mini player. */
     public void stopAndClear() {
         String mid = this.messageId;
-        if (activePlayer != null) {
-            try { activePlayer.stop(); } catch (Exception ignored) {}
-            try { activePlayer.release(); } catch (Exception ignored) {}
-        }
+        if (activePlayer != null) releaseAsync(activePlayer);   // v1347: stop()/release() are binder calls - never on the main thread
         activePlayer = null;
         this.messageId = null;
         this.chatId = null;

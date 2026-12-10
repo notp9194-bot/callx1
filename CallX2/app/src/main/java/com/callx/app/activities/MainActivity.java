@@ -104,15 +104,33 @@ public class MainActivity extends AppCompatActivity
             new GlobalVoicePlaybackManager.Listener() {
         @Override public void onPlaybackStarted(String messageId, String chatId, String partnerUid,
                                                   String displayName, String avatarUrl, boolean outgoing) {
-            runOnUiThread(() -> updateVoiceMiniPlayer());
+            runOnUiThread(() -> scheduleMiniPlayerUpdate());
         }
         @Override public void onPlaybackToggled(String messageId, boolean playing) {
-            runOnUiThread(() -> updateVoiceMiniPlayer());
+            runOnUiThread(() -> scheduleMiniPlayerUpdate());
         }
         @Override public void onPlaybackStopped(String messageId) {
-            runOnUiThread(() -> updateVoiceMiniPlayer());
+            runOnUiThread(() -> scheduleMiniPlayerUpdate());
         }
     };
+
+    // v1357 PERF: Started + Toggled fire back-to-back, and while a chat is on top every play/pause fires again. Resumed (user is
+    // looking at this screen) -> apply at once (play/pause must feel instant). Not resumed (chat on top) -> ONE coalesced
+    // update ~300 ms later, so the ViewStub inflate + avatar bind never land on the chat's tap-to-sound frame.
+    private final Handler miniUpdateHandler = new Handler(Looper.getMainLooper());
+    private boolean miniUpdatePending = false;
+    private final Runnable miniUpdateRunnable = () -> { miniUpdatePending = false; updateVoiceMiniPlayer(); };
+
+    private void scheduleMiniPlayerUpdate() {
+        if (isActivityResumed()) {
+            if (miniUpdatePending) { miniUpdateHandler.removeCallbacks(miniUpdateRunnable); miniUpdatePending = false; }
+            updateVoiceMiniPlayer();
+        } else if (!miniUpdatePending) {
+            miniUpdatePending = true;
+            miniUpdateHandler.postDelayed(miniUpdateRunnable, 300L);
+        }
+    }
+
     // PERF: resolved once in setupVoiceMiniPlayer() instead of re-running
     // findViewById() down the view tree on every updateVoiceMiniPlayer()
     // call (which fires on every toggle/start/stop AND every onResume).
@@ -126,6 +144,7 @@ public class MainActivity extends AppCompatActivity
     // skipping the call entirely avoids even that lookup on a path that
     // can run several times a second while scrubbing play/pause).
     private String miniPlayerLoadedAvatarUrl;
+    private String miniPlayerShownName;   // v1357
     private int miniPlayerShowsPause = -1;   // v949: -1 unknown, 0 play icon, 1 pause icon
 
 
@@ -861,6 +880,7 @@ public class MainActivity extends AppCompatActivity
         // Voice-note mini player — re-sync in case a clip started/stopped
         // while this Activity wasn't the one on screen (e.g. was paused
         // behind ChatActivity when playback state last changed).
+        if (miniUpdatePending) { miniUpdateHandler.removeCallbacks(miniUpdateRunnable); miniUpdatePending = false; }   // v1357
         updateVoiceMiniPlayer();
         com.callx.app.debug.TabOpenPerfLog.markOnce("MainActivity.onResume end");
     }
@@ -979,13 +999,25 @@ public class MainActivity extends AppCompatActivity
         if (miniPlayerBanner != null) return true;
         if (binding.stubVoiceMiniPlayer.getParent() == null) return false;
         View banner = binding.stubVoiceMiniPlayer.inflate();
-        banner.setVisibility(View.GONE);
+        banner.setVisibility(View.INVISIBLE);   // v1356: INVISIBLE (not GONE) - toggling never requests a layout pass
         banner.setForeground(com.callx.app.ui.DefaultDrawables.selectable(banner.getContext()));   // shared ripple state (was ?attr in XML)
         // PERF: resolve every child view once here; updateVoiceMiniPlayer()
         // (the hot path — runs on every play/pause/start/stop and every
         // onResume) then just reads these fields instead of walking the
         // view tree again.
         miniPlayerBanner = banner;
+        // v1356: banner is an overlay under the header (translationY = header bottom). Keep it glued if the header height
+        // changes (return-to-call strip shows/hides). Listener exists only once the banner has been inflated.
+        {   // v1358: binding.appBarLayout (not the headerView field, which is null before cacheHeaderViews())
+            binding.appBarLayout.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                if (b != ob && miniPlayerWanted && miniPlayerBanner.getVisibility() == View.VISIBLE) {
+                    miniPlayerBanner.animate().cancel();
+                    miniPlayerBanner.setAlpha(1f);
+                    miniPlayerBanner.setTranslationY(b);
+                }
+            });
+        }
+        banner.setContentDescription(getString(R.string.mini_player_now_playing));   // v1358: TalkBack label
         miniPlayerBtnPlay = banner.findViewById(R.id.btn_mini_player_play);
         miniPlayerTvName = banner.findViewById(R.id.tv_mini_player_name);
         miniPlayerIvAvatar = banner.findViewById(R.id.iv_mini_player_avatar);
@@ -1018,20 +1050,96 @@ public class MainActivity extends AppCompatActivity
         return true;
     }
 
-    private void updateVoiceMiniPlayer() {
-        GlobalVoicePlaybackManager mgr = GlobalVoicePlaybackManager.getInstance();
-        if (!mgr.hasActiveMessage()) {
-            if (miniPlayerBanner != null && miniPlayerBanner.getVisibility() != View.GONE) {
-                miniPlayerBanner.setVisibility(View.GONE);
-            }
-            miniPlayerLoadedAvatarUrl = null;
+    // v1356: last target state applied to the overlay banner (true = shown / showing).
+    private boolean miniPlayerWanted = false;
+
+    // v1358: the strip is an overlay (no layout on show/hide). To keep the Chats search field visible, the Chats page
+    // top padding grows by the strip height ONCE when a clip starts / stops (chat is on top then -> the pass is
+    // folded into the first layout on return, nothing moves visibly and back-navigation adds no extra pass).
+    private int miniInsetPx = 0;
+    private boolean miniInsetCallbacksRegistered = false;
+
+    private void applyMiniInsetTo(androidx.fragment.app.Fragment f) {
+        if (!(f instanceof com.callx.app.chatlist.ChatsFragment)) return;
+        final View v = f.getView();
+        if (v == null) return;
+        final Object t = v.getTag(R.id.tag_mini_inset);
+        final int applied = t instanceof Integer ? (Integer) t : 0;
+        if (applied == miniInsetPx) return;
+        v.setPadding(v.getPaddingLeft(), v.getPaddingTop() - applied + miniInsetPx, v.getPaddingRight(), v.getPaddingBottom());
+        v.setTag(R.id.tag_mini_inset, miniInsetPx);
+    }
+
+    private void setMiniPlayerInset(boolean on) {
+        final int want = on ? Math.round(48f * getResources().getDisplayMetrics().density) : 0;
+        if (!miniInsetCallbacksRegistered) {
+            miniInsetCallbacksRegistered = true;
+            getSupportFragmentManager().registerFragmentLifecycleCallbacks(
+                    new androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+                        @Override public void onFragmentViewCreated(androidx.fragment.app.FragmentManager fm,
+                                androidx.fragment.app.Fragment f, View v, Bundle savedInstanceState) {
+                            applyMiniInsetTo(f);
+                        }
+                    }, false);
+        }
+        if (want == miniInsetPx) return;
+        miniInsetPx = want;
+        for (androidx.fragment.app.Fragment f : getSupportFragmentManager().getFragments()) applyMiniInsetTo(f);
+    }
+
+    private float miniPlayerHeaderBottom() {
+        if (headerView != null && headerView.getHeight() > 0) return headerView.getBottom();
+        return 57f * getResources().getDisplayMetrics().density;   // before first layout: toolbar 56dp + 1px divider
+    }
+
+    private boolean isActivityResumed() {
+        return getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED);
+    }
+
+    private void showMiniPlayer() {
+        final View b = miniPlayerBanner;
+        final float y = miniPlayerHeaderBottom();
+        if (miniPlayerWanted && b.getVisibility() == View.VISIBLE) return;   // already shown / showing: nothing to do
+        miniPlayerWanted = true;
+        setMiniPlayerInset(true);
+        b.animate().cancel();
+        b.setVisibility(View.VISIBLE);
+        if (!isActivityResumed()) {   // shown while the chat is on top: final state at once -> already in place when the user comes back
+            b.setTranslationY(y); b.setAlpha(1f);
             return;
         }
-        if (!ensureMiniPlayer()) return;
+        final float slide = 12f * getResources().getDisplayMetrics().density;
+        b.setTranslationY(y - slide); b.setAlpha(0f);
+        b.animate().translationY(y).alpha(1f).setDuration(160).withLayer().start();   // render thread only: no measure / layout
+    }
 
-        if (miniPlayerBanner.getVisibility() != View.VISIBLE) {
-            miniPlayerBanner.setVisibility(View.VISIBLE);
+    private void hideMiniPlayer() {
+        final View b = miniPlayerBanner;
+        if (b == null) return;
+        miniPlayerWanted = false;
+        setMiniPlayerInset(false);
+        if (b.getVisibility() != View.VISIBLE) return;
+        b.animate().cancel();
+        if (!isActivityResumed()) { b.setVisibility(View.INVISIBLE); return; }
+        final float slide = 12f * getResources().getDisplayMetrics().density;
+        b.animate().translationY(b.getTranslationY() - slide).alpha(0f).setDuration(120).withLayer()
+                .withEndAction(() -> { if (!miniPlayerWanted) b.setVisibility(View.INVISIBLE); }).start();
+    }
+
+    private void updateVoiceMiniPlayer() {
+        if (binding == null) return;
+        GlobalVoicePlaybackManager mgr = GlobalVoicePlaybackManager.getInstance();
+        final boolean hasActive = mgr.hasActiveMessage();
+        // header is INVISIBLE on the Reels tab -> the strip hides with it
+        final boolean headerOn = headerView == null || headerView.getVisibility() == View.VISIBLE;
+        if (!hasActive || !headerOn) {
+            hideMiniPlayer();
+            if (!hasActive) miniPlayerLoadedAvatarUrl = null;
+            return;
         }
+        // v1356: inflated as soon as a clip starts (the listener fires while the chat is open) -> no inflate on the way back
+        if (!ensureMiniPlayer()) return;
+        showMiniPlayer();
 
         final boolean playingNow = mgr.isPlaying();
         if (miniPlayerShowsPause != (playingNow ? 1 : 0)) {
@@ -1040,7 +1148,8 @@ public class MainActivity extends AppCompatActivity
         }
 
         String name = mgr.getDisplayName();
-        miniPlayerTvName.setText(name != null && !name.isEmpty() ? name : "Voice message");
+        final String shownName = name != null && !name.isEmpty() ? name : "Voice message";
+        if (!shownName.equals(miniPlayerShownName)) { miniPlayerShownName = shownName; miniPlayerTvName.setText(shownName); }   // v1357: skip identical setText (relayout of the label)
 
         // PERF: only touch Glide when the avatar actually changed — a
         // play/pause toggle re-renders this method without a new avatar,
@@ -1210,6 +1319,7 @@ public class MainActivity extends AppCompatActivity
             favPrefListener = null;
         }
         GlobalVoicePlaybackManager.getInstance().removeListener(voiceMiniPlayerListener);
+        miniUpdateHandler.removeCallbacksAndMessages(null);   // v1357
         com.callx.app.utils.StatusFeedHub.stopOwnStatusWatch(); // v757 (kept alive across onStop so posts made in NewStatusActivity sync)
         // Clean up any active docked reel player to release the ExoPlayer surface
         if (dockedPlayer != null) {
@@ -2130,6 +2240,7 @@ public class MainActivity extends AppCompatActivity
         if (headerView != null && headerView.getVisibility() != headerVisibility) {
             headerView.setVisibility(headerVisibility);
             changed = true;
+            updateVoiceMiniPlayer();   // v1356: strip follows the header (cheap early-return when nothing changed)
         }
         if (navContainerView != null
                 && navContainerView.getVisibility() != navVisibility) {

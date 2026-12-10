@@ -80,21 +80,97 @@ public final class ReelSharePeekBridge {
         return new int[]{widthPx, heightPx};
     }
 
-    private static final Map<Activity, Object> CONTROLLERS =
+    // v1360: per-activity controller + ONE reusable callback proxy (was a new Proxy on every long press).
+    private static final class Holder {
+        Object controller;
+        Object callback;
+        volatile String reelId;
+        volatile String fallbackUrl;
+    }
+
+    private static final Map<Activity, Holder> CONTROLLERS =
             Collections.synchronizedMap(new WeakHashMap<>());
+
+    // v1360: reflection resolved once per process (was Class.forName x2 + getMethod x2 on every long press).
+    private static final class Refl {
+        final Class<?> controllerType, callbackType;
+        final Constructor<?> ctor;
+        final Method show7, show4, dismiss, preload;
+        Refl(Class<?> ct, Class<?> cb, Constructor<?> ctor, Method show7, Method show4, Method dismiss, Method preload) {
+            this.controllerType = ct; this.callbackType = cb; this.ctor = ctor;
+            this.show7 = show7; this.show4 = show4; this.dismiss = dismiss; this.preload = preload;
+        }
+    }
+    private static volatile Refl sRefl;
+
+    private static Refl refl() throws Exception {
+        Refl r = sRefl;
+        if (r != null) return r;
+        final Class<?> ct = Class.forName(CONTROLLER_CLASS);
+        final Class<?> cb = Class.forName(CONTROLLER_CLASS + "$Callback");
+        Method s7 = null;
+        try {
+            s7 = ct.getMethod("show", ReelModel.class, List.class, cb, View.class,
+                    Integer.class, Integer.class, boolean.class);
+        } catch (NoSuchMethodException ignored) { /* older feature-reels build: 4-arg fallback */ }
+        final Method s4 = ct.getMethod("show", ReelModel.class, List.class, cb, View.class);
+        Method pre = null;
+        try { pre = ct.getMethod("preloadPreview", Context.class, ReelModel.class); }
+        catch (NoSuchMethodException ignored) { /* older feature-reels build: no byte preload */ }
+        r = new Refl(ct, cb, ct.getConstructor(Activity.class), s7, s4, ct.getMethod("dismiss"), pre);
+        sRefl = r;
+        return r;
+    }
+
+    // v1360: resolved reel records are cached (and prefetched on touch-down), so the long-press peek no longer
+    // waits for a Firebase round-trip before the popup can open.
+    private static final class CachedReel {
+        final ReelModel reel; final long at;
+        CachedReel(ReelModel reel, long at) { this.reel = reel; this.at = at; }
+    }
+    private static final long REEL_CACHE_TTL_MS = 5L * 60L * 1000L;
+    private static final android.util.LruCache<String, CachedReel> REEL_CACHE = new android.util.LruCache<>(32);
+    private interface ReelReady { void onReady(ReelModel reel); }
+    private static final Map<String, List<ReelReady>> IN_FLIGHT = new java.util.HashMap<>();
 
     private ReelSharePeekBridge() {}
 
-    static void show(@Nullable Context context, @Nullable Message message,
-                     @Nullable View sourceView) {
-        if (message == null || sourceView == null) return;
-
-        Activity activity = findActivity(context != null ? context : sourceView.getContext());
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-
-        String reelId = trim(message.reelId);
+    /** v1360: called when a finger rests on a reel card (before the long-press fires) to warm the reel record;
+     *  v1361: and, once it is known, the first bytes of its preview video. */
+    static void prefetch(@Nullable Context context, @Nullable Message message, final boolean withBytes) {
+        if (message == null || context == null) return;
+        final String reelId = trim(message.reelId);
         if (reelId.isEmpty()) return;
+        final Context app = context.getApplicationContext();
+        resolveReel(message, reelId, reel -> {
+            try {
+                final Refl r = refl();
+                if (withBytes && r.preload != null) r.preload.invoke(null, app, reel);
+            } catch (Throwable ignored) { /* best effort */ }
+        });
+    }
 
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static final long SHOW_TIMEOUT_MS = 3000L;        // give up on a peek whose reel record never arrives (offline)
+    private static final long IN_FLIGHT_TIMEOUT_MS = 8000L;   // drop a request that never completes so later peeks refetch
+
+    private static void resolveReel(final Message message, final String reelId, @Nullable final ReelReady cb) {
+        final CachedReel c = REEL_CACHE.get(reelId);
+        if (c != null && android.os.SystemClock.elapsedRealtime() - c.at < REEL_CACHE_TTL_MS) {
+            if (cb != null) cb.onReady(c.reel);
+            return;
+        }
+        synchronized (IN_FLIGHT) {
+            List<ReelReady> waiters = IN_FLIGHT.get(reelId);
+            if (waiters != null) { if (cb != null) waiters.add(cb); return; }
+            waiters = new java.util.ArrayList<>(2);
+            if (cb != null) waiters.add(cb);
+            IN_FLIGHT.put(reelId, waiters);
+            final List<ReelReady> mine = waiters;
+            MAIN.postDelayed(() -> {
+                synchronized (IN_FLIGHT) { if (IN_FLIGHT.get(reelId) == mine) IN_FLIGHT.remove(reelId); }
+            }, IN_FLIGHT_TIMEOUT_MS);
+        }
         FirebaseUtils.getReelsRef().child(reelId)
                 .addListenerForSingleValueEvent(new ValueEventListener() {
                     @Override
@@ -110,61 +186,80 @@ public final class ReelSharePeekBridge {
                         if (trim(reel.ownerPhoto).isEmpty()) reel.ownerPhoto = message.reelShareOwnerPhoto;
                         if (trim(reel.effectiveThumbUrl()).isEmpty()) reel.thumbUrl = message.reelShareThumb;
 
-                        final ReelModel resolvedReel = reel;
-                        activity.runOnUiThread(() -> invokeController(
-                                activity, resolvedReel, message, sourceView));
+                        REEL_CACHE.put(reelId, new CachedReel(reel, android.os.SystemClock.elapsedRealtime()));
+                        final List<ReelReady> waiters;
+                        synchronized (IN_FLIGHT) { waiters = IN_FLIGHT.remove(reelId); }
+                        if (waiters != null) for (ReelReady w : waiters) w.onReady(reel);
                     }
 
                     @Override
                     public void onCancelled(DatabaseError error) {
                         // The full-card tap remains available; do not show a
                         // broken/empty popup when the reel record is unavailable.
+                        synchronized (IN_FLIGHT) { IN_FLIGHT.remove(reelId); }
                     }
                 });
     }
 
+    static void show(@Nullable Context context, @Nullable Message message,
+                     @Nullable View sourceView) {
+        if (message == null || sourceView == null) return;
+
+        final Activity activity = findActivity(context != null ? context : sourceView.getContext());
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+
+        final String reelId = trim(message.reelId);
+        if (reelId.isEmpty()) return;
+
+        // v1361: a late reply (offline -> back online) must not pop a peek the user long forgot about.
+        final java.util.concurrent.atomic.AtomicBoolean live = new java.util.concurrent.atomic.AtomicBoolean(true);
+        MAIN.postDelayed(() -> live.set(false), SHOW_TIMEOUT_MS);
+        resolveReel(message, reelId, reel -> {
+            if (!live.get()) return;
+            activity.runOnUiThread(() -> invokeController(activity, reel, message, sourceView));
+        });
+        prefetch(activity, message, true);   // no-op fetch when cached; just makes sure the first bytes are warming
+    }
+
     private static void invokeController(Activity activity, ReelModel reel,
                                          Message message, View sourceView) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
         try {
-            Class<?> controllerType = Class.forName(CONTROLLER_CLASS);
-            Object controller = CONTROLLERS.get(activity);
-            if (controller == null) {
-                Constructor<?> constructor = controllerType.getConstructor(Activity.class);
-                controller = constructor.newInstance(activity);
-                CONTROLLERS.put(activity, controller);
+            final Refl r = refl();
+            Holder h = CONTROLLERS.get(activity);
+            if (h == null) {
+                final Holder nh = new Holder();
+                nh.controller = r.ctor.newInstance(activity);
+                nh.callback = Proxy.newProxyInstance(
+                        r.callbackType.getClassLoader(),
+                        new Class<?>[]{r.callbackType},
+                        (proxy, method, args) -> {
+                            final String name = method.getName();
+                            if ("onWatchFull".equals(name)) {
+                                openFullReel(activity, nh.reelId, nh.fallbackUrl);
+                            } else if ("hashCode".equals(name)) {
+                                return System.identityHashCode(proxy);
+                            } else if ("equals".equals(name)) {
+                                return proxy == args[0];
+                            } else if ("toString".equals(name)) {
+                                return "ReelPeekCallback";
+                            }
+                            return null;
+                        });
+                CONTROLLERS.put(activity, nh);
+                h = nh;
             }
+            h.reelId = message.reelId;
+            h.fallbackUrl = message.reelShareUrl;
 
-            Class<?> callbackType = Class.forName(CONTROLLER_CLASS + "$Callback");
-            Object callback = Proxy.newProxyInstance(
-                    callbackType.getClassLoader(),
-                    new Class<?>[]{callbackType},
-                    (proxy, method, args) -> {
-                        if ("onWatchFull".equals(method.getName())) {
-                            openFullReel(activity, message.reelId, message.reelShareUrl);
-                        }
-                        return null;
-                    });
-
-            // Card sized to exactly match the reel-share bubble (see
-            // CARD_WIDTH_DP/CARD_HEIGHT_DP doc above), anchored above it
-            // instead of screen-center. Falls back to the plain
-            // centered/default-size 4-arg show() if the 7-arg overload isn't
-            // present (e.g. an older feature-reels build on the classpath),
-            // so the peek still works either way.
-            try {
-                int[] sizePx = computeCardSizePx(sourceView.getContext());
-                int cardWidthPx   = sizePx[0];
-                int videoHeightPx = sizePx[1];
-
-                Method show7 = controllerType.getMethod(
-                        "show", ReelModel.class, List.class, callbackType, View.class,
-                        Integer.class, Integer.class, boolean.class);
-                show7.invoke(controller, reel, null, callback, sourceView,
-                        cardWidthPx, videoHeightPx, true);
-            } catch (NoSuchMethodException noOverload) {
-                Method show = controllerType.getMethod(
-                        "show", ReelModel.class, List.class, callbackType, View.class);
-                show.invoke(controller, reel, null, callback, sourceView);
+            // Card sized relative to the screen, anchored above the bubble (7-arg overload);
+            // falls back to the plain centered 4-arg show() on an older feature-reels build.
+            if (r.show7 != null) {
+                final int[] sizePx = computeCardSizePx(sourceView.getContext());
+                r.show7.invoke(h.controller, reel, null, h.callback, sourceView,
+                        sizePx[0], sizePx[1], true);
+            } else {
+                r.show4.invoke(h.controller, reel, null, h.callback, sourceView);
             }
         } catch (Throwable ignored) {
             // The normal card tap is still functional if an older APK has no
@@ -173,37 +268,16 @@ public final class ReelSharePeekBridge {
     }
 
     /**
-     * BUG FIX: dismisses this activity's reel-peek popup (if any) and, most
-     * importantly, releases its ExoPlayer — call from the hosting chat
-     * screen's onPause()/onStop()/onDestroy().
-     *
-     * ROOT CAUSE of "player disappears but audio keeps playing": show()
-     * above stashes the controller in the static CONTROLLERS map, but
-     * nothing ever told that controller to tear down when the host screen
-     * stopped being visible — unlike UserReelsActivity (the original owner
-     * of this popup), which calls peekController.dismiss() from its own
-     * onPause(). A PopupWindow is NOT auto-dismissed by the Android
-     * lifecycle: turning the screen off, hitting Home, or navigating to
-     * another chat/reel just hides the window's surface — the ExoPlayer
-     * inside keeps decoding/playing audio in the background regardless,
-     * and since the popup is still "showing" as far as the controller is
-     * concerned, leaving the chat or opening a different reel never
-     * replaced or stopped it either.
-     *
-     * Fix: chat screens now call this from onPause() (covers screen-off,
-     * Home, app-switch, and navigating to another chat — onPause always
-     * fires first in every one of those cases) so the controller's own
-     * dismiss() runs and releases the player back to the pool immediately,
-     * instead of leaving it playing invisibly until the process happens to
-     * die.
+     * BUG FIX: dismisses this activity's reel-peek popup (if any) and releases its ExoPlayer — call from the
+     * hosting chat screen's onPause()/onStop()/onDestroy(). A PopupWindow is NOT auto-dismissed by the Android
+     * lifecycle, so without this the ExoPlayer keeps playing audio invisibly after the chat is left.
      */
     public static void dismiss(@Nullable Activity activity) {
         if (activity == null) return;
-        Object controller = CONTROLLERS.remove(activity);
-        if (controller == null) return;
+        final Holder h = CONTROLLERS.remove(activity);
+        if (h == null || h.controller == null) return;
         try {
-            Method dismissMethod = controller.getClass().getMethod("dismiss");
-            dismissMethod.invoke(controller);
+            refl().dismiss.invoke(h.controller);
         } catch (Throwable ignored) {
             // Best-effort — an older/mismatched feature-reels build on the
             // classpath should never crash the chat screen's onPause().
@@ -219,6 +293,7 @@ public final class ReelSharePeekBridge {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
             intent.setPackage(activity.getPackageName());
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);   // v1362: identical to the card-tap deep link that is known to work
             activity.startActivity(intent);
         } catch (Exception ignored) {}
     }

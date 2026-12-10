@@ -1,8 +1,7 @@
 package com.callx.app.conversation.controllers;
 
+import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
-import android.app.TimePickerDialog;
 import android.content.Context;
 import android.view.View;
 import android.widget.ImageButton;
@@ -18,12 +17,10 @@ import com.callx.app.conversation.workers.ChatScheduledMessageWorker;
 import com.callx.app.db.entity.ScheduledMessageEntity;
 import com.callx.app.models.ScheduledMessage;
 import com.callx.app.utils.FirebaseUtils;
-import com.google.firebase.database.DataSnapshot;
-import com.google.firebase.database.DatabaseError;
-import com.google.firebase.database.ValueEventListener;
+import com.callx.app.db.dao.ScheduledMessageDao;
 
 import java.text.SimpleDateFormat;
-import java.util.Calendar;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -43,18 +40,22 @@ import java.util.Locale;
  *      publishes the message into the live messages/{chatId} node, and
  *      removes the scheduled entry.
  *
- * The "⏱ Scheduled" banner (ll_scheduled_banner in activity_chat.xml) is
- * kept in sync here via a Firebase listener — purely additive, never
- * touches the regular message list/paging source.
+ * The "⏱ Scheduled" banner (ViewStub stub_scheduled_banner in activity_chat.xml)
+ * is driven from the local Room cache (v1368) — no Firebase listener, so
+ * opening a chat that has nothing scheduled costs one COUNT query.
  */
 public class ChatScheduledSendController {
 
+    /** Rows this far past their sendAt are assumed fired elsewhere and purged. */
+    private static final long STALE_MS = 24L * 60 * 60 * 1000;
+
     private final ChatActivityDelegate delegate;
-    private ValueEventListener scheduledListener;
-    /** Most recent snapshot of pending scheduled messages for this chat,
-     *  newest-sendAt-first isn't required here — kept sorted by sendAt ASC
-     *  (soonest first) since that's what the banner and manage list want. */
-    private final List<ScheduledMessage> pending = new java.util.ArrayList<>();
+    /** Pending scheduled messages for this chat (this sender only), soonest first.
+     *  Main-thread only — rebuilt from Room, never from a network listener. */
+    private final List<ScheduledMessage> pending = new ArrayList<>();
+    private volatile boolean released;
+    // Lazy: built only when a banner / dialog is actually shown.
+    private SimpleDateFormat bannerFmt, dialogFmt, toastFmt;
 
     public ChatScheduledSendController(ChatActivityDelegate delegate) {
         this.delegate = delegate;
@@ -62,43 +63,56 @@ public class ChatScheduledSendController {
 
     // ── Init / cleanup ────────────────────────────────────────────────────
 
+    /** v1368: no Firebase listener any more. Room is the source of truth
+     *  (written on schedule, deleted on cancel and by the worker on fire),
+     *  so the banner costs one local query and zero network on open. The
+     *  caller only builds this controller when a pending row exists. */
     public void init() {
-        watchScheduledMessages();
+        reloadFromRoom();
     }
 
     public void release() {
-        if (scheduledListener != null && delegate.getChatId() != null) {
-            FirebaseUtils.getScheduledMessagesRef(delegate.getChatId())
-                    .removeEventListener(scheduledListener);
-        }
+        released = true;
     }
 
     // ── Banner ────────────────────────────────────────────────────────────
 
-    private void watchScheduledMessages() {
-        String chatId = delegate.getChatId();
-        if (chatId == null || chatId.isEmpty()) return;
+    private void reloadFromRoom() {
+        final String chatId = delegate.getChatId();
+        final String uid = delegate.getCurrentUid();
+        if (chatId == null || chatId.isEmpty() || uid == null) return;
+        final ScheduledMessageDao dao = delegate.getDb().scheduledMessageDao();
+        delegate.getIoExecutor().execute(() -> loadAndPost(dao, chatId, uid));
+    }
 
-        scheduledListener = new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot s) {
-                pending.clear();
-                for (DataSnapshot child : s.getChildren()) {
-                    ScheduledMessage sm = child.getValue(ScheduledMessage.class);
-                    if (sm == null) continue;
-                    sm.id = child.getKey();
-                    // Only show entries this device actually queued for —
-                    // each participant only sees/cancels their own scheduled
-                    // sends, never the partner's (mirrors how drafts work).
-                    if (sm.senderId != null && sm.senderId.equals(delegate.getCurrentUid())) {
-                        pending.add(sm);
-                    }
-                }
-                pending.sort((a, b) -> Long.compare(a.sendAt, b.sendAt));
-                updateBanner();
-            }
-            @Override public void onCancelled(@NonNull DatabaseError e) {}
-        };
-        FirebaseUtils.getScheduledMessagesRef(chatId).addValueEventListener(scheduledListener);
+    /** IO thread: query Room, then publish the list to the UI thread. */
+    private void loadAndPost(ScheduledMessageDao dao, String chatId, String uid) {
+        dao.deleteStale(chatId, System.currentTimeMillis() - STALE_MS);
+        List<ScheduledMessageEntity> rows = dao.getPendingSync(chatId, uid);
+        final List<ScheduledMessage> list = new ArrayList<>(rows.size());
+        for (ScheduledMessageEntity e : rows) {
+            ScheduledMessage sm = new ScheduledMessage();
+            sm.id = e.id;
+            sm.chatId = e.chatId;
+            sm.senderId = e.senderId;
+            sm.senderName = e.senderName;
+            sm.partnerUid = e.partnerUid;
+            sm.text = e.text;
+            sm.type = e.type;
+            sm.fontStyle = e.fontStyle;
+            sm.sendAt = e.sendAt;
+            sm.createdAt = e.createdAt;
+            list.add(sm);
+        }
+        ScheduledPendingIndex.put(chatId, !list.isEmpty());   // keep the open-path index current
+        Activity a = delegate.getActivity();
+        if (a == null || released) return;
+        a.runOnUiThread(() -> {
+            if (released) return;
+            pending.clear();
+            pending.addAll(list);
+            updateBanner();
+        });
     }
 
     // PERF: ll_scheduled_banner is behind a ViewStub in activity_chat.xml
@@ -114,6 +128,7 @@ public class ChatScheduledSendController {
     private LayoutScheduledBannerBinding scheduledBanner(ActivityChatBinding binding) {
         if (scheduledBannerBinding == null) {
             View inflated = binding.stubScheduledBanner.inflate();
+            inflated.setVisibility(View.GONE);   // v1369: pre-inflated banner stays hidden until updateBanner()
             scheduledBannerBinding = LayoutScheduledBannerBinding.bind(inflated);
         }
         return scheduledBannerBinding;
@@ -134,8 +149,8 @@ public class ChatScheduledSendController {
         }
 
         ScheduledMessage soonest = pending.get(0);
-        String when = new SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-                .format(new Date(soonest.sendAt));
+        if (bannerFmt == null) bannerFmt = new SimpleDateFormat("MMM d, h:mm a", Locale.getDefault());
+        String when = bannerFmt.format(new Date(soonest.sendAt));
         String preview = pending.size() == 1
                 ? when + "  ·  " + truncate(soonest.text)
                 : pending.size() + " messages queued  ·  next " + when;
@@ -167,19 +182,20 @@ public class ChatScheduledSendController {
         Context ctx = delegate.getActivity();
         if (ctx == null) return;
 
-        Calendar cal = Calendar.getInstance();
-        new DatePickerDialog(ctx, (d, y, mo, day) -> {
-            new TimePickerDialog(ctx, (t, h, min) -> {
-                cal.set(y, mo, day, h, min, 0);
-                long sendAt = cal.getTimeInMillis();
-                if (sendAt <= System.currentTimeMillis()) {
-                    delegate.showToast("Pick a time in the future");
-                    return;
-                }
-                scheduleMessage(text, sendAt);
-                if (onScheduled != null) onScheduled.run();
-            }, cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), false).show();
-        }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show();
+        // v1369: one-tap presets (in 1 hour / tonight / tomorrow 9 AM) + custom fallback.
+        SchedulePickerHelper.show(delegate.getActivity(), sendAt -> {
+            scheduleMessage(text, sendAt);
+            if (onScheduled != null) onScheduled.run();
+        });
+        // v1369: pre-inflate the (hidden) banner stub while the picker is on screen so the
+        // first schedule doesn't pay the inflate on the confirm frame.
+        ActivityChatBinding b = delegate.getBinding();
+        if (b != null && scheduledBannerBinding == null) {
+            b.getRoot().post(() -> {
+                ActivityChatBinding bb = delegate.getBinding();
+                if (!released && bb != null) scheduledBanner(bb);
+            });
+        }
     }
 
     private void scheduleMessage(String text, long sendAt) {
@@ -200,8 +216,8 @@ public class ChatScheduledSendController {
         sm.sendAt      = sendAt;
         sm.createdAt   = System.currentTimeMillis();
 
-        // Firebase — single write, the watchScheduledMessages() listener
-        // above picks this up and refreshes the banner automatically.
+        // Firebase — single write (the worker reads it at fire time). The banner
+        // no longer listens to it; Room below refreshes the banner instead.
         FirebaseUtils.getScheduledMessagesRef(chatId).child(scheduleId).setValue(sm);
 
         // Room — local cache so the manage-list/banner survive offline.
@@ -216,15 +232,16 @@ public class ChatScheduledSendController {
             e.type       = sm.type;
             e.sendAt     = sm.sendAt;
             e.createdAt  = sm.createdAt;
-            delegate.getDb().scheduledMessageDao().insert(e);
+            ScheduledMessageDao dao = delegate.getDb().scheduledMessageDao();
+            dao.insert(e);
+            loadAndPost(dao, chatId, sm.senderId);
         });
 
         // WorkManager — fires sendAt even if the app is killed in the meantime.
         ChatScheduledMessageWorker.schedule(delegate.getActivity(), chatId, scheduleId, sendAt);
 
-        String when = new SimpleDateFormat("MMM d 'at' h:mm a", Locale.getDefault())
-                .format(new Date(sendAt));
-        delegate.showToast("Message scheduled for " + when);
+        if (toastFmt == null) toastFmt = new SimpleDateFormat("MMM d 'at' h:mm a", Locale.getDefault());
+        delegate.showToast("Message scheduled for " + toastFmt.format(new Date(sendAt)));
     }
 
     // ── Cancel ────────────────────────────────────────────────────────────
@@ -233,8 +250,17 @@ public class ChatScheduledSendController {
         String chatId = delegate.getChatId();
         if (chatId == null || sm.id == null) return;
         ChatScheduledMessageWorker.cancel(delegate.getActivity(), chatId, sm.id);
-        delegate.getIoExecutor().execute(() ->
-                delegate.getDb().scheduledMessageDao().deleteById(sm.id));
+        // v1368: also drop the Firebase queue entry (was left behind before — the worker
+        // would find it, and the old listener-driven banner kept showing it).
+        FirebaseUtils.getScheduledMessagesRef(chatId).child(sm.id).removeValue();
+        pending.remove(sm);
+        updateBanner();
+        final String uid = delegate.getCurrentUid();
+        delegate.getIoExecutor().execute(() -> {
+            ScheduledMessageDao dao = delegate.getDb().scheduledMessageDao();
+            dao.deleteById(sm.id);
+            if (uid != null) ScheduledPendingIndex.put(chatId, dao.countPending(chatId, uid) > 0);
+        });
         delegate.showToast("Scheduled message cancelled");
     }
 
@@ -251,10 +277,11 @@ public class ChatScheduledSendController {
         container.setPadding(pad, dp(ctx, 8), pad, dp(ctx, 8));
         scroll.addView(container);
 
-        SimpleDateFormat fmt = new SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault());
+        if (dialogFmt == null) dialogFmt = new SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault());
+        SimpleDateFormat fmt = dialogFmt;
 
         // Snapshot the list so a cancel mid-dialog can't shift indices under us.
-        List<ScheduledMessage> rows = new java.util.ArrayList<>(pending);
+        List<ScheduledMessage> rows = new ArrayList<>(pending);
         for (ScheduledMessage sm : rows) {
             container.addView(buildManageRow(ctx, sm, fmt));
         }
@@ -283,13 +310,13 @@ public class ChatScheduledSendController {
         tvWhen.setText(fmt.format(new Date(sm.sendAt)));
         tvWhen.setTextSize(11);
         tvWhen.setTypeface(tvWhen.getTypeface(), android.graphics.Typeface.BOLD);
-        tvWhen.setTextColor(0xFF1565C0);
+        tvWhen.setTextColor(themeColor(ctx, android.R.attr.colorAccent, 0xFF1565C0));
         textCol.addView(tvWhen);
 
         TextView tvText = new TextView(ctx);
         tvText.setText(sm.text != null ? sm.text : "");
         tvText.setTextSize(15);
-        tvText.setTextColor(0xFF222222);
+        tvText.setTextColor(themeColor(ctx, android.R.attr.textColorPrimary, 0xFF222222));
         tvText.setMaxLines(3);
         tvText.setEllipsize(android.text.TextUtils.TruncateAt.END);
         textCol.addView(tvText);
@@ -298,7 +325,7 @@ public class ChatScheduledSendController {
 
         ImageButton btnCancel = new ImageButton(ctx);
         btnCancel.setImageResource(com.callx.app.chat.R.drawable.ic_close);
-        btnCancel.setBackground(null);
+        btnCancel.setBackgroundResource(themeRes(ctx, android.R.attr.selectableItemBackgroundBorderless));
         btnCancel.setContentDescription("Cancel");
         int btnSize = dp(ctx, 36);
         btnCancel.setLayoutParams(new LinearLayout.LayoutParams(btnSize, btnSize));
@@ -309,6 +336,22 @@ public class ChatScheduledSendController {
         row.addView(btnCancel);
 
         return row;
+    }
+
+    /** v1369: theme-aware colour (dark mode) instead of hardcoded hex. */
+    private static int themeColor(Context ctx, int attr, int fallback) {
+        android.util.TypedValue tv = new android.util.TypedValue();
+        if (!ctx.getTheme().resolveAttribute(attr, tv, true)) return fallback;
+        if (tv.resourceId != 0) {
+            try { return androidx.core.content.ContextCompat.getColor(ctx, tv.resourceId); }
+            catch (Exception ignored) { return fallback; }
+        }
+        return tv.data;
+    }
+
+    private static int themeRes(Context ctx, int attr) {
+        android.util.TypedValue tv = new android.util.TypedValue();
+        return ctx.getTheme().resolveAttribute(attr, tv, true) ? tv.resourceId : 0;
     }
 
     private int dp(Context ctx, int value) {

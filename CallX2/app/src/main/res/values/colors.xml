@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="voice_mini_player_bg">#FF1FA855</color>
     <color name="brand_primary">#4CAF50</color>
     <!-- v1155: header wordmark green — contrast-checked per theme (AA on white / black) -->
     <color name="callx_title">#2E7D32</color>

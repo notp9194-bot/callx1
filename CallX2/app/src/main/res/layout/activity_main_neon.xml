@@ -32,14 +32,6 @@
              after the user has left the chat screen it was played from.
              Driven entirely by GlobalVoicePlaybackManager — see
              MainActivity#updateVoiceMiniPlayer(). Gone by default. -->
-        <!-- v949: ViewStub — inflated by MainActivity.ensureMiniPlayer() only when a voice note is active. -->
-        <ViewStub
-            android:id="@+id/stub_voice_mini_player"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:inflatedId="@+id/banner_voice_mini_player"
-            android:layout="@layout/layout_voice_mini_player"/>
-
         <androidx.appcompat.widget.Toolbar
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
@@ -199,6 +191,18 @@
 
 
     </LinearLayout>
+
+    <!-- v1356: voice mini player is an OVERLAY sibling right under the header (was a 48dp child INSIDE the header:
+         showing it grew the header -> toolbar jumped + CoordinatorLayout relayout + list top covered). Now: ViewStub inflated
+         early (while the chat is open), shown/hidden with translationY+alpha only (render thread, zero measure/layout pass).
+         Y is set in MainActivity (= header bottom). Banner root is 48dp tall. -->
+    <ViewStub
+        android:id="@+id/stub_voice_mini_player"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_gravity="top"
+        android:inflatedId="@+id/banner_voice_mini_player"
+        android:layout="@layout/layout_voice_mini_player"/>
 
     <!-- v1156: Bottom nav — WhatsApp-style. Wrapper FrameLayout removed (one view +
          one background layer less); full-width so the 4 tabs are equal, 64dp tall,

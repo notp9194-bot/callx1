@@ -10,6 +10,7 @@ import android.graphics.Typeface;
 import androidx.annotation.Nullable;
 
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -44,24 +45,30 @@ final class FileTypeIcons {
     // v1294: only the kinds that show up in nearly every chat are baked at start-up; the rest are baked per kind, off-main,
     // the first time a name of that kind is warmed/bound (ensureKindAsync) instead of 12 bitmaps (~700 KB) up front.
     private static final int[] COMMON_KINDS = { K_OTHER, K_PDF, K_ZIP, K_DOC, K_XLS, K_PPT };
-    private static volatile int sQueuedKinds;
+    private static final AtomicInteger sQueuedKinds = new AtomicInteger();   // v1346: was a plain int |= from main + bg threads
     private static volatile float sQueuedKindsD;
 
     /** Off-main bake of ONE kind (no-op when baked / queued). Called from bindFile() and the IO-thread name warm-up. */
     static void ensureKindAsync(final int kind, final float d) {
         if (sIconDensity == d && ICONS.get(kind) != null) return;
-        if (sQueuedKindsD != d) { sQueuedKinds = 0; sQueuedKindsD = d; }
+        if (sQueuedKindsD != d) { sQueuedKinds.set(0); sQueuedKindsD = d; }
         final int bit = 1 << kind;
-        if ((sQueuedKinds & bit) != 0) return;
-        sQueuedKinds |= bit;
+        for (;;) {   // v1346: atomic test-and-set
+            final int cur = sQueuedKinds.get();
+            if ((cur & bit) != 0) return;
+            if (sQueuedKinds.compareAndSet(cur, cur | bit)) break;
+        }
         com.callx.app.utils.AppBgExecutor.execute(() -> {
             try {
                 if (sIconDensity != d) { for (int i = 0; i < KINDS; i++) ICONS.set(i, null); sIconDensity = d; }
                 if (ICONS.get(kind) == null) {
                     final Bitmap b = toHw(bakeIcon(kind, d));   // v1297
-                    ICONS.compareAndSet(kind, null, b);
+                    // v1346: density changed while baking -> this bitmap is the wrong size, drop it
+                    if (sIconDensity == d) ICONS.compareAndSet(kind, null, b);
                 }
-            } catch (Throwable ignored) { sQueuedKinds &= ~bit; }
+            } catch (Throwable ignored) {
+                int cur; do { cur = sQueuedKinds.get(); } while (!sQueuedKinds.compareAndSet(cur, cur & ~bit));
+            }
         });
     }
 
@@ -139,6 +146,21 @@ final class FileTypeIcons {
         }
     }
 
+    private static final AtomicReferenceArray<Bitmap> SOFT_ICONS = new AtomicReferenceArray<>(KINDS);
+    private static volatile float sSoftDensity;
+
+    /** v1346: software copy of an icon, only built when a HARDWARE icon meets a software canvas (was: glyph-less flat tile). */
+    @Nullable
+    static Bitmap softIcon(int kind, float d) {
+        if (sSoftDensity != d) { for (int i = 0; i < KINDS; i++) SOFT_ICONS.set(i, null); sSoftDensity = d; }
+        final Bitmap cur = SOFT_ICONS.get(kind);
+        if (cur != null) return cur;
+        try {
+            final Bitmap b = bakeIcon(kind, d);
+            return SOFT_ICONS.compareAndSet(kind, null, b) ? b : SOFT_ICONS.get(kind);
+        } catch (Throwable oom) { return null; }
+    }
+
     @Nullable
     static Bitmap mask(int which, int size) {
         if (sMaskSize != size) { for (int i = 0; i < MASKS; i++) MASK_BMPS.set(i, null); sMaskSize = size; }
@@ -162,7 +184,7 @@ final class FileTypeIcons {
                 for (int k : COMMON_KINDS) if (ICONS.get(k) == null) {   // v1294: common kinds only, the rest lazily
                     final Bitmap b = toHw(bakeIcon(k, d));   // v1297: GPU-resident (API 29+); older: software + v1287 prepareToDraw below
                     if (!isHw(b)) b.prepareToDraw();   // v1287: GPU upload ahead of the first draw
-                    ICONS.compareAndSet(k, null, b);
+                    if (sIconDensity == d) ICONS.compareAndSet(k, null, b);   // v1346: stale density -> drop
                 }
                 if (sMaskSize != maskSize) { for (int i = 0; i < MASKS; i++) MASK_BMPS.set(i, null); sMaskSize = maskSize; }
                 for (int m = 0; m < MASKS; m++) if (MASK_BMPS.get(m) == null) {

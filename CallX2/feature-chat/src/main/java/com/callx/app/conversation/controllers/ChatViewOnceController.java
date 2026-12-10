@@ -110,10 +110,9 @@ public class ChatViewOnceController {
     private final WeakReference<Activity>         activityRef;
     private final Handler                         mainHandler;
     // PERF: created lazily on first use instead of in the constructor on every chat open.
-    private ExecutorService ioExecutorRef;
-    private synchronized ExecutorService ioExecutor() {
-        if (ioExecutorRef == null) ioExecutorRef = Executors.newSingleThreadExecutor();
-        return ioExecutorRef;
+    // v1373: shared app pool (was a private Executors.newSingleThreadExecutor() = a new thread on the first tap).
+    private java.util.concurrent.Executor ioExecutor() {
+        return com.callx.app.utils.AppBgExecutor.get();
     }
 
     /**
@@ -195,8 +194,13 @@ public class ChatViewOnceController {
         //   b) No race where Firebase listener fires and shows expired bubble
         //      while receiver is still reading content in the dialog.
 
-        // 3. Notify caller to show dialog
-        if (onOpened != null) mainHandler.post(onOpened);
+        // 3. Notify caller to show dialog.
+        // v1372: tap handlers already run on the main thread — run directly instead of post()
+        // (saves one full message-loop round trip / frame of latency on every open).
+        if (onOpened != null) {
+            if (Looper.myLooper() == Looper.getMainLooper()) onOpened.run();
+            else mainHandler.post(onOpened);
+        }
     }
 
     /**
@@ -276,6 +280,41 @@ public class ChatViewOnceController {
      */
     public static boolean isMaintenanceDue(@Nullable Context ctx, @Nullable String chatId) {
         if (ctx == null || chatId == null) return false;
+        if (isMaintenanceKnownClean(chatId)) return false;
+        final boolean due = computeMaintenanceDue(ctx, chatId);
+        if (!due) Memo.markClean(chatId);
+        return due;
+    }
+
+    /**
+     * v1371: in-memory per-process memo. Once a chat was found clean (no pending deletes, purge not due)
+     * re-opening it skips the SharedPreferences read + background hop until the purge interval elapses
+     * or a new pending delete is queued for that chat. Safe to call from the main thread (map lookup only).
+     */
+    /**
+     * v1373: tiny holder so ChatActivity.onCreate can ask "known clean?" WITHOUT loading/initialising this
+     * whole controller class on the main thread (nested class = separate class; the outer is not touched).
+     */
+    public static final class Memo {
+        private Memo() {}
+        private static final java.util.concurrent.ConcurrentHashMap<String, Long> CLEAN_AT =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        private static final long TTL_MS = 24L * 60 * 60 * 1000;
+
+        public static boolean isClean(@Nullable String chatId) {
+            if (chatId == null) return false;
+            final Long at = CLEAN_AT.get(chatId);
+            return at != null && System.currentTimeMillis() - at < TTL_MS;
+        }
+        static void markClean(@NonNull String chatId) { CLEAN_AT.put(chatId, System.currentTimeMillis()); }
+        static void invalidate(@NonNull String chatId) { CLEAN_AT.remove(chatId); }
+    }
+
+    public static boolean isMaintenanceKnownClean(@Nullable String chatId) {
+        return Memo.isClean(chatId);
+    }
+
+    private static boolean computeMaintenanceDue(@NonNull Context ctx, @NonNull String chatId) {
         SharedPreferences sp = ctx.getSharedPreferences(MAINT_PREFS, Context.MODE_PRIVATE);
         Set<String> pending = sp.getStringSet(KEY_PENDING, null);
         if (pending != null) {
@@ -340,6 +379,7 @@ public class ChatViewOnceController {
         pendingDeleteIds.add(msgId);
         String chatId = delegate.getChatId();
         if (chatId == null) return;
+        Memo.invalidate(chatId);   // new pending work -> next open must re-check
         SharedPreferences sp = appCtx.getSharedPreferences(MAINT_PREFS, Context.MODE_PRIVATE);
         synchronized (ChatViewOnceController.class) {
             Set<String> cur = new HashSet<>(sp.getStringSet(KEY_PENDING, new HashSet<>()));
@@ -480,7 +520,6 @@ public class ChatViewOnceController {
     public void release() {
         mainHandler.removeCallbacksAndMessages(null);
         synchronized (this) {
-            if (ioExecutorRef != null) ioExecutorRef.shutdown();
         }
         disableSecureWindow();
         currentlyViewingId = null;
@@ -586,24 +625,15 @@ public class ChatViewOnceController {
 
     /** Block screenshots and screen recording during view-once viewing. */
     private void enableSecureWindow() {
-        Activity act = activityRef.get();
-        if (act == null) return;
-        mainHandler.post(() -> {
-            try {
-                act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            } catch (Exception ignored) {}
-        });
+        // v1372: intentionally a no-op. The viewer dialog sets FLAG_SECURE on ITS OWN window before show()
+        // (ChatActivity#showViewOnceDialog), which is the only window that ever displays view-once content
+        // (the chat list only shows the "View Once" card, never the media). Toggling FLAG_SECURE on the
+        // activity window forced a window-attribute update + relayout on every open and every close.
     }
 
     /** Restore normal window after viewer closes. */
     private void disableSecureWindow() {
-        Activity act = activityRef.get();
-        if (act == null) return;
-        mainHandler.post(() -> {
-            try {
-                act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            } catch (Exception ignored) {}
-        });
+        // v1372: no-op — see enableSecureWindow(). The dialog window (and its flag) goes away on dismiss.
     }
 
     // ─────────────────────────────────────────────────────────────────────

@@ -13,6 +13,11 @@ import android.graphics.Paint;
  * Moved verbatim out of MessageBubbleCanvasView (feature-based file split,
  * no behavior change) — bind/measure/touch logic for the view-once bubble
  * stays on the host view; this class only owns the draw() call.
+ *
+ * v1373 PERF: FontMetrics (JNI) and glyph widths are cached per paint TEXT SIZE — a draw only pays a
+ * getTextSize() compare instead of 4x getFontMetrics + measureText; the host switches paint sizes per
+ * variant at measure time, so keying on the live size keeps this correct whatever state the paint is in.
+ * The opened-at line uses its own paint (no more save/restore of the shared sublabel paint).
  */
 final class ViewOnceRenderer {
 
@@ -22,15 +27,47 @@ final class ViewOnceRenderer {
         this.host = host;
     }
 
-    // PERF: reused across every draw() instead of the no-arg
-    // paint.getFontMetrics(), which allocates a new FontMetrics object
-    // every call — same GC-pressure-at-60fps class of bug already fixed
-    // for the reactions badge / audio waveform.
-    private final Paint.FontMetrics iconFmScratch = new Paint.FontMetrics();
-    private final Paint.FontMetrics labelFmScratch = new Paint.FontMetrics();
-    private final Paint.FontMetrics sublabelFmScratch = new Paint.FontMetrics();
-    private final Paint.FontMetrics timeFmScratch = new Paint.FontMetrics();
-    private final Paint.FontMetrics openedAtFmScratch = new Paint.FontMetrics();
+    /** FontMetrics cache keyed on the paint's current text size. */
+    private static final class Fm {
+        private final Paint.FontMetrics scratch = new Paint.FontMetrics();
+        private float size = Float.NaN;
+        float ascent, descent;
+
+        void load(Paint p) {
+            final float s = p.getTextSize();
+            if (s != size) {
+                p.getFontMetrics(scratch);
+                ascent = scratch.ascent;
+                descent = scratch.descent;
+                size = s;
+            }
+        }
+        float height() { return descent - ascent; }
+    }
+
+    private final Fm iconFm = new Fm();
+    private final Fm labelFm = new Fm();
+    private final Fm sublabelFm = new Fm();
+    private final Fm timeFm = new Fm();
+    private final Fm openedAtFm = new Fm();
+
+    // glyph widths, keyed on icon-paint text size
+    private float lockW, lockWSize = Float.NaN;
+    private float eyeW, eyeWSize = Float.NaN;
+
+    // dedicated opened-at paint (size/colour fixed per density)
+    private final Paint openedAtPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private float openedAtDensity = -1f;
+
+    private float glyphWidth(String glyph, boolean eye) {
+        final float s = host.viewOnceIconPaint.getTextSize();
+        if (eye) {
+            if (s != eyeWSize) { eyeW = host.viewOnceIconPaint.measureText(glyph); eyeWSize = s; }
+            return eyeW;
+        }
+        if (s != lockWSize) { lockW = host.viewOnceIconPaint.measureText(glyph); lockWSize = s; }
+        return lockW;
+    }
 
     void draw(Canvas canvas) {
         float r = MessageBubbleCanvasView.VO_CORNER_RADIUS_DP * host.density;
@@ -57,66 +94,58 @@ final class ViewOnceRenderer {
         float right = host.viewOnceCardRect.right - pad;
         float top = host.viewOnceCardRect.top + pad;
 
-        host.viewOnceIconPaint.getFontMetrics(iconFmScratch);
-        Paint.FontMetrics iconFm = iconFmScratch;
-        float iconH = iconFm.descent - iconFm.ascent;
+        iconFm.load(host.viewOnceIconPaint);
+        float iconH = iconFm.height();
 
         if (host.viewOnceVariant == MessageBubbleCanvasView.VIEW_ONCE_RECEIVED) {
-            host.viewOnceLabelPaint.getFontMetrics(labelFmScratch);
-            host.viewOnceSublabelPaint.getFontMetrics(sublabelFmScratch);
-            Paint.FontMetrics lfm = labelFmScratch;
-            Paint.FontMetrics sfm = sublabelFmScratch;
-            float labelH = lfm.descent - lfm.ascent;
-            float sublabelH = sfm.descent - sfm.ascent;
+            labelFm.load(host.viewOnceLabelPaint);
+            sublabelFm.load(host.viewOnceSublabelPaint);
+            float labelH = labelFm.height();
+            float sublabelH = sublabelFm.height();
             float textColH = labelH + MessageBubbleCanvasView.VO_LABEL_SUBLABEL_GAP_DP * host.density + sublabelH;
             float rowH = Math.max(iconH, textColH);
             float rowCenterY = top + rowH / 2f;
 
             canvas.drawText(MessageBubbleCanvasView.VO_LOCK_GLYPH, left, rowCenterY - (iconFm.ascent + iconFm.descent) / 2f, host.viewOnceIconPaint);
-            float textX = left + host.viewOnceIconPaint.measureText(MessageBubbleCanvasView.VO_LOCK_GLYPH) + MessageBubbleCanvasView.VO_ICON_TEXT_GAP_DP * host.density;
+            float textX = left + glyphWidth(MessageBubbleCanvasView.VO_LOCK_GLYPH, false) + MessageBubbleCanvasView.VO_ICON_TEXT_GAP_DP * host.density;
             float blockTop = rowCenterY - textColH / 2f;
-            canvas.drawText(MessageBubbleCanvasView.VO_LABEL_TEXT, textX, blockTop - lfm.ascent, host.viewOnceLabelPaint);
+            canvas.drawText(MessageBubbleCanvasView.VO_LABEL_TEXT, textX, blockTop - labelFm.ascent, host.viewOnceLabelPaint);
             if (!host.viewOnceSublabel.isEmpty()) {
-                canvas.drawText(host.viewOnceSublabel, textX, blockTop + labelH + MessageBubbleCanvasView.VO_LABEL_SUBLABEL_GAP_DP * host.density - sfm.ascent,
+                canvas.drawText(host.viewOnceSublabel, textX, blockTop + labelH + MessageBubbleCanvasView.VO_LABEL_SUBLABEL_GAP_DP * host.density - sublabelFm.ascent,
                         host.viewOnceSublabelPaint);
             }
         } else if (host.viewOnceVariant == MessageBubbleCanvasView.VIEW_ONCE_WAITING) {
-            host.viewOnceLabelPaint.getFontMetrics(labelFmScratch);
-            Paint.FontMetrics lfm = labelFmScratch;
-            float labelH = lfm.descent - lfm.ascent;
+            labelFm.load(host.viewOnceLabelPaint);
+            float labelH = labelFm.height();
             float rowH = Math.max(iconH, labelH);
             float rowCenterY = top + rowH / 2f;
             canvas.drawText(MessageBubbleCanvasView.VO_LOCK_GLYPH, left, rowCenterY - (iconFm.ascent + iconFm.descent) / 2f, host.viewOnceIconPaint);
-            float textX = left + host.viewOnceIconPaint.measureText(MessageBubbleCanvasView.VO_LOCK_GLYPH) + MessageBubbleCanvasView.VO_ICON_TEXT_GAP_DP * host.density;
-            canvas.drawText(MessageBubbleCanvasView.VO_WAITING_LABEL_TEXT, textX, rowCenterY - (lfm.ascent + lfm.descent) / 2f, host.viewOnceLabelPaint);
+            float textX = left + glyphWidth(MessageBubbleCanvasView.VO_LOCK_GLYPH, false) + MessageBubbleCanvasView.VO_ICON_TEXT_GAP_DP * host.density;
+            canvas.drawText(MessageBubbleCanvasView.VO_WAITING_LABEL_TEXT, textX, rowCenterY - (labelFm.ascent + labelFm.descent) / 2f, host.viewOnceLabelPaint);
         } else { // VIEW_ONCE_EXPIRED
-            host.viewOnceLabelPaint.getFontMetrics(labelFmScratch);
-            Paint.FontMetrics lfm = labelFmScratch;
-            float labelH = lfm.descent - lfm.ascent;
+            labelFm.load(host.viewOnceLabelPaint);
+            float labelH = labelFm.height();
             float rowH = Math.max(iconH, labelH);
             float rowCenterY = top + rowH / 2f;
             canvas.drawText(MessageBubbleCanvasView.VO_EYE_GLYPH, left, rowCenterY - (iconFm.ascent + iconFm.descent) / 2f, host.viewOnceIconPaint);
-            float textX = left + host.viewOnceIconPaint.measureText(MessageBubbleCanvasView.VO_EYE_GLYPH) + MessageBubbleCanvasView.VO_ICON_TEXT_GAP_DP * host.density;
-            canvas.drawText(host.viewOnceExpiredLabel, textX, rowCenterY - (lfm.ascent + lfm.descent) / 2f, host.viewOnceLabelPaint);
+            float textX = left + glyphWidth(MessageBubbleCanvasView.VO_EYE_GLYPH, true) + MessageBubbleCanvasView.VO_ICON_TEXT_GAP_DP * host.density;
+            canvas.drawText(host.viewOnceExpiredLabel, textX, rowCenterY - (labelFm.ascent + labelFm.descent) / 2f, host.viewOnceLabelPaint);
 
             if (host.viewOnceShowOpenedAt && !host.viewOnceOpenedAtText.isEmpty()) {
-                Paint openedAtPaint = host.viewOnceSublabelPaint;
-                float savedSize = openedAtPaint.getTextSize();
-                int savedColor = openedAtPaint.getColor();
-                openedAtPaint.setTextSize(MessageBubbleCanvasView.VO_OPENED_AT_SP * host.density);
-                openedAtPaint.setColor(MessageBubbleCanvasView.VO_OPENED_AT_COLOR);
-                openedAtPaint.getFontMetrics(openedAtFmScratch);
-                Paint.FontMetrics ofm = openedAtFmScratch;
+                if (openedAtDensity != host.density) {
+                    openedAtPaint.setTextSize(MessageBubbleCanvasView.VO_OPENED_AT_SP * host.density);
+                    openedAtPaint.setColor(MessageBubbleCanvasView.VO_OPENED_AT_COLOR);
+                    openedAtPaint.setTypeface(host.viewOnceSublabelPaint.getTypeface());
+                    openedAtDensity = host.density;
+                }
+                openedAtFm.load(openedAtPaint);
                 float openedAtTop = top + rowH + MessageBubbleCanvasView.VO_OPENED_AT_GAP_DP * host.density;
-                canvas.drawText(host.viewOnceOpenedAtText, textX, openedAtTop - ofm.ascent, openedAtPaint);
-                openedAtPaint.setTextSize(savedSize);
-                openedAtPaint.setColor(savedColor);
+                canvas.drawText(host.viewOnceOpenedAtText, textX, openedAtTop - openedAtFm.ascent, openedAtPaint);
             }
         }
 
-        host.viewOnceTimePaint.getFontMetrics(timeFmScratch);
-        Paint.FontMetrics tfm = timeFmScratch;
-        float timeBaselineY = host.viewOnceCardRect.bottom - pad - tfm.descent;
+        timeFm.load(host.viewOnceTimePaint);
+        float timeBaselineY = host.viewOnceCardRect.bottom - pad - timeFm.descent;
         canvas.drawText(host.footerTimeText, right, timeBaselineY, host.viewOnceTimePaint);
     }
 }
