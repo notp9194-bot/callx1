@@ -942,24 +942,60 @@ public class GroupInfoActivity extends AppCompatActivity {
         }
     }
 
+    /** v1330: current user's display name for system rows; never "null". */
+    private static String actorName() {
+        String n = FirebaseUtils.getCurrentName();
+        return (n != null && !n.trim().isEmpty()) ? n : "Someone";
+    }
+
+    /**
+     * v1330: runs {@code then} with a real member name. Uses the already-loaded list first (no network); only when the
+     * uid isn't there (list still loading / stale) does it do ONE cheap users/{uid}/name read, instead of posting
+     * the generic "Member is now an admin".
+     */
+    /** minSdk 23: java.util.function.Consumer is API 24+, so a tiny local callback instead. */
+    private interface NameCallback { void onName(String name); }
+
+    private void withMemberName(String uid, @Nullable String known, NameCallback then) {
+        if (known != null && !known.trim().isEmpty()) { then.onName(known); return; }
+        FirebaseUtils.getUserRef(uid).child("name").addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override public void onDataChange(@androidx.annotation.NonNull DataSnapshot snap) {
+                String n = snap.getValue(String.class);
+                then.onName(n != null && !n.trim().isEmpty() ? n : "A member");
+            }
+            @Override public void onCancelled(@androidx.annotation.NonNull DatabaseError e) { then.onName("A member"); }
+        });
+    }
+
     private void setMemberRole(String uid, String role) {
-        String name = "Member";
+        String name = null;
         for (GroupMemberAdapter.MemberItem m : members)
             if (uid.equals(m.uid)) { name = m.name; break; }
-        final String finalName = name;
 
         FirebaseUtils.getGroupMembersRef(groupId).child(uid).child("role").setValue(role);
-        if ("admin".equals(role)) {
+        final boolean promote = "admin".equals(role);
+        if (promote) {
             FirebaseUtils.getGroupsRef().child(groupId).child("admins").child(uid).setValue(true);
             Toast.makeText(this, "Made admin", Toast.LENGTH_SHORT).show();
-            postSystemMessage(finalName + " is now an admin");
-            postAuditLog("promote_admin", finalName);
         } else {
             FirebaseUtils.getGroupsRef().child(groupId).child("admins").child(uid).removeValue();
             Toast.makeText(this, "Admin revoked", Toast.LENGTH_SHORT).show();
-            postSystemMessage(finalName + " is no longer an admin");
-            postAuditLog("revoke_admin", finalName);
         }
+        final String evPhoto = memberPhoto(uid);   // v1331: avatar on the admin chip too
+        withMemberName(uid, name, n -> {
+            postSystemMessage(n + (promote ? " is now an admin" : " is no longer an admin"), uid, evPhoto);
+            postAuditLog(promote ? "promote_admin" : "revoke_admin", n);
+        });
+    }
+
+    /** v1331: photo of a current member for the event-chip avatar (null when unknown). */
+    @Nullable private String memberPhoto(String uid) {
+        for (GroupMemberAdapter.MemberItem m : members) {
+            if (uid.equals(m.uid)) {
+                return (m.photoUrl != null && !m.photoUrl.isEmpty()) ? m.photoUrl : m.thumbUrl;
+            }
+        }
+        return null;
     }
 
     private void confirmRemoveMember(String uid) {
@@ -967,6 +1003,7 @@ public class GroupInfoActivity extends AppCompatActivity {
         for (GroupMemberAdapter.MemberItem m : members)
             if (uid.equals(m.uid)) { name = m.name; break; }
         final String finalName = name;
+        final String evPhoto = memberPhoto(uid);   // v1331: grab before the member row disappears
         com.callx.app.utils.AlertDialogStyler.showReusableConfirm(this,
                 "group_info_remove_member", com.callx.app.utils.AlertDialogStyler.DialogSize.DEFAULT,
                 "Remove " + name + "?", name + " will be removed from this group.",
@@ -995,14 +1032,7 @@ public class GroupInfoActivity extends AppCompatActivity {
                     com.callx.app.utils.PushNotify.notifyGroupKeyRotate(groupId, uid);
 
                     // System message
-                    DatabaseReference sysRef = FirebaseUtils.getGroupMessagesRef(groupId).push();
-                    Map<String, Object> sys = new HashMap<>();
-                    sys.put("id",        sysRef.getKey());
-                    sys.put("senderId",  "system");
-                    sys.put("text",      finalName + " was removed from the group");
-                    sys.put("type",      "system");
-                    sys.put("timestamp", System.currentTimeMillis());
-                    sysRef.setValue(sys);
+                    postSystemMessage(finalName + " was removed from the group", uid, evPhoto);
                     postAuditLog("remove_member", finalName);
                     Toast.makeText(this, finalName + " removed", Toast.LENGTH_SHORT).show();
                 },
@@ -1026,7 +1056,7 @@ public class GroupInfoActivity extends AppCompatActivity {
                     groupName = newName;
                     tvGroupName.setText(newName);
                     FirebaseUtils.getGroupsRef().child(groupId).child("name").setValue(newName);
-                    postSystemMessage(FirebaseUtils.getCurrentName() + " changed the group name to \"" + newName + "\"");
+                    postSystemMessage(actorName() + " changed the group name to \"" + newName + "\"");
                     postAuditLog("rename", newName);
                     Toast.makeText(this, "Group renamed", Toast.LENGTH_SHORT).show();
                 })
@@ -1039,7 +1069,7 @@ public class GroupInfoActivity extends AppCompatActivity {
         String desc = etDescEdit.getText().toString().trim();
         FirebaseUtils.getGroupsRef().child(groupId).child("description").setValue(desc);
         tvGroupDesc.setText(desc.isEmpty() ? "Tap to add description" : desc);
-        postSystemMessage(FirebaseUtils.getCurrentName() + " changed the group description");
+        postSystemMessage(actorName() + " changed the group description");
         postAuditLog("description_change", desc);
         Toast.makeText(this, "Description saved", Toast.LENGTH_SHORT).show();
     }
@@ -1086,7 +1116,7 @@ public class GroupInfoActivity extends AppCompatActivity {
                                                 Toast.LENGTH_LONG).show();
                                     }
                                 });
-                        postSystemMessage(FirebaseUtils.getCurrentName() + " changed the group icon");
+                        postSystemMessage(actorName() + " changed the group icon");
                         postAuditLog("icon_change", "");
                         Toast.makeText(GroupInfoActivity.this, "Icon updated", Toast.LENGTH_SHORT).show();
                     }
@@ -1114,7 +1144,7 @@ public class GroupInfoActivity extends AppCompatActivity {
         for (GroupMemberAdapter.MemberItem m : members) excludedUids.add(m.uid);
 
         AddGroupMembersBottomSheet sheet = AddGroupMembersBottomSheet.newInstance(groupId, excludedUids);
-        sheet.setListener((addedUids, addedNames) -> {
+        sheet.setListener((addedUids, addedNames, addedPhotos) -> {
             // Single combined system-message line, WhatsApp-style, instead
             // of one line per person added.
             String who;
@@ -1127,7 +1157,8 @@ public class GroupInfoActivity extends AppCompatActivity {
                         + " and " + (addedNames.size() - 2) + " other"
                         + (addedNames.size() - 2 == 1 ? "" : "s");
             }
-            postSystemMessage(FirebaseUtils.getCurrentName() + " added " + who);
+            final boolean single = addedUids.size() == 1;   // v1332: avatar only for a single add; photo comes from the sheet (no extra read)
+            postSystemMessage(actorName() + " added " + who, single ? addedUids.get(0) : null, single ? addedPhotos.get(0) : null);
 
             // WHATSAPP-LEVEL FIX: nudge everyone (including the new member)
             // to run ensureGroupCrypto() right away — existing members then
@@ -1278,7 +1309,7 @@ public class GroupInfoActivity extends AppCompatActivity {
     }
 
     private void doLeaveGroup() {
-        String myName = FirebaseUtils.getCurrentName();
+        String myName = actorName();
         Map<String, Object> upd = new HashMap<>();
         upd.put("groups/"    + groupId + "/members/" + currentUid, null);
         upd.put("groups/"    + groupId + "/admins/"  + currentUid, null);

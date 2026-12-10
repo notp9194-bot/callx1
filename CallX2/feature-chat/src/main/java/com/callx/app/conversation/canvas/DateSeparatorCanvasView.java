@@ -9,6 +9,7 @@ import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
@@ -32,8 +33,8 @@ import com.callx.app.utils.ChatThemeManager;
  * onCreateViewHolder/onBindViewHolder and lets this row recycle as a
  * plain View like every other holder in the list.
  *
- * Visuals match bg_date_chip.xml exactly: solid #3A3A4A fill, 10dp corner
- * radius, white 11sp bold centered text, 12dp/3dp chip padding, 10dp/10dp
+ * Visuals match bg_date_chip.xml exactly: solid #3A3A4A fill, 8dp corner
+ * radius (v1331: WhatsApp-style, all chips), white medium-weight centered text, 12dp/3dp chip padding, 10dp/10dp
  * outer top/bottom padding — all baked in as constants below since the
  * chip's look never varies at runtime (only the label text changes).
  *
@@ -49,18 +50,19 @@ import com.callx.app.utils.ChatThemeManager;
 public class DateSeparatorCanvasView extends View {
 
     private static final float OUTER_PAD_V_DP = 10f;
+    /** v1330: event chips (join/leave/settings/admin — no side rules) sit closer so consecutive events read as one group. */
+    private static final float OUTER_PAD_V_COMPACT_DP = 4f;
     private static final float CHIP_PAD_H_DP = 12f;
     private static final float CHIP_PAD_V_DP = 3f;
-    private static final float CHIP_RADIUS_DP = 10f;
-    private static final float TEXT_SP = 12f;
+    private static final float CHIP_RADIUS_DP = 8f;   // v1331: WhatsApp-style 8dp rounded-rect (was 10dp ~pill)
+    private static final float TEXT_SP = 12.5f;
     // Dark theme: solid #3A3A4A + white text (unchanged). Light theme: soft
     // white pill + muted slate text, like WhatsApp's light system chips.
     private static final int CHIP_COLOR_DARK = 0xFF3A3A4A;
     private static final int TEXT_COLOR_DARK = Color.WHITE;
-    // Light theme: the old near-white fill vanished on a white/light wallpaper. Now a soft slate
-    // tint + hairline border + darker text so the pill is clearly visible on any light background.
-    private static final int CHIP_COLOR_LIGHT = 0xFFE4EAEE;
-    private static final int CHIP_BORDER_LIGHT = 0x33455A64;
+    // Light theme: the old near-white fill vanished on a white/light wallpaper. v1331: a slightly deeper
+    // slate tint carries the chip on its own (no hairline border -> one draw call less per row).
+    private static final int CHIP_COLOR_LIGHT = 0xFFD9E1E6;
     private static final int TEXT_COLOR_LIGHT = 0xFF37474F;
     // Long system lines wrap onto extra lines; the chip never grows wider than this share of the row.
     private static final float MAX_CHIP_WIDTH_FRACTION = 0.85f;
@@ -82,15 +84,18 @@ public class DateSeparatorCanvasView extends View {
     private static final TextPaint TEXT = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint CHIP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint RULE = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final Paint CHIP_BORDER = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint AVATAR = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final RectF SCRATCH = new RectF();
     private static final Paint.FontMetrics FM = new Paint.FontMetrics();
     private static final Matrix SHADER_MATRIX = new Matrix();
+    // v1332: one position-independent BitmapShader per avatar bitmap, shared by every row (scale/crop baked in, drawn via
+    // translate) -> no per-row/per-attach shader allocation, no per-geometry re-matrix. Tiny LRU: 24dp-tier bitmaps only.
+    private static final LruCache<Bitmap, BitmapShader> AVATAR_SHADERS = new LruCache<>(12);
+    private static BitmapShader sAvatarShaderSet;   // shader currently set on AVATAR (skip the redundant native setShader)
     private static final LruCache<String, Float> LABEL_WIDTH = new LruCache<>(64);
     private static final LruCache<String, Wrapped> WRAPPED = new LruCache<>(24);
     private static float sMetricsKey = -1f;
-    private static int sOuterPadV, sPadH, sPadV, sRadius, sAvatarD, sAvatarGap;
+    private static int sOuterPadV, sOuterPadVCompact, sPadH, sPadV, sRadius, sAvatarD, sAvatarGap;
     private static int sRulePadH, sRulePadV, sRuleInset, sRuleGap;
     private static float sLineHeight, sAscent;
     private static boolean sThemeApplied = false, sThemeDark = true;
@@ -108,6 +113,7 @@ public class DateSeparatorCanvasView extends View {
         sMetricsKey = key;
         float d = dm.density;
         sOuterPadV = (int) (OUTER_PAD_V_DP * d);
+        sOuterPadVCompact = (int) (OUTER_PAD_V_COMPACT_DP * d);
         sPadH = (int) (CHIP_PAD_H_DP * d);
         sPadV = (int) (CHIP_PAD_V_DP * d);
         sRadius = (int) (CHIP_RADIUS_DP * d);
@@ -118,17 +124,20 @@ public class DateSeparatorCanvasView extends View {
         sRuleInset = Math.round(RULE_EDGE_INSET_DP * d);
         sRuleGap = Math.round(RULE_GAP_DP * d);
         CHIP.setStyle(Paint.Style.FILL);
-        CHIP_BORDER.setStyle(Paint.Style.STROKE);
-        CHIP_BORDER.setStrokeWidth(Math.max(1f, d));
         AVATAR.setStyle(Paint.Style.FILL);
         RULE.setStyle(Paint.Style.STROKE);
         RULE.setStrokeWidth(Math.max(1f, RULE_STROKE_DP * d));
         RULE.setStrokeCap(Paint.Cap.ROUND);
-        TEXT.setFakeBoldText(true);
+        // v1331: real medium weight instead of fake-bold (fake bold = extra stroke pass + heavier than WhatsApp).
+        TEXT.setFakeBoldText(false);
+        TEXT.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         TEXT.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, TEXT_SP, dm));
         TEXT.getFontMetrics(FM);
         sAscent = FM.ascent;
         sLineHeight = (float) Math.ceil(FM.descent - FM.ascent);
+        AVATAR_SHADERS.evictAll();   // crop matrix depends on the avatar px size
+        sAvatarShaderSet = null;
+        AVATAR.setShader(null);
         LABEL_WIDTH.evictAll();   // widths depend on the text size
         WRAPPED.evictAll();
     }
@@ -141,7 +150,6 @@ public class DateSeparatorCanvasView extends View {
         sThemeDark = dark;
         int text = dark ? TEXT_COLOR_DARK : TEXT_COLOR_LIGHT;
         CHIP.setColor(dark ? CHIP_COLOR_DARK : CHIP_COLOR_LIGHT);
-        CHIP_BORDER.setColor(CHIP_BORDER_LIGHT);
         TEXT.setColor(text);
         RULE.setColor((text & 0x00FFFFFF) | (RULE_ALPHA << 24));
     }
@@ -149,9 +157,9 @@ public class DateSeparatorCanvasView extends View {
     // ── Per-instance state (kept to the bare minimum) ────────────────────────
     private String label = "";
     private boolean showRules = false;
+    // v1331: event chips sit compact next to other chips, but get full spacing next to real message bubbles.
+    private boolean gapTop = false, gapBottom = false;
     @Nullable private Bitmap avatarBitmap;
-    @Nullable private BitmapShader avatarShader;
-    @Nullable private Bitmap lastShaderBitmap;
 
     // Content (depends on label / avatar / rules / width) — rebuilt only when one of those changes.
     private boolean contentValid = false;
@@ -162,7 +170,6 @@ public class DateSeparatorCanvasView extends View {
 
     // Geometry (depends on content) — computed once, then onDraw is just a handful of draw calls.
     private boolean geomValid = false;
-    private int geomVersion = 0, shaderGeomVersion = -1;
     private float chipL, chipT, chipR, chipB, chipRadius;
     private float textX, textBaseline;           // single-line
     private float wrapX, wrapY;                  // wrapped layout origin
@@ -200,7 +207,7 @@ public class DateSeparatorCanvasView extends View {
         final int h = getMeasuredHeight();
         if (w > 0 && h > 0) {
             ensureContent(w);
-            if (sOuterPadV + Math.round(chipH) + sOuterPadV == h) {
+            if (outerPadTop() + outerPadBottom() + Math.round(chipH) == h) {
                 invalidate();
                 return;
             }
@@ -222,6 +229,33 @@ public class DateSeparatorCanvasView extends View {
         Bitmap next = (bitmap != null && !bitmap.isRecycled()) ? bitmap : null;
         if (next == avatarBitmap) return;
         avatarBitmap = next;
+        if (next != null) shaderFor(next);   // v1333: warm at bind, not in onDraw
+        onContentChanged();
+    }
+
+    /**
+     * v1332: one-shot bind for event chips (security / system rows): label + avatar + gaps in a single content
+     * invalidation instead of 3-4 setter round-trips per bind. Zero-allocation; no-op when nothing changed.
+     */
+    public void bindEvent(@Nullable String text, @Nullable Bitmap bitmap, boolean top, boolean bottom) {
+        final String nextLabel = text != null ? text : "";
+        final Bitmap nextAvatar = (bitmap != null && !bitmap.isRecycled()) ? bitmap : null;
+        if (!showRules && nextAvatar == avatarBitmap && top == gapTop && bottom == gapBottom
+                && nextLabel.equals(label)) return;
+        showRules = false;
+        label = nextLabel;
+        avatarBitmap = nextAvatar;
+        if (nextAvatar != null) shaderFor(nextAvatar);   // v1333: warm at bind, not in onDraw
+        gapTop = top;
+        gapBottom = bottom;
+        onContentChanged();
+    }
+
+    /** Event chips only: true = full outer spacing on that side (neighbour is a bubble). No-op when unchanged. */
+    public void setGaps(boolean top, boolean bottom) {
+        if (top == gapTop && bottom == gapBottom) return;
+        gapTop = top;
+        gapBottom = bottom;
         onContentChanged();
     }
 
@@ -242,6 +276,8 @@ public class DateSeparatorCanvasView extends View {
         invalidate();
     }
 
+    private int outerPadTop() { return (showRules || gapTop) ? sOuterPadV : sOuterPadVCompact; }
+    private int outerPadBottom() { return (showRules || gapBottom) ? sOuterPadV : sOuterPadVCompact; }
     private int padH() { return showRules ? sRulePadH : sPadH; }
     private int padV() { return showRules ? sRulePadV : sPadV; }
 
@@ -291,15 +327,14 @@ public class DateSeparatorCanvasView extends View {
     private void ensureGeometry(int viewWidth) {
         if (geomValid) return;
         geomValid = true;
-        geomVersion++;
         boolean hasAvatar = avatarBitmap != null;
         float avatarSpace = hasAvatar ? sAvatarD + sAvatarGap : 0f;
         float chipW = textW + padH() * 2f + avatarSpace;
         chipL = (viewWidth - chipW) / 2f;
-        chipT = sOuterPadV;
+        chipT = outerPadTop();
         chipR = chipL + chipW;
         chipB = chipT + chipH;
-        chipRadius = showRules ? chipH / 2f : sRadius;
+        chipRadius = sRadius;
         if (hasAvatar) {
             avL = chipL + padH();
             avT = chipT + (chipH - sAvatarD) / 2f;
@@ -336,7 +371,7 @@ public class DateSeparatorCanvasView extends View {
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int width = View.MeasureSpec.getSize(widthMeasureSpec);
         ensureContent(width);
-        int height = sOuterPadV + Math.round(chipH) + sOuterPadV;
+        int height = outerPadTop() + outerPadBottom() + Math.round(chipH);
         setMeasuredDimension(width, resolveSize(height, heightMeasureSpec));
     }
 
@@ -353,11 +388,6 @@ public class DateSeparatorCanvasView extends View {
 
         SCRATCH.set(chipL, chipT, chipR, chipB);
         canvas.drawRoundRect(SCRATCH, chipRadius, chipRadius, CHIP);
-        if (!sThemeDark) {
-            float inset = CHIP_BORDER.getStrokeWidth() / 2f;
-            SCRATCH.inset(inset, inset);
-            canvas.drawRoundRect(SCRATCH, Math.max(0f, chipRadius - inset), Math.max(0f, chipRadius - inset), CHIP_BORDER);
-        }
 
         if (avatarBitmap != null) drawAvatar(canvas);
 
@@ -371,36 +401,33 @@ public class DateSeparatorCanvasView extends View {
         }
     }
 
-    /** Center-cropped circular blit; the BitmapShader is built once per bitmap, re-matrixed only if the geometry moved. */
-    private void drawAvatar(Canvas canvas) {
-        Bitmap bmp = avatarBitmap;
-        if (bmp == null || bmp.isRecycled()) return;
-        SCRATCH.set(avL, avT, avL + sAvatarD, avT + sAvatarD);
-        if (avatarShader == null || lastShaderBitmap != bmp) {
-            avatarShader = new BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            lastShaderBitmap = bmp;
-            shaderGeomVersion = -1;
-        }
-        if (shaderGeomVersion != geomVersion) {
-            float scale = Math.max(sAvatarD / (float) bmp.getWidth(), sAvatarD / (float) bmp.getHeight());
-            float dx = avL - (bmp.getWidth() * scale - sAvatarD) / 2f;
-            float dy = avT - (bmp.getHeight() * scale - sAvatarD) / 2f;
-            SHADER_MATRIX.reset();
+    /** v1333: shared per-bitmap shader (scale/crop only). Called at bind time so the first onDraw never allocates. */
+    private static BitmapShader shaderFor(Bitmap bmp) {
+        BitmapShader sh = AVATAR_SHADERS.get(bmp);
+        if (sh == null) {
+            sh = new BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            final float scale = Math.max(sAvatarD / (float) bmp.getWidth(), sAvatarD / (float) bmp.getHeight());
             SHADER_MATRIX.setScale(scale, scale);
-            SHADER_MATRIX.postTranslate(dx, dy);
-            avatarShader.setLocalMatrix(SHADER_MATRIX);
-            shaderGeomVersion = geomVersion;
+            SHADER_MATRIX.postTranslate(-(bmp.getWidth() * scale - sAvatarD) / 2f,
+                                        -(bmp.getHeight() * scale - sAvatarD) / 2f);
+            sh.setLocalMatrix(SHADER_MATRIX);
+            AVATAR_SHADERS.put(bmp, sh);
         }
-        AVATAR.setShader(avatarShader);
-        canvas.drawOval(SCRATCH, AVATAR);
+        return sh;
     }
 
-    @Override
-    protected void onDetachedFromWindow() {
-        super.onDetachedFromWindow();
-        // Recycled rows must not pin a (possibly large) avatar bitmap or shader while detached.
-        avatarShader = null;
-        lastShaderBitmap = null;
-        shaderGeomVersion = -1;
+    /**
+     * Center-cropped circular blit. v1332: the shader is shared per bitmap (see AVATAR_SHADERS) and carries only the
+     * scale/crop, so the row's position is applied with a translate pair — nothing is allocated or re-matrixed per draw.
+     */
+    private void drawAvatar(Canvas canvas) {
+        final Bitmap bmp = avatarBitmap;
+        if (bmp == null || bmp.isRecycled()) return;
+        final BitmapShader sh = shaderFor(bmp);   // already warmed at bind time -> plain cache hit, no allocation in onDraw
+        if (sAvatarShaderSet != sh) { AVATAR.setShader(sh); sAvatarShaderSet = sh; }
+        SCRATCH.set(0f, 0f, sAvatarD, sAvatarD);
+        canvas.translate(avL, avT);
+        canvas.drawOval(SCRATCH, AVATAR);
+        canvas.translate(-avL, -avT);
     }
 }

@@ -129,7 +129,7 @@ final class FileBubbleRenderer {
         int hPad = Math.round(MessageBubbleCanvasView.H_PADDING_DP * host.density);
         int vPad = Math.round(MessageBubbleCanvasView.AUDIO_MUSIC_VPAD_DP * host.density);
         int replyGap = host.hasReply ? Math.round(MessageBubbleCanvasView.REPLY_GAP_TO_MESSAGE_DP * host.density) : 0;
-        float top  = host.bubbleTop + host.replyBoxHeight + replyGap + vPad;
+        float top  = host.bubbleTop + host.headH + replyGap + vPad;
         float left = host.bubbleRect.left + Math.round(ICON_LEFT_DP * host.density);
         float rowPad  = MessageBubbleCanvasView.FILE_ROW_PAD_DP * host.density;
         float iconCol = MessageBubbleCanvasView.FILE_ICON_COL_DP * host.density;

@@ -204,7 +204,7 @@ public class GroupMemberAdapter extends RecyclerView.Adapter<GroupMemberAdapter.
 
         // Role badge
         boolean showBadge = "admin".equals(m.role) || "creator".equals(m.role);
-        h.identityView.setBadge(showBadge ? ("creator".equals(m.role) ? "Creator" : "Admin") : null);
+        h.identityView.setBadge(showBadge ? ("creator".equals(m.role) ? "Owner" : "Admin") : null);
 
         // Online dot + last seen / status
         bindStatus(h, m);

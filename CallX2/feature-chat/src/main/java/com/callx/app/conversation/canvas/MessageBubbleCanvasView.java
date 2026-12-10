@@ -1327,7 +1327,42 @@ public class MessageBubbleCanvasView extends View {
         final float size = sp2pxStatic(GROUP_SENDER_TEXT_SP);
         com.callx.app.utils.AppBgExecutor.execute(() -> {
             try { GroupSenderTextMetrics.warm(copy, size); } catch (Throwable ignored) {}
+            try { prebakeGroupPills(); } catch (Throwable ignored) {}
         });
+    }
+
+    private static volatile float sPillsBakedFor = -1f;
+
+    /**
+     * v1335: rasterise every (palette colour x role) role pill off the main thread (once per text size), with the
+     * exact geometry layoutGroupBadge() will ask for, so the first scroll only ever hits the cache.
+     */
+    static void prebakeGroupPills() {
+        final float badgeSize = sp2pxStatic(GROUP_BADGE_TEXT_SP);
+        if (sPillsBakedFor == badgeSize) return;
+        final android.util.DisplayMetrics dm = sAppMetrics != null ? sAppMetrics
+                : android.content.res.Resources.getSystem().getDisplayMetrics();
+        final float d = dm.density;
+        final TextPaint np = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        np.setTextSize(sp2pxStatic(GROUP_SENDER_TEXT_SP));
+        np.setTypeface(Typeface.DEFAULT_BOLD);
+        final Paint.FontMetrics nfm = new Paint.FontMetrics();
+        np.getFontMetrics(nfm);
+        final int nameTextH = Math.round(nfm.descent - nfm.ascent);
+        final TextPaint bp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        bp.setTextSize(badgeSize);
+        bp.setTypeface(Typeface.DEFAULT_BOLD);
+        final Paint.FontMetrics bfm = new Paint.FontMetrics();
+        bp.getFontMetrics(bfm);
+        final float padH = GROUP_BADGE_PAD_H_DP * d;
+        final float pillH = Math.min((bfm.descent - bfm.ascent) + 2f * GROUP_BADGE_PAD_V_DP * d, (float) nameTextH);
+        final byte[] roles = { GroupSenderTextMetrics.ROLE_ADMIN, GroupSenderTextMetrics.ROLE_CREATOR };
+        final String[] labels = { GroupSenderTextMetrics.ROLE_LABEL[GroupSenderTextMetrics.ROLE_ADMIN],
+                                  GroupSenderTextMetrics.ROLE_LABEL[GroupSenderTextMetrics.ROLE_CREATOR] };
+        final float[] widths = { bp.measureText(labels[0]) + 2f * padH, bp.measureText(labels[1]) + 2f * padH };
+        GroupBadgePillCache.prebake(bp, GROUP_SENDER_NAME_PALETTE, roles, labels, widths, pillH,
+                pillH / 2f - (bfm.ascent + bfm.descent) / 2f, padH, GROUP_BADGE_BG_ALPHA);
+        sPillsBakedFor = badgeSize;
     }
 
     public static void precomputeTextLayoutIfPossible(String text, boolean deleted, String senderId) {
@@ -2208,12 +2243,22 @@ public class MessageBubbleCanvasView extends View {
         return Math.round((isMedia || isMediaGroup ? MEDIA_TIGHT_INSET_DP : REPLY_MARGIN_DP) * density);
     }
     int replyBoxHeight = 0;
+    /** v1335: Telegram-style name row INSIDE the bubble (top band). nameInH = band height (0 when not inside);
+     *  headH = nameInH + replyBoxHeight = everything above the bubble's content (all content tops key on it). */
+    boolean nameInside = false;
+    int nameInH = 0;
+    int headH = 0;
+    static final float NAME_IN_TOP_PAD_DP = 6f;
+    static final float NAME_IN_GAP_DP = 3f;
+    private float groupNameX = 0f;                       // x of the name text (inside: bubble left + hPad)
 
     /** v1322: plain-text bubble under a reply box: the box's own 4dp bottom margin is the only gap (WhatsApp-style). */
     static final float REPLY_TEXT_TOP_PAD_DP = 4f;
     /** v1322: text-block top pad. 4dp below a reply box, normal vPad (8dp) otherwise. */
     private int textTopPadPx() {
-        return hasReply ? Math.round(REPLY_TEXT_TOP_PAD_DP * density) : Math.round(V_PADDING_DP * density);
+        if (hasReply) return Math.round(REPLY_TEXT_TOP_PAD_DP * density);
+        if (nameInside) return 0;   // v1335: the name band already carries the top pad
+        return Math.round(V_PADDING_DP * density);
     }
     /** v1322: extra box->text gap for plain-text bubbles (0; was REPLY_GAP_TO_MESSAGE_DP = 2dp). */
     private int textReplyGapPx() { return 0; }
@@ -2760,6 +2805,7 @@ public class MessageBubbleCanvasView extends View {
     private float groupBadgeTextY = 0f;
     private int groupBadgeGeomW = -1;
     private float groupBadgeGeomLeft = Float.NaN;
+    private float groupBadgeGeomRight = Float.NaN;   // v1334: pill is right-aligned to the bubble edge, so its geometry keys on it
     // v1131: what is actually drawn in the name slot — the full name, or its width-capped "Nam…" form (long
     // names no longer hide the pill). Resolved in layoutGroupBadge() from the process-wide ellipsize cache.
     private String groupNameShown = "";
@@ -2770,10 +2816,6 @@ public class MessageBubbleCanvasView extends View {
     // v1130: name + pill recorded once into their own small RenderNode; every overlay redraw (footer tick,
     // seen-by, reactions, highlight...) replays it instead of re-shaping the name glyphs + pill each time.
     // Re-recorded only when the label / role / colour or the row's geometry actually changed.
-    private android.graphics.RenderNode groupNameNode;
-    private boolean groupNameNodeDirty = true;
-    private int groupNameNodeW = -1, groupNameNodeH = -1;
-    private float groupNameNodeLeft = Float.NaN, groupNameNodeBaseY = Float.NaN;
     // Small fixed palette of visually-distinguishable colors used for
     // per-member group-sender names (WhatsApp-style) — same uid always
     // maps to the same palette entry for the life of the process (see
@@ -3641,7 +3683,7 @@ public class MessageBubbleCanvasView extends View {
         readMoreRect.setEmpty();
         final int hPad = Math.round(H_PADDING_DP * density);
         final int vPad = Math.round(V_PADDING_DP * density);
-        final float textBlockTop = bubbleTop + replyBoxHeight + textReplyGapPx() + textTopPadPx();   // v1322
+        final float textBlockTop = bubbleTop + headH + textReplyGapPx() + textTopPadPx();   // v1322
         if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();   // v893
         // v891: the node holds the "Read more" glyphs, but the tap rect is per-view live state -> set it without drawing.
         if (hasLongText) layoutReadMoreRect(bubbleLeft + hPad, textBlockTop + textLayout.getHeight());
@@ -8242,17 +8284,31 @@ public class MessageBubbleCanvasView extends View {
      * The pill lives in the overlay layer: a change never re-records the cached bubble node.
      */
     public void setGroupSenderRole(byte role) {
+        if (!applyRoleFields(role)) return;
+        if (hasGroupSender) { if (requestLayoutIfSizeChanged()) invalidate(); else invalidateOverlay(); } // pill width can widen the bubble
+    }
+
+    /** Role state only (no layout / invalidate). @return true if the role changed. */
+    private boolean applyRoleFields(byte role) {
         if (role < GroupSenderTextMetrics.ROLE_NONE || role >= GroupSenderTextMetrics.ROLE_LABEL.length) {
             role = GroupSenderTextMetrics.ROLE_NONE;
         }
-        if (role == this.groupSenderRole) return;
+        if (role == this.groupSenderRole) return false;
         this.groupSenderRole = role;
         this.groupSenderBadge = GroupSenderTextMetrics.ROLE_LABEL[role];
         this.groupSenderBadgeTextW = GroupSenderTextMetrics.badgeWidth(groupBadgeTextPaint, role);
         groupBadgeGeomValid = false;
-        groupNameNodeDirty = true;
         if (role != GroupSenderTextMetrics.ROLE_NONE) applyGroupBadgeColors();
-        if (hasGroupSender) invalidateOverlay();
+        return true;
+    }
+
+    /**
+     * v1335: name + uid + role in ONE call = one size-signature pass / one invalidate per bind
+     * (setGroupSender + setGroupSenderRole used to each hash the whole bubble signature).
+     */
+    public void setGroupSender(@Nullable String name, @Nullable String senderUid, byte role) {
+        final boolean roleChanged = applyRoleFields(role);
+        setGroupSenderInternal(name, senderUid, roleChanged);
     }
 
     /** v1129: pill colours follow the name colour — resolved when either changes, not on every draw. */
@@ -8260,7 +8316,6 @@ public class MessageBubbleCanvasView extends View {
         final int nameColor = groupSenderPaint.getColor();
         groupBadgeBgPaint.setColor((nameColor & 0x00FFFFFF) | (GROUP_BADGE_BG_ALPHA << 24));
         groupBadgeTextPaint.setColor(nameColor);
-        groupNameNodeDirty = true;
     }
 
     /**
@@ -8272,11 +8327,15 @@ public class MessageBubbleCanvasView extends View {
      *                  pseudo-label, which has no real member behind it).
      */
     public void setGroupSender(@Nullable String name, @Nullable String senderUid) {
+        setGroupSenderInternal(name, senderUid, false);
+    }
+
+    private void setGroupSenderInternal(@Nullable String name, @Nullable String senderUid, boolean roleChanged) {
         final boolean nextHasSender = name != null && !name.isEmpty();
         final String nextName = name != null ? name : "";
         final boolean uidChanged = !java.util.Objects.equals(this.groupSenderUid, senderUid);
         final boolean nameChanged = this.hasGroupSender != nextHasSender || !this.groupSenderName.equals(nextName);
-        if (!nameChanged && !uidChanged) return;
+        if (!nameChanged && !uidChanged && !roleChanged) return;
         final boolean hadSender = this.hasGroupSender;
         this.hasGroupSender = nextHasSender;
         this.groupSenderName = nextName;
@@ -8295,7 +8354,6 @@ public class MessageBubbleCanvasView extends View {
             if (groupSenderRole != GroupSenderTextMetrics.ROLE_NONE) applyGroupBadgeColors();
         }
         groupBadgeGeomValid = false;
-        groupNameNodeDirty = true;
         // v1129: name row is overlay-only; re-record the node only when the row appeared/disappeared
         // (height change). A different name / colour on the same row = overlay redraw.
         if (requestLayoutIfSizeChanged()) invalidate();
@@ -8314,7 +8372,6 @@ public class MessageBubbleCanvasView extends View {
         this.groupSenderRole = GroupSenderTextMetrics.ROLE_NONE;
         this.groupSenderWidth = 0f;
         groupBadgeGeomValid = false;
-        groupNameNodeDirty = true;
         if (requestLayoutIfSizeChanged()) invalidate();   // v1129: row gone = height change -> re-record
         else invalidateOverlay();
     }
@@ -9111,16 +9168,23 @@ public class MessageBubbleCanvasView extends View {
             pinnedLabelHeight = 0;
             pinnedLabelWidth = 0;
         }
+        // v1335: Telegram-style — on bubbles that draw a body, the name row lives INSIDE the bubble's top band.
+        // Bubbleless cards (contact/location/reel/view-once/seen/call/sticker/video-note) keep the old strip above.
+        nameInside = hasGroupSender && !isContact && !isLocation && !isReelShare && !isViewOnce
+                && !isSeenBubble && !isCallEntry && !isPoll && !(isMedia && (isVideoNote || isStickerBubble));
         if (hasGroupSender) {
             // v1129: static per-text-size metrics (no JNI getFontMetrics, no measureText per measure);
             // groupSenderWidth is maintained by setGroupSender() from the name-width cache.
             GroupSenderTextMetrics.ensureName(groupSenderPaint, groupSenderFmScratch);
             groupSenderTextHeight = GroupSenderTextMetrics.sNameTextH;
-            row1Height = Math.max(row1Height, groupSenderTextHeight);
+            if (!nameInside) row1Height = Math.max(row1Height, groupSenderTextHeight);
             groupSenderNameCenterOffset = GroupSenderTextMetrics.sNameCenterOff; // baseline-relative; badge pill centres on it
         } else {
             groupSenderTextHeight = 0;
         }
+        nameInH = nameInside
+                ? Math.round(NAME_IN_TOP_PAD_DP * density) + groupSenderTextHeight + Math.round(NAME_IN_GAP_DP * density)
+                : 0;
         groupBadgeGeomValid = false;
 
         int aboveExtra = 0;
@@ -9215,6 +9279,7 @@ public class MessageBubbleCanvasView extends View {
             replyBoxHeight = 0;
         }
         int replyGap = replyGapPx();
+        headH = nameInH + replyBoxHeight;   // v1335
 
         int bubbleContentWidth;
         int bubbleHeight;
@@ -9334,7 +9399,7 @@ public class MessageBubbleCanvasView extends View {
             int mediaTightVPad = Math.round(MEDIA_TIGHT_INSET_DP * density);
             final int voiceStripH = hasVoiceStrip() ? Math.round(VOICE_STRIP_HEIGHT_DP * density)
                     : (hasFooterStrip() ? Math.round(MEDIA_FOOTER_STRIP_DP * density) : 0);
-            bubbleHeight = replyBoxHeight + replyGap + mediaTightVPad + mediaH + voiceStripH + mediaTightVPad + captionBlockHeight;
+            bubbleHeight = headH + replyGap + mediaTightVPad + mediaH + voiceStripH + mediaTightVPad + captionBlockHeight;
 
         } else if (isReelShare) {
             // ── Reel-share card — bubbleless (matches legacy
@@ -9380,7 +9445,7 @@ public class MessageBubbleCanvasView extends View {
             }
 
             bubbleContentWidth = Math.max(cardW - hPad * 2, replyBoxContentWidth);
-            bubbleHeight = replyBoxHeight + replyGap + cardH;
+            bubbleHeight = headH + replyGap + cardH;
             // mediaWidthPad left at its default (-1 → falls back to hPad in
             // the shared "bubbleWidth = bubbleContentWidth + pad*2" formula
             // below), same as the contact/location cards, so bubbleWidth
@@ -9396,7 +9461,7 @@ public class MessageBubbleCanvasView extends View {
                     + CONTACT_BUTTON_HEIGHT_DP) * density);
 
             bubbleContentWidth = Math.max(cardW - hPad * 2, replyBoxContentWidth);
-            bubbleHeight = replyBoxHeight + replyGap + cardH;
+            bubbleHeight = headH + replyGap + cardH;
 
         } else if (isLocation) {
             // ── Location-share card (fixed 165dp wide, wrap_content height) ──
@@ -9448,7 +9513,7 @@ public class MessageBubbleCanvasView extends View {
             int cardH = Math.round(mapH + dividerH + addrBlockH + dividerH + btnH);
 
             bubbleContentWidth = Math.max(cardW - hPad * 2, replyBoxContentWidth);
-            bubbleHeight = replyBoxHeight + replyGap + cardH;
+            bubbleHeight = headH + replyGap + cardH;
 
         } else if (isViewOnce) {
             // ── View-once card — bubbleless, own solid colour, sized per
@@ -9509,7 +9574,7 @@ public class MessageBubbleCanvasView extends View {
             float cardH = pad * 2 + rowH + openedAtH + VO_ROW_GAP_TOP_DP * density + timeH;
 
             bubbleContentWidth = Math.max(Math.round(cardW) - hPad * 2, replyBoxContentWidth);
-            bubbleHeight = replyBoxHeight + replyGap + Math.round(cardH);
+            bubbleHeight = headH + replyGap + Math.round(cardH);
 
         } else if (isSeenBubble) {
             // ── Reel-seen / status-seen card — a 36dp circular avatar sits
@@ -9549,7 +9614,7 @@ public class MessageBubbleCanvasView extends View {
             float cardH = padTop + thumbBlockH + iconLabelRowH + nameH + timeRowH + padBottom;
 
             bubbleContentWidth = Math.max(Math.round(avatarSize + avatarGap + cardW) - hPad * 2, replyBoxContentWidth);
-            bubbleHeight = replyBoxHeight + replyGap + Math.round(Math.max(avatarSize, cardH));
+            bubbleHeight = headH + replyGap + Math.round(Math.max(avatarSize, cardH));
 
         } else if (isCallEntry) {
             // ── Call-entry pill — single row (icon + label + dot + time),
@@ -9692,7 +9757,7 @@ public class MessageBubbleCanvasView extends View {
             int footerRowH = Math.round(spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density);
 
             bubbleContentWidth = Math.min(Math.max(cardW - Math.round(padH * 2), replyBoxContentWidth), maxTextWidth);
-            bubbleHeight = replyBoxHeight + replyGap + vPad
+            bubbleHeight = headH + replyGap + vPad
                     + Math.round(pollTotalCardH)
                     + vPad + footerRowH;
 
@@ -9798,7 +9863,7 @@ public class MessageBubbleCanvasView extends View {
             // Captioned: 2dp top, then caption+footer block below (keeps the
             // old bottom spacing so caption/footer never collide).
             // Captionless: 2dp + grid + live time/tick strip (22dp, same as single media) + 2dp.
-            bubbleHeight = replyBoxHeight + replyGap + groupTight + gridH
+            bubbleHeight = headH + replyGap + groupTight + gridH
                     + (groupHasCaption ? vPad
                             : Math.round(MEDIA_FOOTER_STRIP_DP * density) + groupTight)
                     + groupCaptionBlockHeight;
@@ -9826,7 +9891,7 @@ public class MessageBubbleCanvasView extends View {
             bubbleContentWidth = Math.min(Math.max(cardW, replyBoxContentWidth), maxTextWidth);
             // v1310: no footer row - time/tick are drawn in the bottom padding, under the action button
             final int vPadF = Math.round(AUDIO_MUSIC_VPAD_DP * density);
-            bubbleHeight = replyBoxHeight + replyGap + vPadF + Math.round(contentH) + fileFooterExtraPx() + vPadF;
+            bubbleHeight = headH + replyGap + vPadF + Math.round(contentH) + fileFooterExtraPx() + vPadF;
 
         } else if (isAudio) {
             // ── Audio row (fixed-width, like the legacy ll_audio row) —
@@ -9845,11 +9910,11 @@ public class MessageBubbleCanvasView extends View {
             if (audioMusic) {
                 // v1260: no separate footer line (time/tick live on the title line) + tighter v-pad
                 final int vPadM = Math.round(AUDIO_MUSIC_VPAD_DP * density);
-                bubbleHeight = replyBoxHeight + replyGap + vPadM + audioRowHeight + vPadM;
+                bubbleHeight = headH + replyGap + vPadM + audioRowHeight + vPadM;
             } else {
                 // v1261: voice note too - time/tick ride the bottom line, so no separate footer + tighter v-pad
                 final int vPadV = Math.round(AUDIO_VOICE_VPAD_DP * density);
-                bubbleHeight = replyBoxHeight + replyGap + vPadV + audioRowHeight + vPadV;
+                bubbleHeight = headH + replyGap + vPadV + audioRowHeight + vPadV;
             }
 
         } else {
@@ -10031,13 +10096,22 @@ public class MessageBubbleCanvasView extends View {
             // When hasLongText add an extra strip for the "Read more ▼" /
             // "Read less ▲" link — placed between the text block and the footer.
             int readMoreRowH = hasLongText ? Math.round(READ_MORE_ROW_HEIGHT_DP * density) : 0;
-            bubbleHeight = replyBoxHeight + textReplyGapPx() + textTopPadPx() + textLayout.getHeight()
+            bubbleHeight = headH + textReplyGapPx() + textTopPadPx() + textLayout.getHeight()
                     + linkGapTop + linkCardHeight + vPad   // v1322: top pad is 4dp under a reply box
                     + (footerInlineWithText ? 0 : footerHeight)
                     + readMoreRowH;
         }
 
         int bubbleWidth = bubbleContentWidth + (mediaWidthPad >= 0 ? mediaWidthPad : hPad) * 2;
+        if (nameInside && !isMedia && !isMediaGroup) {
+            // v1335: bubble grows to fit [name][gap][pill] (Telegram) — capped at max width, the rest ellipsizes.
+            float rowW = groupSenderWidth;
+            if (groupSenderRole != GroupSenderTextMetrics.ROLE_NONE) {
+                rowW += GROUP_BADGE_GAP_DP * density + groupSenderBadgeTextW + 2f * GROUP_BADGE_PAD_H_DP * density;
+            }
+            final int need = (int) Math.ceil(rowW) + hPad * 2;
+            if (need > bubbleWidth) bubbleWidth = Math.min(need, maxBubbleWidth);
+        }
 
         // v33: single image/video bubbles get a small gap off the screen
         // wall (MEDIA_ROW_EDGE_MARGIN_DP) instead of sitting flush against
@@ -10058,6 +10132,11 @@ public class MessageBubbleCanvasView extends View {
                           : (edgeMargin + avatarColW + tailInset);
         bubbleTop = pinnedTopExtra;
         bubbleRect.set(bubbleLeft, bubbleTop, bubbleLeft + bubbleWidth, bubbleTop + bubbleHeight);
+        if (nameInside) { // v1335: baseline inside the bubble's top band
+            groupSenderBaselineY = bubbleTop + Math.round(NAME_IN_TOP_PAD_DP * density)
+                    + groupSenderTextHeight - GroupSenderTextMetrics.sNameDescent;
+            groupSenderNameCenterY = groupSenderBaselineY + groupSenderNameCenterOffset;
+        }
 
         // ── Group-avatar rect — bottom-aligned to the bubble's start edge,
         // sitting in the avatarColW gutter just reserved above (mirrors
@@ -10090,16 +10169,16 @@ public class MessageBubbleCanvasView extends View {
             int replyMargin = replyMarginPx();
             replyBoxRect.set(
                     bubbleLeft + replyMargin,
-                    bubbleTop + replyMargin,
+                    bubbleTop + nameInH + replyMargin,
                     bubbleLeft + bubbleWidth - replyMargin,
-                    bubbleTop + replyBoxHeight - replyMargin);
+                    bubbleTop + nameInH + replyBoxHeight - replyMargin);
         }
 
         if (isAudio && audioMusic) {
             // v1260 compact music row:   [tile 44dp][play 30dp][seekbar ........]
             //                                        [title ........ pill/size  time tick]
             final float vPadM = Math.round(AUDIO_MUSIC_VPAD_DP * density);
-            final float rowTop = bubbleTop + replyBoxHeight + replyGap + vPadM;
+            final float rowTop = bubbleTop + headH + replyGap + vPadM;
             final float rowH = Math.round(AUDIO_MUSIC_ROW_HEIGHT_DP * density);
             final float left = bubbleLeft + hPad;
             final float right = bubbleLeft + bubbleWidth - hPad;
@@ -10150,7 +10229,7 @@ public class MessageBubbleCanvasView extends View {
             // v1261 compact voice note:  [play 34][waveform ............]
             //                                      [m:ss ......... pill  time tick]
             final float vPadV = Math.round(AUDIO_VOICE_VPAD_DP * density);
-            final float rowTop = bubbleTop + replyBoxHeight + replyGap + vPadV;
+            final float rowTop = bubbleTop + headH + replyGap + vPadV;
             final float btnSize = AUDIO_BTN_SIZE_DP * density;
             final float rowGap = AUDIO_ROW_GAP_DP * density;
             final float wfH = AUDIO_WAVEFORM_HEIGHT_DP * density;
@@ -10202,7 +10281,7 @@ public class MessageBubbleCanvasView extends View {
             int mediaLeft = bubbleLeft + mediaPadH;
             int mediaWidthAvailable = bubbleWidth - mediaPadH * 2;
             int mediaWActual = Math.max(mediaW, mediaWidthAvailable);
-            float mediaTop = bubbleTop + replyBoxHeight + replyGap + mediaPadV;
+            float mediaTop = bubbleTop + headH + replyGap + mediaPadV;
             mediaRect.set(mediaLeft, mediaTop, mediaLeft + mediaWActual, mediaTop + mediaH);
             if (hasVoiceStrip()) {
                 voiceStripRect.set(mediaRect.left, mediaRect.bottom, mediaRect.right,
@@ -10226,7 +10305,7 @@ public class MessageBubbleCanvasView extends View {
         if (isReelShare) {
             int cardW = Math.round(REEL_CARD_WIDTH_DP * density);
             int cardH = Math.round(REEL_CARD_HEIGHT_DP * density);
-            float cardTop = bubbleTop + replyBoxHeight + replyGap;
+            float cardTop = bubbleTop + headH + replyGap;
             // Bubbleless — card sits flush at the bubble's own left edge,
             // same precedent as the contact-card rect below. No inset pad:
             // there's no bubbleDrawable frame behind it to inset from.
@@ -10261,7 +10340,7 @@ public class MessageBubbleCanvasView extends View {
             float topH = CONTACT_TOP_HEIGHT_DP * density;
             float dividerH = CONTACT_DIVIDER_HEIGHT_DP * density;
             float btnH = CONTACT_BUTTON_HEIGHT_DP * density;
-            float cardTop = bubbleTop + replyBoxHeight + replyGap;
+            float cardTop = bubbleTop + headH + replyGap;
             // Left-aligned to the bubble's own left edge, same precedent
             // as the reel-share card (regardless of a reply box widening
             // bubbleWidth beyond cardW).
@@ -10289,7 +10368,7 @@ public class MessageBubbleCanvasView extends View {
                     ? LOCATION_ADDRESS_PAD_TOP_DP * density + locationAddressLayout.getHeight()
                             + LOCATION_ADDRESS_PAD_BOTTOM_DP * density
                     : 0f;
-            float cardTop = bubbleTop + replyBoxHeight + replyGap;
+            float cardTop = bubbleTop + headH + replyGap;
             // Left-aligned to the bubble's own left edge, same precedent
             // as the contact/reel-share cards.
             locationCardRect.set(bubbleLeft, cardTop, bubbleLeft + cardW,
@@ -10306,15 +10385,15 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (isViewOnce) {
-            float cardTop = bubbleTop + replyBoxHeight + replyGap;
+            float cardTop = bubbleTop + headH + replyGap;
             viewOnceCardRect.set(bubbleLeft, cardTop, bubbleLeft + bubbleWidth, bubbleTop + bubbleHeight);
         }
 
         if (isSeenBubble) {
             float avatarSize = SEEN_AVATAR_SIZE_DP * density;
             float avatarGap = SEEN_AVATAR_GAP_DP * density;
-            float rowTop = bubbleTop + replyBoxHeight + replyGap;
-            float rowH = bubbleHeight - replyBoxHeight - replyGap;
+            float rowTop = bubbleTop + headH + replyGap;
+            float rowH = bubbleHeight - headH - replyGap;
 
             seenAvatarRect.set(bubbleLeft, rowTop, bubbleLeft + avatarSize, rowTop + avatarSize);
             seenCardRect.set(bubbleLeft + avatarSize + avatarGap, rowTop,
@@ -10334,7 +10413,7 @@ public class MessageBubbleCanvasView extends View {
 
         if (isMediaGroup) {
             final int groupTightL = Math.round(MEDIA_TIGHT_INSET_DP * density);
-            float gridTop = bubbleTop + replyBoxHeight + replyGap + groupTightL;
+            float gridTop = bubbleTop + headH + replyGap + groupTightL;
             layoutGroupCells(bubbleLeft + groupTightL, gridTop);
             // groupContentRect is just the grid's own bounds — the caption
             // (when present) is a separate row below it, not part of this
@@ -10358,7 +10437,7 @@ public class MessageBubbleCanvasView extends View {
 
         if (hasLinkPreview && !isMedia && !isMediaGroup && !isReelShare && !isContact && !isLocation && textLayout != null) {
             int linkGapTop = Math.round(LINK_PREVIEW_GAP_TOP_DP * density);
-            float cardTop = bubbleTop + replyBoxHeight + replyGap + textLayout.getHeight() + linkGapTop;
+            float cardTop = bubbleTop + headH + replyGap + textLayout.getHeight() + linkGapTop;
             linkCardRect.set(bubbleLeft + hPad, cardTop,
                     bubbleLeft + bubbleWidth - hPad, cardTop + linkCardHeight);
             if (linkHasThumb) {
@@ -11039,7 +11118,7 @@ public class MessageBubbleCanvasView extends View {
         } else if (isFileBubble) {
             drawFileBubbleWithOptionalCache(canvas);
         } else {
-            float textBlockTop = bubbleTop + replyBoxHeight + textReplyGapPx() + textTopPadPx();   // v1322
+            float textBlockTop = bubbleTop + headH + textReplyGapPx() + textTopPadPx();   // v1322
             canvas.save();
             canvas.translate(bubbleLeft + hPad, textBlockTop);
             textLayout.draw(canvas);
@@ -11085,7 +11164,7 @@ public class MessageBubbleCanvasView extends View {
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
         canvas.save();
-        canvas.translate(bubbleLeft + hPad, bubbleTop + replyBoxHeight + textReplyGapPx() + textTopPadPx());   // v1322
+        canvas.translate(bubbleLeft + hPad, bubbleTop + headH + textReplyGapPx() + textTopPadPx());   // v1322
         drawSearchHighlight(canvas);
         canvas.restore();
     }
@@ -11391,31 +11470,10 @@ public class MessageBubbleCanvasView extends View {
         canvas.drawText(PINNED_LABEL_TEXT, bubbleRect.right - pinnedLabelWidth, pinnedBaselineY, pinnedLabelPaint);
     }
 
+    /** v1335: drawn inline — two ops (one drawText + one drawBitmap) cost less than a per-view RenderNode
+     *  (allocation + re-record on every recycle), and a plain draw is replayed from the view's own display list. */
     private void drawGroupSenderName(Canvas canvas) {
-        if (SUPPORTS_RENDER_NODE && canvas.isHardwareAccelerated()) {
-            final int w = getWidth(), h = getHeight();
-            if (w > 0 && h > 0) {
-                if (groupNameNode == null) groupNameNode = new android.graphics.RenderNode("gname");
-                final float left = bubbleRect.left;
-                if (groupNameNodeDirty || w != groupNameNodeW || h != groupNameNodeH
-                        || left != groupNameNodeLeft || groupSenderBaselineY != groupNameNodeBaseY
-                        || !groupNameNode.hasDisplayList()) {
-                    groupNameNode.setPosition(0, 0, w, h);
-                    final android.graphics.RecordingCanvas rc = groupNameNode.beginRecording();
-                    try {
-                        drawGroupSenderNameInline(rc);
-                    } finally {
-                        groupNameNode.endRecording();
-                    }
-                    groupNameNodeDirty = false;
-                    groupNameNodeW = w; groupNameNodeH = h;
-                    groupNameNodeLeft = left; groupNameNodeBaseY = groupSenderBaselineY;
-                }
-                canvas.drawRenderNode(groupNameNode);
-                return;
-            }
-        }
-        drawGroupSenderNameInline(canvas); // software canvas / not laid out
+        drawGroupSenderNameInline(canvas);
     }
 
     private void drawGroupSenderNameInline(Canvas canvas) {
@@ -11427,10 +11485,11 @@ public class MessageBubbleCanvasView extends View {
         // iv_sender_avatar in the legacy layout.
         // Also used for the 📢 broadcast badge — the caller composes
         // whichever string applies (see setGroupSender()'s doc).
-        if (!groupBadgeGeomValid || groupBadgeGeomW != getWidth() || groupBadgeGeomLeft != bubbleRect.left) {
+        if (!groupBadgeGeomValid || groupBadgeGeomW != getWidth() || groupBadgeGeomLeft != bubbleRect.left
+                || groupBadgeGeomRight != bubbleRect.right) {
             layoutGroupBadge();
         }
-        canvas.drawText(groupNameShown, bubbleRect.left, groupSenderBaselineY, groupSenderPaint);
+        canvas.drawText(groupNameShown, groupNameX, groupSenderBaselineY, groupSenderPaint);
         if (groupSenderBadge != null) drawGroupSenderBadge(canvas);
     }
 
@@ -11459,6 +11518,7 @@ public class MessageBubbleCanvasView extends View {
         groupBadgeGeomValid = viewW > 0; // not laid out yet -> retry on the next draw
         groupBadgeGeomW = viewW;
         groupBadgeGeomLeft = bubbleRect.left;
+        groupBadgeGeomRight = bubbleRect.right;
         groupBadgeBmp = null;
         groupNameShown = groupSenderName;
         groupNameShownW = groupSenderWidth;
@@ -11469,12 +11529,16 @@ public class MessageBubbleCanvasView extends View {
         final float pillH = Math.min(textH + 2f * GROUP_BADGE_PAD_V_DP * density, (float) groupSenderTextHeight);
         final float pillW = hasPill ? groupSenderBadgeTextW + 2f * padH : 0f;
         final float gap = hasPill ? GROUP_BADGE_GAP_DP * density : 0f;
-        final float right = viewW - 4f * density;
+        // v1335: inside the bubble the row spans [bubble left + hPad, bubble right - hPad]; above-strip rows keep the old span.
+        final float inPad = nameInside ? H_PADDING_DP * density : 0f;
+        final float nameLeft = bubbleRect.left + inPad;
+        final float right = nameInside ? bubbleRect.right - inPad : viewW - 4f * density;
+        groupNameX = nameLeft;
         groupBadgeFits = false;
         if (viewW <= 0) return;
 
         // (1) long name: cap it so [name][gap][pill] stays inside the row.
-        final float avail = right - bubbleRect.left - gap - pillW;
+        final float avail = right - nameLeft - gap - pillW;
         if (hasGroupSender && groupSenderWidth > avail) {
             final GroupSenderTextMetrics.Ellipsized e =
                     GroupSenderTextMetrics.ellipsize(groupSenderPaint, groupSenderName, (int) Math.max(0f, avail));
@@ -11483,8 +11547,10 @@ public class MessageBubbleCanvasView extends View {
         }
         if (!hasPill) return;
 
-        // (2) pill
-        final float left = bubbleRect.left + groupNameShownW + gap;
+        // (2) pill — v1334 Telegram-style: role label sits at the RIGHT end of the name row (bubble's right edge);
+        // if the bubble is narrower than name + pill it simply follows the name (same fit rule as before).
+        final float afterName = nameLeft + groupNameShownW + gap;
+        final float left = Math.max(afterName, (nameInside ? right : Math.min(right, bubbleRect.right)) - pillW);
         groupBadgeFits = pillH > 0f && left + pillW <= right;
         if (!groupBadgeFits) return;
         final float cy = groupSenderNameCenterY;
@@ -11818,7 +11884,7 @@ public class MessageBubbleCanvasView extends View {
 
         SigHash sb = new SigHash();
         sb.append(sent ? '1' : '0').append(isPinned ? 'P' : '_');
-        if (hasGroupSender) sb.append('G'); // v1129: only presence affects size (name width never did) -> no string hash
+        if (hasGroupSender) sb.append('G').append(Float.floatToIntBits(groupSenderWidth)).append((int) groupSenderRole); // v1335: name row width can widen the bubble -> int mixes only, no string hash
         if (hasGroupSenderAvatar) sb.append("|GA"); // avatar-column width affects bubbleLeft/maxTextWidth — see onMeasure
         if (hasForwarded) sb.append("|F").append(forwardedText);
         if (hasReply) {

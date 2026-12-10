@@ -635,7 +635,7 @@ public class GroupSettingsActivity extends AppCompatActivity {
                     if (s < 0) s = 1;
                     tvEditPerm.setText(opts[s]);
                     saveGroupSetting("editPermission", s == 0 ? "all" : "admins");
-                    postSettingsAudit("Who can edit group info: " + opts[s], s == 1 ? "changed the settings so only admins can edit the group settings" : "changed the settings so all members can edit the group settings");
+                    postSettingsAudit("Who can edit group info: " + opts[s], s == 1 ? "changed this group's settings to allow only admins to edit group info" : "changed this group's settings to allow all members to edit group info");
                     Toast.makeText(this, "Permission updated", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Cancel", null)
@@ -871,7 +871,7 @@ public class GroupSettingsActivity extends AppCompatActivity {
         String who = (name != null && !name.isEmpty()) ? name : "An admin";
         String text = (sentence != null && !sentence.isEmpty())
                 ? who + " " + sentence
-                : who + " changed group settings: " + label;
+                : who + " changed this group's settings (" + label + ")";   // v1330: natural fallback
 
         DatabaseReference sysRef = FirebaseUtils.getGroupMessagesRef(groupId).push();
         Map<String, Object> sys = new HashMap<>();

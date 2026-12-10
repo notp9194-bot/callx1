@@ -8,6 +8,7 @@ import androidx.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 
 /**
@@ -31,7 +32,7 @@ final class GroupSenderTextMetrics {
     static final byte ROLE_ADMIN = 1;
     static final byte ROLE_CREATOR = 2;
     /** Pill text by role; index 0 = no pill. Shared constants -> setter compares by identity. */
-    static final String[] ROLE_LABEL = {null, "Admin", "Creator"};
+    static final String[] ROLE_LABEL = {null, "Admin", "Owner"}   // v1334: Telegram naming (creator == owner);
 
     private GroupSenderTextMetrics() {}
 
@@ -77,23 +78,21 @@ final class GroupSenderTextMetrics {
     // ── name widths (any thread) ─────────────────────────────────────────────
     private static final Object LOCK = new Object();
     private static final int MAX_NAMES = 2048;
-    private static final HashMap<String, Float> WIDTHS = new HashMap<>(256);
-    private static float sWidthSize = -1f;
+    private static final ConcurrentHashMap<String, Float> WIDTHS = new ConcurrentHashMap<>(256);   // v1335: lock-free reads
+    private static volatile float sWidthSize = -1f;
 
     /** Main thread. Cache hit = one uncontended lock + one map lookup, no allocation. */
     static float nameWidth(TextPaint p, String name) {
         final float s = p.getTextSize();
-        synchronized (LOCK) {
-            if (s != sWidthSize) { WIDTHS.clear(); sWidthSize = s; }
-            final Float w = WIDTHS.get(name);
-            if (w != null) return w;
+        if (s != sWidthSize) {                       // rare: font-scale change / first use
+            synchronized (LOCK) { if (s != sWidthSize) { WIDTHS.clear(); sWidthSize = s; } }
         }
+        final Float w = WIDTHS.get(name);            // hot path: no lock, no allocation
+        if (w != null) return w;
         final float v = p.measureText(name);
-        synchronized (LOCK) {
-            if (s == sWidthSize) {
-                if (WIDTHS.size() >= MAX_NAMES) WIDTHS.clear();
-                WIDTHS.put(name, v);
-            }
+        if (s == sWidthSize) {
+            if (WIDTHS.size() >= MAX_NAMES) WIDTHS.clear();
+            WIDTHS.put(name, v);
         }
         return v;
     }
@@ -167,12 +166,10 @@ final class GroupSenderTextMetrics {
             }
             for (int i = 0; i < out.length; i++) out[i] = p.measureText(todo.get(i));
         }
-        synchronized (LOCK) {
-            if (sWidthSize != textSizePx) return;
-            for (int i = 0; i < out.length; i++) {
-                if (WIDTHS.size() >= MAX_NAMES) break;
-                WIDTHS.put(todo.get(i), out[i]);
-            }
+        if (sWidthSize != textSizePx) return;
+        for (int i = 0; i < out.length; i++) {
+            if (WIDTHS.size() >= MAX_NAMES) break;
+            WIDTHS.put(todo.get(i), out[i]);
         }
     }
 }

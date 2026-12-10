@@ -4126,8 +4126,7 @@ public class MessagePagingAdapter
         if (m.senderName == null || m.senderName.isEmpty()) return;
         final boolean bc = Boolean.TRUE.equals(m.broadcast);
         if (!bc && !isGroupNameRunHead(position, m)) return;
-        cv.setGroupSender(groupSenderLabel(m), m.senderId);
-        cv.setGroupSenderRole(bc ? ROLE_NONE : groupRoleFor(m.senderId));
+        cv.setGroupSender(groupSenderLabel(m), m.senderId, bc ? ROLE_NONE : groupRoleFor(m.senderId));
     }
 
     private void bindGroupSenderOnly(@NonNull VH h, int position, @NonNull Message m) {
@@ -4144,8 +4143,7 @@ public class MessagePagingAdapter
         // re-measures only when the row's size signature actually changes.
         if (isGroup && !sent) {
             if (Boolean.TRUE.equals(m.broadcast) || isGroupNameRunHead(position, m)) {
-                cv.setGroupSender(groupSenderLabel(m), m.senderId);
-                cv.setGroupSenderRole(Boolean.TRUE.equals(m.broadcast) ? ROLE_NONE : groupRoleFor(m.senderId));
+                cv.setGroupSender(groupSenderLabel(m), m.senderId, Boolean.TRUE.equals(m.broadcast) ? ROLE_NONE : groupRoleFor(m.senderId));
             } else {
                 cv.clearGroupSender();
             }
@@ -4326,10 +4324,12 @@ public class MessagePagingAdapter
             @Override public void onItemRangeInserted(int positionStart, int itemCount) {
                 runHeadEpoch++;
                 refreshBubbleTailRow(positionStart + itemCount);
+                refreshChipAbove(positionStart - 1);
             }
             @Override public void onItemRangeRemoved(int positionStart, int itemCount) {
                 runHeadEpoch++;
                 refreshBubbleTailRow(positionStart);
+                refreshChipAbove(positionStart - 1);
             }
             @Override public void onItemRangeMoved(int fromPosition, int toPosition, int itemCount) {
                 runHeadEpoch++;
@@ -5998,6 +5998,10 @@ public class MessagePagingAdapter
                 // Tail payload: just flip the tail on this canvas bubble (redraw only).
                 if (hasTailPayload && h.canvasView != null) {
                     h.canvasView.setBubbleTailShown(isBubbleRunHead(position, m));
+                } else if (hasTailPayload && h.dateSeparatorView != null) {
+                    // v1331: a neighbour of this event chip was inserted/removed -> re-evaluate its spacing only.
+                    viewTypeOf(m);
+                    if (m.chipKind == 3 || m.chipKind == 4) applyChipGaps(h.dateSeparatorView, position);
                 }
             }
             // Every merged payload was one of the two handled above
@@ -6451,18 +6455,18 @@ public class MessagePagingAdapter
      * Dispatches on the memoized int {@link Message#chipKind} instead of a string-equals chain.
      * Date rows resolve "Today"/"Yesterday" here (bind time), so the label is never stale.
      */
-    private void bindChipRow(@NonNull VH h, @NonNull Message m) {
+    private void bindChipRow(@NonNull VH h, @NonNull Message m, int position) {
         final com.callx.app.conversation.canvas.DateSeparatorCanvasView dv = h.dateSeparatorView;
         switch (m.chipKind) {
             case 2: // date_separator
+                dv.setTag(null);   // v1332: a late avatar callback from this holder's previous system row must not land here
                 dv.setLabel(PagingDateLabels.displayLabel(m));
                 dv.setShowRules(true);
                 dv.setAvatar(null);
                 return;
             case 3: // security_event
-                dv.setLabel(m.text);
-                dv.setShowRules(false);
-                dv.setAvatar(null);
+                dv.setTag(null);
+                dv.bindEvent(m.text, null, chipGapTop(position), chipGapBottom(position));
                 return;
             case 1: { // unread_divider
                 unreadDividerBound = true;
@@ -6472,33 +6476,39 @@ public class MessagePagingAdapter
                             .getQuantityString(R.plurals.chat_unread_divider, n,
                                     java.text.NumberFormat.getInstance().format(n));
                 }
+                dv.setTag(null);
                 dv.setLabel(unreadDividerLabel);
                 dv.setShowRules(true);
                 dv.setAvatar(null);
                 return;
             }
-            default: { // 4 = system (join/leave etc.), same chip with optional member avatar
-                dv.setLabel(m.text);
-                dv.setShowRules(false);
-                String photo = (m.eventUid != null && !m.eventUid.isEmpty()) ? m.eventPhoto : null;
-                if (photo != null && !photo.isEmpty()) {
-                    final android.graphics.Bitmap l2 =
-                            com.callx.app.cache.ChatAvatarBinder.peekInline(h.itemView.getContext(), photo);
-                    if (l2 != null) {
-                        dv.setTag(null);
-                        dv.setAvatar(l2);
-                        return;
-                    }
+            default: { // 4 = system (join/leave/admin/...), same chip with optional member avatar
+                // v1332 zero-overhead avatar path: URL resolved ONCE (memoized), sync hot/L2 peek, and the whole row
+                // (label + avatar + gaps) lands in ONE bindEvent() invalidation. The hit path (the scroll case, warmed by
+                // the eventPhoto prefetch) allocates nothing; only a cold miss builds a callback + goes async.
+                final boolean gt = chipGapTop(position), gb = chipGapBottom(position);
+                final String photo = (m.eventUid != null && !m.eventUid.isEmpty()) ? m.eventPhoto : null;
+                final android.content.Context ctx = h.itemView.getContext();
+                final String url = (photo != null && !photo.isEmpty())
+                        ? com.callx.app.cache.ChatAvatarBinder.inlineUrl(ctx, photo) : null;
+                if (url == null) {
+                    dv.setTag(null);
+                    dv.bindEvent(m.text, null, gt, gb);
+                    return;
                 }
-                dv.setAvatar(null); // clear any stale bitmap from a recycled holder first
-                if (photo != null && !photo.isEmpty()) {
-                    final String expectedTag = m.eventUid + "|" + m.messageId;
-                    dv.setTag(expectedTag);
-                    com.callx.app.cache.ChatAvatarBinder.bindBitmap(h.itemView.getContext(), photo, 0L, resource -> {
-                        if (!expectedTag.equals(dv.getTag())) return; // recycled/rebound since this fetch started
-                        dv.setAvatar(resource);
-                    });
+                final android.graphics.Bitmap l2 = com.callx.app.cache.ChatAvatarBinder.peekResolved(ctx, url);
+                if (l2 != null) {
+                    dv.setTag(null);   // invalidates any older in-flight load for this recycled holder
+                    dv.bindEvent(m.text, l2, gt, gb);
+                    return;
                 }
+                dv.bindEvent(m.text, null, gt, gb);   // clears any stale bitmap from a recycled holder
+                final String expectedTag = m.messageId != null ? m.messageId : m.eventUid;   // no per-bind String concat
+                dv.setTag(expectedTag);
+                com.callx.app.cache.ChatAvatarBinder.bindResolved(ctx, url, resource -> {
+                    if (!expectedTag.equals(dv.getTag())) return; // recycled/rebound since this fetch started
+                    dv.setAvatar(resource);
+                });
             }
         }
     }
@@ -6549,7 +6559,7 @@ public class MessagePagingAdapter
         // no listener check, no string-equals chain. These holders are lean (no bubble views).
         if (h.dateSeparatorView != null) {
             viewTypeOf(m); // memoizes m.chipKind (field read after the first call)
-            bindChipRow(h, m);
+            bindChipRow(h, m, position);
             return;
         }
 
@@ -7330,6 +7340,30 @@ public class MessagePagingAdapter
         final int pb = b != null ? b.getAbsoluteAdapterPosition() : RecyclerView.NO_POSITION;
         if (pa == RecyclerView.NO_POSITION || pb == RecyclerView.NO_POSITION) return true;   // unsure -> do the full lookup
         return pos >= Math.min(pa, pb) && pos <= Math.max(pa, pb);
+    }
+
+    /** v1331: the row ABOVE an insert/remove point is an event chip -> its bottom spacing depends on the new neighbour. */
+    private void refreshChipAbove(int pos) {
+        if (pos < 0 || pos >= getItemCount()) return;
+        Message m = peek(pos);
+        if (m == null || viewTypeOf(m) != TYPE_DATE_SEPARATOR) return;
+        if (m.chipKind != 3 && m.chipKind != 4) return;
+        refreshBubbleTailRow(pos);   // reuses the cheap tail payload (handled for chip holders in the payload bind)
+    }
+
+    /** v1331: chip gap = full outer spacing unless the neighbour on that side is itself a chip row. peek(): no load hints. */
+    private boolean chipGapTop(int position) {
+        final Message prev = position > 0 ? peek(position - 1) : null;
+        return prev == null || viewTypeOf(prev) != TYPE_DATE_SEPARATOR;
+    }
+
+    private boolean chipGapBottom(int position) {
+        final Message next = position + 1 < getItemCount() ? peek(position + 1) : null;
+        return next == null || viewTypeOf(next) != TYPE_DATE_SEPARATOR;
+    }
+
+    private void applyChipGaps(@NonNull com.callx.app.conversation.canvas.DateSeparatorCanvasView dv, int position) {
+        dv.setGaps(chipGapTop(position), chipGapBottom(position));
     }
 
     private void refreshBubbleTailRow(int pos) {
@@ -10262,11 +10296,9 @@ public class MessagePagingAdapter
             // intended compact-run look; applyGroupedSpacing already tightens
             // the gap above non-head bubbles.
             if (isBroadcastMsg || isGroupNameRunHead(position, m)) {
-                cv.setGroupSender(groupSenderLabel(m), m.senderId);
-                // Admin/creator pill lives in the name row, so it follows the
-                // name's run-head gate. A broadcast row is a system-style
-                // announcement, not the member speaking — no pill.
-                cv.setGroupSenderRole(isBroadcastMsg ? ROLE_NONE : groupRoleFor(m.senderId));
+                // Admin/owner pill lives in the name row, so it follows the name's run-head gate. A broadcast
+                // row is a system-style announcement, not the member speaking — no pill. One call = one layout pass.
+                cv.setGroupSender(groupSenderLabel(m), m.senderId, isBroadcastMsg ? ROLE_NONE : groupRoleFor(m.senderId));
             } else {
                 cv.clearGroupSender(); // also drops any stale badge
             }

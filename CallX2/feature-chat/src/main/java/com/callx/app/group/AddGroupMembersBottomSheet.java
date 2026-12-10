@@ -57,7 +57,8 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
 
     /** Implemented by GroupInfoActivity to refresh its member list/UI once the batch add lands. */
     public interface Listener {
-        void onMembersAdded(List<String> addedUids, List<String> addedNames);
+        /** v1332: addedPhotos is parallel to addedUids ("" when a contact has none) — already on hand, so no extra read for the event-chip avatar. */
+        void onMembersAdded(List<String> addedUids, List<String> addedNames, List<String> addedPhotos);
     }
 
     private Listener listener;
@@ -175,9 +176,11 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
 
         List<String> addedUids = new ArrayList<>();
         List<String> addedNames = new ArrayList<>();
+        List<String> addedPhotos = new ArrayList<>();
         for (User u : allContacts) {
             if (selectedUids.contains(u.uid)) {
                 addedUids.add(u.uid);
+                addedPhotos.add(u.photoUrl != null && !u.photoUrl.isEmpty() ? u.photoUrl : (u.thumbUrl != null ? u.thumbUrl : ""));
                 addedNames.add(u.name != null && !u.name.isEmpty() ? u.name : "Member");
             }
         }
@@ -197,7 +200,7 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
         }
         FirebaseUtils.db().getReference().updateChildren(updates).addOnCompleteListener(t -> {
             if (t.isSuccessful()) {
-                onBatchAddComplete(addedUids, addedNames);   // listener still fires if the sheet was closed meanwhile
+                onBatchAddComplete(addedUids, addedNames, addedPhotos);   // listener still fires if the sheet was closed meanwhile
             } else if (isAdded()) {
                 final Exception e = t.getException();
                 Toast.makeText(requireContext(),
@@ -208,8 +211,8 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
         });
     }
 
-    private void onBatchAddComplete(List<String> addedUids, List<String> addedNames) {
-        if (listener != null) listener.onMembersAdded(addedUids, addedNames);
+    private void onBatchAddComplete(List<String> addedUids, List<String> addedNames, List<String> addedPhotos) {
+        if (listener != null) listener.onMembersAdded(addedUids, addedNames, addedPhotos);
         if (getContext() != null) {
             Toast.makeText(getContext(),
                     addedNames.size() == 1 ? addedNames.get(0) + " added"
