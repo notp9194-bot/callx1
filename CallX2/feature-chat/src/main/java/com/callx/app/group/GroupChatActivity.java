@@ -158,6 +158,112 @@ public class GroupChatActivity extends AppCompatActivity
     // down by this Activity anymore.
     private final Executor ioExecutor = com.callx.app.utils.ChatIoExecutor.get();
 
+    // ── Local-first media send perf (same building blocks the 1:1 ChatMediaController uses) ──────────────
+    /** Max-3-concurrent, network-aware upload queue. Lazy: no thread pool / NetworkCallback until media is sent. */
+    private com.callx.app.conversation.controllers.MediaUploadQueue groupUploadQueue;
+    private final java.util.Set<String> groupCancelledUploadIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Keys enqueued but whose task has not started yet (handed to the outbox worker if the screen closes first). */
+    private final java.util.Set<String> groupQueuedKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Pixel sizes the attach sheet already got from MediaStore - consumed once so Send needs no stream open. */
+    private final java.util.Map<Uri, int[]> groupKnownImageBounds = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private com.callx.app.conversation.controllers.MediaUploadQueue getGroupUploadQueue() {
+        if (groupUploadQueue == null) {
+            groupUploadQueue = new com.callx.app.conversation.controllers.MediaUploadQueue(this);
+        }
+        return groupUploadQueue;
+    }
+
+    /** Frees the queue slot of a foreground upload that reached a terminal state (success OR failure). */
+    private void groupUploadSlotDone(String key) {
+        progressGateClear(key);
+        final com.callx.app.conversation.controllers.MediaUploadQueue q = groupUploadQueue;
+        if (q != null && key != null) q.markComplete(key);
+    }
+
+    private void releaseGroupUploadQueue() {
+        final com.callx.app.conversation.controllers.MediaUploadQueue q = groupUploadQueue;
+        if (q == null) return;
+        groupUploadQueue = null;
+        // Queued-but-never-started uploads would otherwise stay "uploading" forever (the foreground mark is
+        // process-wide) - hand them to the outbox worker, which retries them.
+        for (String k : new java.util.ArrayList<>(groupQueuedKeys)) {
+            if (!groupQueuedKeys.remove(k)) continue;
+            com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(k);
+            final String id = k;
+            final android.content.Context appCtx = getApplicationContext();
+            ioExecutor.execute(() -> {
+                MessageEntity e = db.messageDao().getMessageById(id);
+                if (e != null) com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(appCtx, e);
+            });
+        }
+        q.destroy();
+    }
+
+    // v1344 PERF: progress throttle. Compressor / Cloudinary can report many times a second; every report used to be a
+    // runOnUiThread post (3 parallel uploads = a queue of messages on main). Now a report is posted only when the
+    // percent changed AND >=100 ms passed since the last posted one; stage switches and the first / final (0 / 100)
+    // report of a stage always pass.
+    private static final long PROGRESS_MIN_GAP_MS = 100L;
+    private final java.util.concurrent.ConcurrentHashMap<String, long[]> progressGate =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** true = post this progress value to the UI; gateKey = message key (or key#slot for an album cell). */
+    private boolean progressGatePass(String gateKey, int percent, int stage) {
+        final long now = android.os.SystemClock.uptimeMillis();
+        long[] g = progressGate.get(gateKey);
+        if (g == null) {
+            final long[] fresh = new long[]{percent, now, stage};
+            g = progressGate.putIfAbsent(gateKey, fresh);
+            if (g == null) return true;
+        }
+        synchronized (g) {
+            final boolean sameStage = g[2] == stage;
+            if (sameStage && g[0] == percent) return false;
+            if (sameStage && percent > 0 && percent < 100 && now - g[1] < PROGRESS_MIN_GAP_MS) return false;
+            g[0] = percent; g[1] = now; g[2] = stage;
+            return true;
+        }
+    }
+
+    private void progressGateClear(String key) {
+        if (key == null) return;
+        progressGate.remove(key);
+        final String prefix = key + "#";
+        for (String k : progressGate.keySet()) if (k.startsWith(prefix)) progressGate.remove(k);
+    }
+
+    /** Stage-aware progress straight to the adapter (compress / upload label + ring); safe from any thread. */
+    private void reportGroupUploadProgress(String key, int percent, int stage, int stagePercent) {
+        if (key == null) return;
+        final int p = Math.max(0, Math.min(100, percent));
+        final int sp = stagePercent < 0 ? -1 : Math.min(100, stagePercent);
+        if (!progressGatePass(key, p, stage)) return;
+        runOnUiThread(() -> {
+            if (pagingAdapter != null) pagingAdapter.onMediaUploadProgress(key, p, stage, sp);
+        });
+    }
+
+    private void reportGroupUploadTotalBytes(String key, long bytes) {
+        if (key == null || bytes <= 0) return;
+        runOnUiThread(() -> { if (pagingAdapter != null) pagingAdapter.onMediaUploadTotalBytes(key, bytes); });
+    }
+
+    /** Local-pending media bubble size, known BEFORE the row is inserted so the first layout pass is already right. */
+    private int[] groupLocalMediaBounds(Uri uri, boolean video) {
+        if (video) return com.callx.app.utils.VideoCompressor.readDisplayBounds(this, uri);
+        final int[] known = groupKnownImageBounds.remove(uri);
+        if (known != null && known[0] > 0 && known[1] > 0) return known;
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeStream(in, null, o);
+            return new int[]{Math.max(0, o.outWidth), Math.max(0, o.outHeight)};
+        } catch (Exception e) {
+            return new int[]{0, 0};
+        }
+    }
+
     // ── Firebase refs ──────────────────────────────────────────────────────
     private DatabaseReference  groupMessagesRef;
     // PERF ADV (#1): keep active Firebase disk sync bounded to the latest
@@ -980,6 +1086,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     @Override
     protected void onDestroy() {
+        releaseGroupUploadQueue();
         if (memberSheet != null) { memberSheet.dismiss(); memberSheet = null; }
         if (groupMoreMenu != null) groupMoreMenu.dismiss();   // v942: never leak the popup window
         chatUiEventBatcher.cancel();
@@ -1582,6 +1689,7 @@ public class GroupChatActivity extends AppCompatActivity
         pagingAdapter.setActionListener(new MessagePagingAdapter.ActionListener() {
             @Override public void onReply(Message m)               { startReply(m); }
             @Override public void onDelete(Message m)              { confirmDelete(m); }
+            @Override public void onRetry(Message m)               { retryGroupMessage(m); }
             @Override public void onReact(Message m, String emoji) { sendReaction(m, emoji); }
             @Override public void onReactionTap(Message m)         { showGroupReactedUsers(m); }
             @Override public void onStar(Message m)                { starredController.toggleStar(m); }
@@ -2033,11 +2141,12 @@ public class GroupChatActivity extends AppCompatActivity
                     @Override public void launchContactSharePicker() {}
                     @Override public void launchLocationSharePicker() {}
                     @Override public void firebasePushMessage(com.callx.app.models.Message m, String key, String preview) {}
-                    // Local-first media send — group chats don't use this path
-                    // (scope: 1:1 image sends only, see ChatMediaController).
-                    @Override public String insertLocalPendingMedia(com.callx.app.models.Message m) { return null; }
-                    @Override public void finalizeMediaMessage(com.callx.app.models.Message m, String preview) {}
-                    @Override public void markMediaFailed(String messageId) {}
+                    // Local-first media send — backed by the group's own pipeline (see uploadAndSend()).
+                    @Override public String insertLocalPendingMedia(com.callx.app.models.Message m) { return insertLocalPendingMediaGroup(m); }
+                    @Override public void finalizeMediaMessage(com.callx.app.models.Message m, String preview) {
+                        if (m != null && m.id != null) finishForegroundMediaUpload(m, preview);
+                    }
+                    @Override public void markMediaFailed(String messageId) { markGroupMediaFailed(messageId); }
                 });
 
         // ── Group Scheduled Send Controller ────────────────────────────────
@@ -3192,10 +3301,27 @@ public class GroupChatActivity extends AppCompatActivity
             java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,
             String caption, boolean isHD) {
         if (items.isEmpty()) return;
+        final String cap = caption == null || caption.isEmpty() ? null : caption;
+        if (items.size() == 1) {
+            // Single photo/video: same fast local-first bubble as 1:1 (instant bubble with correct size, queue,
+            // stage-wise progress, works offline) instead of a one-cell album.
+            final com.callx.app.conversation.controllers.RecentMediaLoader.Item it = items.get(0);
+            if (!it.isVideo && it.width > 0 && it.height > 0) {
+                if (groupKnownImageBounds.size() > 64) groupKnownImageBounds.clear();
+                groupKnownImageBounds.put(it.uri, new int[]{it.width, it.height});
+            }
+            final String t = it.isVideo ? "video" : "image";
+            uploadAndSend(it.uri, t, t, null, isHD, cap);
+            return;
+        }
         java.util.List<Uri> uris = new java.util.ArrayList<>();
-        for (com.callx.app.conversation.controllers.RecentMediaLoader.Item item : items) uris.add(item.uri);
-        uploadSequentially(uris, null, caption == null || caption.isEmpty() ? null : caption,
-                0, new java.util.ArrayList<>(), isHD);
+        if (groupKnownImageBounds.size() > 64) groupKnownImageBounds.clear();
+        for (com.callx.app.conversation.controllers.RecentMediaLoader.Item item : items) {
+            uris.add(item.uri);
+            if (!item.isVideo && item.width > 0 && item.height > 0)
+                groupKnownImageBounds.put(item.uri, new int[]{item.width, item.height});
+        }
+        uploadSequentially(uris, null, cap, 0, new java.util.ArrayList<>(), isHD);
     }
 
     private void sendText() {
@@ -4892,8 +5018,9 @@ public class GroupChatActivity extends AppCompatActivity
         final String newRole = role != null ? role : "member";
         final String prevRole = memberRoles.put(uid, newRole);
         if (role != null && uid.equals(currentUid)) applySelfRole(role);   // v1136: replaces the separate role listener
-        // Admin/creator pill: only a real change refreshes rows (restored roles make the first burst a no-op).
-        if (!newRole.equals(prevRole)) { pendingMemberLabelUids.add(uid); changed = true; }
+        // v1339: roles no longer show in bubbles -> a role change only marks the persisted snapshot dirty
+        // (no name-row rebind, no flush scheduling).
+        if (!newRole.equals(prevRole)) memberSnapDirty = true;
         // Profile (photo + missing name) checked once per uid per screen, not on every callback.
         if (profileCheckedUids.add(uid)) resolveMemberProfileIfNeeded(uid, nameMissing);
         if (changed) scheduleMembersFlush();
@@ -5617,10 +5744,8 @@ public class GroupChatActivity extends AppCompatActivity
         String newRole = wasAdmin ? "member" : "admin";
         FirebaseUtils.getGroupMembersRef(groupId).child(uid).child("role").setValue(newRole);
         memberRoles.put(uid, newRole);
-        // v1129: this local put makes the listener's echo a no-op diff, so refresh the visible name-row pills here.
-        pendingMemberLabelUids.add(uid);
+        // v1339: role isn't drawn in bubbles any more -> no visible-row refresh; just persist on next pause.
         memberSnapDirty = true;
-        scheduleMembersFlush();
         Toast.makeText(this, name + (wasAdmin ? ": admin revoked" : ": now admin 👑"),
                 Toast.LENGTH_SHORT).show();
     }
@@ -5777,10 +5902,13 @@ public class GroupChatActivity extends AppCompatActivity
                         } catch (SecurityException ignored) {}
                     }
                     if (uris.size() == 1) {
-                        Uri only = uris.get(0);
-                        String mt = getContentResolver().getType(only);
-                        boolean vid = mt != null && mt.startsWith("video");
-                        uploadAndSend(only, vid ? "video" : "image", vid ? "video" : "image", null);
+                        final Uri only = uris.get(0);
+                        // v1344: getType off the main thread
+                        ioExecutor.execute(() -> {
+                            final String mt = getContentResolver().getType(only);
+                            final boolean vid = mt != null && mt.startsWith("video");
+                            runOnUiThread(() -> uploadAndSend(only, vid ? "video" : "image", vid ? "video" : "image", null));
+                        });
                     } else {
                         com.callx.app.conversation.MultiMediaPreviewDialog.show(this, uris,
                                 (selectedUris, perItemCaptions, caption) -> uploadSequentially(
@@ -6303,10 +6431,7 @@ public class GroupChatActivity extends AppCompatActivity
             Toast.makeText(this, "Only admins can send messages in this group", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (!isOnline()) {
-            Toast.makeText(this, "No connection — media send kar'ne ke liye internet chahiye", Toast.LENGTH_LONG).show();
-            return;
-        }
+        final boolean online = isOnline();
         final String key = groupMessagesRef.push().getKey();
         if (key == null) return;
         final int startIndex = index;
@@ -6320,10 +6445,12 @@ public class GroupChatActivity extends AppCompatActivity
             pending.caption = caption;
             pending.text = caption;
         }
+        pending.mediaLocalPath = uris.get(startIndex).toString();   // lets retry / resume hand the album to the worker
         clearReply();
-        com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
+        if (online) com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
 
         ioExecutor.execute(() -> {
+            android.os.Trace.beginSection("GroupAlbum#insert");
             final java.util.List<java.util.Map<String, Object>> items = new java.util.ArrayList<>(count);
             final java.util.concurrent.ConcurrentLinkedQueue<Integer> imgQ = new java.util.concurrent.ConcurrentLinkedQueue<>();
             final java.util.concurrent.ConcurrentLinkedQueue<Integer> vidQ = new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -6339,6 +6466,11 @@ public class GroupChatActivity extends AppCompatActivity
                 cell.put("localPath", u.toString());       // own bubble decodes this meanwhile
                 cell.put("thumbUrl", u.toString());        // Glide loads image / video frame straight from the uri
                 cell.put("uploading", true);
+                if (!vid) {
+                    // Bounds-only read (known attach-sheet size first): the grid cell has its real aspect ratio on first layout.
+                    final int[] ib = groupLocalMediaBounds(u, false);
+                    if (ib != null && ib[0] > 0 && ib[1] > 0) { cell.put("width", ib[0]); cell.put("height", ib[1]); }
+                }
                 String ic = (perItemCaptions != null && i < perItemCaptions.size()) ? perItemCaptions.get(i) : null;
                 if (ic != null && !ic.isEmpty()) cell.put("caption", ic);
                 items.add(cell);
@@ -6347,6 +6479,11 @@ public class GroupChatActivity extends AppCompatActivity
             MessageEntity entity = modelToEntity(pending);
             entity.status = "uploading";
             db.messageDao().insertMessage(entity);
+            android.os.Trace.endSection();
+            if (!online) {   // one album bubble, uploaded by the worker when the network returns
+                com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(getApplicationContext(), entity, isHD);
+                return;
+            }
 
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) { handOffAlbumFailure(pending); return; }
@@ -6367,6 +6504,7 @@ public class GroupChatActivity extends AppCompatActivity
                                 ? perItemCaptions.get(startIndex + slot) : null;
                         uploadMultiItem(u, itemCaption, startIndex + slot, isHD, video, new MultiItemDone() {
                             @Override public void progress(int percent) {
+                                if (!progressGatePass(key + "#" + slot, percent, 0)) return;   // v1344 throttle
                                 runOnUiThread(() -> { if (pagingAdapter != null)
                                         pagingAdapter.onGroupItemUploadProgress(key, slot, percent); });
                             }
@@ -6419,6 +6557,7 @@ public class GroupChatActivity extends AppCompatActivity
             }
         }
         com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(key);
+        progressGateClear(key);
         if (pagingAdapter != null) {
             pagingAdapter.onMediaUploadFinished(key);
             pagingAdapter.onGroupUploadFinished(key);
@@ -6450,11 +6589,11 @@ public class GroupChatActivity extends AppCompatActivity
             com.callx.app.utils.ImageCompressor.compress(this, uri, isHD,
                 new com.callx.app.utils.ImageCompressor.Callback() {
                     @Override public void onSuccess(com.callx.app.utils.ImageCompressor.Result r) {
-                        uploadGroupImage(Uri.fromFile(r.fullFile), itemCaption, index, done);
+                        uploadGroupImage(Uri.fromFile(r.fullFile), itemCaption, index, done, r.fullWidth, r.fullHeight);
                     }
                     @Override public void onError(Exception e) {
                         android.util.Log.w("GroupChat", "Multi-image compress failed, raw upload", e);
-                        uploadGroupImage(uri, itemCaption, index, done);
+                        uploadGroupImage(uri, itemCaption, index, done, 0, 0);
                     }
                 });
             return;
@@ -6475,6 +6614,14 @@ public class GroupChatActivity extends AppCompatActivity
                                 java.util.Map<String, Object> item = new java.util.HashMap<>();
                                 item.put("url", videoUrl);
                                 item.put("mediaType", "video");
+                                if (width > 0 && height > 0) { item.put("width", width); item.put("height", height); }
+                                // compressed copy becomes the local cache file of the uploaded url (plays instantly), then temp is freed
+                                if (r.videoFile != null && videoUrl != null && !videoUrl.isEmpty()) {
+                                    final java.io.File vf = r.videoFile;
+                                    com.callx.app.utils.MediaCache.put(GroupChatActivity.this, videoUrl, Uri.fromFile(vf),
+                                            () -> com.callx.app.utils.VideoCompressor.safeDelete(vf));
+                                }
+                                com.callx.app.utils.VideoCompressor.safeDelete(r.thumbFile);
                                 if (thumbUrl != null && !thumbUrl.isEmpty()) item.put("thumbUrl", thumbUrl);
                                 if (durationMs > 0) {
                                     item.put("duration", formatDuration(durationMs));
@@ -6484,6 +6631,8 @@ public class GroupChatActivity extends AppCompatActivity
                                 done.done(item);
                             }
                             @Override public void onError(Exception e) {
+                                com.callx.app.utils.VideoCompressor.safeDelete(r.videoFile);
+                                com.callx.app.utils.VideoCompressor.safeDelete(r.thumbFile);
                                 runOnUiThread(() -> Toast.makeText(GroupChatActivity.this,
                                         "Video " + (index + 1) + " upload failed", Toast.LENGTH_SHORT).show());
                                 done.done(null);
@@ -6511,7 +6660,7 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     /** IMAGE upload of one album file — see uploadSequentially(). */
-    private void uploadGroupImage(Uri uri, String itemCaption, int index, MultiItemDone done) {
+    private void uploadGroupImage(Uri uri, String itemCaption, int index, MultiItemDone done, int w, int h) {
         com.callx.app.utils.CloudinaryUploader.upload(this, uri, "callx/image", "image",
             new com.callx.app.utils.CloudinaryUploader.UploadCallback() {
                 @Override public void onProgress(int percent) { done.progress(percent); }
@@ -6519,6 +6668,7 @@ public class GroupChatActivity extends AppCompatActivity
                     java.util.Map<String, Object> item = new java.util.HashMap<>();
                     item.put("url", r.secureUrl);
                     item.put("mediaType", "image");
+                    if (w > 0 && h > 0) { item.put("width", w); item.put("height", h); }   // receivers size the cell before load
                     if (r.thumbnailUrl != null && !r.thumbnailUrl.isEmpty())
                         item.put("thumbUrl", r.thumbnailUrl);
                     if (r.bytes != null) item.put("fileSize", r.bytes);
@@ -6528,11 +6678,10 @@ public class GroupChatActivity extends AppCompatActivity
                     // sent cell loads it like a downloaded one; a content:// original is never copied (stays remote thumb).
                     if ("file".equals(uri.getScheme()) && r.secureUrl != null && !r.secureUrl.isEmpty()) {
                         final java.io.File tmpFile = new java.io.File(uri.getPath());
-                        com.callx.app.utils.MediaCache.put(GroupChatActivity.this, r.secureUrl, uri,
-                                () -> { tmpFile.delete(); runOnUiThread(() -> done.done(item)); });
-                    } else {
-                        done.done(item);
+                        // v1344: cache copy no longer gates the cell's "done" - it runs in parallel, temp deleted after it
+                        com.callx.app.utils.MediaCache.put(GroupChatActivity.this, r.secureUrl, uri, tmpFile::delete);
                     }
+                    done.done(item);
                 }
                 @Override public void onError(String err) {
                     runOnUiThread(() -> Toast.makeText(GroupChatActivity.this,
@@ -6559,6 +6708,10 @@ public class GroupChatActivity extends AppCompatActivity
         uploadAndSend(uri, msgType, resourceType, fileName, false);
     }
 
+    private void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName, boolean isHD) {
+        uploadAndSend(uri, msgType, resourceType, fileName, isHD, null);
+    }
+
     /**
      * v1135: LOCAL-FIRST media send (online AND offline). The bubble (status=uploading, local file path) is
      * inserted into Room immediately, so it shows the instant the user taps send instead of after the whole upload.
@@ -6569,7 +6722,8 @@ public class GroupChatActivity extends AppCompatActivity
      * OfflineOutbox.markForegroundUpload() makes the worker skip this id while we are uploading, so a file is
      * never uploaded twice.
      */
-    private void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName, boolean isHD) {
+    private void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName, boolean isHD,
+                               String caption) {
         if (sendPermissionAdminsOnly && !isAdmin) {
             Toast.makeText(this, "Only admins can send messages in this group", Toast.LENGTH_SHORT).show();
             return;
@@ -6585,9 +6739,11 @@ public class GroupChatActivity extends AppCompatActivity
         pending.mediaLocalPath = uri.toString();
         pending.mediaResourceType = resourceType;
         pending.fileName = fileName;
+        if (caption != null && !caption.isEmpty()) { pending.caption = caption; pending.text = caption; }
         if ("audio".equals(msgType)) { pending.wave = nextAudioWave; nextAudioWave = null; }
         clearReply();
         if (online) com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
+        final boolean visual = "image".equals(msgType) || "video".equals(msgType);
 
         // v1135: ContentResolver size query + 5-JSON modelToEntity + Room insert all run off the main thread.
         ioExecutor.execute(() -> {
@@ -6602,49 +6758,94 @@ public class GroupChatActivity extends AppCompatActivity
                     if (d != null) pending.duration = Long.parseLong(d);
                 } catch (Throwable ignored) { } finally { try { mmr.release(); } catch (Throwable ignored) { } }
             }
+            if (visual && (pending.mediaWidth == null || pending.mediaWidth <= 0
+                    || pending.mediaHeight == null || pending.mediaHeight <= 0)) {
+                // Bounds-only read (no bitmap / no frame decode) BEFORE the insert: the bubble's very first layout
+                // is already the real aspect ratio, no default-ratio -> resize jump.
+                final int[] b = groupLocalMediaBounds(uri, "video".equals(msgType));
+                if (b != null && b[0] > 0 && b[1] > 0) { pending.mediaWidth = b[0]; pending.mediaHeight = b[1]; }
+            }
             MessageEntity entity = modelToEntity(pending);
             entity.status = "uploading";
             db.messageDao().insertMessage(entity);
             if (!online) {
                 // queued state is shown by the bubble clock icon + OutboxBannerController (no toast)
-                com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(GroupChatActivity.this, entity);
+                com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(GroupChatActivity.this, entity, isHD);
                 return;
             }
-            runOnUiThread(() -> runForegroundMediaUpload(pending, uri, msgType, resourceType, fileName, isHD));
+            // Queue: max 3 concurrent compress+upload chains, paused while offline. The slot is released from the
+            // terminal callbacks (finishForegroundMediaUpload / handOffMediaToOutbox).
+            groupQueuedKeys.add(key);
+            getGroupUploadQueue().enqueue(key, groupCancelledUploadIds, () -> {
+                if (!groupQueuedKeys.remove(key)) { groupUploadSlotDone(key); return; }   // handed to outbox on destroy
+                runOnUiThread(() -> runForegroundMediaUpload(pending, uri, msgType, resourceType, fileName, isHD));
+            });
         });
+    }
+
+    /** Group twin of ChatMessageSender#insertLocalPendingMedia: instant local bubble (status uploading), returns its key. */
+    private String insertLocalPendingMediaGroup(Message m) {
+        final String key = groupMessagesRef.push().getKey();
+        if (key == null) return null;
+        m.id = key;
+        m.messageId = key;
+        m.status = "uploading";
+        if (isOnline()) com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
+        ioExecutor.execute(() -> {
+            MessageEntity e = modelToEntity(m);
+            e.status = "uploading";
+            db.messageDao().insertMessage(e);
+        });
+        return key;
+    }
+
+    /** Group twin of ChatMessageSender#markMediaFailed: flips the row to failed (tap-to-retry). */
+    private void markGroupMediaFailed(String messageId) {
+        if (messageId == null) return;
+        groupUploadSlotDone(messageId);
+        ioExecutor.execute(() -> db.messageDao().updateStatus(messageId, "failed"));
     }
 
     /** Online half of uploadAndSend(): compress (image/video) + upload while the local bubble shows its progress ring. */
     private void runForegroundMediaUpload(Message pending, Uri uri, String msgType, String resourceType,
                                           String fileName, boolean isHD) {
         final String key = pending.id;
+        final int STAGE_COMPRESS = com.callx.app.conversation.MediaUploadProgressTracker.STAGE_COMPRESS;
+        final int STAGE_UPLOAD = com.callx.app.conversation.MediaUploadProgressTracker.STAGE_UPLOAD;
+        reportGroupUploadProgress(key, 0, STAGE_COMPRESS, 0);
         if ("video".equals(msgType)) {
             // Video: v21 pipeline — thumbnail + compress + dual Firebase upload
             com.callx.app.utils.VideoQualityPreferences.Quality videoQuality = isHD
                     ? com.callx.app.utils.VideoQualityPreferences.Quality.HD
                     : com.callx.app.utils.VideoQualityPreferences.Quality.STANDARD;
             // v874: display-correct (rotation-aware) ratio, read off-main while compress runs.
+            // v1344: uploadAndSend() already read the bounds before the Room insert (pending.mediaWidth/Height) -
+            // a second MediaMetadataRetriever pass only runs when that first read found nothing.
             final java.util.concurrent.atomic.AtomicReference<int[]> vidBoundsRef =
                     new java.util.concurrent.atomic.AtomicReference<>();
-            com.callx.app.utils.AppBgExecutor.execute(() -> vidBoundsRef.set(
-                    com.callx.app.utils.VideoCompressor.readDisplayBounds(GroupChatActivity.this, uri)));
+            if (pending.mediaWidth == null || pending.mediaWidth <= 0
+                    || pending.mediaHeight == null || pending.mediaHeight <= 0) {
+                com.callx.app.utils.AppBgExecutor.execute(() -> vidBoundsRef.set(
+                        com.callx.app.utils.VideoCompressor.readDisplayBounds(GroupChatActivity.this, uri)));
+            }
             com.callx.app.utils.VideoCompressor.compress(
                     this, uri, videoQuality, new com.callx.app.utils.VideoCompressor.Callback() {
 
                 @Override
                 public void onProgress(int percent) {
-                    com.callx.app.sync.OutboxProgressBus.publish(key, percent / 2);
+                    reportGroupUploadProgress(key, percent / 2, STAGE_COMPRESS, percent);
                 }
 
                 @Override
                 public void onSuccess(com.callx.app.utils.VideoCompressor.Result result) {
+                    reportGroupUploadTotalBytes(key, result.compressedBytes);
                     com.callx.app.utils.VideoUploader.uploadForChat(
                             GroupChatActivity.this, result,
                             new com.callx.app.utils.VideoUploader.UploadCallback() {
 
                         @Override
                         public void onProgress(int percent) {
-                            com.callx.app.sync.OutboxProgressBus.publish(key, 50 + percent / 2);
+                            reportGroupUploadProgress(key, 50 + percent / 2, STAGE_UPLOAD, percent);
                         }
 
                         @Override
@@ -6653,6 +6854,12 @@ public class GroupChatActivity extends AppCompatActivity
                             pending.mediaUrl     = videoUrl;
                             pending.thumbnailUrl = thumbUrl;
                             pending.duration     = (long) durationMs;
+                            if (result.videoFile != null && videoUrl != null && !videoUrl.isEmpty()) {
+                                final java.io.File vf = result.videoFile;
+                                com.callx.app.utils.MediaCache.put(GroupChatActivity.this, videoUrl, Uri.fromFile(vf),
+                                        () -> com.callx.app.utils.VideoCompressor.safeDelete(vf));
+                            }
+                            com.callx.app.utils.VideoCompressor.safeDelete(result.thumbFile);
                             int[] vb = vidBoundsRef.get();
                             if (vb != null && vb[0] > 0 && vb[1] > 0) {
                                 pending.mediaWidth  = vb[0];
@@ -6663,6 +6870,8 @@ public class GroupChatActivity extends AppCompatActivity
 
                         @Override
                         public void onError(Exception e) {
+                            com.callx.app.utils.VideoCompressor.safeDelete(result.videoFile);
+                            com.callx.app.utils.VideoCompressor.safeDelete(result.thumbFile);
                             handOffMediaToOutbox(pending, e != null ? e.getMessage() : null);
                         }
                     });
@@ -6682,6 +6891,11 @@ public class GroupChatActivity extends AppCompatActivity
             com.callx.app.utils.ImageCompressor.compress(this, uri, isHD,
                 new com.callx.app.utils.ImageCompressor.Callback() {
                     @Override public void onSuccess(com.callx.app.utils.ImageCompressor.Result r) {
+                        if ((pending.mediaWidth == null || pending.mediaWidth <= 0) && r.fullWidth > 0
+                                && r.fullHeight > 0) {
+                            pending.mediaWidth = r.fullWidth;      // receivers size the bubble before the image loads
+                            pending.mediaHeight = r.fullHeight;
+                        }
                         uploadRawForeground(pending, Uri.fromFile(r.fullFile), msgType, resourceType, fileName);
                     }
                     @Override public void onError(Exception e) {
@@ -6698,10 +6912,19 @@ public class GroupChatActivity extends AppCompatActivity
     private void uploadRawForeground(Message pending, Uri uploadUri, String msgType,
                                      String resourceType, String fileName) {
         final String key = pending.id;
+        final int STAGE_UPLOAD = com.callx.app.conversation.MediaUploadProgressTracker.STAGE_UPLOAD;
+        long wireBytes = 0;
+        if ("file".equals(uploadUri.getScheme()) && uploadUri.getPath() != null) {
+            wireBytes = new java.io.File(uploadUri.getPath()).length();
+        } else if (pending.fileSize != null && pending.fileSize > 0) {
+            wireBytes = pending.fileSize;
+        }
+        reportGroupUploadTotalBytes(key, wireBytes);
+        reportGroupUploadProgress(key, 0, STAGE_UPLOAD, 0);
         CloudinaryUploader.upload(this, uploadUri, "callx/" + msgType, resourceType,
                 new CloudinaryUploader.UploadCallback() {
                     @Override public void onProgress(int percent) {
-                        com.callx.app.sync.OutboxProgressBus.publish(key, percent);
+                        reportGroupUploadProgress(key, percent, STAGE_UPLOAD, percent);
                     }
                     @Override public void onSuccess(CloudinaryUploader.Result r) {
                         pending.mediaUrl = r.secureUrl;
@@ -6709,6 +6932,15 @@ public class GroupChatActivity extends AppCompatActivity
                         pending.fileName = fileName;
                         if (r.bytes != null) pending.fileSize = r.bytes;   // else keeps the local size read earlier
                         if (r.durationMs != null) pending.duration = r.durationMs;   // v1252: never wipe the locally probed duration
+                        if ("image".equals(msgType) && "file".equals(uploadUri.getScheme()) && uploadUri.getPath() != null
+                                && !uploadUri.toString().equals(pending.mediaLocalPath)
+                                && r.secureUrl != null && !r.secureUrl.isEmpty()) {
+                            // compressed temp = local cache file of the uploaded url: the bubble flips local -> remote with no reload
+                            // v1344: the cache copy runs in parallel with the send (it used to gate it). The sender's bubble keeps
+                            // showing its local original meanwhile (MessagePagingAdapter useLocalSent), so no reload either way.
+                            final java.io.File tmp = new java.io.File(uploadUri.getPath());
+                            com.callx.app.utils.MediaCache.put(GroupChatActivity.this, r.secureUrl, uploadUri, tmp::delete);
+                        }
                         finishForegroundMediaUpload(pending, mediaPreview(msgType, fileName));
                     }
                     @Override public void onError(String err) {
@@ -6720,6 +6952,7 @@ public class GroupChatActivity extends AppCompatActivity
     /** Upload done: the SAME id goes through the normal send pipeline (Room pending -> RTDB -> metadata -> push). */
     private void finishForegroundMediaUpload(Message pending, String preview) {
         final String key = pending.id;
+        groupUploadSlotDone(key);
         com.callx.app.sync.OutboxProgressBus.finish(key);
         com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(key);
         sendSerialExecutor.execute(() -> persistAndDispatchOnWorker(pending, key, preview, isOnline()));
@@ -6728,6 +6961,7 @@ public class GroupChatActivity extends AppCompatActivity
     /** In-process upload failed: let the outbox worker retry it (backoff, banner, tap-to-retry all come with it). */
     private void handOffMediaToOutbox(Message pending, String err) {
         final String key = pending.id;
+        groupUploadSlotDone(key);
         com.callx.app.sync.OutboxProgressBus.finish(key);
         com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(key);
         ioExecutor.execute(() -> {
@@ -6765,6 +6999,26 @@ public class GroupChatActivity extends AppCompatActivity
         });
     }
 
+    /** Tap-to-retry on a failed bubble: media still missing a url goes to the upload queue, else just re-send. */
+    private void retryGroupMessage(Message m) {
+        final String id = m == null ? null : (m.id != null ? m.id : m.messageId);
+        if (id == null) return;
+        ioExecutor.execute(() -> {
+            MessageEntity e = db.messageDao().getMessageById(id);
+            if (e == null) return;
+            final boolean needsUpload = e.mediaLocalPath != null && !e.mediaLocalPath.isEmpty()
+                    && (e.mediaUrl == null || e.mediaUrl.isEmpty()
+                    || (e.voiceLocalPath != null && !e.voiceLocalPath.isEmpty()
+                        && (e.voiceUrl == null || e.voiceUrl.isEmpty())));
+            if (needsUpload) {
+                db.messageDao().updateStatus(id, "uploading");
+                com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(getApplicationContext(), e);
+            } else {
+                com.callx.app.sync.OfflineOutbox.retry(getApplicationContext(), e);
+            }
+        });
+    }
+
     private static String mediaPreview(String type, String fileName) {
         switch (type) {
             case "image": return "📷 Photo";
@@ -6777,80 +7031,108 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     /**
-     * Feature: Voice Caption on Photo — group chat mirror of
-     * ChatMediaController#uploadImageWithCaptionAndVoice /
-     * uploadVoiceCaptionThenFinalize (1:1 chat). Group chat has no
-     * local-first pending-bubble pipeline for images (see doUpload above —
-     * it already just shows the shared uploadProgress bar and pushes once
-     * on success), so this pushes a single "image" message that already
-     * carries both mediaUrl and voiceUrl — same one-bubble result as the
-     * 1:1 path, just without the optimistic local render step.
-     * If the voice upload fails, the photo still sends on its own rather
-     * than losing the whole message.
-     *
-     * PERF: image and voice are two INDEPENDENT Cloudinary uploads — fired
-     * at the same time and joined with a counter instead of the old
-     * chain-the-voice-upload-after-the-image-succeeds approach. Total wait
-     * drops from image_time + voice_time to max(image_time, voice_time).
+     * Photo + voice caption, local-first: the bubble appears at once (online and offline). Online, photo and
+     * voice upload in parallel; whatever fails is handed to the outbox worker, which uploads only the missing part.
      */
     private void uploadGroupImageWithVoice(Uri imageUri, String caption, Uri voiceUri, long voiceDurationMs) {
-        if (!isOnline()) {
-            Toast.makeText(this,
-                    "No connection — media send kar'ne ke liye internet chahiye",
-                    Toast.LENGTH_LONG).show();
+        if (sendPermissionAdminsOnly && !isAdmin) {
+            Toast.makeText(this, "Only admins can send messages in this group", Toast.LENGTH_SHORT).show();
             return;
         }
-        binding.uploadProgress.setVisibility(View.VISIBLE);
+        final String key = groupMessagesRef.push().getKey();
+        if (key == null) return;
+        final boolean online = isOnline();
         final Message m = buildOutgoing();
+        m.id = key;
+        m.messageId = key;
         m.type = "image";
-        if (caption != null && !caption.isEmpty()) {
-            m.text    = caption;
-            m.caption = caption;
-        }
-        final java.util.concurrent.atomic.AtomicInteger remaining =
-                new java.util.concurrent.atomic.AtomicInteger(2); // image + voice
-        final java.util.concurrent.atomic.AtomicBoolean imageOk =
-                new java.util.concurrent.atomic.AtomicBoolean(false);
-        Runnable maybeFinish = () -> {
+        m.mediaLocalPath = imageUri.toString();
+        m.mediaResourceType = "image";
+        m.voiceLocalPath = voiceUri.toString();
+        m.voiceDuration = voiceDurationMs > 0 ? voiceDurationMs : null;
+        if (caption != null && !caption.isEmpty()) { m.text = caption; m.caption = caption; }
+        clearReply();
+        if (online) com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
+
+        ioExecutor.execute(() -> {
+            final int[] b = groupLocalMediaBounds(imageUri, false);
+            if (b != null && b[0] > 0 && b[1] > 0) { m.mediaWidth = b[0]; m.mediaHeight = b[1]; }
+            MessageEntity entity = modelToEntity(m);
+            entity.status = "uploading";
+            db.messageDao().insertMessage(entity);
+            if (!online) {
+                com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(getApplicationContext(), entity);
+                return;
+            }
+            runOnUiThread(() -> uploadGroupImageAndVoice(m, imageUri, voiceUri));
+        });
+    }
+
+    private void uploadGroupImageAndVoice(Message m, Uri imageUri, Uri voiceUri) {
+        final String key = m.id;
+        final int stage = com.callx.app.conversation.MediaUploadProgressTracker.STAGE_UPLOAD;
+        final java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(2);
+        final Runnable maybeFinish = () -> {
             if (remaining.decrementAndGet() != 0) return;
-            binding.uploadProgress.setVisibility(View.GONE);
-            if (!imageOk.get()) return; // error toast already shown by the image job
-            pushMessage(m, m.voiceUrl != null ? "\uD83D\uDCF7\uD83C\uDFA4 Photo" : "\uD83D\uDCF7 Photo");
-            clearReply();
+            if (m.mediaUrl != null && m.voiceUrl != null) {
+                finishForegroundMediaUpload(m, "\uD83D\uDCF7\uD83C\uDFA4 Photo");
+                return;
+            }
+            // Save whichever half succeeded, then let the worker upload the rest.
+            com.callx.app.sync.OutboxProgressBus.finish(key);
+            progressGateClear(key);
+            ioExecutor.execute(() -> {
+                MessageEntity e = db.messageDao().getMessageById(key);
+                com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(key);
+                if (e == null) return;
+                e.mediaUrl = m.mediaUrl;
+                e.voiceUrl = m.voiceUrl;
+                db.messageDao().insertMessage(e);
+                com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(getApplicationContext(), e);
+            });
         };
 
-        CloudinaryUploader.upload(this, imageUri, "callx/image", "image",
-                new CloudinaryUploader.UploadCallback() {
-                    @Override public void onSuccess(CloudinaryUploader.Result imgResult) {
-                        m.mediaUrl = imgResult.secureUrl;
-                        m.imageUrl = imgResult.secureUrl;
-                        m.fileSize = imgResult.bytes;
-                        imageOk.set(true);
-                        maybeFinish.run();
+        final java.util.concurrent.atomic.AtomicReference<java.io.File> tmpRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final CloudinaryUploader.UploadCallback imgCb = new CloudinaryUploader.UploadCallback() {
+            @Override public void onProgress(int percent) {
+                reportGroupUploadProgress(key, percent, stage, percent);
+            }
+            @Override public void onSuccess(CloudinaryUploader.Result r) {
+                m.mediaUrl = r.secureUrl;
+                m.imageUrl = r.secureUrl;
+                m.fileSize = r.bytes;
+                final java.io.File tmp = tmpRef.get();
+                if (tmp != null && r.secureUrl != null && !r.secureUrl.isEmpty()) {
+                    com.callx.app.utils.MediaCache.put(GroupChatActivity.this, r.secureUrl, Uri.fromFile(tmp), tmp::delete);
+                }
+                maybeFinish.run();
+            }
+            @Override public void onError(String err) {
+                final java.io.File tmp = tmpRef.get();
+                if (tmp != null) tmp.delete();
+                maybeFinish.run();
+            }
+        };
+        com.callx.app.utils.ImageCompressor.compress(this, imageUri, false,
+                new com.callx.app.utils.ImageCompressor.Callback() {
+                    @Override public void onSuccess(com.callx.app.utils.ImageCompressor.Result r) {
+                        tmpRef.set(r.fullFile);
+                        CloudinaryUploader.upload(GroupChatActivity.this, Uri.fromFile(r.fullFile), "callx/image", "image", imgCb);
                     }
-                    @Override public void onError(String err) {
-                        binding.uploadProgress.setVisibility(View.GONE);
-                        Toast.makeText(GroupChatActivity.this,
-                                err != null ? err : "Upload failed", Toast.LENGTH_LONG).show();
-                        // Voice job may still be in flight — let it finish
-                        // quietly (its own onSuccess/onError just decrements
-                        // `remaining`; maybeFinish's imageOk check keeps it
-                        // from ever pushing a message once the photo failed).
-                        remaining.decrementAndGet();
+                    @Override public void onError(Exception e) {
+                        CloudinaryUploader.upload(GroupChatActivity.this, imageUri, "callx/image", "image", imgCb);
                     }
                 });
 
-        String voiceFileNameHint = FileUtils.fileName(this, voiceUri);
-        CloudinaryUploader.upload(this, voiceUri, "callx/voice_caption", "raw", voiceFileNameHint,
+        CloudinaryUploader.upload(this, voiceUri, "callx/voice_caption", "raw", FileUtils.fileName(this, voiceUri),
                 new CloudinaryUploader.UploadCallback() {
-                    @Override public void onSuccess(CloudinaryUploader.Result voiceResult) {
-                        m.voiceUrl      = voiceResult.secureUrl;
-                        m.voiceDuration = voiceDurationMs > 0 ? voiceDurationMs : null;
+                    @Override public void onSuccess(CloudinaryUploader.Result r) {
+                        m.voiceUrl = r.secureUrl;
                         maybeFinish.run();
                     }
                     @Override public void onError(String err) {
-                        android.util.Log.w("GroupChat",
-                                "Voice caption upload failed, sending photo without it: " + err);
+                        android.util.Log.w("GroupChat", "Voice caption upload failed, handing to outbox: " + err);
                         maybeFinish.run();
                     }
                 });

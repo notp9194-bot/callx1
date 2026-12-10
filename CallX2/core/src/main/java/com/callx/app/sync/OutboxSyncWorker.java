@@ -15,6 +15,9 @@ import com.callx.app.db.entity.OutboxOperationEntity;
 import com.callx.app.models.Message;
 import com.callx.app.utils.CloudinaryUploader;
 import com.callx.app.utils.FirebaseUtils;
+import com.callx.app.utils.ImageCompressor;
+import com.callx.app.utils.MediaCache;
+import com.callx.app.utils.MediaItemsJsonUtil;
 import com.callx.app.utils.MessageEntityMapper;
 import com.callx.app.utils.VideoInlineThumb;
 import com.google.firebase.database.DatabaseReference;
@@ -23,9 +26,15 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -221,6 +230,7 @@ public class OutboxSyncWorker extends Worker {
     private boolean uploadMedia(OutboxOperationEntity op, AppDatabase db) throws Exception {
         MessageEntity entity = db.messageDao().getMessageById(op.messageId);
         if (entity == null) return true;
+        if ("multi_media".equals(entity.type) && Boolean.TRUE.equals(op.isGroup)) return uploadAlbum(op, entity, db);
         String localPath = entity.mediaLocalPath != null
                 ? entity.mediaLocalPath : op.mediaLocalPath;
         if (localPath == null || localPath.isEmpty()) {
@@ -275,9 +285,29 @@ public class OutboxSyncWorker extends Worker {
                         encryptedUpload = true;
                     }
                 }
+                // Group photos: upload the compressed copy, not the camera original.
+                File compressed = null;
+                if (Boolean.TRUE.equals(op.isGroup) && "image".equals(entity.type)) {
+                    ImageCompressor.Result c = compressImage(uploadUri, isHd(op));
+                    if (c != null) {
+                        compressed = c.fullFile;
+                        uploadUri = Uri.fromFile(compressed);
+                        if (c.fullWidth > 0 && c.fullHeight > 0
+                                && (entity.mediaWidth == null || entity.mediaWidth <= 0)) {
+                            entity.mediaWidth = c.fullWidth;
+                            entity.mediaHeight = c.fullHeight;
+                        }
+                    }
+                }
+                final String progressId = entity.id;
                 CloudinaryUploader.Result result = uploadFile(
-                        uploadUri, entity.type, op.mediaResourceType, uploadName, entity.id, encryptedUpload);
+                        uploadUri, entity.type, op.mediaResourceType, uploadName, entity.id, encryptedUpload,
+                        percent -> OutboxProgressBus.publish(progressId, percent));
                 if (result == null || result.secureUrl == null) return false;
+                if (compressed != null) {
+                    final File tmp = compressed;
+                    MediaCache.put(getApplicationContext(), result.secureUrl, Uri.fromFile(tmp), tmp::delete);
+                }
                 if (isCancelled(op, db)) {   // user cancelled while uploading: don't resurrect the message
                     if (e2eAudio) OutboxAudioE2E.delete(getApplicationContext(), entity.id);
                     return true;
@@ -304,8 +334,10 @@ public class OutboxSyncWorker extends Worker {
                 if (e2eAudio) OutboxAudioE2E.delete(getApplicationContext(), entity.id);
             }
             if (needVoice) {
+                final String voiceProgressId = entity.id;
                 CloudinaryUploader.Result voice = uploadFile(
-                        Uri.parse(entity.voiceLocalPath), "audio", "auto", "voice.m4a", entity.id, false);
+                        Uri.parse(entity.voiceLocalPath), "audio", "auto", "voice.m4a", entity.id, false,
+                        percent -> OutboxProgressBus.publish(voiceProgressId, percent));
                 if (voice == null || voice.secureUrl == null) return false;
                 if (isCancelled(op, db)) return true;
                 entity.voiceUrl = voice.secureUrl;
@@ -315,6 +347,110 @@ public class OutboxSyncWorker extends Worker {
             OutboxProgressBus.finish(entity.id);
         }
         if (isCancelled(op, db)) return true;
+        entity.status = "pending";
+        db.messageDao().insertMessage(entity);
+        OfflineOutbox.enqueueSend(getApplicationContext(), entity);
+        return true;
+    }
+
+    private interface ProgressSink {
+        void onProgress(int percent);
+    }
+
+    private static boolean isHd(OutboxOperationEntity op) {
+        return op.payloadJson != null && op.payloadJson.contains("\"hd\":true");
+    }
+
+    /** Worker thread only. null = upload the original (GIF, or compression failed). */
+    private ImageCompressor.Result compressImage(Uri uri, boolean hd) {
+        try {
+            if ("image/gif".equals(getApplicationContext().getContentResolver().getType(uri))) return null;
+            return ImageCompressor.compressSync(getApplicationContext(), uri, hd);
+        } catch (Exception e) {
+            Log.w(TAG, "Image compress failed, uploading original", e);
+            return null;
+        }
+    }
+
+    private static boolean hasUrl(Map<String, Object> cell) {
+        Object url = cell.get("url");
+        return url instanceof String && !((String) url).isEmpty();
+    }
+
+    /**
+     * Album: uploads only the cells that have no url yet (3 at a time) and saves each one as it finishes,
+     * so a retry never re-uploads a finished file. The message is sent once every cell has a url.
+     */
+    private boolean uploadAlbum(OutboxOperationEntity op, MessageEntity entity, AppDatabase db) throws Exception {
+        List<Map<String, Object>> items = MediaItemsJsonUtil.mediaItemsFromJson(entity.mediaItemsJson);
+        if (items.isEmpty()) {
+            MediaFailureReasons.set(entity.id, MediaFailureReasons.FILE_MISSING);
+            db.messageDao().updateStatus(entity.id, "failed");
+            return true;
+        }
+        db.messageDao().updateStatus(entity.id, "uploading");
+        final int total = items.size();
+        final AtomicIntegerArray percents = new AtomicIntegerArray(total);
+        final boolean hd = isHd(op);
+        final Object lock = new Object();
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            List<Callable<Boolean>> jobs = new ArrayList<>();
+            for (int i = 0; i < total; i++) {
+                final int slot = i;
+                final Map<String, Object> cell = items.get(i);
+                if (hasUrl(cell)) { percents.set(i, 100); continue; }
+                jobs.add(() -> {
+                    Object local = cell.get("localPath");
+                    if (!(local instanceof String) || isStopped() || isCancelled(op, db)) return false;
+                    boolean video = "video".equals(cell.get("mediaType"));
+                    Uri uri = Uri.parse((String) local);
+                    ImageCompressor.Result c = video ? null : compressImage(uri, hd);
+                    if (c != null) uri = Uri.fromFile(c.fullFile);
+                    String kind = video ? "video" : "image";
+                    CloudinaryUploader.Result r = uploadFile(uri, kind, kind, null, entity.id, false, percent -> {
+                        percents.set(slot, percent);
+                        int sum = 0;
+                        for (int k = 0; k < total; k++) sum += percents.get(k);
+                        OutboxProgressBus.publish(entity.id, sum / total);
+                    });
+                    if (r == null || r.secureUrl == null) return false;
+                    if (c != null) {
+                        final File tmp = c.fullFile;
+                        MediaCache.put(getApplicationContext(), r.secureUrl, Uri.fromFile(tmp), tmp::delete);
+                    }
+                    synchronized (lock) {
+                        cell.put("url", r.secureUrl);
+                        cell.remove("thumbUrl");   // local uri placeholder must never reach the wire
+                        cell.remove("uploading");
+                        cell.remove("failed");
+                        if (r.thumbnailUrl != null && !r.thumbnailUrl.isEmpty()) cell.put("thumbUrl", r.thumbnailUrl);
+                        if (r.bytes != null) cell.put("fileSize", r.bytes);
+                        if (r.durationMs != null) {
+                            cell.put("durationMs", r.durationMs);
+                            long sec = r.durationMs / 1000;
+                            cell.put("duration", String.format(Locale.US, "%d:%02d", sec / 60, sec % 60));
+                        }
+                        if (c != null && c.fullWidth > 0 && c.fullHeight > 0) {
+                            cell.put("width", c.fullWidth);
+                            cell.put("height", c.fullHeight);
+                        }
+                        db.messageDao().updateMediaItemsJson(entity.id, MediaItemsJsonUtil.mediaItemsToJson(items));
+                    }
+                    return true;
+                });
+            }
+            pool.invokeAll(jobs);
+        } finally {
+            pool.shutdownNow();
+            OutboxProgressBus.finish(entity.id);
+        }
+        if (isCancelled(op, db)) return true;
+        for (Map<String, Object> cell : items) {
+            if (!hasUrl(cell)) return false;
+        }
+        entity.mediaItemsJson = MediaItemsJsonUtil.mediaItemsToJson(items);
+        entity.mediaUrl = (String) items.get(0).get("url");
         entity.status = "pending";
         db.messageDao().insertMessage(entity);
         OfflineOutbox.enqueueSend(getApplicationContext(), entity);
@@ -346,7 +482,8 @@ public class OutboxSyncWorker extends Worker {
                                                   String resourceType,
                                                   String fileName,
                                                   String messageId,
-                                                  boolean skipDedup) throws InterruptedException {
+                                                  boolean skipDedup,
+                                                  ProgressSink sink) throws InterruptedException {
         final CloudinaryUploader.Result[] result = {null};
         final long[] lastProgressAt = {SystemClock.elapsedRealtime()};
         final int[] lastPercent = {-1};
@@ -369,7 +506,7 @@ public class OutboxSyncWorker extends Worker {
                             lastPercent[0] = percent;
                             lastProgressAt[0] = SystemClock.elapsedRealtime();
                         }
-                        OutboxProgressBus.publish(messageId, percent);
+                        sink.onProgress(percent);
                     }
                 });
         final long start = SystemClock.elapsedRealtime();

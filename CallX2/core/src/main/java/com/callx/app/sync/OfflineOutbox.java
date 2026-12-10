@@ -114,6 +114,11 @@ public final class OfflineOutbox {
     }
 
     public static void enqueueMediaUpload(Context context, MessageEntity message) {
+        enqueueMediaUpload(context, message, false);
+    }
+
+    /** @param hd group images are compressed by the worker; true = HD tier. */
+    public static void enqueueMediaUpload(Context context, MessageEntity message, boolean hd) {
         if (message == null || message.id == null || message.chatId == null
                 || message.mediaLocalPath == null || message.mediaLocalPath.isEmpty()) return;
         OutboxOperationEntity op = base(
@@ -122,6 +127,7 @@ public final class OfflineOutbox {
         op.mediaLocalPath = message.mediaLocalPath;
         op.mediaResourceType = message.mediaResourceType;
         op.mediaFileName = message.fileName;
+        if (hd) op.payloadJson = "{\"hd\":true}";
         upsertAndSchedule(context, op);
     }
 

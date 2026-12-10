@@ -575,7 +575,7 @@ public class MessagePagingAdapter
     // other content. Fired by onMemberPhotosChanged() (photo arrived /
     // changed) and by the AdapterDataObserver (neighbor inserted/removed).
     static final String PAYLOAD_GROUP_SENDER = "group_sender";
-    /** v1130: a member's NAME or ROLE changed — re-sets only the name row (no avatar / tail / spacing work). */
+    /** v1130: a member's NAME changed — re-sets only the name row (no avatar / tail / spacing work). */
     static final String PAYLOAD_GROUP_LABEL = "group_label";
     /** Neighbor above changed -> re-evaluate only this row's bubble tail (no re-measure). */
     static final String PAYLOAD_BUBBLE_TAIL = "bubble_tail";
@@ -4049,20 +4049,7 @@ public class MessagePagingAdapter
     }
 
     /**
-     * A member's role changed (first arrival of the members snapshot, promoted,
-     * demoted, creator set). Re-binds only the on-screen (± buffer) rows that
-     * currently show that member's NAME row — the pill is part of it, so only
-     * run-head rows (or broadcasts, which never carry a pill) matter — via the
-     * cheap PAYLOAD_GROUP_SENDER path: no re-measure of the bubble body, no
-     * Glide reload. Rows outside the window read the fresh map on first bind.
-     * Callers must diff before calling (see GroupChatActivity's members listener).
-     */
-    public void onMemberRolesChanged(@Nullable java.util.Collection<String> changedUids) {
-        onMemberLabelsChanged(changedUids);
-    }
-
-    /**
-     * v1129: a member's NAME or ROLE changed (both live in the name row). Same window/payload path as before,
+     * v1129: a member's NAME changed (lives in the name row). Same window/payload path as before,
      * plus: O(1) uid lookups (HashSet instead of List.contains per row) and broadcast rows included (their
      * 📢 label carries the live name too).
      */
@@ -4112,7 +4099,7 @@ public class MessagePagingAdapter
      * that happens before the async load finishes still drops the result.
      */
     /**
-     * v1130: PAYLOAD_GROUP_LABEL — a member was renamed / promoted / demoted. Only the name row changes:
+     * v1130: PAYLOAD_GROUP_LABEL — a member was renamed. Only the name row changes:
      * no avatar resolve, no tail re-check, no spacing pass. Same gate as the full bind's name block; a row
      * that isn't a run head (or a broadcast) has no name row, so nothing to do.
      */
@@ -10320,11 +10307,10 @@ public class MessagePagingAdapter
             // intended compact-run look; applyGroupedSpacing already tightens
             // the gap above non-head bubbles.
             if (isBroadcastMsg || isGroupNameRunHead(position, m)) {
-                // Admin/owner pill lives in the name row, so it follows the name's run-head gate. A broadcast
-                // row is a system-style announcement, not the member speaking — no pill. One call = one layout pass.
+                // Name row follows the run-head gate (first bubble of a same-sender run); broadcast always shows it.
                 cv.setGroupSender(groupSenderLabel(m), m.senderId);
             } else {
-                cv.clearGroupSender(); // also drops any stale badge
+                cv.clearGroupSender();
             }
         } else if (!sent && isBroadcastMsg) {
             cv.setGroupSender("\uD83D\uDCE2 Broadcast");

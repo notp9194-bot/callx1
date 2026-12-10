@@ -2209,7 +2209,7 @@ public class MessageBubbleCanvasView extends View {
     int headH = 0;
     /** v1335: bubble width (px) before the name row could widen it, from the last measure of THIS content. */
     private int nameBaseBubbleW = 0;
-    /** v1335: last name-row need (px) the setters saw — lets a name/role change skip the full size signature. */
+    /** v1335: last name-row need (px) the setters saw — lets a name change skip the full size signature. */
     private int nameLastNeedW = 0;
     static final float NAME_IN_TOP_PAD_DP = 4f;
     static final float NAME_IN_GAP_DP = 1f;
@@ -2742,23 +2742,18 @@ public class MessageBubbleCanvasView extends View {
     final TextPaint groupSenderPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     int groupSenderTextHeight = 0;
     float groupSenderWidth = 0;
-    // Feature: admin / creator badge — a small pill right after the sender
-    // name in the same row ("Admin" / "Creator", tinted with the member's own
-    // name color). Draw-only: the pill is clamped to the name text's height
-    // and sits after the name in a row that already exists, so it never
-    // changes the measured size (no size-signature key, no re-measure). Only
-    // drawn while the name row itself is (run-head bubbles), and only if it
-    // fits inside the row's width.
+    // Name-row geometry cache (x / ellipsized text / baseline). Name only — no role badge is drawn
+    // (removed v1338/v1339).
     private float groupSenderNameCenterY = 0f;
     private float groupSenderNameCenterOffset = 0f;
     private boolean groupBadgeGeomValid = false;
     // v1131: what is actually drawn in the name slot — the full name, or its width-capped "Nam…" form (long
-    // names no longer hide the pill). Resolved in layoutGroupName() from the process-wide ellipsize cache.
+    // names are width-capped). Resolved in layoutGroupName() from the process-wide ellipsize cache.
     private String groupNameShown = "";
     private float groupNameShownW = 0f;
-    // v1130: name + pill recorded once into their own small RenderNode; every overlay redraw (footer tick,
-    // seen-by, reactions, highlight...) replays it instead of re-shaping the name glyphs + pill each time.
-    // Re-recorded only when the label / role / colour or the row's geometry actually changed.
+    // v1130: name recorded once into their own small RenderNode; every overlay redraw (footer tick,
+    // seen-by, reactions, highlight...) replays it instead of re-shaping the name glyphs each time.
+    // Re-recorded only when the label / colour or the row's geometry actually changed.
     // Small fixed palette of visually-distinguishable colors used for
     // per-member group-sender names (WhatsApp-style) — same uid always
     // maps to the same palette entry for the life of the process (see
@@ -3576,7 +3571,7 @@ public class MessageBubbleCanvasView extends View {
         dR1 = dR2 = dR3 = dR4 = dR5 = null;
         int extra = 0;
         // v895: pinned label is overlay now -> not part of the node, so pinned/unpinned share nodes.
-        // v1129: group sender name + role pill are overlay now (drawDynamicOverlayLayer) -> not part of the node.
+        // v1129: group sender name is overlay now (drawDynamicOverlayLayer) -> not part of the node.
         // Their row height is still in the node's geometry via h / bubbleRect in the SharedKey.
         if (hasForwarded) {
             h = dMix(h, 17);
@@ -8225,7 +8220,7 @@ public class MessageBubbleCanvasView extends View {
     }
 
     /**
-     * v1335: a name/role change only needs a relayout when the row appeared/vanished (height) or when it can
+     * v1335: a name change only needs a relayout when the row appeared/vanished (height) or when it can
      * change the bubble width — i.e. the name row is wider than the content width before or after. Anything else
      * (the common case: the name fits inside the bubble) is an overlay redraw and skips the full size signature.
      */
@@ -10983,7 +10978,7 @@ public class MessageBubbleCanvasView extends View {
 
         // v895: "Pinned" label is drawn in the overlay layer (drawDynamicOverlayLayer), not baked into the node.
 
-        // v1129: group sender name + role pill moved to drawDynamicOverlayLayer (live, never baked into the node).
+        // v1129: group sender name moved to drawDynamicOverlayLayer (live, never baked into the node).
 
 
         if (hasForwarded) {
@@ -11231,7 +11226,7 @@ public class MessageBubbleCanvasView extends View {
             fileBubbleRenderer.drawRingLive(canvas);       // v853
         }
         if (isPinned) drawPinnedLabel(canvas);   // v895: live, so pin toggles / theme never re-record the node
-        if (hasGroupSender) drawGroupSenderName(canvas); // v1129: live too -> name/role/colour changes never re-record
+        if (hasGroupSender) drawGroupSenderName(canvas); // v1129: live too -> name/colour changes never re-record
         if (hasReply && replyPressed) drawReplyPressedOverlay(canvas);
         if (hasGroupSenderAvatar && groupSenderAvatarShown) drawGroupSenderAvatar(canvas); // v854: live
         if (footerLiveValid) drawFooterLive(canvas);
@@ -13025,7 +13020,7 @@ public class MessageBubbleCanvasView extends View {
         }
 
         // ── Group sender-NAME tap → same member sheet as the avatar tap ──
-        // Touch-only: hit-tests the geometry draw already computed (no extra draw/paint/layout/inflate,
+        // Touch-only: hit-tests the geometry layout already computed (whole row, v1339) (no extra draw/paint/layout/inflate,
         // no new rect). DOWN is NOT consumed, so scroll / long-press / selection behave exactly as before.
         if (hasGroupSender && groupBadgeGeomValid && groupSenderUid != null && !groupSenderUid.isEmpty()) {
             final int a = event.getActionMasked();
@@ -13071,14 +13066,19 @@ public class MessageBubbleCanvasView extends View {
     private boolean nameTouchActive = false;
     private float nameTouchDownX, nameTouchDownY;
 
-    /** Name label hit area (padded for a comfortable tap target), from already-computed layout fields. */
+    /**
+     * v1339: the WHOLE name row is the tap target (not just the name glyphs). Pure compares on fields layout already
+     * maintains — no new rect/paint/allocation. Inside-bubble row (Telegram style): full bubble width x the top band
+     * (bubbleRect.top .. + nameInH). Pinned row outside the bubble: bubble left edge .. view right x the name line.
+     */
     private boolean isInGroupNameHit(float x, float y) {
+        if (nameInside) {
+            return x >= bubbleRect.left && x <= bubbleRect.right
+                    && y >= bubbleRect.top && y <= bubbleRect.top + nameInH;
+        }
         final float pad = 6f * density;
-        final float left = groupNameX - pad;
-        final float right = groupNameX + groupNameShownW + 2f * pad;
-        final float top = groupSenderBaselineY - groupSenderTextHeight - pad;
-        final float bottom = groupSenderBaselineY + pad;
-        return x >= left && x <= right && y >= top && y <= bottom;
+        return x >= bubbleRect.left && x <= getWidth()
+                && y >= groupSenderBaselineY - groupSenderTextHeight - pad && y <= groupSenderBaselineY + pad;
     }
 
     // PERF: scaledDensity cached (was a getResources().getDisplayMetrics() lookup on

@@ -11,14 +11,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 
 /**
- * v1129: process-wide cache for the group sender-name row (name + Admin/Creator pill).
+ * v1129: process-wide cache for the group sender-name row (name).
  *
- * Before: every measure of a run-head bubble did 2x getFontMetrics (JNI) + measureText(name), and every
- * recycled view whose sender changed re-measured the "Admin"/"Creator" pill text. All of it is identical
+ * Before: every measure of a run-head bubble did 2x getFontMetrics (JNI) + measureText(name). All of it is identical
  * across bubbles: one font size, one typeface, a handful of member names.
  *
  * - Font metrics: computed once per text size (font-scale change = new size = recompute).
- * - Badge widths: two fixed labels, measured once per badge text size.
  * - Name widths: name -> width map, stamped with the text size it was measured at. Filled lazily on the
  *   main thread and warmed off-thread (precomputeNames) from the member list on group open, so the first
  *   bind of a run-head row normally does zero measureText.

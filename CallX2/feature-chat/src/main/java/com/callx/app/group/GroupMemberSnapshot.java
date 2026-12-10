@@ -19,7 +19,7 @@ import java.util.Map;
  * a full memberNames/memberRoles instead of empty maps.
  *
  * Why: with empty maps the first groups/{id}/members callback (~600ms after open) saw EVERY role as "changed"
- * and called onMemberRolesChanged(all) -> notifyItemChanged(PAYLOAD_GROUP_SENDER) on every visible name-run
+ * and re-bound (PAYLOAD_GROUP_SENDER) on every visible name-run
  * head, i.e. the visible bubbles were re-bound/re-recorded on every single open. It also left the Info sheet /
  * mention list with no members for those first ~600ms. Restored maps make that first callback a no-op diff.
  *
