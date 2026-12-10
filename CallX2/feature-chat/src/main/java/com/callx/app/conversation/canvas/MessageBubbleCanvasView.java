@@ -2055,7 +2055,7 @@ public class MessageBubbleCanvasView extends View {
     // tail room is always reserved (see TAIL_W_DP in onMeasure) so bodies stay aligned.
     private boolean bubbleTailShown = false;
     static final float TAIL_W_DP = 8f;    // v1323: was 12 (WhatsApp-style small tail)
-    static final float TAIL_H_DP = 12f;   // v1323: was 18
+    static final float TAIL_H_DP = 10f;   // v1325: was 12 (v1323) / 18 (original)
 
     /** Public (adapter lives in another package; MediaRenderer also squares the media corner on the tail side while true. */
     public boolean isBubbleTailShown() { return bubbleTailShown; }

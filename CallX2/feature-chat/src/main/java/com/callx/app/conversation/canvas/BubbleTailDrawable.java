@@ -76,8 +76,9 @@ final class BubbleTailDrawable extends Drawable {
         raw.lineTo(overlap * k, 0f);               // along the top edge, into the body
         raw.lineTo(overlap * k, th);
         raw.lineTo(0f, th);                        // down the body's side edge
-        // v1323: WhatsApp-style — near-straight, only slightly concave diagonal back to the tip.
-        raw.cubicTo(0f, th * 0.70f, -tw * 0.15f * k, th * 0.20f, -tw * k, 0f);
+        // v1325: straight slanted edge back to the tip (WhatsApp-style filled triangle). The v1323 curve hugged
+        // the body edge and rendered as a thin curved horn.
+        raw.lineTo(-tw * k, 0f);
         raw.close();
         // Bake a slightly rounded tip once (a path effect at draw time would be CPU work per frame).
         final Paint bake = new Paint(Paint.ANTI_ALIAS_FLAG);
