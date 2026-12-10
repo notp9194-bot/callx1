@@ -80,6 +80,7 @@ final class FileBubbleRenderer {
         return out;
     }
 
+    private static final float META_FOOTER_CLEAR_DP = 40f;   // room the footer can take from the size line
     private static final float ICON_LEFT_DP = 6f;   // same as the 6dp gap above and below the icon
 
     /** v1288: one width formula for draw() and the off-main prewarm. */
@@ -207,9 +208,8 @@ final class FileBubbleRenderer {
         canvas.drawText(displayName, textLeft, nameY, namePaint);
         final float metaY = nameY + 2f * host.density + sMetaLineH * 0.85f;
         canvas.drawText(ellipsized(META_CACHE, host.fileSizeMimeText, metaPaint,
-                Math.max(1f, textColW - Math.max(0f, host.footerTimeTextWidth()
-                        + (host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0f)
-                        - actCol)),
+                // v1317: fixed width. A time-text-dependent width missed META_CACHE (and re-measured) per message.
+                Math.max(1f, textColW - META_FOOTER_CLEAR_DP * host.density),
                 android.text.TextUtils.TruncateAt.END, false), textLeft, metaY, metaPaint);
 
         // ── Footer ─────────────────────────────────────────────────────────────

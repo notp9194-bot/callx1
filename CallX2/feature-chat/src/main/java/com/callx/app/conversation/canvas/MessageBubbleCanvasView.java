@@ -2191,6 +2191,18 @@ public class MessageBubbleCanvasView extends View {
     StaticLayout replyTextLayout;
     final RectF replyBoxRect = new RectF();
 
+    private float pinnedSizeCache = -1f, pinnedWidthCache, fwSizeCache = -1f, fwWidthCache;
+    private String fwTextCache;
+
+    /** v1318: pinned-label metrics/width are read from native only when the text size changes. */
+    private void ensurePinnedMetrics() {
+        final float size = pinnedLabelPaint.getTextSize();
+        if (size == pinnedSizeCache) return;
+        pinnedLabelPaint.getFontMetrics(pinnedLabelFmScratch);
+        pinnedWidthCache = pinnedLabelPaint.measureText(PINNED_LABEL_TEXT);
+        pinnedSizeCache = size;
+    }
+
     /** v1316: reply box -> content gap; 4dp on photo/album bubbles to match their frame. */
     private int replyGapPx() {
         if (!hasReply) return 0;
@@ -9088,10 +9100,9 @@ public class MessageBubbleCanvasView extends View {
         int labelGap = Math.round(PINNED_LABEL_GAP_DP * density);
         int row1Height = 0;
         if (isPinned) {
-            pinnedLabelPaint.getFontMetrics(pinnedLabelFmScratch);
-            Paint.FontMetrics pfm = pinnedLabelFmScratch;
-            pinnedLabelHeight = Math.round(pfm.descent - pfm.ascent);
-            pinnedLabelWidth = pinnedLabelPaint.measureText(PINNED_LABEL_TEXT);
+            ensurePinnedMetrics();
+            pinnedLabelHeight = Math.round(pinnedLabelFmScratch.descent - pinnedLabelFmScratch.ascent);
+            pinnedLabelWidth = pinnedWidthCache;
             row1Height = Math.max(row1Height, pinnedLabelHeight);
         } else {
             pinnedLabelHeight = 0;
@@ -9111,7 +9122,7 @@ public class MessageBubbleCanvasView extends View {
 
         int aboveExtra = 0;
         if (row1Height > 0) {
-            pinnedLabelPaint.getFontMetrics(pinnedLabelFmScratch);
+            ensurePinnedMetrics();
             GroupSenderTextMetrics.ensureName(groupSenderPaint, groupSenderFmScratch);
             pinnedBaselineY = row1Height - pinnedLabelFmScratch.descent;
             groupSenderBaselineY = row1Height - GroupSenderTextMetrics.sNameDescent;
@@ -9120,10 +9131,15 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (hasForwarded) {
-            forwardedPaint.getFontMetrics(forwardedFmScratch);
+            final float fwSize = forwardedPaint.getTextSize();
+            if (fwSize != fwSizeCache || !forwardedText.equals(fwTextCache)) {   // v1318: JNI only when text/size changes
+                forwardedPaint.getFontMetrics(forwardedFmScratch);
+                fwWidthCache = forwardedPaint.measureText(forwardedText);
+                fwSizeCache = fwSize; fwTextCache = forwardedText;
+            }
             Paint.FontMetrics ffm = forwardedFmScratch;
             forwardedTextHeight = Math.round(ffm.descent - ffm.ascent);
-            forwardedTextWidth = forwardedPaint.measureText(forwardedText);
+            forwardedTextWidth = fwWidthCache;
             forwardedBaselineY = aboveExtra + forwardedTextHeight - ffm.descent;
             aboveExtra += forwardedTextHeight + labelGap;
         } else {

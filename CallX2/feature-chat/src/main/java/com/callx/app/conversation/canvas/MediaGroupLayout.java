@@ -68,7 +68,7 @@ public final class MediaGroupLayout {
                 set(out, 1, 0, h0 + g, W, h0 + g + h1);
                 H = h0 + g + h1;
             } else {                                                   // side by side, width ~ ratio
-                float rh = clamp((w - g) / (r[RO] + r[RO + 1]), 0.62f * w, 0.90f * w);  // v1312: min ~149dp (keeps the 480 thumb bucket near 2.75x density)
+                float rh = clamp((w - g) / (r[RO] + r[RO + 1]), 0.75f * w, 0.90f * w);  // v1319: min ~180dp
                 row(out, r, 0, 2, 0, rh, W, g);
                 H = Math.round(rh);
             }

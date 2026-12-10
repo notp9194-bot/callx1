@@ -1921,8 +1921,8 @@ public class MessagePagingAdapter
         com.callx.app.conversation.canvas.MediaGroupLayout.compute(asp, n, density, out);
         for (int i = 0; i < n; i++) {
             final int o = 2 + 4 * i;
-            int w = Math.max((int) ((out[o + 2] - out[o]) * 1.15f), 60);
-            int h = Math.max((int) ((out[o + 3] - out[o + 1]) * 1.15f), 60);
+            int w = Math.max((int) Math.ceil(out[o + 2] - out[o]), 60);   // v1320: decode = drawn cell, no headroom
+            int h = Math.max((int) Math.ceil(out[o + 3] - out[o + 1]), 60);
             res[i] = new int[]{w, h};
         }
         return res;
@@ -1930,7 +1930,8 @@ public class MessagePagingAdapter
 
     /** v1060: CDN thumb long-side bucket for an album cell (decode px incl. 15% headroom -> 240/360/480/720/960). */
     static int albumThumbSide(int[] cellPx) {
-        final int need = cellPx == null ? 240 : Math.max(cellPx[0], cellPx[1]);
+        // v1320: 15% headroom stays on the CDN source only, so narrow photos/screenshots do not get softer.
+        final int need = cellPx == null ? 240 : (int) (Math.max(cellPx[0], cellPx[1]) * 1.15f);
         if (need <= 240) return 240;
         if (need <= 360) return 360;
         if (need <= 480) return 480;
