@@ -5527,8 +5527,15 @@ public class GroupChatActivity extends AppCompatActivity
     private void saveScrollState() {
         if (!LEGACY_SCROLL_PREFS_DELETED.compareAndSet(false, true)) return;
         final android.content.Context app = getApplicationContext();
-        com.callx.app.utils.ChatIoExecutor.execute(() ->
-                androidx.core.content.ContextCompat.deleteSharedPreferences(app, SCROLL_PREFS));
+        com.callx.app.utils.ChatIoExecutor.execute(() -> {
+            // ContextCompat has no deleteSharedPreferences(); Context's own method is API 24+, minSdk is 23.
+            if (android.os.Build.VERSION.SDK_INT >= 24) {
+                app.deleteSharedPreferences(SCROLL_PREFS);
+            } else {
+                app.getSharedPreferences(SCROLL_PREFS, android.content.Context.MODE_PRIVATE).edit().clear().apply();
+                new java.io.File(app.getApplicationInfo().dataDir, "shared_prefs/" + SCROLL_PREFS + ".xml").delete();
+            }
+        });
     }
 
     private void restoreScrollOrGoToUnread() {

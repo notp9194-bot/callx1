@@ -3737,7 +3737,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             com.callx.app.debug.OpenPerfLog.flushAccs();
                             scheduleIdlePoolWarmup();
                             // v1403: emoji burst waits out the slide-in (~350ms), then plays if still recent.
-                            binding.getRoot().postDelayed(this::onChatFirstFrameDone, 350L);
+                            binding.getRoot().postDelayed(ChatActivity.this::onChatFirstFrameDone, 350L);
                         });
                         startPostponedEnterTransition();
                         return true;
@@ -8161,17 +8161,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     // v1418: views come from the binding / a one-time cache instead of 2 findViewById per keyboard animation.
                     final View wall = binding.ivChatWallpaper;
                     if (wall != null && wall.getVisibility() == View.VISIBLE && !wallpaperPinnedForShift(root, wall)) return false;
-                    if (emptyChatView == null && binding.stubEmptyChat != null
-                            && binding.stubEmptyChat.getParent() == null) {
-                        emptyChatView = root.findViewById(R.id.ll_empty_chat);
-                    }
+                    // emptyChatView is the existing field, assigned when the empty-state ViewStub is inflated.
                     return emptyChatView == null || emptyChatView.getVisibility() != View.VISIBLE;
                 }
                 @Override public void onShift(int shiftPx) { applyImeShift(shiftPx); }
             };
-
-    /** v1418: lazily found once the empty-chat ViewStub has been inflated (see canShift). */
-    private View emptyChatView;
 
     /**
      * v1418: the wallpaper used to force the slow per-frame keyboard path (it is match_parent inside the padded root,
