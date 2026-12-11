@@ -2901,7 +2901,6 @@ public class MessageBubbleCanvasView extends View {
     static final float FORWARD_BTN_MARGIN_DP = 0f;
     // Neon tap animation (ForwardNeonButton): tap -> 1.6s animation, the real
     // forward action fires at ForwardNeonButton.ACTION_AT_MS. fwdAnimStart<0 = idle.
-    private ForwardNeonButton fwdNeon;
     private long fwdAnimStart = -1L;
     // Pressed feedback (scale-down while the finger is on the button) and a
     // larger touch target than the 38dp drawn button (outer side + top/bottom).
@@ -2912,6 +2911,9 @@ public class MessageBubbleCanvasView extends View {
     private float fwdIdleSize = -1f;
     private boolean fwdIdleDark;
     private final RectF forwardHitRect = new RectF();
+    // v1375: key of the last forwardBtnRect/forwardHitRect computation (see drawForwardButton)
+    private float fwdGeoL = Float.NaN, fwdGeoT, fwdGeoR, fwdGeoB, fwdGeoDensity;
+    private boolean fwdGeoSent;
     private static final float FORWARD_BTN_HIT_SLOP_DP = 5f;
     private final Runnable fwdFireRunnable = new Runnable() {
         @Override public void run() {
@@ -8643,6 +8645,8 @@ public class MessageBubbleCanvasView extends View {
         // drawn, so a same-state call cannot leave a stale location behind.
         if (this.showForwardBtn == visible) return;
         this.showForwardBtn = visible;
+        // v1375: a view that is not attached yet (pool/new holder being bound) gets its first draw on attach anyway.
+        if (!isAttachedToWindow()) return;
         super.invalidate(); // v853: button lives in the overlay layer — keep the cached node valid
     }
 
@@ -11530,23 +11534,30 @@ public class MessageBubbleCanvasView extends View {
      * change independently of bubble size).
      */
     private void drawForwardButton(Canvas canvas) {
-        float btnSize = FORWARD_BTN_SIZE_DP * density;
-        float btnMargin = FORWARD_BTN_MARGIN_DP * density;
-        float cy = bubbleRect.top + bubbleRect.height() / 2f;
-        if (sent) {
-            float right = bubbleRect.left - btnMargin;
-            forwardBtnRect.set(right - btnSize, cy - btnSize / 2f, right, cy + btnSize / 2f);
-        } else {
-            float left = bubbleRect.right + btnMargin;
-            forwardBtnRect.set(left, cy - btnSize / 2f, left + btnSize, cy + btnSize / 2f);
+        final float btnSize = FORWARD_BTN_SIZE_DP * density;
+        // v1375: rects only depend on bubbleRect / side / density -> recompute only when one of them changed
+        // (was: 2 RectF.set + float math on EVERY overlay draw, i.e. every scroll frame the bubble was drawn).
+        if (fwdGeoL != bubbleRect.left || fwdGeoT != bubbleRect.top || fwdGeoR != bubbleRect.right
+                || fwdGeoB != bubbleRect.bottom || fwdGeoSent != sent || fwdGeoDensity != density) {
+            fwdGeoL = bubbleRect.left; fwdGeoT = bubbleRect.top; fwdGeoR = bubbleRect.right;
+            fwdGeoB = bubbleRect.bottom; fwdGeoSent = sent; fwdGeoDensity = density;
+            final float btnMargin = FORWARD_BTN_MARGIN_DP * density;
+            final float cy = bubbleRect.top + bubbleRect.height() / 2f;
+            if (sent) {
+                float right = bubbleRect.left - btnMargin;
+                forwardBtnRect.set(right - btnSize, cy - btnSize / 2f, right, cy + btnSize / 2f);
+            } else {
+                float left = bubbleRect.right + btnMargin;
+                forwardBtnRect.set(left, cy - btnSize / 2f, left + btnSize, cy + btnSize / 2f);
+            }
+            // Touch target: +slop on top/bottom and on the outer side only
+            // (never toward the bubble, so bubble taps are not stolen).
+            final float slop = FORWARD_BTN_HIT_SLOP_DP * density;
+            forwardHitRect.set(forwardBtnRect.left - (sent ? slop : 0f),
+                    forwardBtnRect.top - slop,
+                    forwardBtnRect.right + (sent ? 0f : slop),
+                    forwardBtnRect.bottom + slop);
         }
-        // Touch target: +slop on top/bottom and on the outer side only
-        // (never toward the bubble, so bubble taps are not stolen).
-        final float slop = FORWARD_BTN_HIT_SLOP_DP * density;
-        forwardHitRect.set(forwardBtnRect.left - (sent ? slop : 0f),
-                forwardBtnRect.top - slop,
-                forwardBtnRect.right + (sent ? 0f : slop),
-                forwardBtnRect.bottom + slop);
 
         // PERF: circle bg + double-chevron glyph are a fixed shape/color
         // (forwardBtnBgPaint/forwardBtnIconPaint never change) — only
@@ -11559,8 +11570,7 @@ public class MessageBubbleCanvasView extends View {
             if (el >= ForwardNeonButton.DURATION_MS) {
                 fwdAnimStart = -1L;
             } else {
-                if (fwdNeon == null) fwdNeon = new ForwardNeonButton();
-                fwdNeon.draw(canvas, forwardBtnRect.left, forwardBtnRect.top, btnSize, el, fwdDark);
+                ForwardNeonButton.shared().draw(canvas, forwardBtnRect.left, forwardBtnRect.top, btnSize, el, fwdDark);
                 // Only the button (+ glow/sparkle/trail overflow) needs redrawing,
                 // not the whole media bubble.
                 final float m = btnSize * 0.4f;
@@ -11644,58 +11654,30 @@ public class MessageBubbleCanvasView extends View {
         return bmp;
     }
 
-    // ── PERF: pre-rendered forward-button bitmap (same pattern as
-    // TICK_BITMAP_CACHE above) — circle background + double-chevron
-    // "forward" glyph never change shape or color, only WHERE they're
-    // drawn (forwardBtnRect tracks sent/received side + bubble layout).
-    // Built once per size, then just drawBitmap() every frame. ─────────
-    private static final android.util.SparseArray<Bitmap> FORWARD_BTN_BITMAP_CACHE =
-            new android.util.SparseArray<>(2);
+    // v1375: the old FORWARD_BTN_BITMAP_CACHE / getForwardButtonBitmap() were dead code (the idle look comes from
+    // ForwardNeonButton.staticBitmap) and were removed.
 
-    private static synchronized Bitmap getForwardButtonBitmap(float size) {
-        int key = Math.round(size * 10f); // 0.1px precision
-        Bitmap cached = FORWARD_BTN_BITMAP_CACHE.get(key);
-        if (cached != null && !cached.isRecycled()) return cached;
+    private static final java.util.concurrent.atomic.AtomicBoolean FWD_PREWARMED =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
-        int w = Math.max(1, Math.round(size));
-        Bitmap bmp = Bitmap.createBitmap(w, w, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        float cx = w / 2f, cy = w / 2f, r = w / 2f;
-
-        // Mirrors forwardBtnBgPaint's init() setup exactly — kept as a
-        // local Paint here (rather than reading the instance field) so
-        // this builder stays static/thread-safe like getTickBitmap().
-        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bg.setColor(0x1F0F4C3A);
-        c.drawCircle(cx, cy, r, bg);
-
-        // Mirrors forwardBtnIconPaint's init() setup exactly. size ==
-        // FORWARD_BTN_SIZE_DP * density, so density is recovered here to
-        // keep the stroke width identical to the original per-frame draw.
-        float density = size / FORWARD_BTN_SIZE_DP;
-        Paint icon = new Paint(Paint.ANTI_ALIAS_FLAG);
-        icon.setStyle(Paint.Style.STROKE);
-        icon.setStrokeWidth(1.6f * density);
-        icon.setStrokeCap(Paint.Cap.ROUND);
-        icon.setStrokeJoin(Paint.Join.ROUND);
-        icon.setColor(0xFF0F4C3A);
-
-        // Double-chevron "forward" glyph (»), same visual family as the
-        // legacy ic_forward_msg drawable — always points the same
-        // direction regardless of which side the button sits on, since
-        // forwarding isn't spatially tied to sent/received.
-        float w2 = r * 0.9f, h = r * 0.95f;
-        android.graphics.Path path = new android.graphics.Path();
-        path.moveTo(cx - w2 * 0.6f, cy - h * 0.5f);
-        path.lineTo(cx - w2 * 0.1f, cy);
-        path.lineTo(cx - w2 * 0.6f, cy + h * 0.5f);
-        path.moveTo(cx, cy - h * 0.5f);
-        path.lineTo(cx + w2 * 0.5f, cy);
-        path.lineTo(cx, cy + h * 0.5f);
-        c.drawPath(path, icon);
-
-        FORWARD_BTN_BITMAP_CACHE.put(key, bmp);
-        return bmp;
+    /**
+     * v1375: builds the idle forward-button bitmaps (dark + light) on a background thread, once per process, so the
+     * first forwardable bubble's draw is a cache hit instead of rendering the neon disc/glow on the main thread.
+     * Same size formula as drawForwardButton(); staticBitmap() is synchronized, so a racing draw just waits/hits.
+     */
+    public static void prewarmForwardButton(Context ctx) {
+        if (!FWD_PREWARMED.compareAndSet(false, true)) return;
+        final float size = FORWARD_BTN_SIZE_DP * ctx.getResources().getDisplayMetrics().density;
+        final Thread t = new Thread(() -> {
+            try {
+                ForwardNeonButton.shared();   // v1376: animation painter built off-main too
+                ForwardNeonButton.staticBitmap(size, true);
+                ForwardNeonButton.staticBitmap(size, false);
+            } catch (Throwable ignored) { }
+        }, "fwd-btn-prewarm");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.setDaemon(true);
+        t.start();
     }
 
     // Width to reserve in the footer row for the "⏳ mm:ss" expiry countdown
@@ -12670,19 +12652,23 @@ public class MessageBubbleCanvasView extends View {
         }
         if (showForwardBtn) {
             final int fa = event.getActionMasked();
-            final boolean inFwd = forwardHitRect.contains(event.getX(), event.getY());
-            if (fa == MotionEvent.ACTION_DOWN) {
-                if (inFwd && fwdAnimStart < 0) { fwdPressed = true; invalidateForwardBtn(); }
-            } else if (fwdPressed && (fa == MotionEvent.ACTION_CANCEL
-                    || (fa == MotionEvent.ACTION_MOVE && !inFwd)
-                    || fa == MotionEvent.ACTION_UP)) {
-                fwdPressed = false;
-                invalidateForwardBtn();
-            }
-            if (fa == MotionEvent.ACTION_UP && inFwd) {
-                cancelPendingLongPress(event);
-                startForwardAnim();
-                return true;
+            // v1375: the hit test is only needed for DOWN / UP / a MOVE while pressed (other MOVEs did nothing before)
+            if (fa == MotionEvent.ACTION_DOWN || fa == MotionEvent.ACTION_UP
+                    || (fwdPressed && (fa == MotionEvent.ACTION_MOVE || fa == MotionEvent.ACTION_CANCEL))) {
+                final boolean inFwd = forwardHitRect.contains(event.getX(), event.getY());
+                if (fa == MotionEvent.ACTION_DOWN) {
+                    if (inFwd && fwdAnimStart < 0) { fwdPressed = true; invalidateForwardBtn(); }
+                } else if (fwdPressed && (fa == MotionEvent.ACTION_CANCEL
+                        || (fa == MotionEvent.ACTION_MOVE && !inFwd)
+                        || fa == MotionEvent.ACTION_UP)) {
+                    fwdPressed = false;
+                    invalidateForwardBtn();
+                }
+                if (fa == MotionEvent.ACTION_UP && inFwd) {
+                    cancelPendingLongPress(event);
+                    startForwardAnim();
+                    return true;
+                }
             }
         }
         if (isEdited && event.getActionMasked() == MotionEvent.ACTION_UP

@@ -1154,6 +1154,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         setupPagingRecyclerView();   // RecyclerView + adapter ready (no Room yet)
         // v1373: view-once RAM prefetch only runs while the list is idle (deferred during scroll/fling).
         com.callx.app.conversation.controllers.ViewOnceRamPrefetch.attach(binding.rvMessages);
+        // v1376: warm the forward-target list (Room users -> process cache) once, after the first frame.
+        android.os.Looper.myQueue().addIdleHandler(() -> {
+            try {
+                Class.forName("com.callx.app.activities.ContactsActivity")
+                        .getMethod("prewarm", android.content.Context.class)
+                        .invoke(null, getApplicationContext());
+            } catch (Throwable ignored) { }
+            return false;
+        });
         // v1373: warm the controller once per process, after the first frame, so the FIRST view-once tap
         // does not pay class load + init. Every later chat open registers nothing.
         if (!VO_CONTROLLER_WARMED.get()) {
@@ -2643,6 +2652,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     private void readIntentExtras() {
         Intent i    = getIntent();
+        // v1377: heavy forward extras parked in-process by ContactsActivity (see ForwardHandoff) -> merge back.
+        com.callx.app.utils.ForwardHandoff.merge(i);
         partnerUid  = i.getStringExtra("partnerUid");
         partnerName = i.getStringExtra("partnerName");
         partnerPhoto= i.getStringExtra("partnerPhoto");
@@ -6760,6 +6771,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             i.putExtra("forwardReelShareUsername",  m.reelShareUsername  != null ? m.reelShareUsername  : "");
             i.putExtra("forwardReelShareOwnerPhoto",m.reelShareOwnerPhoto!= null ? m.reelShareOwnerPhoto: "");
         }
+        // v1376: heavy payloads (base64 thumbs, media-items JSON, ...) go through an in-process handoff instead of the
+        // startActivity() Binder transaction (smaller/faster launch, no TransactionTooLarge risk).
+        com.callx.app.utils.ForwardHandoff.offload(i);   // no-op for small payloads
         startActivity(i);
     }
 

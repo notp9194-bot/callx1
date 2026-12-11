@@ -16,6 +16,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -115,6 +116,9 @@ public class ContactsActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // v1376: big forward payload parked in-process by the sender (see ForwardHandoff) -> merge into the intent
+        // so every getIntent().getXxxExtra() below / in applyForwardMeta() works unchanged.
+        com.callx.app.utils.ForwardHandoff.merge(getIntent());
         setContentView(R.layout.activity_contacts);
 
         androidx.appcompat.widget.Toolbar tb = findViewById(R.id.toolbar);
@@ -195,6 +199,8 @@ public class ContactsActivity extends AppCompatActivity {
         tvSendCount = findViewById(R.id.tv_send_count);
 
         rv.setLayoutManager(new LinearLayoutManager(this));
+        rv.setItemAnimator(null);   // v1377: no insert/move animation cost for list (re)fills and filtering
+        rv.setHasFixedSize(true);   // v1379: rv is 0dp+weight (size never depends on content) -> item changes skip requestLayout
         com.callx.app.utils.RecyclerViewFrictionTuner.applyReducedFriction(rv);
         adapter = new ContactsAdapter(filtered, selectedUids, this::onTargetToggled);
         rv.setAdapter(adapter);
@@ -228,8 +234,93 @@ public class ContactsActivity extends AppCompatActivity {
         btnSend.setOnClickListener(v -> sendToSelected());
         updateSendButton();
 
-        loadFromRoom();
+        // v1376: process-level cache -> the list is there on the first frame (no Room/Firebase wait, no flicker).
+        ensureCacheOwner(FirebaseAuth.getInstance().getCurrentUser() != null ? FirebaseUtils.getCurrentUid() : "");
+        final List<User> cu = sUserCache;
+        if (cu != null) {
+            userList.addAll(cu);
+            final List<Group> cg = sGroupCache;
+            if (cg != null) groupList.addAll(cg);
+            rebuildAllContacts();
+        } else {
+            loadFromRoom();
+        }
         loadFromFirebase();
+    }
+
+    // ── v1376: shared executor + process cache ──────────────────────────────
+    private static final java.util.concurrent.ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static volatile List<User>  sUserCache;
+    private static volatile List<Group> sGroupCache;
+    private static volatile String sCacheUid;                 // owner of the caches (account switch / logout safe)
+    private static volatile long   sUsersAt, sGroupsAt;       // elapsedRealtime of the last Firebase refresh
+    private static final long CACHE_TTL_MS = 120_000L;
+
+    /** Drops the caches if they belong to another account than the signed-in one. */
+    private static void ensureCacheOwner(String uid) {
+        if (uid == null) uid = "";
+        if (!uid.equals(sCacheUid)) {
+            sUserCache = null; sGroupCache = null; sUsersAt = 0L; sGroupsAt = 0L;
+            sCacheUid = uid;
+        }
+    }
+
+    private static boolean fresh(long at) {
+        return at > 0L && android.os.SystemClock.elapsedRealtime() - at < CACHE_TTL_MS;
+    }
+
+    private static List<User> roomUsers(android.content.Context app, String myUid) {
+        final List<com.callx.app.db.entity.UserLite> cached =
+                AppDatabase.getInstance(app).userDao().getAllUsersLite();   // v1378: 5 columns, not the whole row
+        if (cached == null || cached.isEmpty()) return null;
+        final List<User> out = new ArrayList<>(cached.size());
+        for (com.callx.app.db.entity.UserLite e : cached) {
+            if (myUid.equals(e.uid)) continue;
+            User u = new User();
+            u.uid           = e.uid;
+            u.name          = e.name;
+            u.photoUrl      = e.photoUrl;
+            u.thumbUrl      = e.thumbUrl;
+            u.avatarVersion = e.avatarVersion;   // v1378: same avatar cache key as the Firebase copy
+            out.add(u);
+        }
+        return out;
+    }
+
+    /** Called (reflectively, from ChatActivity's first idle) to fill the user cache off-main. Cheap + idempotent. */
+    @androidx.annotation.Keep   // looked up by name from ChatActivity (R8 must not drop/rename it)
+    public static void prewarm(final android.content.Context ctx) {
+        final android.content.Context app = ctx.getApplicationContext();
+        IO.execute(() -> {
+            try {
+                if (FirebaseAuth.getInstance().getCurrentUser() == null) return;
+                final String uid = FirebaseUtils.getCurrentUid();
+                ensureCacheOwner(uid);
+                if (sUserCache != null) return;
+                final List<User> u = roomUsers(app, uid);
+                if (u != null && sUserCache == null && uid.equals(sCacheUid)) sUserCache = u;
+            } catch (Throwable ignored) { }
+        });
+    }
+
+    private static boolean sameUsers(List<User> a, List<User> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            final User x = a.get(i), y = b.get(i);
+            if (!java.util.Objects.equals(x.uid, y.uid) || !java.util.Objects.equals(x.name, y.name)
+                    || !java.util.Objects.equals(x.photoUrl, y.photoUrl)
+                    || x.avatarVersion != y.avatarVersion) return false;
+        }
+        return true;
+    }
+
+    private static boolean sameGroups(List<Group> a, List<Group> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (!java.util.Objects.equals(a.get(i).id, b.get(i).id)
+                    || !java.util.Objects.equals(a.get(i).name, b.get(i).name)) return false;
+        }
+        return true;
     }
 
     private static String keyOf(Object target) {
@@ -238,7 +329,7 @@ public class ContactsActivity extends AppCompatActivity {
         return "";
     }
 
-    private void onTargetToggled(Object target) {
+    private void onTargetToggled(Object target, int hintPos) {
         String key = keyOf(target);
         if (selectedUids.contains(key)) {
             selectedUids.remove(key);
@@ -246,7 +337,8 @@ public class ContactsActivity extends AppCompatActivity {
             selectedUids.add(key);
         }
         // PERF: only the tapped row changed — rebinding the whole list (avatars included) on every tap is wasted work.
-        int pos = filtered.indexOf(target);
+        int pos = (hintPos >= 0 && hintPos < filtered.size() && filtered.get(hintPos) == target)
+                ? hintPos : filtered.indexOf(target);   // v1377: O(1) in the normal case
         if (pos >= 0) adapter.notifyItemChanged(pos, ContactsAdapter.PAYLOAD_SELECTION);
         else adapter.notifyDataSetChanged();
         updateSendButton();
@@ -331,6 +423,15 @@ public class ContactsActivity extends AppCompatActivity {
         finish();
     }
 
+    /**
+     * v1377: second hop (Contacts -> ChatActivity). Heavy extras (base64 thumbs, media-items JSON) go through the
+     * in-process ForwardHandoff instead of the Binder; ChatActivity.readIntentExtras() merges them back.
+     */
+    private void startChat(Intent i) {
+        com.callx.app.utils.ForwardHandoff.offload(i);   // v1378: generic: heavy extras out, small ones stay
+        startActivity(i);
+    }
+
     private void openChatWithSingleForward(User u) {
         Intent i = new Intent(this, ChatActivity.class);
         i.putExtra("partnerUid",      u.uid);
@@ -385,7 +486,7 @@ public class ContactsActivity extends AppCompatActivity {
         }
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         applyForwardMeta(i);
-        startActivity(i);
+        startChat(i);
     }
 
     private void openChatWithMultiForward(User u) {
@@ -402,7 +503,7 @@ public class ContactsActivity extends AppCompatActivity {
         i.putStringArrayListExtra("forwardCaptionsList",       forwardCaptionsList);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         applyForwardMeta(i);
-        startActivity(i);
+        startChat(i);
     }
 
     /** Group counterpart of {@link #openChatWithSingleForward(User)} — same
@@ -430,7 +531,7 @@ public class ContactsActivity extends AppCompatActivity {
         }
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         applyForwardMeta(i);
-        startActivity(i);
+        startChat(i);
     }
 
     private void openGroupWithMultiForward(Group g) {
@@ -446,26 +547,16 @@ public class ContactsActivity extends AppCompatActivity {
         i.putStringArrayListExtra("forwardCaptionsList",       forwardCaptionsList);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         applyForwardMeta(i);
-        startActivity(i);
+        startChat(i);
     }
 
     private void loadFromRoom() {
-        String myUid = FirebaseAuth.getInstance().getCurrentUser() != null
+        final String myUid = FirebaseAuth.getInstance().getCurrentUser() != null
                 ? FirebaseUtils.getCurrentUid() : "";
-        AppDatabase db = AppDatabase.getInstance(getApplicationContext());
-        Executors.newSingleThreadExecutor().execute(() -> {
-            List<UserEntity> cached = db.userDao().getAllUsersSync();
-            if (cached == null || cached.isEmpty()) return;
-            List<User> roomUsers = new ArrayList<>();
-            for (UserEntity e : cached) {
-                if (myUid.equals(e.uid)) continue;
-                User u = new User();
-                u.uid      = e.uid;
-                u.name     = e.name;
-                u.photoUrl = e.photoUrl;
-                u.thumbUrl = e.thumbUrl;
-                roomUsers.add(u);
-            }
+        final android.content.Context app = getApplicationContext();
+        IO.execute(() -> {   // v1376: shared executor (was a new never-shutdown thread per open)
+            final List<User> roomUsers = roomUsers(app, myUid);
+            if (roomUsers == null) return;
             runOnUiThread(() -> {
                 if (userList.isEmpty()) {
                     userList.addAll(roomUsers);
@@ -478,6 +569,11 @@ public class ContactsActivity extends AppCompatActivity {
     private void loadFromFirebase() {
         if (FirebaseAuth.getInstance().getCurrentUser() == null) return;
         String myUid = FirebaseUtils.getCurrentUid();
+        // v1377: cache refreshed < 2 min ago -> skip the reads (contacts + N+1 group reads on EVERY open)
+        if (sUserCache != null && fresh(sUsersAt)) {
+            if (!(sGroupCache != null && fresh(sGroupsAt))) loadGroupsFromFirebase(myUid);
+            return;
+        }
         FirebaseUtils.getContactsRef(myUid)
             .addListenerForSingleValueEvent(new ValueEventListener() {
                 @Override public void onDataChange(@NonNull DataSnapshot snap) {
@@ -490,6 +586,9 @@ public class ContactsActivity extends AppCompatActivity {
                         fbList.add(u);
                     }
                     if (fbList.isEmpty()) return;
+                    sUserCache = fbList;
+                    sUsersAt = android.os.SystemClock.elapsedRealtime();
+                    if (sameUsers(userList, fbList)) return;   // v1376: identical to what is shown -> no clear/rebuild flicker
                     userList.clear();
                     userList.addAll(fbList);
                     rebuildAllContacts();
@@ -521,18 +620,10 @@ public class ContactsActivity extends AppCompatActivity {
                                         if (g.id == null) g.id = ds.getKey();
                                         fetched.add(g);
                                     }
-                                    if (--pending[0] == 0) {
-                                        groupList.clear();
-                                        groupList.addAll(fetched);
-                                        rebuildAllContacts();
-                                    }
+                                    if (--pending[0] == 0) applyFetchedGroups(fetched);
                                 }
                                 @Override public void onCancelled(@NonNull DatabaseError e) {
-                                    if (--pending[0] == 0) {
-                                        groupList.clear();
-                                        groupList.addAll(fetched);
-                                        rebuildAllContacts();
-                                    }
+                                    if (--pending[0] == 0) applyFetchedGroups(fetched);
                                 }
                             });
                     }
@@ -541,29 +632,63 @@ public class ContactsActivity extends AppCompatActivity {
             });
     }
 
+    private void applyFetchedGroups(List<Group> fetched) {
+        sGroupCache = fetched;
+        sGroupsAt = android.os.SystemClock.elapsedRealtime();
+        if (sameGroups(groupList, fetched)) return;   // v1376: unchanged -> no rebuild
+        groupList.clear();
+        groupList.addAll(fetched);
+        rebuildAllContacts();
+    }
+
+    // v1377: lowercase names computed ONCE per list rebuild (was a toLowerCase() per row per keystroke)
+    private final ArrayList<String> allLower = new ArrayList<>();
+
     private void rebuildAllContacts() {
         allContacts.clear();
         allContacts.addAll(userList);
         allContacts.addAll(groupList);
+        allLower.clear();
+        final java.util.Locale loc = java.util.Locale.getDefault();
+        for (Object t : allContacts) {
+            final String n = (t instanceof User) ? ((User) t).name
+                    : (t instanceof Group) ? ((Group) t).name : null;
+            allLower.add(n != null ? n.toLowerCase(loc) : "");
+        }
         filterContacts(etSearch.getText().toString().trim());
     }
 
     private void filterContacts(String query) {
+        final List<Object> old = new ArrayList<>(filtered);
         filtered.clear();
         if (query.isEmpty()) {
             filtered.addAll(allContacts);
         } else {
-            String lq = query.toLowerCase(java.util.Locale.getDefault());
-            for (Object t : allContacts) {
-                String name = (t instanceof User) ? ((User) t).name
-                            : (t instanceof Group) ? ((Group) t).name : null;
-                if (name != null && name.toLowerCase(
-                        java.util.Locale.getDefault()).contains(lq)) {
-                    filtered.add(t);
-                }
+            final String lq = query.toLowerCase(java.util.Locale.getDefault());
+            for (int i = 0, n = allContacts.size(); i < n; i++) {
+                if (allLower.get(i).contains(lq)) filtered.add(allContacts.get(i));
             }
         }
-        adapter.notifyDataSetChanged();
+        // v1377: DiffUtil instead of notifyDataSetChanged() -> unchanged rows are not rebound (no avatar pipeline re-run)
+        DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override public int getOldListSize() { return old.size(); }
+            @Override public int getNewListSize() { return filtered.size(); }
+            @Override public boolean areItemsTheSame(int o, int n) { return keyOf(old.get(o)).equals(keyOf(filtered.get(n))); }
+            @Override public boolean areContentsTheSame(int o, int n) {
+                final Object a = old.get(o), b = filtered.get(n);
+                if (a == b) return true;
+                if (a instanceof User && b instanceof User) {
+                    final User x = (User) a, y = (User) b;
+                    return java.util.Objects.equals(x.name, y.name) && java.util.Objects.equals(x.photoUrl, y.photoUrl)
+                            && java.util.Objects.equals(x.thumbUrl, y.thumbUrl) && x.avatarVersion == y.avatarVersion;
+                }
+                if (a instanceof Group && b instanceof Group) {
+                    final Group x = (Group) a, y = (Group) b;
+                    return java.util.Objects.equals(x.name, y.name) && java.util.Objects.equals(x.iconUrl, y.iconUrl);
+                }
+                return false;
+            }
+        }, false).dispatchUpdatesTo(adapter);
         updateEmpty();
     }
 
@@ -593,7 +718,7 @@ public class ContactsActivity extends AppCompatActivity {
     private static class ContactsAdapter
             extends RecyclerView.Adapter<ContactsAdapter.VH> {
 
-        interface OnToggle { void on(Object target); }
+        interface OnToggle { void on(Object target, int pos); }
 
         private final List<Object> list;
         private final Set<String>  selectedUids;
@@ -609,7 +734,25 @@ public class ContactsActivity extends AppCompatActivity {
         public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
             View v = LayoutInflater.from(parent.getContext())
                 .inflate(R.layout.item_member_select, parent, false);
-            return new VH(v);
+            final VH vh = new VH(v);
+            // v1377: listeners are bound ONCE per ViewHolder and read the current position (were 2 new lambdas per bind)
+            final View.OnClickListener l = x -> {
+                final int p = vh.getBindingAdapterPosition();
+                if (p != RecyclerView.NO_POSITION && p < list.size()) cb.on(list.get(p), p);
+            };
+            vh.itemView.setOnClickListener(l);
+            vh.cbSelect.setOnClickListener(l);
+            return vh;
+        }
+
+        private static void applySelectionLook(VH h, boolean selected) {
+            // v1377: touch alpha/background only when the state actually changed
+            final int st = selected ? 1 : 0;
+            if (h.lookState == st) return;
+            h.lookState = st;
+            h.itemView.setAlpha(selected ? 1.0f : 0.85f);
+            if (selected) h.itemView.setBackgroundResource(android.R.color.holo_blue_light);
+            else h.itemView.setBackground(null);
         }
 
         static final Object PAYLOAD_SELECTION = new Object();
@@ -618,12 +761,9 @@ public class ContactsActivity extends AppCompatActivity {
         @Override
         public void onBindViewHolder(@NonNull VH h, int pos, @NonNull List<Object> payloads) {
             if (!payloads.isEmpty() && payloads.contains(PAYLOAD_SELECTION)) {
-                boolean selected = selectedUids.contains(keyOf(list.get(pos)));
+                boolean selected = !selectedUids.isEmpty() && selectedUids.contains(keyOf(list.get(pos)));
                 h.cbSelect.setChecked(selected);
-                h.itemView.setAlpha(selected ? 1.0f : 0.85f);
-                h.itemView.setBackgroundResource(selected
-                        ? android.R.color.holo_blue_light
-                        : android.R.color.transparent);
+                applySelectionLook(h, selected);
                 return;
             }
             super.onBindViewHolder(h, pos, payloads);
@@ -638,18 +778,13 @@ public class ContactsActivity extends AppCompatActivity {
                               : (((User) t).thumbUrl != null && !((User) t).thumbUrl.isEmpty()
                                       ? ((User) t).thumbUrl : ((User) t).photoUrl);
             long avatarVersion = isGroup ? 0L : ((User) t).avatarVersion;
-            String key = keyOf(t);
-
             h.tvName.setText(isGroup ? ("\uD83D\uDC65 " + (name != null ? name : "Group"))
                                       : (name != null ? name : "User"));
 
-            boolean selected = selectedUids.contains(key);
+            // v1377: no key string-concat per bind when nothing is selected
+            boolean selected = !selectedUids.isEmpty() && selectedUids.contains(keyOf(t));
             h.cbSelect.setChecked(selected);
-            // Highlight selected row
-            h.itemView.setAlpha(selected ? 1.0f : 0.85f);
-            h.itemView.setBackgroundResource(selected
-                    ? android.R.color.holo_blue_light
-                    : android.R.color.transparent);
+            applySelectionLook(h, selected);   // highlight selected row
 
             // FIX (deep avatar pipeline): was Glide.load().override(96,96) with
             // no shared tier, no L2/L3, no recycle-aware cancel — see MiscAvatarBinder.
@@ -668,8 +803,6 @@ public class ContactsActivity extends AppCompatActivity {
                 h.ivAvatarRing.setVisibility(View.GONE);
             }
 
-            h.itemView.setOnClickListener(v -> cb.on(t));
-            h.cbSelect.setOnClickListener(v -> cb.on(t));
         }
 
         @Override public int getItemCount() { return list.size(); }
@@ -691,6 +824,7 @@ public class ContactsActivity extends AppCompatActivity {
             // scroll/notify, so without this every bind would re-run
             // StatusCacheManager lookups + setBackground/setVisibility even
             // when nothing changed for that row.
+            int lookState = -1;   // v1377: last applied selection look (-1 = none yet)
             String lastRingKey;
             int lastRingState = -1;
             VH(@NonNull View v) {

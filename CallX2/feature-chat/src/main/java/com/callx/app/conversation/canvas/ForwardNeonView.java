@@ -58,11 +58,19 @@ public class ForwardNeonView extends ImageButton {
     /** v1194: call from Application.onCreate. Bakes the idle bitmaps (dark + light) for the size the button had on the
      *  last run, on a background thread, so the first chat open draws it with zero raster work. */
     public static void prewarm(final Context app) {
+        // v1376: size comes from the canvas button formula (same 46dp the layout resolves to), not only from a
+        // SharedPreferences value that does not exist on a fresh install.
+        final float canvasSize = MessageBubbleCanvasView.FORWARD_BTN_SIZE_DP
+                * app.getResources().getDisplayMetrics().density;
         NeonExec.io().execute(() -> {
             try {
+                ForwardNeonButton.shared();
+                ForwardNeonButton.staticBitmap(canvasSize, true);
+                ForwardNeonButton.staticBitmap(canvasSize, false);
                 final float size = app.getSharedPreferences(PREF, 0).getFloat("s", -1f);
                 if (size <= 0f) return;
                 sPersisted = size;
+                if (Math.round(size * 10f) == Math.round(canvasSize * 10f)) return;   // already warmed
                 ForwardNeonButton.staticBitmap(size, true);
                 ForwardNeonButton.staticBitmap(size, false);
             } catch (Throwable ignored) { }
@@ -142,7 +150,7 @@ public class ForwardNeonView extends ImageButton {
             }
             canvas.drawBitmap(idleBmp, left, top, null);
         } else {
-            if (neon == null) neon = new ForwardNeonButton();
+            if (neon == null) neon = ForwardNeonButton.shared();   // v1376: shared painter
             neon.draw(canvas, left, top, size, el, dark);
         }
         if (pressedLook) canvas.restore();

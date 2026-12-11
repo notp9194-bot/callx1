@@ -119,8 +119,10 @@ public class ChatCameraActivity extends AppCompatActivity {
     // off the main thread before handing off to bindToLifecycle() — see
     // bindCameraUseCases(). Single-thread is enough; this only ever runs one
     // bind at a time (camera open, and camera-flip).
-    private final java.util.concurrent.ExecutorService bgExecutor =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
+    // v1380: shared process executor (was a new single-thread executor per camera open + shutdownNow in onDestroy)
+    private static final class Bg { static void run(Runnable r) { com.callx.app.utils.AppBgExecutor.execute(r); } }
+    // v1380: shutter-ring drawables resolved once (after the first bind), not on every hold-start / stop
+    private android.graphics.drawable.Drawable recBg, idleBg;
     private Runnable longPressRunnable;
     private boolean longPressFired = false;
     private long recordStartMs = 0;
@@ -256,6 +258,7 @@ public class ChatCameraActivity extends AppCompatActivity {
     // ── CameraX setup ────────────────────────────────────────────────────
 
     private void startCamera() {
+        buildUseCasesAsync();   // v1381: runs in parallel with the provider future below
         // PERF: was ProcessCameraProvider.getInstance(this) directly — that
         // resolves cold (~100-300ms) the first time it's called in the
         // process. CameraProviderCache warms this up at app start
@@ -275,50 +278,16 @@ public class ChatCameraActivity extends AppCompatActivity {
         }, ContextCompat.getMainExecutor(this));
     }
 
-    private void bindCameraUseCases() {
-        if (cameraProvider == null) return;
+    // v1381: use-cases are built in PARALLEL with the ProcessCameraProvider future (they never needed the provider),
+    // so the first bind waits only for the slower of the two instead of provider -> build -> bind in series.
+    private boolean useCasesBuilding, surfaceAttached, firstBindDone;
 
-        CameraSelector selector = new CameraSelector.Builder().requireLensFacing(lensFacing).build();
-
-        // PERF (advanced optimization: flip = selector switch, not a full
-        // rebuild): Preview/ImageCapture/Recorder/VideoCapture only ever get
-        // built once — the very first bindCameraUseCases() call after
-        // startCamera(). A later camera flip reuses those exact same
-        // UseCase instances; CameraX only needs a new CameraSelector +
-        // rebind, not a second trip through bgExecutor re-resolving
-        // ResolutionSelector/QualitySelector against the other lens. That
-        // background-thread build is real, non-trivial work (see below) —
-        // this skips it entirely on every flip after the first bind.
-        if (preview != null) {
-            rebindToLifecycle(selector);
-            return;
-        }
-
-        // PERF: build the use-case objects (Preview/ImageCapture/Recorder/
-        // VideoCapture/CameraSelector) on a background thread — constructing
-        // these does non-trivial work (quality/capability resolution against
-        // the camera's characteristics) that doesn't need the main thread.
-        // NOTE: the actual cameraProvider.unbindAll()/bindToLifecycle(...)
-        // call below CANNOT be moved off main thread — that's a hard CameraX/
-        // AndroidX Lifecycle requirement (bindToLifecycle registers a
-        // Lifecycle observer, and Lifecycle only permits that from the main
-        // thread; calling it off-thread throws). So this only moves what's
-        // legally movable — building the use-cases — off the launch path;
-        // the unavoidable main-thread part is now just the actual bind call.
-        bgExecutor.execute(() -> {
-            // PERF (advanced optimization #2): cap both the live preview and
-            // the still-capture at 1080p instead of leaving CameraX on its
-            // default resolution pick, which on plenty of devices happily
-            // selects the sensor's max (12MP+ stills, sometimes 4K-class
-            // preview streams). Chat photos are shown as small compressed
-            // bubbles and get re-compressed again before upload anyway (see
-            // ImageCompressor/CloudinaryUploader) — capturing bigger than
-            // 1080p buys nothing downstream and only costs extra capture +
-            // JPEG-encode time (slower shutter-to-saved latency) and a
-            // heavier buffer to push through the preview pipeline every
-            // frame. FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER: prefer the
-            // closest resolution at-or-below 1080p, only reach above it on a
-            // device that genuinely can't do 1080p or lower.
+    private void buildUseCasesAsync() {
+        if (useCasesBuilding || preview != null) return;
+        useCasesBuilding = true;
+        Bg.run(() -> {
+            // 1080p cap for preview + still (chat photos are re-compressed before upload anyway; bigger only costs
+            // capture/encode latency). FALLBACK: closest at-or-below 1080p, else the closest above.
             Size targetSize = new Size(1920, 1080);
             ResolutionSelector resolutionSelector = new ResolutionSelector.Builder()
                     .setResolutionStrategy(new ResolutionStrategy(
@@ -329,66 +298,47 @@ public class ChatCameraActivity extends AppCompatActivity {
                     .setResolutionSelector(resolutionSelector)
                     .build();
 
-            // BUG FIX (real root cause of the "preview freezes, camera keeps
-            // running in background" symptom on THIS screen specifically):
-            // this used to request CAPTURE_MODE_ZERO_SHUTTER_LAG here. That
-            // is NOT a safe "auto-fallback if unsupported" flag — Android's
-            // own CameraX docs state plainly that Zero-Shutter Lag is not
-            // supported together with VideoCapture, full stop, regardless of
-            // device capability. This screen always binds VideoCapture
-            // alongside Preview + ImageCapture (photo/video toggle in one
-            // screen), so requesting ZSL here was asking CameraX to
-            // negotiate an unsupported Preview+ZSL-ImageCapture+VideoCapture
-            // capture-session configuration on every device. The camera2
-            // session comes up in a half-broken state from that: the
-            // preview stream stops receiving new frames (freezes on the
-            // last composited frame) while the session itself stays alive
-            // underneath — so capture/record still work, matching exactly
-            // the "dikhta hai, phir ruk jata hai, background me camera
-            // chalta rehta hai" symptom. (This is a separate issue from the
-            // PreviewView SurfaceView/TextureView compositing bug fixed
-            // above — that fix was necessary but not sufficient on this
-            // screen because of this second, independent problem.)
-            // FIX: MINIMIZE_LATENCY — same capture mode ReelCameraActivity/
-            // MultiClipCameraActivity already use — is fully supported
-            // alongside VideoCapture and doesn't provoke the bad session
-            // negotiation.
             ImageCapture localImageCapture = new ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .setFlashMode(flashOn ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF)
                     .setResolutionSelector(resolutionSelector)
                     .build();
 
-            // PERF: cap recording quality instead of leaving it on
-            // QualitySelector auto-pick, which on a lot of devices happily
-            // grabs the highest resolution/bitrate the sensor supports (up to
-            // 4K) — that means heavier encoding work per frame, which is
-            // exactly what causes recording to visibly lag/stutter. HD (720p) is
-            // both a WhatsApp/Instagram-style chat-video-appropriate size AND
-            // light enough to encode smoothly on mid/low-end devices; falls
-            // back to the next-lower supported quality if a device can't do HD.
             QualitySelector qualitySelector = QualitySelector.from(
                     Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD));
             Recorder recorder = new Recorder.Builder()
                     .setQualitySelector(qualitySelector)
                     .build();
-            // Front lens: the preview is mirrored, so mirror the RECORDED video too (what you saw = what is sent).
-            // ON_FRONT_ONLY follows the lens across camera flips (VideoCapture instance is reused on flip).
             VideoCapture<Recorder> localVideoCapture = new VideoCapture.Builder<>(recorder)
                     .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                     .build();
 
-            // Hop back to main for the part CameraX/Lifecycle actually
-            // requires there, plus any UI touch.
             ContextCompat.getMainExecutor(this).execute(() -> {
-                if (isFinishing() || isDestroyed() || cameraProvider == null) return; // activity gone while we were building off-thread
+                if (isFinishing() || isDestroyed()) return; // activity gone while we were building off-thread
                 preview = localPreview;
                 imageCapture = localImageCapture;
                 videoCapture = localVideoCapture;
-                preview.setSurfaceProvider(previewView.getSurfaceProvider());
-                rebindToLifecycle(selector);
+                bindCameraUseCases();   // binds only if the provider is ready too; otherwise the provider callback does
             });
         });
+    }
+
+    /** Called from the provider callback, from the use-case build, and from camera-flip: binds once BOTH exist. */
+    private void bindCameraUseCases() {
+        if (cameraProvider == null || preview == null) return;
+        if (!surfaceAttached) {
+            preview.setSurfaceProvider(previewView.getSurfaceProvider());
+            surfaceAttached = true;
+        }
+        rebindToLifecycle(new CameraSelector.Builder().requireLensFacing(lensFacing).build());
+        if (!firstBindDone) {
+            firstBindDone = true;
+            // After the camera is bound (never competes with camera start): pre-resolve the shutter drawables and
+            // start the async pre-inflate of the editor, so the capture -> editor hop finds it ready.
+            recBg  = ContextCompat.getDrawable(this, R.drawable.bg_camera_shutter_recording);
+            idleBg = ContextCompat.getDrawable(this, R.drawable.bg_camera_shutter_ring);
+            MediaEditPreloadCache.warmUp(getApplicationContext());
+        }
     }
 
     /** Actual unbindAll()+bindToLifecycle() call, shared by both the
@@ -546,7 +496,8 @@ public class ChatCameraActivity extends AppCompatActivity {
     private void onRecordingStarted() {
         isRecording = true;
         recordStartMs = System.currentTimeMillis();
-        shutterRing.setBackgroundResource(R.drawable.bg_camera_shutter_recording);
+        if (recBg != null) shutterRing.setBackground(recBg);
+        else shutterRing.setBackgroundResource(R.drawable.bg_camera_shutter_recording);
         shutterInner.setVisibility(View.GONE);
         tvHint.setVisibility(View.GONE);
         tvRecordTimer.setVisibility(View.VISIBLE);
@@ -565,7 +516,8 @@ public class ChatCameraActivity extends AppCompatActivity {
     private void onRecordingFinished(VideoRecordEvent.Finalize fin) {
         isRecording = false;
         handler.removeCallbacks(timerTick);
-        shutterRing.setBackgroundResource(R.drawable.bg_camera_shutter_ring);
+        if (idleBg != null) shutterRing.setBackground(idleBg);
+        else shutterRing.setBackgroundResource(R.drawable.bg_camera_shutter_ring);
         shutterInner.setVisibility(View.VISIBLE);
         tvRecordTimer.setVisibility(View.GONE);
         btnFlip.setVisibility(View.VISIBLE);
@@ -595,6 +547,12 @@ public class ChatCameraActivity extends AppCompatActivity {
         // bottom thumb-strip will request it at, so those Glide loads are
         // cache hits instead of fresh decodes the first time each shows up.
         MediaEditPreloadCache.preloadThumbnails(this, uri);
+        if (!isVideo) {
+            MediaEditPreloadCache.preDecodePreview(this, uri);   // v1382: editor's first preview, decoded off-main now
+            MediaEditPreloadCache.preloadHero(this, uri);        // v1382: hero stand-in at its exact Glide key
+            // Compress while the user is still in the editor; an unedited send then skips the wait.
+            com.callx.app.utils.ImageCompressor.precompress(this, uri, false);
+        }
 
         Intent result = new Intent();
         result.putExtra(RESULT_URI, uri.toString());
@@ -607,7 +565,6 @@ public class ChatCameraActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacksAndMessages(null);
-        bgExecutor.shutdownNow();
         discardPendingRecording();
         if (activeRecording != null) activeRecording.close();
         if (cameraProvider != null) cameraProvider.unbindAll();

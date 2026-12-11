@@ -84,7 +84,6 @@ public class ChatIconBarView extends View {
 
     private Bitmap attachIcon, cameraIcon, scheduleIcon, micIcon, sendIcon;
     private Paint circlePaint;
-    private Paint pressPaint;
     private Paint iconPaint;
     private final Rect iconDestRect = new Rect(); // reused every drawIcon() call — no per-frame alloc
 
@@ -157,9 +156,6 @@ public class ChatIconBarView extends View {
         circlePaint.setColor(accentFor(getContext()));
         micIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         applyMicIconTint(circlePaint.getColor());
-        pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        pressPaint.setColor(Color.WHITE);
-        pressPaint.setAlpha(40);
         iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     }
 
@@ -352,9 +348,10 @@ public class ChatIconBarView extends View {
                 if (swipeArmed && getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
-                if (downSlot != 0) {
+                // v1380: the long-press handler only acts on the send slot while it shows "send" -> don't schedule it for
+                // attach/camera/schedule taps. No invalidate(): onDraw has no pressed visual (pressPaint was never drawn).
+                if (downSlot == 3 && showingSend) {
                     postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout());
-                    invalidate();
                 }
                 return downSlot != 0;
             case MotionEvent.ACTION_MOVE:
@@ -432,8 +429,7 @@ public class ChatIconBarView extends View {
 
     private void cancelPress() {
         removeCallbacks(longPressRunnable);
-        downSlot = 0;
-        invalidate();
+        downSlot = 0;   // v1380: no invalidate() - nothing is drawn differently while pressed
     }
 
     // ── Public API ───────────────────────────────────────────────────────

@@ -5776,6 +5776,8 @@ public class MessagePagingAdapter
         // first scroll draws with no build/lookup cost. 1:1 chat skips this.
         com.callx.app.conversation.canvas.MessageBubbleCanvasView
                 .prewarmGroupAvatarPlaceholder(parent.getContext());
+        com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                .prewarmForwardButton(parent.getContext());   // v1375: idle forward bitmap off-main
         for (int i = haveReceived; i < countPerType; i++) {
             VH vh = createViewHolder(parent, TYPE_CANVAS_RECEIVED);
             if (vh.canvasView != null) {
@@ -5812,6 +5814,8 @@ public class MessagePagingAdapter
         if (pool.getRecycledViewCount(TYPE_CANVAS_RECEIVED) < countPerType) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
                     .prewarmGroupAvatarPlaceholder(parent.getContext());
+            com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                    .prewarmForwardButton(parent.getContext());   // v1375
             sWarmCreate = true;
             VH vh;
             try { vh = createViewHolder(parent, TYPE_CANVAS_RECEIVED); } finally { sWarmCreate = false; }
@@ -8453,6 +8457,25 @@ public class MessagePagingAdapter
 
 
     /** v829: memoized "text contains a http(s) link" (was 2 full-string scans on every text bind). */
+    /**
+     * v1375: ONE type rule for the quick-forward button (legacy bindMessage path). Same set the canvas path uses
+     * (image/video/audio/file/reel_share+reel_link/multi_media/gif/sticker + text with a URL); the canvas path
+     * additionally excludes deleted / view-once / seen / call-entry rows itself.
+     */
+    private static boolean quickForwardEligibleType(@NonNull Message m) {
+        final String t = m.type != null ? m.type : "text";
+        switch (t) {
+            case "image": case "video": case "audio": case "file":
+            case "reel_share": case "reel_link": case "multi_media":
+            case "gif": case "sticker":
+                return true;
+            case "text":
+                return textHasUrl(m);
+            default:
+                return false;
+        }
+    }
+
     private static boolean textHasUrl(@NonNull Message m) {
         final String t = m.text;
         if (t == null) return false;
@@ -10673,12 +10696,7 @@ public class MessagePagingAdapter
         // ── Quick Forward Button — media/link messages pe dikhao ──────────
         if (h.btnQuickForward != null || h.vsQuickForward != null) {
             if (h.btnQuickForward != null) h.btnQuickForward.cancel();   // rebind: drop any animation/pending forward of the previous message
-            String mt = m.type != null ? m.type : "text";
-            boolean showFwd = mt.equals("image") || mt.equals("video") || mt.equals("audio")
-                    || mt.equals("file") || mt.equals("reel_share") || mt.equals("reel_link")
-                    || mt.equals("multi_media")
-                    || (mt.equals("text") && m.text != null
-                        && (m.text.contains("http://") || m.text.contains("https://")));
+            final boolean showFwd = quickForwardEligibleType(m);   // v1375: shared rule + cached URL check
             if (showFwd && h.btnQuickForward == null && h.vsQuickForward != null) {
                 final android.view.View inflated = h.vsQuickForward.getParent() != null
                         ? h.vsQuickForward.inflate() : h.itemView.findViewById(R.id.btn_quick_forward);

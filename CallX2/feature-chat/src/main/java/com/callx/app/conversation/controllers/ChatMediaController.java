@@ -510,15 +510,31 @@ public class ChatMediaController {
                     // is hidden there in MediaEditActivity itself.
                     String voiceUriStr = result.getData().getStringExtra(MediaEditActivity.RESULT_VOICE_URI);
                     long voiceDurationMs = result.getData().getLongExtra(MediaEditActivity.RESULT_VOICE_DURATION, 0);
-                    if (voiceUriStr != null && !voiceUriStr.isEmpty() && uris.size() == 1) {
-                        Uri imageUri = uris.get(0);
-                        Uri voiceUri = Uri.parse(voiceUriStr);
-                        String finalCaption = caption == null || caption.isEmpty() ? null : caption;
-                        uploadImageWithCaptionAndVoice(imageUri, finalCaption, voiceUri, voiceDurationMs);
-                        return;
+                    // Every editor item goes through the local-first single-media pipeline: bubble at once,
+                    // parallel upload queue, and the same E2E handling as any single photo / video.
+                    // (multi_media groups carry no per-item keys, so they are not used here.)
+                    Uri voiceUri = (voiceUriStr != null && !voiceUriStr.isEmpty() && uris.size() == 1)
+                            ? Uri.parse(voiceUriStr) : null;
+                    for (int i = 0; i < uris.size(); i++) {
+                        Uri item = uris.get(i);
+                        String type = classifyMediaType(resolveMimeType(activity, item));
+                        String itemCaption = (i == 0 && caption != null && !caption.isEmpty()) ? caption : null;
+                        if ("image".equals(type)) {
+                            uploadImageWithCaptionAndVoice(item, itemCaption, voiceUri, voiceDurationMs, isHD);
+                        } else if ("video".equals(type)) {
+                            Message pending = delegate.buildOutgoing();
+                            pending.type = "video";
+                            pending.mediaLocalPath = item.toString();
+                            if (itemCaption != null) {
+                                pending.caption = itemCaption;
+                                pending.text = itemCaption;
+                            }
+                            delegate.clearReply(); // only the first item carries the reply
+                            sendVideoLocalFirst(item, pending, true);
+                        } else {
+                            uploadAndSend(item, type, "raw", FileUtils.fileName(activity, item));
+                        }
                     }
-
-                    uploadSequentially(uris, null, caption == null || caption.isEmpty() ? null : caption, 0, isHD);
                 });
 
         multiMediaPicker = activity.registerForActivityResult(
@@ -576,12 +592,21 @@ public class ChatMediaController {
         android.os.Looper.myQueue().addIdleHandler(() -> {
             if (!activity.isFinishing() && !activity.isDestroyed()
                     && recordingBarBinding == null && recordState == RecordState.IDLE) {
-                recordingBar(b).getRoot().setVisibility(View.GONE);
-                lockOpen(); lockClosed();   // v1033: resolve the two lock drawables at idle, not in the press
+                // Inflate ahead of time only for people who record voice; others pay for it on first press.
+                if (voicePrefs().getBoolean(KEY_USES_VOICE, false)) {
+                    recordingBar(b).getRoot().setVisibility(View.GONE);
+                    lockOpen(); lockClosed();   // v1033: resolve the two lock drawables at idle, not in the press
+                }
                 VoiceRecorder.prewarm(activity);   // v1033b: cache dir + MediaRecorder native init off the press path
             }
             return false; // one-shot
         });
+    }
+
+    private static final String KEY_USES_VOICE = "uses_voice_record";
+
+    private android.content.SharedPreferences voicePrefs() {
+        return activity.getSharedPreferences("chat_voice_ui", android.content.Context.MODE_PRIVATE);
     }
 
     /** Call once after the chat screen is up: warms the attach sheet on idle, off the tap path. */
@@ -1129,6 +1154,7 @@ public class ChatMediaController {
         // uploads. Whatever made it into `collected` so far still gets sent
         // as a (smaller) group below, instead of being thrown away.
         if (multiUploadCancelled) {
+            for (int i = index; i < total; i++) ImageCompressor.discardPrecompressed(uris.get(i), isHD);
             activity.runOnUiThread(() -> finishMultiUpload(collected, caption));
             return;
         }
@@ -1216,6 +1242,13 @@ public class ChatMediaController {
         if ("image".equals(mediaType)) {
             ImageCompressor.compress(activity, uri, isHD, new ImageCompressor.Callback() {
                 @Override public void onSuccess(ImageCompressor.Result r) {
+                    if (r.thumbFile != null) r.thumbFile.delete(); // batch path never uploads it
+                    // Compress the next two photos while this one uploads (order is unchanged).
+                    for (int i = index + 1; i < Math.min(total, index + 3) && !multiUploadCancelled; i++) {
+                        if ("image".equals(classifyMediaType(resolveMimeType(activity, uris.get(i))))) {
+                            ImageCompressor.precompress(activity, uris.get(i), isHD);
+                        }
+                    }
                     // Pass the compressed image's real pixel dimensions through —
                     // needed so a single-item batch (see finishMultiUpload) can
                     // render with the same aspect-ratio-correct bubble sizing as
@@ -1254,6 +1287,7 @@ public class ChatMediaController {
         CloudinaryUploader.upload(activity, uri, folder, resType,
             new CloudinaryUploader.UploadCallback() {
                 @Override public void onSuccess(CloudinaryUploader.Result r) {
+                    deleteCompressTemp(uri);
                     java.util.Map<String, Object> item = new java.util.HashMap<>();
                     item.put("url", r.secureUrl);
                     item.put("mediaType", mediaType);
@@ -1277,6 +1311,7 @@ public class ChatMediaController {
                     uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
                 }
                 @Override public void onError(String err) {
+                    deleteCompressTemp(uri);
                     activity.runOnUiThread(() ->
                         Toast.makeText(activity,
                             "File " + (index + 1) + " fail: " + (err != null ? err : "Unknown"),
@@ -1285,6 +1320,12 @@ public class ChatMediaController {
                     uploadSequentially(uris, perItemCaptions, caption, index + 1, collected, isHD);
                 }
             });
+    }
+
+    /** Removes an ImageCompressor temp file once its upload is over; never touches other files. */
+    private static void deleteCompressTemp(Uri uri) {
+        String path = "file".equals(uri.getScheme()) ? uri.getPath() : null;
+        if (path != null && path.contains("/img_compress/")) new java.io.File(path).delete();
     }
 
     /** image / video / audio / file classifier from a content:// mime type. */
@@ -1361,7 +1402,9 @@ public class ChatMediaController {
                     new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
             return;
         }
-        chatCameraLauncher.launch(new Intent(activity, ChatCameraActivity.class));
+        // v1381: no 300 ms window animation - the camera window is black from frame 0 (Theme.ChatCamera)
+        chatCameraLauncher.launch(new Intent(activity, ChatCameraActivity.class),
+                androidx.core.app.ActivityOptionsCompat.makeCustomAnimation(activity, 0, 0));
     }
 
     /** Builds a single-item MediaEditActivity intent straight from a fresh
@@ -1420,7 +1463,10 @@ public class ChatMediaController {
         heroView.setTransitionName(MediaEditActivity.TRANSITION_NAME_HERO_PREVIEW);
         contentRoot.addView(heroView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        Glide.with(activity).load(capturedUri).into(heroView);
+        // v1382: same override/transform as MediaEditPreloadCache.preloadHero() -> Glide memory-cache hit
+        final android.util.DisplayMetrics heroDm = activity.getResources().getDisplayMetrics();
+        Glide.with(activity).load(capturedUri)
+                .override(heroDm.widthPixels, heroDm.heightPixels).fitCenter().dontAnimate().into(heroView);
 
         heroView.post(() -> {
             if (heroView.getParent() == null) return; // already torn down
@@ -1574,7 +1620,8 @@ public class ChatMediaController {
      *  caption recorded with the mic-hold gesture there. Builds the same
      *  local-first "image" bubble uploadAndSend() would, just with a
      *  caption applied up front. */
-    private void uploadImageWithCaptionAndVoice(Uri imageUri, String caption, Uri voiceUri, long voiceDurationMs) {
+    private void uploadImageWithCaptionAndVoice(Uri imageUri, String caption, Uri voiceUri, long voiceDurationMs,
+                                                boolean isHD) {
         int[] bounds = decodeLocalImageBounds(imageUri);
         Message pending = delegate.buildOutgoing();
         pending.type           = "image";
@@ -1601,7 +1648,7 @@ public class ChatMediaController {
             // queued state is shown by the bubble clock icon + OutboxBannerController (no toast)
             return;
         }
-        startImageUpload(imageUri, pending, false);
+        startImageUpload(imageUri, pending, isHD);
     }
 
     public void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName,
@@ -1803,6 +1850,8 @@ public class ChatMediaController {
     private int[] decodeLocalImageBounds(Uri uri) {
         int[] known = knownImageBounds.remove(uri);
         if (known != null && known[0] > 0 && known[1] > 0) return known; // no stream open / decode on the send tap
+        int[] compressed = ImageCompressor.peekPrecompressedSize(uri); // camera / edited photo
+        if (compressed != null) return compressed;
         try (java.io.InputStream in = activity.getContentResolver().openInputStream(uri)) {
             android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
@@ -1839,6 +1888,11 @@ public class ChatMediaController {
         });
     }
 
+    private static final java.util.concurrent.ExecutorService MEDIA_PREP =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final android.os.Handler MEDIA_MAIN =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+
     private void doStartImageUpload(Uri uri, Message pending, boolean isHD) {
         ImageCompressor.compress(activity, uri, isHD, new ImageCompressor.Callback() {
             @Override public void onSuccess(ImageCompressor.Result result) {
@@ -1848,123 +1902,77 @@ public class ChatMediaController {
                 pending.mediaWidth  = result.fullWidth;
                 pending.mediaHeight = result.fullHeight;
 
-                // Generate a ThumbHash from the already-decoded thumbnail bitmap so
-                // the receiver can show a color-accurate placeholder while the
-                // real image downloads — no extra network round-trip needed.
-                // Computed up-front (before any encryption below) since it just
-                // reads the still-plaintext-on-disk compressed thumb file.
-                // (Migrated from BlurHash — smaller string, sharper decode, and
-                // ThumbHash also encodes aspect ratio + alpha.)
-                //
-                // BUG FIX: inSampleSize=4 was a leftover from when
-                // ImageCompressor.THUMB_SIZE was ~200px (a decode-at-1/4-res
-                // was genuinely "plenty" for a hash back then). THUMB_SIZE
-                // is now 8px (see ImageCompressor — the WebP-micro-thumb
-                // removal step shrank it hard), so decoding THAT at another
-                // 1/4 res left only ~2px of real image data — nowhere near
-                // enough for ThumbHash to encode anything meaningful, so the
-                // placeholder came out blank/malformed for every image,
-                // regardless of aspect ratio. thumbFile is already tiny, so
-                // decode it at full res (inSampleSize=1) — ThumbHash.encode()
-                // itself still caps/downscales to its own 100x100 max, so
-                // this costs nothing extra.
-                String blurHash = null;
-                try {
-                    android.graphics.BitmapFactory.Options opts =
-                            new android.graphics.BitmapFactory.Options();
-                    opts.inSampleSize = 1; // thumbFile is already ~8px — decode at full res
-                    android.graphics.Bitmap thumb = android.graphics.BitmapFactory
-                            .decodeFile(result.thumbFile.getAbsolutePath(), opts);
-                    if (thumb != null) {
-                        blurHash = com.callx.app.utils.ThumbHash.encode(thumb);
-                        thumb.recycle();
-                    }
-                } catch (Exception ignored) {}
-
-                // ── Media E2E (image) ──────────────────────────────────────
-                // WhatsApp-parity design: a fresh random 256-bit MASTER key
-                // (see MediaE2ECrypto) is generated per photo, then HKDF-SHA256
-                // derives two INDEPENDENT subkeys from it — one for the
-                // thumbnail ciphertext, one for the full-res ciphertext — so
-                // neither can be used to decrypt the other. A SHA-256 digest
-                // of each ciphertext is also computed and carried alongside
-                // the master key, so the receiver can verify exactly what it
-                // downloaded before attempting to decrypt (fast, clear
-                // corruption/tamper detection — same idea as WhatsApp's own
-                // file-hash check). The master key — plus the BlurHash above,
-                // so even the preview can't leak content, plus both digests —
-                // is wrapped through the SAME Double Ratchet session used for
-                // normal 1:1 text (E2EEncryptionManager#encrypt) and carried
-                // in Message#mediaKeyEnc. Cloudinary only ever receives/serves
-                // ciphertext (uploaded as resource_type=raw, since it's not a
-                // decodable image anymore).
-                //
-                // If there's no E2E session yet for this partner, falls back
-                // to the old plaintext upload — mirrors
-                // ChatActivity#doSendTextMessage's own graceful fallback, so
-                // a photo is never silently dropped.
-                // ── WebP thumb stage removed (v419) ─────────────────────────
-                // ThumbHash (computed above) already gives the receiver an
-                // instant, color-accurate placeholder with zero network I/O,
-                // so the separate 8px WebP thumbnail — previously either
-                // uploaded to Cloudinary as its own asset or inline-embedded
-                // in the E2E envelope — was a redundant extra upload/request.
-                // Only the full-res image is sent now; pending.thumbnailUrl
-                // stays null for new sends, and the receiver goes straight
-                // from the ThumbHash placeholder to the full image (see
-                // MessagePagingAdapter's image block / on-demand download).
-                byte[] mediaKey = null;
-                Uri uploadFullUri = fullUri;
-                java.io.File encFullFile = null;
-
-                String partnerUid = delegate.getPartnerUid();
-                if (partnerUid != null && !partnerUid.isEmpty()) {
+                // File work (ThumbHash, AES encrypt, SHA-256) runs off the UI thread. The Double Ratchet
+                // wrap stays on main as before; the single-thread executor keeps sends in order.
+                final String partnerUid = delegate.getPartnerUid();
+                MEDIA_PREP.execute(() -> {
+                    String hash = null;
                     try {
-                        byte[] masterKey = com.callx.app.utils.MediaE2ECrypto.generateKey();
-                        byte[] fullSubKey = com.callx.app.utils.MediaE2ECrypto
-                                .deriveKey(masterKey, com.callx.app.utils.MediaE2ECrypto.PURPOSE_FULL);
-                        java.io.File fullEnc = new java.io.File(
-                                result.fullFile.getParentFile(), result.fullFile.getName() + ".enc");
-                        com.callx.app.utils.MediaE2ECrypto.encryptFile(result.fullFile, fullEnc, fullSubKey);
+                        // thumbFile is already ~8px, so decode it at full res.
+                        android.graphics.Bitmap thumb = android.graphics.BitmapFactory
+                                .decodeFile(result.thumbFile.getAbsolutePath());
+                        if (thumb != null) {
+                            hash = com.callx.app.utils.ThumbHash.encode(thumb);
+                            thumb.recycle();
+                        }
+                    } catch (Exception ignored) {}
 
-                        // File-hash check (WhatsApp-style): let the receiver
-                        // confirm the downloaded ciphertext bytes are exactly
-                        // what we encrypted, before it even tries to decrypt.
-                        byte[] fullDigest = com.callx.app.utils.MediaE2ECrypto.sha256File(fullEnc);
-
-                        String envelopeJson = com.callx.app.utils.MediaE2ECrypto
-                                .buildKeyEnvelopeJson(masterKey, blurHash, fullDigest, null);
-                        pending.mediaKeyEnc = com.callx.app.utils.E2EEncryptionManager
-                                .getInstance(activity).encrypt(envelopeJson, partnerUid);
-
-                        // ThumbHash now travels ONLY inside the encrypted envelope —
-                        // never set it in the clear on a media-E2E message.
-                        pending.blurHash = null;
-
-                        mediaKey = masterKey;
-                        encFullFile = fullEnc;
-                        uploadFullUri = Uri.fromFile(fullEnc);
-                    } catch (Exception e) {
-                        android.util.Log.w("ChatMediaController",
-                                "Media E2E encrypt failed, falling back to plaintext upload: " + e.getMessage());
-                        if (encFullFile != null) encFullFile.delete();
-                        mediaKey = null;
-                        encFullFile = null;
-                        uploadFullUri = fullUri;
-                        pending.mediaKeyEnc = null;
-                        pending.blurHash = blurHash;
+                    // Media E2E: fresh master key per photo, HKDF subkey for the full image,
+                    // digest of the ciphertext so the receiver can verify before decrypting.
+                    byte[] key = null;
+                    java.io.File enc = null;
+                    String envelope = null;
+                    if (partnerUid != null && !partnerUid.isEmpty()) {
+                        try {
+                            key = com.callx.app.utils.MediaE2ECrypto.generateKey();
+                            byte[] fullSubKey = com.callx.app.utils.MediaE2ECrypto
+                                    .deriveKey(key, com.callx.app.utils.MediaE2ECrypto.PURPOSE_FULL);
+                            enc = new java.io.File(
+                                    result.fullFile.getParentFile(), result.fullFile.getName() + ".enc");
+                            com.callx.app.utils.MediaE2ECrypto.encryptFile(result.fullFile, enc, fullSubKey);
+                            byte[] fullDigest = com.callx.app.utils.MediaE2ECrypto.sha256File(enc);
+                            envelope = com.callx.app.utils.MediaE2ECrypto
+                                    .buildKeyEnvelopeJson(key, hash, fullDigest, null);
+                        } catch (Exception e) {
+                            android.util.Log.w("ChatMediaController",
+                                    "Media E2E encrypt failed, falling back to plaintext upload: " + e.getMessage());
+                            if (enc != null) enc.delete();
+                            key = null;
+                            enc = null;
+                            envelope = null;
+                        }
                     }
-                } else {
-                    // No E2E session yet for this partner — old plaintext behavior.
-                    pending.blurHash = blurHash;
-                }
 
-                final byte[] finalMediaKey      = mediaKey;
-                final java.io.File finalEncFull = encFullFile;
-                final Uri finalUploadFullUri    = uploadFullUri;
-
-                reportUploadProgress(pending, 20, MediaUploadProgressTracker.STAGE_UPLOAD, 0); // thumb "phase" is now instant — nothing to upload
-                uploadFullImage(finalUploadFullUri, null, result, pending, finalMediaKey, finalEncFull);
+                    final String blurHash     = hash;
+                    final byte[] preparedKey  = key;
+                    final java.io.File prepared = enc;
+                    final String envelopeJson = envelope;
+                    MEDIA_MAIN.post(() -> {
+                        byte[] mediaKey = preparedKey;
+                        java.io.File encFullFile = prepared;
+                        if (envelopeJson != null) {
+                            try {
+                                pending.mediaKeyEnc = com.callx.app.utils.E2EEncryptionManager
+                                        .getInstance(activity).encrypt(envelopeJson, partnerUid);
+                                // ThumbHash travels only inside the encrypted envelope.
+                                pending.blurHash = null;
+                            } catch (Exception e) {
+                                android.util.Log.w("ChatMediaController",
+                                        "Media E2E encrypt failed, falling back to plaintext upload: " + e.getMessage());
+                                if (encFullFile != null) encFullFile.delete();
+                                mediaKey = null;
+                                encFullFile = null;
+                                pending.mediaKeyEnc = null;
+                                pending.blurHash = blurHash;
+                            }
+                        } else {
+                            pending.blurHash = blurHash;
+                        }
+                        Uri uploadUri = encFullFile != null ? Uri.fromFile(encFullFile) : fullUri;
+                        reportUploadProgress(pending, 20, MediaUploadProgressTracker.STAGE_UPLOAD, 0);
+                        uploadFullImage(uploadUri, null, result, pending, mediaKey, encFullFile);
+                    });
+                });
             }
             @Override public void onError(Exception e) {
                 android.util.Log.w("ChatMediaController", "Compression failed, uploading original", e);
@@ -4013,6 +4021,9 @@ public class ChatMediaController {
         ActivityChatBinding binding = delegate.getBinding();
         // v1033: MediaRecorder prepare()+start() runs on a background thread — the UI below reacts in the same frame.
         final int token = ++startToken;
+        if (!voicePrefs().getBoolean(KEY_USES_VOICE, false)) {
+            voicePrefs().edit().putBoolean(KEY_USES_VOICE, true).apply();
+        }
         // v1249: while the user is still talking, warm the voice-upload signature (and wake a cold server).
         CloudinaryUploader.prefetchSign("callx/audio", "raw");
         recorder.startAsync(activity, ok -> {

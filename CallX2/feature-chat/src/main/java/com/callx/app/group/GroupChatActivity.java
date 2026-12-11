@@ -860,6 +860,7 @@ public class GroupChatActivity extends AppCompatActivity
      */
     private void handleIncomingForward(Intent i) {
         if (i == null) return;
+        com.callx.app.utils.ForwardHandoff.merge(i);   // v1378: heavy extras parked by ContactsActivity
 
         String fwdText  = i.getStringExtra("forwardText");
         String fwdType  = i.getStringExtra("forwardType");

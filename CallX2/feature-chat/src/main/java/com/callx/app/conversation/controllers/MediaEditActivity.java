@@ -214,6 +214,7 @@ public class MediaEditActivity extends AppCompatActivity {
     private final List<EditState> items        = new ArrayList<>();
     private int                   currentIndex = 0;
     private boolean               isHD         = false;
+    private boolean               sendingResult = false;
     private boolean               drawModeActive = false;
     private boolean               swipeHintBounced = false;
 
@@ -344,7 +345,7 @@ public class MediaEditActivity extends AppCompatActivity {
         setupTopToolbar();
         setupEmojiRow();
         setupDrawTools();
-        setupFilterPanel();
+        scheduleFilterPanelBuild();   // v1382: 9 filter rows are inflated after the first frame, not before it
         setupAdjustPanel();
         setupBottomBar();
         setupFilterSwipeGesture();
@@ -605,6 +606,7 @@ public class MediaEditActivity extends AppCompatActivity {
         refreshHdButton();
         if (btnEditHd != null) btnEditHd.setOnClickListener(v -> {
             isHD = !isHD;
+            retierCameraPrecompress();
             refreshHdButton();
         });
 
@@ -1104,6 +1106,30 @@ public class MediaEditActivity extends AppCompatActivity {
 
     // ── Filter panel ──────────────────────────────────────────────────────
 
+    private boolean filterPanelBuilt;
+
+    /** Builds the (initially hidden) filter strip once the UI is idle after the first frame; openFilterPanel() forces it. */
+    private void scheduleFilterPanelBuild() {
+        getWindow().getDecorView().post(() ->
+                android.os.Looper.myQueue().addIdleHandler(() -> {
+                    if (!isFinishing() && !isDestroyed()) ensureFilterPanelBuilt();
+                    return false;
+                }));
+    }
+
+    private void ensureFilterPanelBuilt() {
+        if (filterPanelBuilt) return;
+        filterPanelBuilt = true;
+        setupFilterPanel();
+        // showCurrentItem() already ran before the rows existed: re-apply the current item's highlight
+        if (filterStripContent != null && !items.isEmpty()) {
+            final EditState st = current();
+            for (int c = 0; c < filterStripContent.getChildCount(); c++) {
+                filterStripContent.getChildAt(c).setAlpha(c == st.filterIndex ? 1f : 0.6f);
+            }
+        }
+    }
+
     private void setupFilterPanel() {
         if (filterStripContent == null) return;
         filterCheckViews.clear();
@@ -1189,6 +1215,7 @@ public class MediaEditActivity extends AppCompatActivity {
         if (current().isVideo) return; // no filters on video
         if (adjustPanelOpen) closeAdjustPanel();
         filterPanelOpen = true;
+        ensureFilterPanelBuilt();   // v1382: no-op unless the user opened the panel before the idle build ran
         refreshFilterThumbs();
         filterPanel.setVisibility(View.VISIBLE);
         if (bottomBar   != null) bottomBar.setVisibility(View.GONE);
@@ -1759,7 +1786,9 @@ public class MediaEditActivity extends AppCompatActivity {
         // Load bitmap, apply rotation + flip matrix + filter ColorMatrix
         bgExec.submit(() -> {
             try {
-                Bitmap bmp = decodeSampledBitmap(st.uri, 1080);
+                // v1382: camera capture pre-decoded this exact bitmap at capture time (one-shot); else decode as before
+                Bitmap bmp = MediaEditPreloadCache.takePreDecoded(st.uri);
+                if (bmp == null) bmp = decodeSampledBitmap(st.uri, 1080);
                 Matrix m = new Matrix();
                 if (st.flipHorizontal) m.postScale(-1f, 1f);
                 if (st.flipVertical)   m.postScale(1f, -1f);
@@ -1868,6 +1897,54 @@ public class MediaEditActivity extends AppCompatActivity {
 
     // ── Bake + send ───────────────────────────────────────────────────────
 
+    /** The untouched camera photo that ChatCameraActivity started pre-compressing, else null. */
+    private @Nullable Uri cameraSourceUri() {
+        if (!fromCameraCapture) return null;
+        ArrayList<String> uris = getIntent().getStringArrayListExtra(EXTRA_URIS);
+        ArrayList<Integer> videos = getIntent().getIntegerArrayListExtra(EXTRA_IS_VIDEO);
+        if (uris == null || uris.isEmpty()) return null;
+        if (videos != null && !videos.isEmpty() && videos.get(0) == 1) return null;
+        return Uri.parse(uris.get(0));
+    }
+
+    /** HD toggled: move the pre-compress to the tier that will actually be sent. */
+    private void retierCameraPrecompress() {
+        Uri src = cameraSourceUri();
+        if (src == null) return;
+        com.callx.app.utils.ImageCompressor.discardPrecompressed(src, !isHD);
+        com.callx.app.utils.ImageCompressor.precompress(this, src, isHD);
+    }
+
+    /** Frees the camera pre-compress unless the original file is what gets sent. */
+    private void releaseCameraPrecompress(@Nullable List<String> sentUris) {
+        Uri src = cameraSourceUri();
+        if (src == null) return;
+        boolean sent = sentUris != null && sentUris.contains(src.toString());
+        if (!sent || isHD)  com.callx.app.utils.ImageCompressor.discardPrecompressed(src, false);
+        if (!sent || !isHD) com.callx.app.utils.ImageCompressor.discardPrecompressed(src, true);
+    }
+
+    /**
+     * Writes a baked photo once, as the final WebP the sender needs, and hands that result to
+     * ImageCompressor. No intermediate JPEG, no second decode, no second lossy encode.
+     */
+    private Uri writeBakedPhoto(Bitmap baked, boolean hd) throws java.io.IOException {
+        com.callx.app.utils.ImageCompressor.Result r =
+                com.callx.app.utils.ImageCompressor.compressBitmapSync(this, baked, hd);
+        File outDir = new File(getCacheDir(), "media_edit_out");
+        if (!outDir.exists()) outDir.mkdirs();
+        // A separate copy: the sender owns (and may delete) r.fullFile.
+        File f = new File(outDir, "edit_" + UUID.randomUUID() + ".webp");
+        try (java.io.FileInputStream in = new java.io.FileInputStream(r.fullFile);
+             FileOutputStream out = new FileOutputStream(f)) {
+            byte[] buf = new byte[64 * 1024];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        }
+        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", f);
+        com.callx.app.utils.ImageCompressor.offerPrecompressed(uri, hd, r);
+        return uri;
+    }
+
     private void bakeAndSend() {
         Toast.makeText(this, "Preparing…", Toast.LENGTH_SHORT).show();
         processItemForSend(0, new ArrayList<>());
@@ -1900,6 +1977,8 @@ public class MediaEditActivity extends AppCompatActivity {
                 res.putExtra(RESULT_VOICE_URI, recordedVoiceUri.toString());
                 res.putExtra(RESULT_VOICE_DURATION, recordedVoiceDurationMs);
             }
+            sendingResult = true;
+            releaseCameraPrecompress(resultUris);
             setResult(Activity.RESULT_OK, res);
             finish();
             return;
@@ -1954,16 +2033,9 @@ public class MediaEditActivity extends AppCompatActivity {
                 if (baked != null) {
                     String out;
                     try {
-                        File outDir = new File(getCacheDir(), "media_edit_out");
-                        if (!outDir.exists()) outDir.mkdirs();
-                        File f = new File(outDir, "edit_" + UUID.randomUUID() + ".jpg");
-                        try (FileOutputStream fos = new FileOutputStream(f)) {
-                            baked.compress(Bitmap.CompressFormat.JPEG, isHD ? 95 : 82, fos);
-                        }
-                        Uri fileUri = FileProvider.getUriForFile(this,
-                                getPackageName() + ".fileprovider", f);
-                        out = fileUri.toString();
+                        out = writeBakedPhoto(baked, isHD).toString();
                     } catch (Exception e) {
+                        android.util.Log.e("MediaEditActivity", "write baked photo failed", e);
                         out = st.uri.toString();
                     } finally {
                         baked.recycle();
@@ -1994,45 +2066,40 @@ public class MediaEditActivity extends AppCompatActivity {
             int maxDim = isHD ? 2160 : 1280;
             Bitmap base = decodeSampledBitmap(st.uri, maxDim);
 
-            // Flip + Rotation
+            // Flip + rotation + color edits, all applied in ONE draw (no intermediate copies).
             Matrix m = new Matrix();
             if (st.flipHorizontal) m.postScale(-1f, 1f);
             if (st.flipVertical)   m.postScale(1f, -1f);
             m.postRotate(st.rotationDeg);
-            Bitmap out = Bitmap.createBitmap(base, 0, 0,
-                    base.getWidth(), base.getHeight(), m, true);
-            if (out != base) base.recycle();
-
-            Canvas canvas;
-            // Belt-and-suspenders: even with inMutable=true above, force
-            // ARGB_8888 + mutable right before handing to Canvas, in case
-            // any OEM decoder quirk or future code path slips an immutable
-            // / non-ARGB_8888 bitmap through here again.
-            if (!out.isMutable() || out.getConfig() != Bitmap.Config.ARGB_8888) {
-                Bitmap converted = out.copy(Bitmap.Config.ARGB_8888, true);
-                out.recycle();
-                out = converted;
-            }
-            canvas = new Canvas(out);
-
-            // Filter + manual brightness/contrast/saturation/exposure adjustments
             boolean hasColorEdit = st.filterIndex > 0 || MediaFilters.hasAdjustments(
                     st.adjBrightness, st.adjContrast, st.adjSaturation, st.adjExposure);
-            if (hasColorEdit) {
-                Paint fp = new Paint();
-                fp.setColorFilter(new ColorMatrixColorFilter(st.colorMatrix()));
-                canvas.drawBitmap(out.copy(Bitmap.Config.ARGB_8888, false), 0, 0, fp);
+
+            Bitmap out;
+            Canvas canvas;
+            if (m.isIdentity() && !hasColorEdit && base.isMutable()
+                    && base.getConfig() == Bitmap.Config.ARGB_8888) {
+                out = base;               // only stickers/strokes: paint straight onto the decode
+                canvas = new Canvas(out);
+            } else {
+                android.graphics.RectF bounds =
+                        new android.graphics.RectF(0, 0, base.getWidth(), base.getHeight());
+                m.mapRect(bounds);
+                m.postTranslate(-bounds.left, -bounds.top);
+                out = Bitmap.createBitmap(Math.round(bounds.width()), Math.round(bounds.height()),
+                        Bitmap.Config.ARGB_8888);
+                canvas = new Canvas(out);
+                Paint fp = new Paint(Paint.FILTER_BITMAP_FLAG);
+                if (hasColorEdit) fp.setColorFilter(new ColorMatrixColorFilter(st.colorMatrix()));
+                canvas.drawBitmap(base, m, fp);
+                base.recycle();
             }
 
-            // Pixelated snapshot for the Blur/Pixelate brush's BRUSH_BLUR
-            // strokes — built from the (rotation/flip/filter-baked) pixels
-            // already on `out`, at the exact same resolution, so it aligns
-            // 1:1 with the canvas the strokes are about to be drawn onto.
-            Bitmap blurBake = st.strokes.isEmpty() ? null
-                    : DrawOverlayView.pixelate(out.copy(Bitmap.Config.ARGB_8888, false), 24);
+            // Pixelated snapshot for the BRUSH_BLUR strokes, taken before they are painted.
+            // pixelate() only reads its source, so no defensive copy is needed.
+            Bitmap blurBake = st.strokes.isEmpty() ? null : DrawOverlayView.pixelate(out, 24);
 
             paintOverlaysAndStrokes(canvas, st, out.getWidth(), out.getHeight(), blurBake);
-            if (blurBake != null) blurBake.recycle();
+            if (blurBake != null && blurBake != out) blurBake.recycle();
 
             return out;
         } catch (Exception e) {
@@ -2490,6 +2557,8 @@ public class MediaEditActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         bgExec.shutdownNow();
+        // Closed without sending (back / cancel): drop the camera pre-compress.
+        if (isFinishing() && !sendingResult) releaseCameraPrecompress(null);
         if (isRecordingVoiceCaption) voiceCaptureRecorder.cancel();
     }
 }

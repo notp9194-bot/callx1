@@ -30,17 +30,47 @@ final class ForwardNeonButton {
     /** Whole animation length. */
     static final long DURATION_MS  = 1600L;
     /** Moment (ms) the real forward action is fired — arrow "launch" frame. */
-    static final long ACTION_AT_MS = 1400L;
+    // v1376: was 1400 (tap -> nothing visible for 1.4 s). The forward now fires 300 ms after the tap; the target
+    // screen's launch transition covers the rest of the neon animation.
+    static final long ACTION_AT_MS = 300L;
 
     /** True when the user turned system animations off (animator scale 0):
      *  callers skip the animation and act immediately. */
+    private static volatile long motionAt = -10_000L;
+    private static volatile boolean motionCached;
+
     static boolean motionReduced(android.content.Context c) {
+        // v1376: Settings.Global read is a ContentResolver binder call -> cache it for 3 s (was one per tap)
+        final long now = android.os.SystemClock.uptimeMillis();
+        if (now - motionAt < 3_000L) return motionCached;
+        boolean r;
         try {
-            return android.provider.Settings.Global.getFloat(c.getContentResolver(),
+            r = android.provider.Settings.Global.getFloat(c.getContentResolver(),
                     android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
         } catch (Throwable t) {
-            return false;
+            r = false;
         }
+        motionCached = r;
+        motionAt = now;
+        return r;
+    }
+
+    private static volatile ForwardNeonButton sShared;
+
+    /**
+     * v1376: ONE animation painter for the whole process (was a new one - 6 Paints, arrays, Path + CornerPathEffect
+     * bake - built on the main thread at the first tap of every bubble view). Only one neon animation is ever drawn at
+     * a time and draw() fully re-applies theme/size, so sharing is safe. Main thread only for draw().
+     */
+    static ForwardNeonButton shared() {
+        ForwardNeonButton s = sShared;
+        if (s == null) {
+            synchronized (ForwardNeonButton.class) {
+                s = sShared;
+                if (s == null) { s = new ForwardNeonButton(); sShared = s; }
+            }
+        }
+        return s;
     }
 
     // ── DARK palette (original neon look) ───────────────────────────

@@ -186,6 +186,12 @@ public class ImageCompressor {
         final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean(false);
         final long at = android.os.SystemClock.elapsedRealtime();
         volatile boolean discarded;
+        /** Already-finished result (see {@link #offerPrecompressed}). */
+        Pre(final Result ready) {
+            task = new java.util.concurrent.FutureTask<>(() -> ready);
+            started.set(true);
+            task.run();
+        }
         Pre(final Context app, final Uri uri, final boolean hd) {
             task = new java.util.concurrent.FutureTask<>(() -> {
                 started.set(true);
@@ -224,6 +230,32 @@ public class ImageCompressor {
         Pre p = new Pre(ctx.getApplicationContext(), uri, hd);
         if (PRE.putIfAbsent(key, p) != null) return;
         try { PRE_EXEC.execute(p.task); } catch (Throwable t) { PRE.remove(key, p); }
+    }
+
+    /**
+     * Registers an already-compressed result for {@code uri}, so the next compressSync() for the same
+     * (uri, tier) uses it without decoding or re-encoding. Ownership of the files moves to this cache.
+     */
+    public static void offerPrecompressed(Uri uri, boolean hd, Result result) {
+        if (uri == null || result == null) return;
+        prunePre();
+        if (PRE.size() >= PRE_MAX || PRE.putIfAbsent(preKey(uri, hd), new Pre(result)) != null) {
+            deleteResultFiles(result);
+        }
+    }
+
+    /** {width, height} of a FINISHED pre-compress for this uri (either tier), else null. Never blocks. */
+    public static int[] peekPrecompressedSize(Uri uri) {
+        if (uri == null) return null;
+        for (boolean hd : new boolean[]{false, true}) {
+            Pre p = PRE.get(preKey(uri, hd));
+            if (p == null || !p.task.isDone() || p.task.isCancelled()) continue;
+            try {
+                Result r = p.task.get();
+                if (r != null) return new int[]{r.fullWidth, r.fullHeight};
+            } catch (Exception ignored) { }
+        }
+        return null;
     }
 
     /** Drops the pre-compressed result for this uri at the given tier (deselected / tier flipped). */
@@ -278,10 +310,13 @@ public class ImageCompressor {
         long target  = hd ? HD_TARGET_BYTES : FULL_TARGET_BYTES;
 
         // 1. Memory-safe decode (avoid OOM on huge images)
-        Bitmap bmp = decodeSampled(ctx, uri, maxW, maxH);
+        float degrees = readRotationDegrees(ctx, uri);
+        boolean sideways = degrees == 90f || degrees == 270f;
+        // The box applies to the UPRIGHT image, so swap it for sideways sources before sampling.
+        Bitmap bmp = decodeSampled(ctx, uri, sideways ? maxH : maxW, sideways ? maxW : maxH);
 
         // 2. Fix EXIF rotation (selfies often come sideways)
-        bmp = fixExifRotation(ctx, uri, bmp);
+        bmp = rotate(bmp, degrees);
 
         // 3. Full image: resize + compress
         Bitmap fullBmp  = resize(bmp, maxW, maxH);
@@ -289,12 +324,12 @@ public class ImageCompressor {
         int    fullH    = fullBmp.getHeight();
         File   fullFile = writeWebP(ctx, fullBmp, "full_", quality, target);
 
-        // 4. Thumbnail: aspect-preserving downscale (no crop) + compress
-        Bitmap thumbBmp  = resizeKeepAspect(bmp, THUMB_SIZE);
+        // 4. Thumbnail: aspect-preserving downscale (no crop) + compress.
+        // From fullBmp: resize() has already recycled bmp whenever it had to scale.
+        Bitmap thumbBmp  = resizeKeepAspect(fullBmp, THUMB_SIZE);
         File   thumbFile = writeWebP(ctx, thumbBmp, "thumb_", THUMB_QUALITY, THUMB_TARGET_BYTES);
 
         // 5. Cleanup
-        if (bmp != fullBmp)  bmp.recycle();
         if (fullBmp != thumbBmp) fullBmp.recycle();
         thumbBmp.recycle();
 
@@ -367,11 +402,10 @@ public class ImageCompressor {
     }
 
     private static int calcSampleSize(int w, int h, int reqW, int reqH) {
+        // Largest power of two that still decodes at or above the final aspect-fit size.
+        float shrink = Math.max((float) w / reqW, (float) h / reqH);
         int sample = 1;
-        if (h > reqH || w > reqW) {
-            int halfH = h / 2, halfW = w / 2;
-            while ((halfH / sample) >= reqH && (halfW / sample) >= reqW) sample *= 2;
-        }
+        while (sample * 2 <= shrink) sample *= 2;
         return sample;
     }
 
@@ -388,9 +422,12 @@ public class ImageCompressor {
      * cross-check/fallback so both URI sources normalize to the same
      * rotation regardless of which flow supplied the uri.
      */
-    private static Bitmap fixExifRotation(Context ctx, Uri uri, Bitmap src) {
+    private static float readRotationDegrees(Context ctx, Uri uri) {
         float degrees = readExifDegrees(ctx, uri);
-        if (degrees == 0f) degrees = readMediaStoreOrientation(ctx, uri);
+        return degrees != 0f ? degrees : readMediaStoreOrientation(ctx, uri);
+    }
+
+    private static Bitmap rotate(Bitmap src, float degrees) {
         if (degrees == 0f) return src;
         Matrix m = new Matrix();
         m.postRotate(degrees);

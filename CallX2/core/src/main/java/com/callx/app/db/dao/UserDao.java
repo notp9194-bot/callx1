@@ -27,6 +27,11 @@ public interface UserDao {
     @Query("SELECT * FROM users ORDER BY name ASC")
     List<UserEntity> getAllUsersSync();
 
+    /** v1378: picker projection - only the columns the contact list needs. */
+    @androidx.annotation.WorkerThread
+    @Query("SELECT uid, name, photoUrl, thumbUrl, avatarVersion FROM users ORDER BY name ASC")
+    List<com.callx.app.db.entity.UserLite> getAllUsersLite();
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void insertUser(UserEntity user);
 
