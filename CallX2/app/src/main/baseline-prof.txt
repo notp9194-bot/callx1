@@ -1289,7 +1289,6 @@ HPLcom/callx/app/conversation/controllers/ChatMediaController;->onChatResumed(Lj
 HPLcom/callx/app/conversation/controllers/ChatMediaController;->registerPickers()V
 HPLcom/callx/app/conversation/controllers/ChatMediaController;->launchWallpaperPicker()V
 HPLcom/callx/app/conversation/controllers/ChatMediaController;->showAttachSheet()V
-HPLcom/callx/app/conversation/controllers/ChatMediaController;->setupRecentMedia(Lcom/google/android/material/bottomsheet/BottomSheetDialog;Landroid/view/View;)V
 HPLcom/callx/app/conversation/controllers/ChatMediaController;->sendMediaItems(Ljava/util/List;Ljava/lang/String;ZZ)V
 HPLcom/callx/app/conversation/controllers/ChatMediaController;->showSingleImageAdvanceEditPrompt(Lcom/callx/app/conversation/controllers/RecentMediaLoader$Item;Ljava/lang/String;ZZ)V
 HPLcom/callx/app/conversation/controllers/ChatMediaController;->openAdvanceEditingForSinglePhoto(Lcom/callx/app/conversation/controllers/RecentMediaLoader$Item;)V
@@ -2804,6 +2803,18 @@ HSPLcom/callx/app/conversation/controllers/RecentMediaLoader**;->**(**)**
 HSPLcom/callx/app/conversation/controllers/MediaSelectionState**;->**(**)**
 HSPLcom/callx/app/conversation/controllers/SelectedPreviewStripAdapter**;->**(**)**
 HSPLcom/callx/app/chat/ui/AttachChipView;->**(**)**
+HSPLcom/callx/app/conversation/controllers/AttachSheetController**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/AttachSheetDraft**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/AttachSheetFolderPicker**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaThumb**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaDiskCache**;->**(**)**
+HSPLcom/callx/app/conversation/controllers/AttachMediaExecutors**;->**(**)**
+Lcom/callx/app/conversation/controllers/AttachSheetController**;
+Lcom/callx/app/conversation/controllers/AttachSheetDraft;
+Lcom/callx/app/conversation/controllers/AttachSheetFolderPicker**;
+Lcom/callx/app/conversation/controllers/RecentMediaLoader**;
+Lcom/callx/app/conversation/controllers/MediaSelectionState**;
+Lcom/callx/app/conversation/controllers/SelectedPreviewStripAdapter**;
 Lcom/callx/app/conversation/controllers/AttachSheetRecentMediaBinder**;
 Lcom/callx/app/conversation/controllers/AttachSheetPrewarmPool;
 Lcom/callx/app/conversation/controllers/RecentMediaCache;
@@ -3154,3 +3165,6 @@ Lcom/callx/app/conversation/workers/ChatScheduledMessageWorker;
 HSPLcom/callx/app/conversation/workers/ChatScheduledAlarmReceiver;->**(**)**
 Lcom/callx/app/conversation/workers/ChatScheduledAlarmReceiver;
 HSPLcom/callx/app/db/dao/ScheduledMessageDao;->**(**)**
+HSPLcom/callx/app/conversation/controllers/RecentMediaThumbLoader**;->**(**)**
+Lcom/callx/app/conversation/controllers/AttachMediaExecutors;
+HSPLcom/callx/app/chat/ui/ChatIconBarView;->onTouchEvent(Landroid/view/MotionEvent;)Z

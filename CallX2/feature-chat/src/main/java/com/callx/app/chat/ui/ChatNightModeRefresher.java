@@ -76,8 +76,14 @@ public final class ChatNightModeRefresher {
             b.layoutSendLockedBanner.setBackgroundColor(surface);
             text(b.layoutSendLockedBanner, muted);
         }
-        if (b.cvRecordLock != null) b.cvRecordLock.setCardBackgroundColor(surface);
-        tint(b.ivRecordLockIcon, ColorStateList.valueOf(ContextCompat.getColor(a, R.color.brand_primary)));
+        // v1388: the lock card is a ViewStub now - only refresh it if it has been inflated (otherwise it
+        // simply inflates later with the already-current theme resources).
+        final View lock = b.getRoot().findViewById(R.id.cv_record_lock);
+        if (lock instanceof com.google.android.material.card.MaterialCardView) {
+            ((com.google.android.material.card.MaterialCardView) lock).setCardBackgroundColor(surface);
+            tint(lock.findViewById(R.id.iv_record_lock_icon),
+                    ColorStateList.valueOf(ContextCompat.getColor(a, R.color.brand_primary)));
+        }
     }
 
     /**

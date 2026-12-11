@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1388: slide-to-lock card, split out of activity_chat.xml into a ViewStub (stub_record_lock).
+     Before it was an always-inflated MaterialCardView (theme attr resolve + MaterialShapeDrawable + elevation +
+     stroke + tinted ImageView) on EVERY chat open although it is GONE until a mic press. Size / gravity / margins
+     live on the stub in activity_chat.xml (ViewStub copies its own LayoutParams onto this root). -->
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/cv_record_lock"
+    android:layout_width="40dp"
+    android:layout_height="112dp"
+    app:cardCornerRadius="20dp"
+    app:cardElevation="4dp"
+    app:cardBackgroundColor="@color/surface_input"
+    app:strokeColor="@color/divider"
+    app:strokeWidth="0.5dp"
+    android:visibility="gone"
+    android:alpha="0">
+
+    <ImageView
+        android:id="@+id/iv_record_lock_icon"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="12dp"
+        android:src="@drawable/ic_record_lock_open"
+        app:tint="@color/brand_primary"
+        android:contentDescription="Slide up to lock"/>
+</com.google.android.material.card.MaterialCardView>

@@ -55,6 +55,8 @@ final class RecentMediaCache {
     private static volatile Context appCtx;
     /** Bit per mediaTypes: disk snapshot already attempted this process (read at most once). */
     private static int diskTried;
+    /** Same, for the folder snapshot (read lazily, only when folders are asked for). */
+    private static int diskFoldersTried;
 
     private RecentMediaCache() {}
 
@@ -115,7 +117,7 @@ final class RecentMediaCache {
             PageEntry e = pages.get(mediaTypes);
             if (e != null) return e.items;
         }
-        loadFromDisk(mediaTypes);
+        loadPageFromDisk(mediaTypes);
         synchronized (LOCK) {
             PageEntry e = pages.get(mediaTypes);
             return e != null ? e.items : null;
@@ -128,6 +130,12 @@ final class RecentMediaCache {
      * them. Never overwrites an entry a live query already produced.
      */
     static void loadFromDisk(int mediaTypes) {
+        loadPageFromDisk(mediaTypes);
+        loadFoldersFromDisk(mediaTypes);
+    }
+
+    /** Page snapshot only: the first-page path (tap / pool) never waits on the folder file. */
+    private static void loadPageFromDisk(int mediaTypes) {
         final Context c = appCtx;
         if (c == null) return;
         final int bit = 1 << (mediaTypes & 3);
@@ -136,11 +144,23 @@ final class RecentMediaCache {
             diskTried |= bit;
         }
         List<RecentMediaLoader.Item> items = RecentMediaDiskCache.readPage(c, mediaTypes);
-        List<RecentMediaLoader.Folder> fl = RecentMediaDiskCache.readFolders(c, mediaTypes);
         synchronized (LOCK) {
             if (items != null && !items.isEmpty() && !pages.containsKey(mediaTypes)) {
                 pages.put(mediaTypes, new PageEntry(items, 0L, items.size() < FIRST_PAGE));
             }
+        }
+    }
+
+    private static void loadFoldersFromDisk(int mediaTypes) {
+        final Context c = appCtx;
+        if (c == null) return;
+        final int bit = 1 << (mediaTypes & 3);
+        synchronized (LOCK) {
+            if ((diskFoldersTried & bit) != 0) return;
+            diskFoldersTried |= bit;
+        }
+        List<RecentMediaLoader.Folder> fl = RecentMediaDiskCache.readFolders(c, mediaTypes);
+        synchronized (LOCK) {
             if (fl != null && !fl.isEmpty() && !folders.containsKey(mediaTypes)) {
                 folders.put(mediaTypes, new Entry<>(fl, 0L));
             }
@@ -198,7 +218,7 @@ final class RecentMediaCache {
     }
 
     static List<RecentMediaLoader.Folder> folders(int mediaTypes) {
-        loadFromDisk(mediaTypes);
+        loadFoldersFromDisk(mediaTypes);
         synchronized (LOCK) {
             Entry<List<RecentMediaLoader.Folder>> e = folders.get(mediaTypes);
             return e != null ? e.value : null;
@@ -233,7 +253,8 @@ final class RecentMediaCache {
     /** First page only — run on the priority thread so it never waits behind the folder scan. */
     static void warmFirstPage(Context ctx, int mediaTypes) {
         ensureObserver(ctx);
-        loadFromDisk(mediaTypes); // off-main disk seed so the main-thread open path never reads the file
+        loadPageFromDisk(mediaTypes); // off-main disk seed so the main-thread open path never reads the file
+        loadFoldersFromDisk(mediaTypes); // also off-main (after the page, which is what a tap waits for)
         try {
             if (!firstPageFresh(mediaTypes)) {
                 long v = version;

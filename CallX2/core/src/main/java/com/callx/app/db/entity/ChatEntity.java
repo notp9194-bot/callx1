@@ -67,12 +67,7 @@ public class ChatEntity {
      * pruning/edits cannot move the network cursor backwards.
      */
 
-    /**
-     * v18 IMPROVEMENT 2: Draft message persist karo.
-     * Jab user type kare aur navigate away kare, yahan save hoga.
-     * Wapas aane par etMessage mein auto-restore hoga.
-     */
-    public String draft;
+    // v76: the old `draft` column was dropped (drafts live in DraftStore; see AppDatabase.migration75to76).
 
     /**
      * v18 IMPROVEMENT 4: Offline read receipt queue.

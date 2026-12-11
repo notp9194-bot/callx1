@@ -46,7 +46,16 @@ import androidx.annotation.Nullable;
  */
 public class EmojiBurstCanvasView extends View {
 
+    /** Resting text size; shrinks only when the emoji run would not fit the fixed square (see setEmoji). */
+    private static final float BASE_SP = 128f;
+    /** Usable width inside the fixed 240dp square declared in layout_emoji_burst.xml / the ViewStub. */
+    private static final float FIT_WIDTH_DP = 220f;
+    private static final float MIN_FIT_SCALE = 0.2f;
+
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint.FontMetrics fm = new Paint.FontMetrics();   // reused: no per-burst allocation
+    private float basePx;
+    private float fitWidthPx;
     private String emoji;
 
     // Cached vertical centering offset, derived from FontMetrics once
@@ -69,10 +78,14 @@ public class EmojiBurstCanvasView extends View {
     }
 
     private void init() {
-        float sizePx = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP, 128f, getResources().getDisplayMetrics());
-        textPaint.setTextSize(sizePx);
+        final android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        basePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, BASE_SP, dm);
+        fitWidthPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, FIT_WIDTH_DP, dm);
+        textPaint.setTextSize(basePx);
         textPaint.setTextAlign(Paint.Align.CENTER);
+        // v1403: load the colour-emoji typeface + font metrics HERE. On the async stub-inflate path this constructor
+        // runs on a background thread, so the first burst's setEmoji()/first draw no longer pays the font load on main.
+        textPaint.measureText("\uD83D\uDE00");
         recomputeBaselineOffset();
         // Not clickable/focusable — purely decorative, never intercepts touches.
         setClickable(false);
@@ -84,7 +97,7 @@ public class EmojiBurstCanvasView extends View {
     }
 
     private void recomputeBaselineOffset() {
-        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        textPaint.getFontMetrics(fm);
         // Standard formula to vertically center a single line of text
         // around a given y-coordinate.
         baselineOffset = (fm.descent + fm.ascent) / 2f;
@@ -94,6 +107,16 @@ public class EmojiBurstCanvasView extends View {
      *  since this view's size never depends on its content. */
     public void setEmoji(String value) {
         this.emoji = value;
+        if (value != null && !value.isEmpty()) {
+            // v1402: several emoji in a row used to be drawn at the full 128sp and run off the screen. Fit the run to
+            // the fixed square once per burst (one measureText; the size is content-dependent, the VIEW size is not).
+            textPaint.setTextSize(basePx);
+            final float w = textPaint.measureText(value);
+            if (w > fitWidthPx) {
+                textPaint.setTextSize(basePx * Math.max(MIN_FIT_SCALE, fitWidthPx / w));
+            }
+            recomputeBaselineOffset();
+        }
         invalidate();
     }
 

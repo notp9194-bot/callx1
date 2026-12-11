@@ -591,11 +591,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private final Runnable stopTypingRunnable = this::onStopTypingTimeout;
     private long lastTypingRearmMs = 0L;   // v957: throttle for the typing-stop timer re-arm
 
-    // ── Draft persistence debounce ─────────────────────────────────────────
-    private static final long DRAFT_SAVE_DEBOUNCE_MS = 650L;
-    private final android.os.Handler draftSaveHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
-    private Runnable pendingDraftSave;
+    // ── Draft (shared engine: ChatDraftController) ─────────────────────────
+    private com.callx.app.chat.ui.ChatDraftController draftController;
 
     // ── Disappearing messages expiry ───────────────────────────────────────
     private final android.os.Handler expiryHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -701,8 +698,23 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (exportController == null) exportController = new ChatExportController(this);
         return exportController;
     }
+    /** v1403: set once the first frame + enter transition are done; gates the emoji burst (see markReady). */
+    private boolean chatFirstFrameDone;
+    /** v1404: true once the primary listener's initial history/delta replay is done (see attachFirebaseListener). Read on
+     *  the decrypt thread, written on main. Lets the burst use a skew-tolerant window for genuinely live messages. */
+    private volatile boolean burstLive;
+    private volatile long burstAttachElapsedMs;
+    /** If the initial-value signal never lands, treat the chat as live after this long (no timer: checked lazily). */
+    private static final long BURST_LIVE_FALLBACK_MS = 6_000L;
+    private void onChatFirstFrameDone() {
+        chatFirstFrameDone = true;
+        if (emojiBurstController != null) emojiBurstController.markReady();
+    }
     private ChatEmojiBurstController getEmojiBurstController() {
-        if (emojiBurstController == null) emojiBurstController = new ChatEmojiBurstController(this);
+        if (emojiBurstController == null) {
+            emojiBurstController = new ChatEmojiBurstController(this, this);
+            if (chatFirstFrameDone) emojiBurstController.markReady();
+        }
         return emojiBurstController;
     }
     private static final java.util.concurrent.atomic.AtomicBoolean VO_CONTROLLER_WARMED =
@@ -730,7 +742,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             if (presenceController != null) presenceController.clearOurTypingStatus();
             if (liveTypingController != null) liveTypingController.clearOurPreview();
             if (composeLinkPreview != null) composeLinkPreview.reset();
-            safeIoExecute(() -> persistDraft(""));
+            clearDraft();
         });
     }
 
@@ -901,9 +913,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // v961: start loading the drafts SharedPreferences file NOW (IO thread) so the synchronous read in
         // setupInputBar never waits on disk — it overlaps with the layout inflate below.
         {
-            final android.content.Context warmCtx = getApplicationContext();
-            com.callx.app.utils.AppBgExecutor.execute(
-                    () -> com.callx.app.utils.DraftStore.get(warmCtx, "warm"));
+            com.callx.app.chat.ui.ChatDraftController.warm(this);   // once per process
         }
         binding = ActivityChatBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
@@ -969,6 +979,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     catch (Throwable ignored) { }
                 }
             };
+            // v1406: unread boundary FIRST (own task, parallel to the disk snapshot): hint 0 resolves right here with no
+            // I/O at all; otherwise the already-parsing prefs file is read now instead of behind the Room cursor read,
+            // so both the seed and the first live Paging generation see it.
+            if (unreadHintExtra() == 0L) unreadBoundaryTs(); else safeIoExecute(this::unreadBoundaryTs);
             safeIoExecute(lastMsgDiskLoad);
         mark("a5 lastMsgDiskLoad submit");
         }
@@ -1324,7 +1338,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             markMessagesReadOnOpen();
         });
 
-        restoreDraft();
 
         // PERF FIX: prime/refresh LastMessagesCache from Room — the actual
         // source of truth — so the warm-render fast path in onCreate() has
@@ -1339,7 +1352,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // Non-critical 300ms baad
         deferredTasks.schedule(300, () -> {
             // v1278 PERF (#3): playback-presence listener is attached lazily (first audio/video bubble), not on every open
+            // v1388: the waveform controller shares presence's chatRecording observer (no 2nd Firebase listener)
             getRecordingPreviewController().init();
+            if (presenceController != null) {
+                presenceController.setPartnerRecordingListener(
+                        getRecordingPreviewController()::onPartnerRecordingChanged);
+            }
             getLiveTypingController().init();
             getScreenshotNotifier().init();
         });
@@ -2013,6 +2031,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         chatUiEventBatcher.cancel();
         super.onDestroy();
         flushDraftSave();
+        if (draftController != null) draftController.release();
         // PERF ADV: this chat's Canvas ViewHolders may still be parked in
         // the now-shared/static RecycledViewPool with their click listener
         // pointing back at THIS adapter (see getSharedCanvasPool() doc).
@@ -2432,128 +2451,58 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // DRAFT
     // ─────────────────────────────────────────────────────────────────────
 
-    // v960: draft just restored from Room. The restore's own setText() fires the text watcher, which used to
-    // schedule a pointless Room write of the SAME text ~650 ms after every open that had a draft. The first
-    // save after a restore is skipped when the text is unchanged; any other edit saves as usual.
-    private String restoredDraft = null;
+    // Draft = ONE store (DraftStore, SharedPreferences, readable before the first frame), driven by the shared
+    // ChatDraftController (same engine as group / topic chat). Room's chats.draft column was dropped (DB v76).
 
-    private void saveDraft(boolean includeRoom) {
-        if (db == null || chatId == null || binding == null) return;
-        String draftText = binding.etMessage.getText() != null
-                ? binding.etMessage.getText().toString() : "";
-        if (restoredDraft != null) {
-            final boolean unchanged = draftText.equals(restoredDraft);
-            restoredDraft = null;
-            if (unchanged) return;
-        }
-        if (includeRoom) safeIoExecute(() -> persistDraft(draftText));
-        else safeIoExecute(() -> persistDraftMirrorOnly(draftText));
-    }
-
-    // v961: draft is persisted in TWO places — Room (source of truth, as before) and DraftStore
-    // (SharedPreferences, synchronous, same store the group chat uses) so the next open can put the draft
-    // into the field BEFORE the first frame instead of after the Room DB is ready. Thread-safe: call from IO.
     private String draftKey() {
         return chatId != null ? "chat_" + chatId : null;
     }
 
-    private void persistDraft(String text) {
-        persistDraftMirrorOnly(text);
-        // PERF: skip the Room write when it already holds this exact value.
-        if (db != null && chatId != null && !text.equals(lastRoomDraft)) {
-            db.chatDao().saveDraft(chatId, text);
-            lastRoomDraft = text;
+    private com.callx.app.chat.ui.ChatDraftController draftController() {
+        if (draftController == null && chatId != null && binding != null) {
+            draftController = new com.callx.app.chat.ui.ChatDraftController(this, draftKey(), binding.etMessage);
         }
+        return draftController;
     }
 
-    private volatile String lastRoomDraft = null;
-
-    private void persistDraftMirrorOnly(String text) {
-        final String key = draftKey();
-        if (key != null) com.callx.app.utils.DraftStore.save(getApplicationContext(), key, text);
+    private void clearDraft() {
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController();
+        if (dc != null) dc.clear();
     }
 
-    /** Synchronous first-frame draft restore (called from setupInputBar). Room restore still runs later. */
+    /** Synchronous first-frame draft restore (called from setupInputBar). One in-memory read; no-op when empty. */
     private void seedDraftFromMirror() {
-        final String key = draftKey();
-        if (key == null) return;
-        final String draft = com.callx.app.utils.DraftStore.get(getApplicationContext(), key);
-        if (draft == null || draft.isEmpty()) return;
-        if (android.text.TextUtils.getTrimmedLength(draft) > 0) {
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController();
+        if (dc == null) return;
+        dc.restore(binding.chatIconBar, binding.cvInputCapsule, draftRestoreCallback);
+    }
+
+    private final com.callx.app.chat.ui.ChatDraftController.RestoreCallback draftRestoreCallback =
+            new com.callx.app.chat.ui.ChatDraftController.RestoreCallback() {
+        @Override public void onHasText() {
             lastInputHasText = Boolean.TRUE;
             inputIconsExpanded = Boolean.FALSE;
-            binding.chatIconBar.snapTextState(true);
         }
-        restoredDraft = draft;
-        // v962: long / multi-line draft -> first measure starts in multi mode (one text-layout pass, not two).
-        binding.cvInputCapsule.presetMultiMode(draft.indexOf('\n') >= 0 || draft.length() > 32);
-        binding.etMessage.setText(draft);
-        binding.etMessage.setSelection(draft.length());
-    }
-
-    // v957: trailing debounce without per-keystroke Runnable allocation or remove/post churn:
-    // ONE posted tick; keystrokes only stamp the time, the tick re-posts itself for the remaining slack.
-    private final Runnable draftSaveTick = this::onDraftSaveTick;
-    private long lastDraftEditMs = 0L;
+        @Override public void onRestoredSilently(@NonNull String draft) {
+            // Silent restore: no typing presence / live preview / re-save. Only the UI a draft itself needs.
+            if (draft.length() > MAX_MESSAGE_LENGTH - 200) updateCharCount(binding.etMessage.getText());
+            if (urlSignalIndexOf(binding.etMessage.getText()) >= 0) {
+                // v1401: link card at main-thread idle (stub inflate + preview lookup never compete with the
+                // first frame of the message list).
+                android.os.Looper.myQueue().addIdleHandler(() -> { refreshLinkPreviewForField(); return false; });
+            }
+        }
+    };
 
     private void scheduleDraftSave() {
-        lastDraftEditMs = android.os.SystemClock.uptimeMillis();
-        if (pendingDraftSave == null) {
-            pendingDraftSave = draftSaveTick;
-            draftSaveHandler.postDelayed(draftSaveTick, DRAFT_SAVE_DEBOUNCE_MS);
-        }
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController;
+        if (dc != null) dc.onTextChanged();
     }
 
-    private void onDraftSaveTick() {
-        final long idle = android.os.SystemClock.uptimeMillis() - lastDraftEditMs;
-        if (idle < DRAFT_SAVE_DEBOUNCE_MS) {
-            draftSaveHandler.postDelayed(draftSaveTick, DRAFT_SAVE_DEBOUNCE_MS - idle);
-            return;
-        }
-        pendingDraftSave = null;
-        saveDraft(false);   // PERF: while typing, only the cheap SharedPreferences mirror is written
-    }
-
-    /** Flushes the latest field value immediately when the chat leaves view. */
+    /** Flushes the latest field value when the chat leaves view (no-op when nothing changed since the last save). */
     private void flushDraftSave() {
-        if (pendingDraftSave != null) {
-            draftSaveHandler.removeCallbacks(pendingDraftSave);
-            pendingDraftSave = null;
-        }
-        saveDraft(true);    // leaving the chat: Room (source of truth) is updated once
-    }
-
-    private void restoreDraft() {
-        if (db == null || chatId == null) return;
-        safeIoExecute(() -> {
-            String draft = db.chatDao().getDraft(chatId);
-            if (draft != null && !draft.isEmpty()) {
-                runOnUiThread(() -> {
-                    if (binding != null && binding.etMessage != null) {
-                        // v961: the DraftStore mirror normally already put the draft in the field before the
-                        // first frame (or the user has started typing) — never overwrite that. This path now
-                        // only covers drafts that exist in Room but not in the mirror (first open after
-                        // update); it backfills the mirror so the next open is instant.
-                        final CharSequence cur = binding.etMessage.getText();
-                        if (cur != null && cur.length() > 0) return;
-                        final String key = draftKey();
-                        if (key != null) com.callx.app.utils.DraftStore.save(getApplicationContext(), key, draft);
-                        // PERF: saved draft restored on open -> jump icon bar to the
-                        // has-text state with no animation; marking the debounced
-                        // watcher state as already applied stops it replaying the
-                        // attach/camera collapse + mic->send swap on every reopen.
-                        if (android.text.TextUtils.getTrimmedLength(draft) > 0) {
-                            lastInputHasText = Boolean.TRUE;
-                            inputIconsExpanded = Boolean.FALSE;
-                            binding.chatIconBar.snapTextState(true);
-                        }
-                        restoredDraft = draft;
-                        binding.etMessage.setText(draft);
-                        binding.etMessage.setSelection(draft.length());
-                    }
-                });
-            }
-        });
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController;
+        if (dc != null) dc.flush();
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -3722,6 +3671,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             mark("first frame draw finished");
                             com.callx.app.debug.OpenPerfLog.flushAccs();
                             scheduleIdlePoolWarmup();
+                            // v1403: emoji burst waits out the slide-in (~350ms), then plays if still recent.
+                            binding.getRoot().postDelayed(this::onChatFirstFrameDone, 350L);
                         });
                         startPostponedEnterTransition();
                         return true;
@@ -3793,8 +3744,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (cached.isEmpty()) return;
         seededFromCache = true;
         final int[] unreadN = new int[1];
+        // v1406: getter (not the raw field, which is still -1 on a cold open): the seed now carries the same divider
+        // as the live pipeline -> no divider insert / re-layout when the real Paging generation lands.
         final java.util.List<Message> seeded = withDateSeparators(cached,
-                Math.max(0L, unreadBoundaryTs), unreadOpenMs, currentUid, unreadN);
+                Math.max(0L, unreadBoundaryTs()), unreadOpenMs, currentUid, unreadN);
         // Count known up front -> the divider's first bind already shows "N unread messages".
         if (unreadN[0] > 0) pagingAdapter.presetUnreadDividerCount(unreadN[0]);
         pagingAdapter.submitData(getLifecycle(), PagingData.from(seeded));
@@ -3837,7 +3790,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         com.callx.app.repository.ChatRepository chatRepository =
                 com.callx.app.repository.ChatRepository.getInstance(this);
         Pager<com.callx.app.db.paging.MessageCursor, MessageEntity> pager = new Pager<>(
-                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, PAGING_INITIAL_LOAD, MAX_PAGED_ITEMS),
+                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, pagingInitialLoad(), MAX_PAGED_ITEMS),
                 initialKey,
                 new com.callx.app.db.paging.MessageRemoteMediator(
                         chatRepository, chatId, PAGE_SIZE,
@@ -4124,8 +4077,14 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 // -thread-safe collections — see queueRoomWrite — plus
                 // presenceController/emojiBurstController) hops back via
                 // runOnUiThread() once decrypt is done.
+                final String burstUid = currentUid;   // v1402: qualification runs here, off the main thread
+                // v1404: live = initial replay finished (or fallback elapsed) — qualification no longer trusts the
+                // SENDER's clock alone (see ChatEmojiBurstController#isBurstCandidate).
+                final boolean burstLiveNow = burstLive
+                        || (android.os.SystemClock.elapsedRealtime() - burstAttachElapsedMs) > BURST_LIVE_FALLBACK_MS;
                 e2eeDecryptExecutor().execute(() -> {
                     decryptIncomingIfNeeded(m);
+                    final boolean burst = ChatEmojiBurstController.isBurstCandidate(m, burstUid, burstLiveNow);
                     // PERF (v_jank2): pre-compute the Linkify pass here too — same
                     // background thread already paying for decrypt, so the chat
                     // UI thread never has to run link-regex on this message.
@@ -4164,7 +4123,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         // genuinely rare, one-off cases where the chat is NOT open —
                         // CallxMessagingService (FCM push) and GlobalDeliveryAckManager.
                         presenceController.markRead(m);
-                        getEmojiBurstController().onMessageReceived(m);
+                        if (burst) getEmojiBurstController().onMessageReceived(m);   // ordinary messages never touch it
                     });
                 });
             }
@@ -4241,7 +4200,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             @Override public void onChildMoved(DataSnapshot s, String p) {}
             @Override public void onCancelled(DatabaseError error) {}
         };
+        burstLive = false;
+        burstAttachElapsedMs = android.os.SystemClock.elapsedRealtime();
         query.addChildEventListener(messageListener);
+        // v1404: Firebase fires this after the child events of the initial replay. We never call getValue() on it, so it
+        // costs one empty callback; it only flips the flag the emoji burst uses to tell backlog from live.
+        query.addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override public void onDataChange(DataSnapshot snapshot) { burstLive = true; }
+            @Override public void onCancelled(DatabaseError error) { }
+        });
         attachHistoryWatcher();
 
         // ── TICK FIX v2 (per-message ack) ───────────────────────────────
@@ -4891,14 +4858,19 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      *   "lastTs_<chatId>" — timestamp of the last message in the adapter
      *                        (used to detect new messages on re-open)
      */
+    /** v1405: last value written to "lastTs_<chatId>" by this Activity (skip identical rewrites). */
+    private long lastSavedSeenTs = Long.MIN_VALUE;
+    private static final java.util.concurrent.atomic.AtomicBoolean LEGACY_SCROLL_KEYS_CLEANED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private void saveScrollState() {
         if (binding == null || chatId == null || pagingAdapter == null) return;
         LinearLayoutManager llm = (LinearLayoutManager) binding.rvMessages.getLayoutManager();
         if (llm == null) return;
-        int firstPos = llm.findFirstVisibleItemPosition();
-        if (firstPos < 0) return;
-        android.view.View firstView = llm.findViewByPosition(firstPos);
-        int offset = (firstView != null) ? firstView.getTop() : 0;
+        // v1405: "pos_<chatId>" / "off_<chatId>" were written on every pause but never read anywhere (the open path
+        // uses zero programmatic scrolls), and they tripled the size of the prefs file that apply() rewrites in full
+        // and that is XML-parsed on every cold open. Only the last-seen timestamp is kept.
+        if (llm.findFirstVisibleItemPosition() < 0) return;
         // Last message timestamp — used to detect messages that arrived
         // while we were away from this chat.
         long lastMsgTs = 0;
@@ -4913,11 +4885,29 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 if (seen != null && seen.timestamp != null) { lastMsgTs = seen.timestamp; break; }
             }
         }
-        getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE).edit()
-                .putInt("pos_" + chatId, firstPos)
-                .putInt("off_" + chatId, offset)
-                .putLong("lastTs_" + chatId, lastMsgTs)
-                .apply();
+        // Nothing new seen since the last write / since open -> no disk write at all (the common "peek and leave").
+        final long known = lastSavedSeenTs != Long.MIN_VALUE ? lastSavedSeenTs : unreadBoundaryTs;
+        if (lastMsgTs != known) {
+            lastSavedSeenTs = lastMsgTs;
+            getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE).edit()
+                    .putLong("lastTs_" + chatId, lastMsgTs)
+                    .apply();
+        }
+        cleanupLegacyScrollKeys();
+    }
+
+    /** One-time, background: drops the dead pos_/off_ keys so the prefs file shrinks (rewrite + cold parse get cheaper). */
+    private void cleanupLegacyScrollKeys() {
+        if (!LEGACY_SCROLL_KEYS_CLEANED.compareAndSet(false, true)) return;
+        safeIoExecute(() -> {
+            final android.content.SharedPreferences sp = getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE);
+            if (sp.getBoolean("__legacy_pos_off_cleaned", false)) return;
+            final android.content.SharedPreferences.Editor e = sp.edit();
+            for (String k : sp.getAll().keySet()) {
+                if (k.startsWith("pos_") || k.startsWith("off_")) e.remove(k);
+            }
+            e.putBoolean("__legacy_pos_off_cleaned", true).apply();
+        });
     }
 
     /**
@@ -4954,6 +4944,22 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // UNREAD DIVIDER + OPEN AT FIRST UNREAD
     // ─────────────────────────────────────────────────────────────────────
 
+    /** Live unread counter the chat list passed in ("unreadHint"); -1 = unknown (notification / deep link). */
+    private long unreadHintExtra() {
+        final android.content.Intent in = getIntent();
+        return in != null ? in.getLongExtra("unreadHint", -1L) : -1L;
+    }
+
+    /** v1406: the divider needs hint+1 rows in the first Paging window (unread rows + the last seen one); the 45-row
+     *  default silently dropped the divider/anchor for bigger unread blocks. Only the null-key open REFRESH honours
+     *  initialLoadSize (see MessageKeysetPagingSource), so later refreshes stay as small as before. */
+    private static final int UNREAD_INITIAL_LOAD_CAP = 200;
+    private int pagingInitialLoad() {
+        final long hint = unreadHintExtra();
+        if (hint <= 0L) return PAGING_INITIAL_LOAD;
+        return (int) Math.min(UNREAD_INITIAL_LOAD_CAP, Math.max(PAGING_INITIAL_LOAD, hint + 20L));
+    }
+
     /** Lazily loads (once, ideally off the main thread) the last-seen timestamp of this chat. */
     private long unreadBoundaryTs() {
         long v = unreadBoundaryTs;
@@ -4964,7 +4970,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             v = unreadBoundaryTs;
             if (v >= 0L) return v;
             final long openMs = System.currentTimeMillis();
-            v = chatId == null ? 0L
+            // v1405: the chat list already knows the live unread counter ("unreadHint", -1 = unknown: notification /
+            // deep link). Hint 0 => nothing can be unread => boundary 0 => Paging pass 2, the 3 s unread phase, the
+            // anchor scans and insertedRowsAreUnread() are all dead from the first frame, and the prefs read is skipped.
+            final boolean noUnread = unreadHintExtra() == 0L;
+            v = (chatId == null || noUnread) ? 0L
                     : getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE).getLong("lastTs_" + chatId, 0L);
             unreadOpenMs = openMs;
             unreadBoundaryTs = v; // published last (volatile) -> readers that see it also see unreadOpenMs
@@ -5019,8 +5029,16 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * NOT on screen (so its removal on the next refresh is invisible). Called only from the at-bottom
      * branch of the scroll listener; costs one boolean read per frame once retired / never inserted.
      */
+    private long lastRetireCheckUptimeMs = 0L;
+    private static final long RETIRE_CHECK_INTERVAL_MS = 200L;
+
     private void maybeRetireUnreadDivider(@NonNull RecyclerView rv) {
         if (unreadDividerRetired || !unreadDividerInserted || unreadPhaseOpen()) return;
+        // v1405: this runs from the per-frame at-bottom scroll hook and walks up to 40 rows; the answer only changes
+        // when the divider scrolls out of the window, so a ~200 ms cadence is indistinguishable and ~12x cheaper.
+        final long nowMs = android.os.SystemClock.uptimeMillis();
+        if (nowMs - lastRetireCheckUptimeMs < RETIRE_CHECK_INTERVAL_MS) return;
+        lastRetireCheckUptimeMs = nowMs;
         final RecyclerView.LayoutManager lm = rv.getLayoutManager();
         if (!(lm instanceof LinearLayoutManager) || pagingAdapter == null) return;
         final LinearLayoutManager llm = (LinearLayoutManager) lm;
@@ -5488,7 +5506,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
 
         binding.chatIconBar.setOnSendClickListener(this::sendTextMessage);
-        seedDraftFromMirror();   // v961: draft in the field before the first frame
+        android.os.Trace.beginSection("CallX:draftSeed");
+        try {
+            seedDraftFromMirror();   // v961: draft in the field before the first frame
+        } finally {
+            android.os.Trace.endSection();
+        }
         mark("draft seeded from mirror");
         // v956: media picked in the attach sheet is staged above the input bar, sent with the typed caption.
         pendingMedia = new com.callx.app.chat.ui.PendingMediaController(
@@ -5503,6 +5526,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         binding.chatIconBar.setOnSendLongClickListener(this::scheduleCurrentInputText);
         binding.chatIconBar.setScheduleAvailable(true);
         binding.chatIconBar.setOnAttachClickListener(() -> mediaController.showAttachSheet());
+        binding.chatIconBar.setOnAttachTouchDownListener(() -> { if (mediaController != null) mediaController.warmAttachSheetNow(); });
+        binding.etMessage.setOnFocusChangeListener((v, hasFocus) -> { if (hasFocus && mediaController != null) { mediaController.warmAttachSheetSoon(); mediaController.warmRecordingBarNow(); } });
         binding.btnViewOnce.setOnClickListener(this::onViewOnceClick);   // v1371: method ref, no lambda alloc
         // ULTRA-OPT: icon bitmap now comes from IconTintCache (process-wide,
         // shared with ChatIconBarView) instead of XML android:src+tint —
@@ -5534,7 +5559,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         binding.chatIconBar.setOnCameraClickListener(() -> mediaController.launchCamera());
         // Circular video message: swipe up on the camera icon -> instant in-chat recorder overlay.
         binding.chatIconBar.setOnCameraSwipeUpListener(() -> videoNoteController.startFromSwipe());
-        videoNoteController.prewarmWhenIdle();
+        binding.chatIconBar.setOnCameraTouchDownListener(videoNoteController::warmNow);   // v1400: built on camera touch, not on every open
 
         if (binding.etMessage instanceof GifAwareEditText) {
             ((GifAwareEditText) binding.etMessage).setGifReceivedListener(contentInfo -> {
@@ -5553,6 +5578,38 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         "Send as .txt file", () -> sendPastedTextAsFile(pastedText),
                         "Cancel");
             });
+        }
+    }
+
+    /** Char counter (shown when <= 200 chars are left). Shared by typing and the silent draft restore. */
+    private void updateCharCount(CharSequence changedText) {
+        int length = changedText != null ? changedText.length() : 0;
+        int remaining = MAX_MESSAGE_LENGTH - length;
+        if (binding.tvCharCount != null) {
+            boolean shouldShowCount = remaining <= 200;
+            boolean isCountVisible = binding.tvCharCount.getVisibility() == View.VISIBLE;
+            if (isCountVisible != shouldShowCount) {
+                binding.tvCharCount.setVisibility(
+                        shouldShowCount ? View.VISIBLE : View.GONE);
+            }
+            if (shouldShowCount) {
+                String countText = length + "/" + MAX_MESSAGE_LENGTH;
+                if (!countText.equals(lastCharCountText)) {
+                    binding.tvCharCount.setText(countText);
+                    lastCharCountText = countText;
+                }
+                final int uiMode = getResources().getConfiguration().uiMode;
+                if (uiMode != cachedCountUiMode) {
+                    cachedCountUiMode = uiMode;
+                    cachedCountErrorColor = ContextCompat.getColor(ChatActivity.this, R.color.error_red);
+                    cachedCountMutedColor = ContextCompat.getColor(ChatActivity.this, R.color.text_muted);
+                }
+                int countColor = remaining < 0 ? cachedCountErrorColor : cachedCountMutedColor;
+                if (lastCharCountColor == null || lastCharCountColor != countColor) {
+                    binding.tvCharCount.setTextColor(countColor);
+                    lastCharCountColor = countColor;
+                }
+            }
         }
     }
 
@@ -5594,34 +5651,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     pendingInputVisibilityUpdate, INPUT_VISIBILITY_DEBOUNCE_MS);
         }
 
-        int length = changedText != null ? changedText.length() : 0;
-        int remaining = MAX_MESSAGE_LENGTH - length;
-        if (binding.tvCharCount != null) {
-            boolean shouldShowCount = remaining <= 200;
-            boolean isCountVisible = binding.tvCharCount.getVisibility() == View.VISIBLE;
-            if (isCountVisible != shouldShowCount) {
-                binding.tvCharCount.setVisibility(
-                        shouldShowCount ? View.VISIBLE : View.GONE);
-            }
-            if (shouldShowCount) {
-                String countText = length + "/" + MAX_MESSAGE_LENGTH;
-                if (!countText.equals(lastCharCountText)) {
-                    binding.tvCharCount.setText(countText);
-                    lastCharCountText = countText;
-                }
-                final int uiMode = getResources().getConfiguration().uiMode;
-                if (uiMode != cachedCountUiMode) {
-                    cachedCountUiMode = uiMode;
-                    cachedCountErrorColor = ContextCompat.getColor(ChatActivity.this, R.color.error_red);
-                    cachedCountMutedColor = ContextCompat.getColor(ChatActivity.this, R.color.text_muted);
-                }
-                int countColor = remaining < 0 ? cachedCountErrorColor : cachedCountMutedColor;
-                if (lastCharCountColor == null || lastCharCountColor != countColor) {
-                    binding.tvCharCount.setTextColor(countColor);
-                    lastCharCountColor = countColor;
-                }
-            }
-        }
+        updateCharCount(changedText);
 
         // PERF: no EditText.setError() popup (extra window + layout); the red char counter above shows the limit.
 
@@ -5647,14 +5677,33 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             if (presenceController != null) presenceController.setOurTypingStatus(false);
         }
         // PERF: one scan of the field per frame; the result is handed to the controller below.
-        final boolean linkPossible =
-                com.callx.app.chat.ui.ComposeLinkPreviewController.mayContainUrl(changedText);
+        // Composer field: incremental scan of only the edited window (long drafts stay O(edit) per frame).
+        final int urlSignal = urlSignalIndexOf(changedText);
+        final boolean linkPossible = urlSignal >= 0;
         // v958: both consumers take the live CharSequence — no per-frame String copy of the whole field
         // (the link preview copies only once the text looks URL-ish; live typing only when a write is due).
         if (liveTypingController != null) liveTypingController.onOurTextChanged(changedText);
         scheduleDraftSave();
         if (composeLinkPreview == null && linkPossible) ensureComposeLinkPreviewController();
-        if (composeLinkPreview != null) composeLinkPreview.onTextChanged(changedText, linkPossible);
+        if (composeLinkPreview != null) composeLinkPreview.onTextChanged(changedText, urlSignal);
+    }
+
+    private void refreshLinkPreviewForField() {
+        if (binding == null || isFinishing() || isDestroyed()) return;
+        final CharSequence t = binding.etMessage.getText();
+        final int urlSignal = urlSignalIndexOf(t);
+        if (urlSignal < 0) return;
+        ensureComposeLinkPreviewController();
+        if (composeLinkPreview != null) composeLinkPreview.onTextChanged(t, urlSignal);
+    }
+
+    /** Earliest "http" in the composer text (-1 = none); incremental on the GifAwareEditText. */
+    private int urlSignalIndexOf(CharSequence text) {
+        if (text == null) return -1;
+        if (binding.etMessage instanceof com.callx.app.chat.ui.GifAwareEditText && text == binding.etMessage.getText()) {
+            return ((com.callx.app.chat.ui.GifAwareEditText) binding.etMessage).urlSignalIndex();
+        }
+        return com.callx.app.chat.ui.ComposeLinkPreviewController.indexOfUrlSignal(text, 0, text.length());
     }
 
     /**
@@ -5837,7 +5886,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private void sendTextMessage() {
         String text = binding.etMessage.getText() != null
                 ? binding.etMessage.getText().toString().trim() : "";
-        restoredDraft = null;   // v960: a send clears the Room draft itself
         // v956: staged media (strip above the input bar) goes out now, the typed text is its caption.
         if (pendingMedia != null && pendingMedia.hasPending()) {
             if (text.length() > MAX_MESSAGE_LENGTH) {
@@ -5848,7 +5896,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             binding.etMessage.setText("");
             if (presenceController != null) presenceController.clearOurTypingStatus();
             if (liveTypingController != null) liveTypingController.clearOurPreview();
-            safeIoExecute(() -> persistDraft(""));
+            clearDraft();
             pendingMedia.sendIfPending(text, mediaController::dispatchMediaSend);
             return;
         }
@@ -5897,7 +5945,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         binding.etMessage.setText("");
         if (presenceController != null) presenceController.clearOurTypingStatus();
         if (liveTypingController != null) liveTypingController.clearOurPreview();
-        safeIoExecute(() -> persistDraft(""));
+        clearDraft();
         Message m = buildOutgoing();
         m.type = "text";
         m.fontStyle = 0;

@@ -108,6 +108,72 @@ public class GifAwareEditText extends AppCompatEditText
         this.pasteAsFileListener = listener;
     }
 
+    private boolean silentTextSet;
+
+    // ── Incremental URL-signal tracker ("http", see ComposeLinkPreviewController.indexOfUrlSignal) ──
+    // Instead of scanning the whole field every frame, only the window touched since the last query is
+    // scanned: [dirtyPrefix - 3, length - dirtySuffix + 3). Untouched prefix/suffix keep their old answer.
+    private static final int NO_DIRTY = Integer.MAX_VALUE;
+    private int urlDirtyPrefix = NO_DIRTY;   // min start of any edit since the last query
+    private int urlDirtySuffix = NO_DIRTY;   // min untouched-tail length of any edit since the last query
+    private int urlSignalIdx = -1;           // earliest "http" start at the last query, -1 = none
+    private int urlKnownLength = -1;         // text length at the last query, -1 = never computed
+
+    private void noteUrlDirty(int newLength, int start, int count) {
+        if (start < urlDirtyPrefix) urlDirtyPrefix = start;
+        final int suffix = Math.max(0, newLength - (start + count));
+        if (suffix < urlDirtySuffix) urlDirtySuffix = suffix;
+    }
+
+    /**
+     * Same answer as ComposeLinkPreviewController.mayContainUrl(getText()), but O(edit size) per frame instead
+     * of O(text length): matters for long (up to 4000 char) drafts.
+     */
+    public boolean mayContainUrl() {
+        return urlSignalIndex() >= 0;
+    }
+
+    /** Start of the earliest "http" in the field, -1 = none. Incremental (only the edited window is scanned). */
+    public int urlSignalIndex() {
+        final CharSequence t = getText();
+        if (t == null) return -1;
+        final int n = t.length();
+        if (urlKnownLength < 0) {
+            urlSignalIdx = ComposeLinkPreviewController.indexOfUrlSignal(t, 0, n);
+        } else if (urlDirtyPrefix != NO_DIRTY) {
+            final int ds = Math.min(urlDirtyPrefix, n);
+            final int de = Math.max(ds, n - Math.min(urlDirtySuffix, n));
+            final int oldTailStart = urlKnownLength - urlDirtySuffix;   // untouched tail, old coordinates
+            final int old = urlSignalIdx;
+            if (old >= 0 && old + 3 < ds) {
+                // Earliest signal lies wholly in the untouched head: unchanged.
+            } else {
+                final int winEnd = Math.min(n, de + 3);
+                int idx = ComposeLinkPreviewController.indexOfUrlSignal(t, ds - 3, winEnd);
+                if (idx < 0 && old >= 0) {
+                    idx = (oldTailStart >= 0 && old >= oldTailStart)
+                            ? old + (n - urlKnownLength)                                   // shifted with the tail
+                            : ComposeLinkPreviewController.indexOfUrlSignal(t, winEnd, n); // rest of the tail
+                }
+                urlSignalIdx = idx;
+            }
+        }
+        urlKnownLength = n;
+        urlDirtyPrefix = NO_DIRTY;
+        urlDirtySuffix = NO_DIRTY;
+        return urlSignalIdx;
+    }
+
+    /**
+     * Sets the text WITHOUT running auto-list / auto-capitalization and without dispatching to the host's
+     * text-change listener. For restoring a saved draft: the host already put the surrounding UI in the right
+     * state, and a restore must not look like the user typing (presence, live preview, draft re-save).
+     */
+    public void setTextSilently(CharSequence text) {
+        silentTextSet = true;
+        try { setText(text); } finally { silentTextSet = false; }
+    }
+
     public void setTextChangeListener(TextChangeListener listener) {
         removeCallbacks(textChangeDispatchRunnable);
         textChangeDispatchPosted = false;
@@ -179,6 +245,8 @@ public class GifAwareEditText extends AppCompatEditText
 
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
+                // Every edit (user, auto-list, silent restore) widens the URL tracker's dirty window.
+                noteUrlDirty(s.length(), start, count);
                 // Edits made by auto-list/auto-capitalization re-enter the
                 // watcher. They are part of the same user change and must not
                 // replace the original cursor/change metadata.
@@ -190,7 +258,7 @@ public class GifAwareEditText extends AppCompatEditText
 
             @Override
             public void afterTextChanged(Editable editable) {
-                if (isAutoListUpdating || isAutoCapitalizing) return;
+                if (silentTextSet || isAutoListUpdating || isAutoCapitalizing) return;
 
                 applyAutoListContinuation(editable);
                 applyAutoCapitalization(editable, changeStart, changeCount);

@@ -238,6 +238,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
+        android:weightSum="4"
         android:paddingStart="12dp"
         android:paddingEnd="12dp"
         android:layout_marginTop="4dp">
@@ -254,9 +255,7 @@
             android:background="@drawable/bg_attach_chip"
             app:attachChipColor="#E53935" app:attachChipIcon="@drawable/ic_pdf" app:attachChipLabel="@string/attach_opt_pdf"/>
 
-        <!-- spacers to keep the chips the same width as rows above -->
-        <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" android:layout_marginEnd="4dp"/>
-        <View android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1"/>
+        <!-- weightSum keeps these 2 chips the same width as the 4-chip rows above (no spacer views) -->
 
     </LinearLayout>
 

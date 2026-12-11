@@ -57,6 +57,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
 
     private RecyclerView rv;
     private EditText etMessage;
+    private com.callx.app.chat.ui.ChatDraftController draftController;
     private ImageButton btnSend, btnAnon;
     private TextView tvTopicClosed, tvAnonStatus;
     private View closedBanner;
@@ -71,6 +72,8 @@ public class GroupTopicChatActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Load the drafts file on IO while the layout inflates (restoreTopicDraft reads it synchronously).
+        com.callx.app.chat.ui.ChatDraftController.warm(this);
         setContentView(R.layout.activity_group_topic_chat);
 
         groupId   = getIntent().getStringExtra(EXTRA_GROUP_ID);
@@ -282,7 +285,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
             return;
         }
         etMessage.setText("");
-        com.callx.app.utils.DraftStore.clear(this, topicDraftKey());
+        if (draftController != null) draftController.clear();
         Message m     = new Message();
         m.senderId    = currentUid;
         m.senderName  = postAnonymously ? "Anonymous" : currentName;
@@ -331,7 +334,9 @@ public class GroupTopicChatActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        // onPause already flushed; this is a no-op unless the text changed after it (unchanged-skip, no I/O).
         saveTopicDraft();
+        if (draftController != null) draftController.release();
         if (msgListener != null) groupMsgRef.removeEventListener(msgListener);
         dbExecutor.shutdown();
     }
@@ -341,17 +346,16 @@ public class GroupTopicChatActivity extends AppCompatActivity {
         return "topic_" + groupId + "_" + topicId;
     }
 
+    /** Pause / destroy flush. No String copy and no store write when the field still equals the stored draft. */
     private void saveTopicDraft() {
-        if (etMessage == null) return;
-        com.callx.app.utils.DraftStore.save(this, topicDraftKey(), etMessage.getText().toString());
+        if (draftController != null) draftController.flush();
     }
 
     private void restoreTopicDraft() {
-        String draft = com.callx.app.utils.DraftStore.get(this, topicDraftKey());
-        if (draft != null && !draft.isEmpty()) {
-            etMessage.setText(draft);
-            etMessage.setSelection(draft.length());
-        }
+        if (etMessage == null) return;
+        draftController = new com.callx.app.chat.ui.ChatDraftController(this, topicDraftKey(), etMessage);
+        // Plain EditText (no composer watcher / capsule): restore() is one read + setText + setSelection.
+        draftController.restore(null, null, null);
     }
 
     @Override

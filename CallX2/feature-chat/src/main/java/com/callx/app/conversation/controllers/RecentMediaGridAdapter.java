@@ -137,7 +137,12 @@ public class RecentMediaGridAdapter extends RecyclerView.Adapter<RecentMediaGrid
             RequestManager rm, Uri uri, int px, RequestOptions opts) {
         RequestBuilder<android.graphics.drawable.Drawable> plain = rm.load(uri).apply(opts);
         if (android.os.Build.VERSION.SDK_INT < 29) return plain;
-        return rm.load(new RecentMediaThumb(uri, Math.max(1, px))).apply(opts).error(plain);
+        // MediaStore's thumbnail is already a small pre-generated file: re-encoding + writing it into Glide's
+        // resource disk cache would only add CPU/IO per cell on first load. The fallback (full decode) keeps
+        // the default strategy, where the resource cache does pay off.
+        return rm.load(new RecentMediaThumb(uri, Math.max(1, px))).apply(opts)
+                .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.NONE)
+                .error(plain);
     }
 
     /**

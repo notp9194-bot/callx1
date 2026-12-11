@@ -130,20 +130,19 @@ public class RecordingPreviewController {
     private boolean disconnectArmed = false;
 
     // ── Incoming ──────────────────────────────────────────────────────────
-    private ValueEventListener recordingGateListener; // reuses chatRecording/{..} boolean
+    // v1388: the separate Firebase gate listener is GONE. ChatPresenceController already observes the very same
+    // chatRecording/{chat}/{partner} node (shared ChatPresenceRepo observer) and forwards the boolean here via
+    // onPartnerRecordingChanged() - one subscription instead of two, and zero Firebase work in init().
+    private boolean partnerRecording = false;
+    private boolean initialized = false;
     private ValueEventListener waveListener;           // only alive while partner is recording
     private boolean waveListenerAttached = false;
     private float lastIncomingLevel = 0f;
-    /** Resolved once per chat session instead of rebuilt per attach. */
-    private DatabaseReference partnerRecordingGateRef;
+    /** Resolved lazily (first attach) instead of on every chat open. */
     private DatabaseReference partnerWaveRef;
     /** False while the chat screen itself is backgrounded — suspends ALL
      *  incoming listener/view work even if the partner keeps recording. */
     private boolean screenForeground = true;
-    /** True if we detached the wave listener specifically because the
-     *  screen went to background (not because recording stopped) — lets
-     *  onScreenResumed() know it should re-check and reattach. */
-    private boolean detachedForBackground = false;
 
     /** Cached so incoming ticks (~5/sec) never pay for a findViewById walk. */
     private RecordingWaveformView cachedView;
@@ -163,74 +162,49 @@ public class RecordingPreviewController {
     // ── Init / teardown ──────────────────────────────────────────────────
 
     public void init() {
-        String chatId = delegate.getChatId();
-        String uid = delegate.getCurrentUid();
-        String partnerUid = delegate.getPartnerUid();
-        if (chatId != null && uid != null) {
-            ourWaveRef = FirebaseUtils.getChatRecordingWaveRef(chatId).child(uid);
-            disconnectArmed = false;
-        }
-        if (chatId != null && partnerUid != null && !partnerUid.isEmpty()) {
-            partnerRecordingGateRef = FirebaseUtils.getChatRecordingRef(chatId).child(partnerUid);
-            partnerWaveRef = FirebaseUtils.getChatRecordingWaveRef(chatId).child(partnerUid);
-        }
-        attachRecordingGateListener();
-        attachScrollGate();
+        // v1388: no DatabaseReference built here any more - ourWaveRef / partnerWaveRef are resolved lazily on the
+        // first publish / first attach, so a chat that never records costs nothing.
+        initialized = true;
+        disconnectArmed = false;
+        if (partnerRecording && screenForeground) attachWaveListener();
     }
 
     public void release() {
-        detachRecordingGateListener();
-        detachScrollGate();
+        initialized = false;
         detachWaveListener();
+        detachScrollGate();
         smoothHandler.removeCallbacksAndMessages(null);
         // Flush our own node immediately — no debounce — so we never leave
         // a stale amplitude sitting on the partner's screen.
         publishOurAmplitudeInternal(-1, true);
     }
 
-    // ── Screen visibility gate: suspend ALL incoming work — including the
-    //    always-on boolean gate listener, not just the wave listener — the
-    //    instant this chat screen leaves the foreground, independent of
-    //    whether the partner is still recording. Called from
-    //    ChatActivity#onPause/#onResume, same pattern as
-    //    ChatPresenceController#onScreenPaused. ─────────────────────────────
+    /** Fed by ChatPresenceController's existing chatRecording observer (replaces our own gate listener). */
+    public void onPartnerRecordingChanged(boolean recording) {
+        partnerRecording = recording;
+        if (!initialized || !screenForeground) return;   // state is kept; onScreenResumed()/init() act on it
+        if (recording) attachWaveListener(); else detachWaveListener();
+    }
+
+    // ── Screen visibility gate: suspend the wave listener + all view work the instant this chat screen leaves
+    //    the foreground, independent of whether the partner is still recording. ──────────────────────────────
 
     public void onScreenPaused() {
         screenForeground = false;
-        if (waveListenerAttached) {
-            detachWaveListener();
-            detachedForBackground = true;
-        }
-        // The gate listener itself was previously left attached while
-        // backgrounded — it kept dispatching onDataChange callbacks (just
-        // no-opped via the screenForeground check) for as long as the
-        // chat screen sat in the background. Detaching it too means truly
-        // zero Firebase callback dispatch while nothing is on screen.
-        detachRecordingGateListener();
+        detachWaveListener();
     }
 
     public void onScreenResumed() {
         screenForeground = true;
-        attachRecordingGateListener();
-        if (!detachedForBackground) return;
-        detachedForBackground = false;
-        // One cheap single-value read to see if the partner is STILL
-        // recording (likely not, but if they are, e.g. a long voice note
-        // spanning our brief backgrounding, reattach immediately instead
-        // of waiting for their next boolean flip).
-        if (partnerRecordingGateRef != null) {
-            partnerRecordingGateRef.get().addOnSuccessListener(s -> {
-                if (screenForeground && Boolean.TRUE.equals(s.getValue(Boolean.class))) {
-                    attachWaveListener();
-                }
-            });
-        }
+        // partnerRecording is kept current by the presence observer even while paused, so no get() round-trip.
+        if (initialized && partnerRecording) attachWaveListener();
     }
 
     // ── Scroll gate: don't let the waveform's draw calls compete with a
     //    fling of the message list ────────────────────────────────────────
 
     private void attachScrollGate() {
+        if (scrollGateListener != null) return;
         ActivityChatBinding binding = delegate.getBinding();
         if (binding == null || binding.rvMessages == null) return;
         scrollGateListener = new RecyclerView.OnScrollListener() {
@@ -273,7 +247,13 @@ public class RecordingPreviewController {
 
     private void publishOurAmplitudeInternal(int quantized, boolean clear) {
         DatabaseReference ref = ourWaveRef;
-        if (ref == null) return;
+        if (ref == null) {
+            if (clear) return;   // nothing was ever written, nothing to clear
+            final String chatId = delegate.getChatId();
+            final String uid = delegate.getCurrentUid();
+            if (chatId == null || uid == null) return;
+            ref = ourWaveRef = FirebaseUtils.getChatRecordingWaveRef(chatId).child(uid);
+        }
         if (clear) {
             lastWrittenQuantized = -1;
             ref.removeValue();
@@ -292,31 +272,15 @@ public class RecordingPreviewController {
     // ── Incoming: gate a lightweight wave listener on the EXISTING
     //    chatRecording boolean, so it's never idle-attached ────────────────
 
-    private void attachRecordingGateListener() {
-        if (recordingGateListener != null || partnerRecordingGateRef == null) return;
-
-        recordingGateListener = new ValueEventListener() {
-            @Override public void onDataChange(@NonNull DataSnapshot s) {
-                boolean recording = Boolean.TRUE.equals(s.getValue(Boolean.class));
-                // Ignore boolean flips entirely while backgrounded — resume
-                // handling (onScreenResumed) does its own fresh check.
-                if (!screenForeground) return;
-                if (recording) attachWaveListener(); else detachWaveListener();
-            }
-            @Override public void onCancelled(@NonNull DatabaseError e) {}
-        };
-        partnerRecordingGateRef.addValueEventListener(recordingGateListener);
-    }
-
-    private void detachRecordingGateListener() {
-        if (recordingGateListener != null && partnerRecordingGateRef != null) {
-            partnerRecordingGateRef.removeEventListener(recordingGateListener);
-        }
-        recordingGateListener = null;
-    }
-
     private void attachWaveListener() {
-        if (waveListenerAttached || partnerWaveRef == null) return;
+        if (waveListenerAttached) return;
+        if (partnerWaveRef == null) {
+            final String chatId = delegate.getChatId();
+            final String partnerUid = delegate.getPartnerUid();
+            if (chatId == null || partnerUid == null || partnerUid.isEmpty()) return;
+            partnerWaveRef = FirebaseUtils.getChatRecordingWaveRef(chatId).child(partnerUid);
+        }
+        attachScrollGate();   // v1388: the rvMessages scroll listener only exists while a partner waveform is live
 
         cachedView = resolvePreviewView();
         if (cachedView != null) {
@@ -353,6 +317,8 @@ public class RecordingPreviewController {
         }
         waveListener = null;
         waveListenerAttached = false;
+        detachScrollGate();
+        listIsFlinging = false;
         smoothHandler.removeCallbacksAndMessages(null);
         if (cachedView != null) {
             cachedView.reset();

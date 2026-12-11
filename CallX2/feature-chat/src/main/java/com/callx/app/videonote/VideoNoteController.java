@@ -54,12 +54,17 @@ public final class VideoNoteController implements DefaultLifecycleObserver {
         act.getLifecycle().addObserver(this);
     }
 
-    /** Build the overlay views once the chat is idle, so the first swipe is instant. */
-    public void prewarmWhenIdle() {
-        Looper.myQueue().addIdleHandler(() -> {
-            overlay.prewarm();
-            return false;
-        });
+    private boolean warmed;
+
+    /**
+     * v1400: early intent (finger down on the camera icon — the swipe-up starts there). Builds the overlay views and the
+     * CameraX kit right after the touch is dispatched, so the swipe is still instant, but a chat open that never
+     * touches the camera icon (almost every open) builds NOTHING. Idempotent; main thread.
+     */
+    public void warmNow() {
+        if (warmed) return;
+        warmed = true;
+        act.getWindow().getDecorView().post(overlay::prewarm);
     }
 
     /** Camera icon swiped up. */

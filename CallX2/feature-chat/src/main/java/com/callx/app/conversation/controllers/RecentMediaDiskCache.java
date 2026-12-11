@@ -1,7 +1,9 @@
 package com.callx.app.conversation.controllers;
 
+import android.content.ContentUris;
 import android.content.Context;
 import android.net.Uri;
+import android.provider.MediaStore;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -10,7 +12,10 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 
 /**
@@ -26,7 +31,11 @@ import java.util.List;
  */
 final class RecentMediaDiskCache {
 
+    /** Folder file format (unchanged). */
     private static final int FORMAT = 1;
+    /** Page file format 2: compact binary (row id + table flag instead of a uri string, deduped bucket names, one bulk read). */
+    private static final int PAGE_FORMAT = 2;
+    private static final int MAX_FILE_BYTES = 256 * 1024;
     private static final int MAX_ITEMS = 120;
     private static final int MAX_FOLDERS = 60;
     private static final Object IO = new Object();
@@ -45,21 +54,45 @@ final class RecentMediaDiskCache {
         synchronized (IO) {
             File f = file(ctx, "p", mediaTypes);
             if (!f.isFile()) return null;
-            try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f), 8192))) {
-                if (in.readInt() != FORMAT) return null;
-                int n = in.readInt();
+            try {
+                final long len = f.length();
+                if (len < 12 || len > MAX_FILE_BYTES) return null;
+                final byte[] raw = new byte[(int) len];
+                try (FileInputStream in = new FileInputStream(f)) {
+                    int off = 0;
+                    while (off < raw.length) {
+                        int r = in.read(raw, off, raw.length - off);
+                        if (r < 0) return null;
+                        off += r;
+                    }
+                }
+                final ByteBuffer b = ByteBuffer.wrap(raw);
+                if (b.getInt() != PAGE_FORMAT) return null;
+                final int n = b.getInt();
                 if (n <= 0 || n > MAX_ITEMS) return null;
+                final int nb = b.getInt();
+                if (nb < 0 || nb > MAX_ITEMS) return null;
+                final String[] buckets = new String[nb];
+                for (int i = 0; i < nb; i++) {
+                    int l = b.getShort() & 0xFFFF;
+                    buckets[i] = new String(raw, b.position(), l, StandardCharsets.UTF_8);
+                    b.position(b.position() + l);
+                }
+                final Uri imgBase = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                final Uri vidBase = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
                 ArrayList<RecentMediaLoader.Item> out = new ArrayList<>(n);
                 for (int i = 0; i < n; i++) {
-                    Uri uri = Uri.parse(in.readUTF());
-                    boolean video = in.readBoolean();
-                    long dur = in.readLong();
-                    long sortKey = in.readLong();
-                    long added = in.readLong();
-                    String bucket = in.readUTF();
-                    int w = in.readInt();
-                    int h = in.readInt();
-                    out.add(new RecentMediaLoader.Item(uri, video, dur, sortKey, added, bucket, w, h));
+                    long id = b.getLong();
+                    boolean video = b.get() != 0;
+                    long dur = b.getLong();
+                    long sortKey = b.getLong();
+                    long added = b.getLong();
+                    int bi = b.getShort();
+                    int w = b.getInt();
+                    int h = b.getInt();
+                    String bucket = bi >= 0 && bi < nb ? buckets[bi] : "";
+                    out.add(new RecentMediaLoader.Item(ContentUris.withAppendedId(video ? vidBase : imgBase, id),
+                            video, dur, sortKey, added, bucket, w, h));
                 }
                 return out;
             } catch (Throwable t) {
@@ -75,23 +108,45 @@ final class RecentMediaDiskCache {
         for (int i = 0; i < n; i++) sig = sig * 31 + items.get(i).uri.hashCode();
         synchronized (IO) {
             if (sig == lastPageSig[mediaTypes & 3]) return;
+            // Bucket-name table (a library has a handful of folders, not 60 distinct names).
+            final HashMap<String, Integer> bucketIdx = new HashMap<>();
+            final ArrayList<byte[]> bucketBytes = new ArrayList<>();
+            final short[] idx = new short[n];
+            for (int i = 0; i < n; i++) {
+                String name = items.get(i).bucketName;
+                Integer bi = bucketIdx.get(name);
+                if (bi == null) {
+                    byte[] bytes = name.getBytes(StandardCharsets.UTF_8);
+                    if (bytes.length > 0xFFFF) { idx[i] = -1; continue; }
+                    bi = bucketBytes.size();
+                    bucketBytes.add(bytes);
+                    bucketIdx.put(name, bi);
+                }
+                idx[i] = (short) (int) bi;
+            }
+            int size = 12;
+            for (byte[] bb : bucketBytes) size += 2 + bb.length;
+            size += n * 43;   // 8+1+8+8+8+2+4+4 bytes per item
+            final ByteBuffer b = ByteBuffer.allocate(size);
+            b.putInt(PAGE_FORMAT);
+            b.putInt(n);
+            b.putInt(bucketBytes.size());
+            for (byte[] bb : bucketBytes) { b.putShort((short) bb.length); b.put(bb); }
+            for (int i = 0; i < n; i++) {
+                RecentMediaLoader.Item it = items.get(i);
+                b.putLong(it.id);
+                b.put((byte) (it.isVideo ? 1 : 0));
+                b.putLong(it.durationMs);
+                b.putLong(it.sortKey);
+                b.putLong(it.dateAddedSec);
+                b.putShort(idx[i]);
+                b.putInt(it.width);
+                b.putInt(it.height);
+            }
             File f = file(ctx, "p", mediaTypes);
             File tmp = new File(f.getPath() + ".tmp");
-            try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(tmp), 8192))) {
-                out.writeInt(FORMAT);
-                out.writeInt(n);
-                for (int i = 0; i < n; i++) {
-                    RecentMediaLoader.Item it = items.get(i);
-                    out.writeUTF(it.uri.toString());
-                    out.writeBoolean(it.isVideo);
-                    out.writeLong(it.durationMs);
-                    out.writeLong(it.sortKey);
-                    out.writeLong(it.dateAddedSec);
-                    out.writeUTF(it.bucketName);
-                    out.writeInt(it.width);
-                    out.writeInt(it.height);
-                }
-                out.flush();
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(b.array(), 0, b.position());   // one write, no stream wrappers
             } catch (Throwable t) {
                 tmp.delete();
                 return;

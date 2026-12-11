@@ -58,6 +58,9 @@ import java.util.concurrent.ExecutorService;
  */
 public final class AttachSheetRecentMediaBinder {
 
+    /** Max images pre-compressed in the background per selection (same as ImageCompressor's own cap). */
+    private static final int PRECOMPRESS_MAX = 8;
+
     private AttachSheetRecentMediaBinder() {}
 
     private static final int RECENT_MEDIA_LIMIT = 60;
@@ -68,6 +71,8 @@ public final class AttachSheetRecentMediaBinder {
     private static final int PREFETCH_TARGET_LOW_END = 120;
     /** Heavy background work (folder scan, paging cascade) waits until the open animation has settled. */
     private static final long OPEN_SETTLE_MS = 320L;
+    /** Pause between background paging-cascade pages (keeps scroll / decode smooth while the library fills in). */
+    private static final long CASCADE_GAP_MS = 120L;
     // v963: start the next page this many rows BEFORE the end of what is loaded (was 2).
     private static final int PAGE_AHEAD_ROWS = 6;
     // Sheet sizing now lives in Layouter (grid height = real available height,
@@ -505,17 +510,59 @@ public final class AttachSheetRecentMediaBinder {
         bind(activity, sheet, sheetRoot, mediaQueryExecutor, new Config().viewOnce(supportsViewOnce), callbacks);
     }
 
+    /** One-shot: prebind + open in one go (legacy call sites, e.g. Status, that do not prebuild). */
     public static void bind(AppCompatActivity activity, BottomSheetDialog sheet, View sheetRoot,
                              ExecutorService mediaQueryExecutor, Config config, Callbacks callbacks) {
-        android.os.Trace.beginSection("AttachSheet#bind");   // macrobenchmark: AttachSheetBenchmark
+        prebind(activity, sheet, sheetRoot, mediaQueryExecutor, config, callbacks).open();
+    }
+
+    /**
+     * A sheet whose structural wiring (view lookups, adapters, layout manager, Glide preloader, scroll /
+     * layout / insets listeners, click listeners, behavior callback) is already done. Everything that
+     * depends on "the user just tapped Attach" (draft restore, permission re-check, cache paint, first-page
+     * load, paging cascade) runs in {@link #open()}. A Bound belongs to ONE dialog and is single-use, so
+     * there is no per-open state to reset: selection / HD / view-once all start fresh with the dialog.
+     */
+    public static final class Bound {
+        private Runnable opener;
+        private Runnable late;
+        private Bound(Runnable opener, Runnable late) { this.opener = opener; this.late = late; }
+
+        /** Main thread. Optional second idle slot of the prebind (Glide preloader etc.). Idempotent; open() calls it if still pending. */
+        public void finishPrebind() {
+            final Runnable l = late;
+            late = null;
+            if (l == null) return;
+            android.os.Trace.beginSection("AttachSheet#prebindLate");
+            try { l.run(); } finally { android.os.Trace.endSection(); }
+        }
+
+        /** Main thread, right before {@code sheet.show()}. Idempotent. */
+        public void open() {
+            finishPrebind();
+            final Runnable r = opener;
+            opener = null;
+            if (r == null) return;
+            android.os.Trace.beginSection("AttachSheet#bind");   // macrobenchmark: AttachSheetBenchmark (now tap-time only)
+            try { r.run(); } finally { android.os.Trace.endSection(); }
+        }
+    }
+
+    /**
+     * Does all tap-independent wiring (safe to run at idle, long before the user taps Attach).
+     * {@code callbacks} must be stable for the lifetime of the sheet (a host-scoped object).
+     */
+    public static Bound prebind(AppCompatActivity activity, BottomSheetDialog sheet, View sheetRoot,
+                             ExecutorService mediaQueryExecutor, Config config, Callbacks callbacks) {
+        android.os.Trace.beginSection("AttachSheet#prebind");
         try {
-            bindImpl(activity, sheet, sheetRoot, mediaQueryExecutor, config, callbacks);
+            return prebindImpl(activity, sheet, sheetRoot, mediaQueryExecutor, config, callbacks);
         } finally {
             android.os.Trace.endSection();
         }
     }
 
-    private static void bindImpl(AppCompatActivity activity, BottomSheetDialog sheet, View sheetRoot,
+    private static Bound prebindImpl(AppCompatActivity activity, BottomSheetDialog sheet, View sheetRoot,
                              ExecutorService mediaQueryExecutor, Config config, Callbacks callbacks) {
         final Config cfg = config != null ? config : new Config();
         for (int id : cfg.hiddenViewIds) {
@@ -535,7 +582,7 @@ public final class AttachSheetRecentMediaBinder {
         View editBtn            = sheetRoot.findViewById(R.id.btn_selection_edit);
         RecyclerView selectionStrip = sheetRoot.findViewById(R.id.selection_strip);
         View dateChip           = sheetRoot.findViewById(R.id.recents_date_chip);
-        if (grid == null || topContent == null) return; // older/replaced layout — skip silently
+        if (grid == null || topContent == null) return new Bound(null, null); // older/replaced layout — skip silently
 
         View hdToggle           = sheetRoot.findViewById(R.id.btn_hd_toggle);
         View viewOnceToggle     = sheetRoot.findViewById(R.id.btn_selection_view_once);
@@ -641,7 +688,7 @@ public final class AttachSheetRecentMediaBinder {
         // card background on it (belt-and-suspenders): even if some future
         // timing edge case still over-allocates by a frame, the leftover
         // reads as card, never as the chat screen behind it.
-        sheetRoot.post(() -> {
+        final Runnable fixOuterContainer = () -> {
             Object outerContainerObj = sheetRoot.getParent();
             if (outerContainerObj instanceof View) {
                 View outerContainer = (View) outerContainerObj;
@@ -652,7 +699,9 @@ public final class AttachSheetRecentMediaBinder {
                     outerContainer.setLayoutParams(outerLp);
                 }
             }
-        });
+        };
+        // PERF: prebuilt dialog -> the container already exists, so fix it now (no post + extra relayout after show()).
+        if (sheetRoot.getParent() instanceof View) fixOuterContainer.run(); else sheetRoot.post(fixOuterContainer);
 
         // --- Overshoot fix -------------------------------------------------
         // Root cause: this sheet's content (top_content + the 560dp Recents
@@ -797,6 +846,9 @@ public final class AttachSheetRecentMediaBinder {
         // view). Since we always want a fixed cell size here, we
         // implement PreloadSizeProvider ourselves — same fix already
         // applied in core/ChatMediaPreloader.java.
+        // Stage 2 of prebind (Glide preloader + fling pause + scroll listeners): none of it can matter before the first
+        // scroll, so the pool runs it in its OWN idle slot (Bound#finishPrebind); open() runs it first if it never got a slot.
+        final Runnable lateStage = () -> {
         final int[] preloadCellSize = new int[]{cellPx, cellPx};
         layouter.preloadSize = preloadCellSize;
         com.bumptech.glide.ListPreloader.PreloadSizeProvider<android.net.Uri> preloadSizeProvider =
@@ -846,6 +898,7 @@ public final class AttachSheetRecentMediaBinder {
             @Override public void onViewAttachedToWindow(View v) { }
             @Override public void onViewDetachedFromWindow(View v) { resumeGlide.run(); }
         });
+        };
         RecentMediaGridAdapter finalGridAdapter = gridAdapter;
 
         // Grid keeps itself in sync via MediaSelectionState.ToggleListener
@@ -876,8 +929,16 @@ public final class AttachSheetRecentMediaBinder {
                     have.remove();
                 }
             }
-            for (Uri u : want) {
-                if (precompressedUris.add(u)) com.callx.app.utils.ImageCompressor.precompress(app, u, hd);
+            // Selection order, capped: only the first PRECOMPRESS_MAX picks are pre-compressed (matches
+            // ImageCompressor's own cap), so a big multi-select never builds a long single-thread queue;
+            // the rest are compressed at Send. (A HashSet iteration used to pick an arbitrary subset.)
+            int budget = PRECOMPRESS_MAX - precompressedUris.size();
+            for (RecentMediaLoader.Item it : selection.items()) {
+                if (budget <= 0) break;
+                if (it.isVideo || precompressedUris.contains(it.uri)) continue;
+                precompressedUris.add(it.uri);
+                budget--;
+                com.callx.app.utils.ImageCompressor.precompress(app, it.uri, hd);
             }
         };
 
@@ -947,7 +1008,8 @@ public final class AttachSheetRecentMediaBinder {
             });
         }
 
-        // Restore an unsent draft (rotation / dismissed without sending).
+        // Restore an unsent draft (rotation / dismissed without sending). Runs at open(), not at prebind.
+        final Runnable restoreDraft = () -> {
         final AttachSheetDraft.Draft draft = AttachSheetDraft.peek(draftKey);
         if (draft != null) {
             draftSuppressed[0] = true;
@@ -971,6 +1033,7 @@ public final class AttachSheetRecentMediaBinder {
             saveDraftRef[0].run();
             if (syncPrecompressRef[0] != null) syncPrecompressRef[0].run();
         }
+        };
 
         // Permission can be granted LATER from the empty state's "Allow access"
         // button, so access is a mutable flag and everything below (first-page
@@ -988,11 +1051,11 @@ public final class AttachSheetRecentMediaBinder {
         // Folder list: warmed in the background after the first page, cached, and invalidated
         // by a MediaStore observer — opening "Recents ▾" no longer rescans the whole library.
         RecentMediaCache.ensureObserver(activity); // sets the app context the disk snapshot needs, BEFORE the first cache read
-        final long openedAtMs = android.os.SystemClock.uptimeMillis();
+        final long[] openedAtMs = {android.os.SystemClock.uptimeMillis()}; // reset in open()
         final int prefetchTarget = lowEnd ? PREFETCH_TARGET_LOW_END : PREFETCH_TARGET;
         // Runs r now if the open animation is over, else right after it (keeps the first ~300ms jank-free).
         final java.util.function.Consumer<Runnable> afterOpenSettle = r -> {
-            final long wait = OPEN_SETTLE_MS - (android.os.SystemClock.uptimeMillis() - openedAtMs);
+            final long wait = OPEN_SETTLE_MS - (android.os.SystemClock.uptimeMillis() - openedAtMs[0]);
             if (wait <= 0) { r.run(); return; }
             grid.postDelayed(() -> {
                 if (!activity.isFinishing() && !activity.isDestroyed()) r.run();
@@ -1160,7 +1223,8 @@ public final class AttachSheetRecentMediaBinder {
                         if (more.size() < GRID_PAGE_SIZE) { noMorePages[0] = true; return; }
                         // Cascade: keep filling in the background, then fall back to scroll-driven paging.
                         if (finalGridAdapter.getLoadedCount() < prefetchTarget) {
-                            grid.post(() -> { if (loadMoreHolder[0] != null) loadMoreHolder[0].run(); });
+                            // breathe between pages so the cascade never starves the UI thread / thumbnail decodes
+                            grid.postDelayed(() -> { if (loadMoreHolder[0] != null) loadMoreHolder[0].run(); }, CASCADE_GAP_MS);
                         } else {
                             grid.post(() -> maybeLoadMoreNearEnd(grid, finalGridAdapter, layouter, loadMoreHolder[0]));
                         }
@@ -1168,8 +1232,8 @@ public final class AttachSheetRecentMediaBinder {
                 });
             };
 
-            // Kick off AFTER loadMoreHolder exists: a cache-painted first page starts the paging cascade synchronously.
-            loadFirstPageHolder[0].run();
+            // (first-page load is kicked off from open(), AFTER loadMoreHolder exists: a cache-painted
+            // first page starts the paging cascade synchronously.)
 
             grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
                 @Override public void onScrolled(@androidx.annotation.NonNull RecyclerView rv, int dx, int dy) {
@@ -1312,6 +1376,16 @@ public final class AttachSheetRecentMediaBinder {
                 layouter.onSlide(slideOffset);
             }
         });
+
+        // ---- Tap-time part: the only work left on the Attach tap path ------------------------------
+        return new Bound(() -> {
+            openedAtMs[0] = android.os.SystemClock.uptimeMillis();
+            restoreDraft.run();
+            hasAccess[0] = hasMediaAccess(activity);   // permission may have changed since prebind
+            if (folderCache.get() == null) folderCache.set(RecentMediaCache.folders(cfg.mediaTypes)); // warmed after prebind
+            refreshPartialBanner.run();
+            loadFirstPageHolder[0].run();
+        }, lateStage);
     }
 
     /** Fresh first page vs the (possibly longer) cached list: equal when the cached list starts with it. */

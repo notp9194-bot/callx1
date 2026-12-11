@@ -119,6 +119,8 @@ public class ChatIconBarView extends View {
     private boolean recordingMode = false;
 
     private Runnable onAttachClick;
+    private Runnable onAttachTouchDown;
+    private Runnable onCameraTouchDown;
     private Runnable onCameraClick;
     /** Video note: swipe up on the camera slot (>= ~36dp) starts a circular recording. */
     private Runnable onCameraSwipeUp;
@@ -345,6 +347,8 @@ public class ChatIconBarView extends View {
                 downSlot = slotAt(x, y);
                 swipeFired = false;
                 swipeArmed = downSlot == 2 && onCameraSwipeUp != null;
+                if (downSlot == 2 && onCameraTouchDown != null) onCameraTouchDown.run();   // v1400: early intent for the video-note overlay
+                if (downSlot == 1 && onAttachTouchDown != null) onAttachTouchDown.run();   // early intent: warm the attach sheet before the tap completes
                 if (swipeArmed && getParent() != null) {
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
@@ -435,6 +439,9 @@ public class ChatIconBarView extends View {
     // ── Public API ───────────────────────────────────────────────────────
 
     public void setOnAttachClickListener(Runnable r) { this.onAttachClick = r; }
+    /** Fired on finger-down over the attach icon (before the click completes); must be cheap and idempotent. */
+    public void setOnAttachTouchDownListener(Runnable r) { this.onAttachTouchDown = r; }
+    public void setOnCameraTouchDownListener(Runnable r) { this.onCameraTouchDown = r; }
     public void setOnCameraClickListener(Runnable r) { this.onCameraClick = r; }
 
     public void setOnCameraSwipeUpListener(Runnable r) { this.onCameraSwipeUp = r; }
@@ -496,6 +503,22 @@ public class ChatIconBarView extends View {
     public void refreshTheme() {
         initIcons();
         invalidate();
+    }
+
+    /**
+     * v1388: same icons, same size formula as the live instance (slot - 2*inset, Math.round of the dp values), drawn
+     * into the shared IconTintCache from a background thread at app start - so the first chat open of the process
+     * is 5 cache hits instead of 5 drawable-tint-draw passes on the main thread. Must stay in sync with
+     * slotSizePx / iconInsetPx above (the cache key ignores size).
+     */
+    public static void prewarmIconsStatic(android.content.Context app) {
+        final float d = app.getResources().getDisplayMetrics().density;
+        final int size = Math.max(1, Math.round(SLOT_DP * d) - Math.round(ICON_INSET_DP * d) * 2);
+        IconTintCache.get(app, R.drawable.ic_attach, R.color.chat_input_text, size);
+        IconTintCache.get(app, R.drawable.ic_camera, R.color.chat_input_text, size);
+        IconTintCache.get(app, R.drawable.ic_schedule_message, R.color.chat_input_text, size);
+        IconTintCache.get(app, R.drawable.ic_mic, R.color.chat_input_text, size);
+        IconTintCache.get(app, R.drawable.ic_send, R.color.chat_input_text, size);
     }
 
     /**
@@ -614,12 +637,22 @@ public class ChatIconBarView extends View {
         applySendState(textPresent || pending);
     }
 
+    private static final String CD_SEND = "Attach, camera, schedule message, and send";
+    private static final String CD_MIC = "Attach, camera, voice message, and send";
+    private String lastCd;
+
+    /** v1400: constant strings + skip when unchanged (no a11y-tree churn on open / draft snap). */
+    private void applyContentDescription(boolean show) {
+        final String cd = show ? CD_SEND : CD_MIC;
+        if (cd == lastCd) return;
+        lastCd = cd;
+        setContentDescription(cd);
+    }
+
     private void applySendState(boolean show) {
         if (showingSend == show) return;
         showingSend = show;
-        setContentDescription(show
-                ? "Attach, camera, schedule message, and send"
-                : "Attach, camera, voice message, and send");
+        applyContentDescription(show);
         if (sendAnimator == null) {
             sendAnimator = ValueAnimator.ofFloat(0f, 1f);
             sendAnimator.setDuration(150);
@@ -653,6 +686,8 @@ public class ChatIconBarView extends View {
      * swap every single time. One requestLayout, zero animators.
      */
     public void snapTextState(boolean hasText) {
+        final boolean prevSend = showingSend, prevExpanded = expandedLayout;
+        final boolean prevSched = scheduleVisible;
         if (sendAnimator != null) sendAnimator.cancel();
         if (expandAnimator != null) expandAnimator.cancel();
         if (scheduleFadeAnimator != null) scheduleFadeAnimator.cancel();
@@ -666,11 +701,13 @@ public class ChatIconBarView extends View {
         expandedLayout = !collapse;
         scheduleVisible = scheduleAvailable && hasText && micSendVisible;
         scheduleAlpha = 1f;
-        setContentDescription(show
-                ? "Attach, camera, schedule message, and send"
-                : "Attach, camera, voice message, and send");
-        requestLayout();
-        invalidate();
+        applyContentDescription(show);
+        // v1400: before first attach there is nothing to relayout/redraw yet; afterwards only when state moved.
+        if (isAttachedToWindow() || prevSend != showingSend || prevExpanded != expandedLayout
+                || prevSched != scheduleVisible) {
+            requestLayout();
+            invalidate();
+        }
     }
 
     /** Telegram/Instagram-style attach+camera collapse, replacing

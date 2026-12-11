@@ -83,7 +83,7 @@ import com.callx.app.db.entity.*;
         // ThumbHashCacheEntity's class doc.
         ThumbHashCacheEntity.class
     },
-    version = 75,
+    version = 76,
     exportSchema = false
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -1138,6 +1138,87 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /**
+     * v76: drops the dead chats.draft column. Drafts live only in DraftStore now; any draft still in Room is
+     * copied there first (mirror wins if it already has one). Needs a Context for that copy, so it is built in
+     * getInstance(). The table is rebuilt from its OWN live schema (PRAGMA table_info + its index SQL), minus
+     * `draft`, so column types / NOT NULL / defaults stay exactly what Room already validates — works on every
+     * SQLite version (ALTER TABLE DROP COLUMN needs 3.35 / API 34+).
+     */
+    static Migration migration75to76(final Context appContext) {
+        return new Migration(75, 76) {
+            @Override
+            public void migrate(@NonNull SupportSQLiteDatabase db) {
+                boolean hasDraft = false;
+                final StringBuilder defs = new StringBuilder();
+                final StringBuilder cols = new StringBuilder();
+                final java.util.TreeMap<Integer, String> pk = new java.util.TreeMap<>();
+                try (android.database.Cursor c = db.query("PRAGMA table_info(`chats`)")) {
+                    final int iName = c.getColumnIndexOrThrow("name");
+                    final int iType = c.getColumnIndexOrThrow("type");
+                    final int iNotNull = c.getColumnIndexOrThrow("notnull");
+                    final int iDflt = c.getColumnIndexOrThrow("dflt_value");
+                    final int iPk = c.getColumnIndexOrThrow("pk");
+                    while (c.moveToNext()) {
+                        final String name = c.getString(iName);
+                        if ("draft".equals(name)) { hasDraft = true; continue; }
+                        if (defs.length() > 0) { defs.append(", "); cols.append(", "); }
+                        defs.append('`').append(name).append("` ").append(c.getString(iType));
+                        if (c.getInt(iNotNull) != 0) defs.append(" NOT NULL");
+                        if (!c.isNull(iDflt)) defs.append(" DEFAULT ").append(c.getString(iDflt));
+                        cols.append('`').append(name).append('`');
+                        final int pkPos = c.getInt(iPk);
+                        if (pkPos > 0) pk.put(pkPos, name);
+                    }
+                }
+                if (!hasDraft) return;
+
+                // 1) Room drafts -> DraftStore (synchronous; runs once, inside the migration).
+                if (appContext != null) {
+                    try (android.database.Cursor c = db.query(
+                            "SELECT chatId, draft FROM chats WHERE draft IS NOT NULL AND draft != ''")) {
+                        while (c.moveToNext()) {
+                            final String id = c.getString(0);
+                            final String d = c.getString(1);
+                            if (id == null || d == null || d.isEmpty()) continue;
+                            final String key = "chat_" + id;
+                            if (com.callx.app.utils.DraftStore.get(appContext, key) == null) {
+                                com.callx.app.utils.DraftStore.save(appContext, key, d);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // A lost legacy draft must never block the DB from opening.
+                    }
+                }
+
+                // 2) Remember the table's own indices.
+                final java.util.ArrayList<String> indexSql = new java.util.ArrayList<>();
+                try (android.database.Cursor c = db.query(
+                        "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='chats' AND sql IS NOT NULL")) {
+                    while (c.moveToNext()) indexSql.add(c.getString(0));
+                }
+
+                // 3) Rebuild without `draft`.
+                if (!pk.isEmpty()) {
+                    defs.append(", PRIMARY KEY(");
+                    boolean first = true;
+                    for (String k : pk.values()) {
+                        if (!first) defs.append(", ");
+                        defs.append('`').append(k).append('`');
+                        first = false;
+                    }
+                    defs.append(')');
+                }
+                db.execSQL("DROP TABLE IF EXISTS `chats_new_v76`");
+                db.execSQL("CREATE TABLE `chats_new_v76` (" + defs + ")");
+                db.execSQL("INSERT INTO `chats_new_v76` (" + cols + ") SELECT " + cols + " FROM `chats`");
+                db.execSQL("DROP TABLE `chats`");
+                db.execSQL("ALTER TABLE `chats_new_v76` RENAME TO `chats`");
+                for (String sql : indexSql) db.execSQL(sql);
+            }
+        };
+    }
+
     // ─── Singleton ────────────────────────────────────────────────────────────
 
     private static final String DB_NAME = "callx_database";
@@ -1208,7 +1289,8 @@ public abstract class AppDatabase extends RoomDatabase {
                                     MIGRATION_68_69, MIGRATION_69_70,
                                     MIGRATION_70_71, MIGRATION_71_72,
                                     MIGRATION_72_73, MIGRATION_73_74,
-                                    MIGRATION_74_75)
+                                    MIGRATION_74_75,
+                                    migration75to76(ctx.getApplicationContext()))
                             .fallbackToDestructiveMigrationFrom(1, 2, 3, 4, 5, 6, 7, 8,
                                     9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
                                     21, 22, 23, 24, 25, 26, 27, 28, 29)

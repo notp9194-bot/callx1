@@ -62,6 +62,28 @@ public final class ChatInputBarContainer extends ViewGroup {
         multiMode = multi;
     }
 
+    /** A restored draft waits for the first real measure (then single/multi is decided from its width). */
+    private boolean presetPending;
+
+    /**
+     * Better than a length guess: the first measure with a real width decides single vs multi row from the
+     * draft's actual pixel width (Paint.measureText — no StaticLayout), so the common case is ONE text-layout
+     * pass on any screen size / font scale. A wrong guess (spans, emoji) is still corrected by the normal path.
+     */
+    public void presetMultiModeFor(CharSequence draft) {
+        presetPending = draft != null && draft.length() > 0;
+        if (!presetPending) multiMode = false;
+    }
+
+    private static boolean guessMulti(TextView tv, CharSequence t, int narrow) {
+        final int len = t.length();
+        if (len > 160) return true;   // can never fit one narrow row; skip scanning / measuring
+        for (int i = 0; i < len; i++) if (t.charAt(i) == '\n') return true;
+        final float avail = narrow - tv.getPaddingLeft() - tv.getPaddingRight();
+        if (avail <= 0) return true;
+        return tv.getPaint().measureText(t, 0, len) > avail;
+    }
+
     public ChatInputBarContainer(Context context) {
         this(context, null);
     }
@@ -409,6 +431,10 @@ public final class ChatInputBarContainer extends ViewGroup {
         final boolean hasMessage = message != null && message.getVisibility() != GONE;
         if (hasMessage) {
             final TextView tv = (TextView) message;
+            if (presetPending && narrow > 0) {
+                multiMode = guessMulti(tv, tv.getText(), narrow);   // current text, never a stale copy
+                presetPending = false;
+            }
             multi = multiMode;
             if (!multi) {
                 measureMessage(message, narrow);

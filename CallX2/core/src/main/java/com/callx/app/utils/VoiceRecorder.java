@@ -152,6 +152,22 @@ public class VoiceRecorder {
         START_EXEC.execute(this::cleanup);
     }
 
+    public interface FileCallback { void onFile(File fileOrNull); }
+
+    /** v1389: stop+merge on the recorder thread — serialized BEHIND any in-flight/queued start, pause or resume, so a
+     *  quick send -> press-again can never stop the NEW recording. The epoch bump happens now (main thread) so a
+     *  still-queued start is skipped. cb runs on the recorder thread: hop to another executor for heavy work
+     *  (trim / upload) so the next recording start is never queued behind it. File is null when nothing was recorded. */
+    public void stopToFileAsync(Context ctx, FileCallback cb) {
+        final Context app = ctx.getApplicationContext();
+        epoch.incrementAndGet();
+        START_EXEC.execute(() -> {
+            File f = null;
+            try { f = stopToFile(app); } catch (Throwable ignored) {}
+            if (cb != null) cb.onFile(f);
+        });
+    }
+
     /** True from startAsync() until the background start finished (or was skipped). */
     public boolean isStarting() { return starting; }
 
@@ -211,7 +227,7 @@ public class VoiceRecorder {
             segments.add(currentSegmentFile);
         }
         currentSegmentFile = null;
-        elapsedBeforeSegment += System.currentTimeMillis() - startedAt;
+        elapsedBeforeSegment += android.os.SystemClock.elapsedRealtime() - startedAt;
         paused = true;
         invalidatePreviewCache();
         return true;
@@ -231,7 +247,7 @@ public class VoiceRecorder {
             mr.prepare();
             mr.start();
             mediaRecorder = mr;
-            startedAt = System.currentTimeMillis();
+            startedAt = android.os.SystemClock.elapsedRealtime();   // v1390: monotonic (wall-clock jumps no longer glitch the timer)
             paused = false;
             return true;
         } catch (IOException | RuntimeException e) {
@@ -286,7 +302,7 @@ public class VoiceRecorder {
             mediaRecorder.setOutputFile(currentSegmentFile.getAbsolutePath());
             mediaRecorder.prepare();
             mediaRecorder.start();
-            startedAt = System.currentTimeMillis();
+            startedAt = android.os.SystemClock.elapsedRealtime();   // v1390: monotonic (wall-clock jumps no longer glitch the timer)
             elapsedBeforeSegment = 0L;
             paused = false;
             return true;
@@ -351,7 +367,7 @@ public class VoiceRecorder {
      * down to the user's selected trim window) before it gets uploaded.
      * Returns null if nothing was recorded or the file is empty.
      */
-    public File stopToFile(Context ctx) {
+    public synchronized File stopToFile(Context ctx) {
         epoch.incrementAndGet(); // a still-queued async start must not begin after a stop
         // Finalize whatever's still actively recording (if not already
         // paused) so it becomes part of the segment list.
@@ -397,7 +413,7 @@ public class VoiceRecorder {
      *  pause()/resume() cycles — does NOT include time spent paused. */
     public long getDuration() {
         if (starting) return elapsedBeforeSegment; // async start/resume not finished yet — startedAt is not valid
-        long current = paused ? 0L : (System.currentTimeMillis() - startedAt);
+        long current = paused ? 0L : (android.os.SystemClock.elapsedRealtime() - startedAt);
         return elapsedBeforeSegment + current;
     }
 

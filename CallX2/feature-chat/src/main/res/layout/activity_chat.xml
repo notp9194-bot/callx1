@@ -204,14 +204,17 @@
              budget, exactly the class of jank this view was built to
              avoid. Alpha-only show/hide costs a GPU compositing pass, no
              layout at all. ─ -->
-        <com.callx.app.conversation.canvas.EmojiBurstCanvasView
-            android:id="@+id/tv_emoji_burst"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:clickable="false"
-            android:focusable="false"
-            android:visibility="visible"
-            android:alpha="0"/>
+        <!-- v1402: lazily (and asynchronously) inflated on the FIRST emoji-only burst of this chat session —
+             see layout_emoji_burst.xml. At rest the chat screen holds no burst view at all: no inflate, no Paint,
+             no measure/layout/hit-test share. Fixed centered square (not match_parent) so the scale/fade
+             animation only damages/redraws that square instead of the whole chat area every frame. -->
+        <ViewStub
+            android:id="@+id/stub_emoji_burst"
+            android:inflatedId="@+id/tv_emoji_burst"
+            android:layout="@layout/layout_emoji_burst"
+            android:layout_width="240dp"
+            android:layout_height="240dp"
+            android:layout_gravity="center"/>
 
         <!-- New Messages floating indicator chip (WhatsApp style).
              Appears at the bottom-RIGHT (same row as the scroll-to-latest FAB, which stays
@@ -537,31 +540,16 @@
              starts; drag finger up past the threshold to lock hands-free
              (icon flips open → closed padlock).
              ═══════════════════════════════════════════════════════════════ -->
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/cv_record_lock"
+        <!-- v1388: ViewStub (layout_record_lock.xml) - inflated off-thread at idle for voice users, or on first mic press. -->
+        <ViewStub
+            android:id="@+id/stub_record_lock"
+            android:inflatedId="@+id/cv_record_lock"
+            android:layout="@layout/layout_record_lock"
             android:layout_width="40dp"
             android:layout_height="112dp"
             android:layout_gravity="bottom|end"
             android:layout_marginEnd="16dp"
-            android:layout_marginBottom="72dp"
-            app:cardCornerRadius="20dp"
-            app:cardElevation="4dp"
-            app:cardBackgroundColor="@color/surface_input"
-            app:strokeColor="@color/divider"
-            app:strokeWidth="0.5dp"
-            android:visibility="gone"
-            android:alpha="0">
-
-            <ImageView
-                android:id="@+id/iv_record_lock_icon"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:layout_gravity="top|center_horizontal"
-                android:layout_marginTop="12dp"
-                android:src="@drawable/ic_record_lock_open"
-                app:tint="@color/brand_primary"
-                android:contentDescription="Slide up to lock"/>
-        </com.google.android.material.card.MaterialCardView>
+            android:layout_marginBottom="72dp"/>
 
     </FrameLayout>
 

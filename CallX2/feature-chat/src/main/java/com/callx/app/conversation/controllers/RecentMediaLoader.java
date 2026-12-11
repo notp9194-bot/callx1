@@ -216,14 +216,81 @@ public final class RecentMediaLoader {
         boolean imagesOnly = mediaTypes == MEDIA_IMAGES;
         String bucketFilter = (filter != null && !FILTER_VIDEOS.equals(filter)) ? filter : null;
 
-        List<Item> images = videosOnly ? new ArrayList<>() : queryImages(context, safeLimit, bucketFilter, after);
-        List<Item> videos = imagesOnly ? new ArrayList<>() : queryVideos(context, safeLimit, bucketFilter, after);
+        List<Item> images;
+        List<Item> videos;
+        if (!videosOnly && !imagesOnly) {
+            // Both tables: run the videos query on a side thread while this thread does the images query.
+            final String bf = bucketFilter;
+            java.util.concurrent.Future<List<Item>> vf = null;
+            try {
+                vf = sideQuery().submit(() -> queryVideos(context, safeLimit, bf, after));
+            } catch (Throwable ignored) { /* shut down / rejected: sequential below */ }
+            images = queryImages(context, safeLimit, bucketFilter, after);
+            List<Item> v = null;
+            if (vf != null) {
+                try { v = vf.get(); } catch (Throwable ignored) { /* retried inline */ }
+            }
+            videos = v != null ? v : queryVideos(context, safeLimit, bucketFilter, after);
+        } else {
+            images = videosOnly ? new ArrayList<>() : queryImages(context, safeLimit, bucketFilter, after);
+            videos = imagesOnly ? new ArrayList<>() : queryVideos(context, safeLimit, bucketFilter, after);
+        }
 
         List<Item> merged = new ArrayList<>(images.size() + videos.size());
         merged.addAll(images);
         merged.addAll(videos);
         Collections.sort(merged, GRID_ORDER);
         return merged.size() <= safeLimit ? merged : new ArrayList<>(merged.subList(0, safeLimit));
+    }
+
+    /**
+     * Page query with a real SQL LIMIT. Without it MediaStore sorts and windows the WHOLE match set (thousands of
+     * rows) although we read at most {@code limit}. API 26+ goes through the query-args overload (honoured by
+     * MediaProvider on Q+; older providers ignore the limit arg, which is harmless since callers stop at {@code limit}).
+     * Any provider that rejects the bundle falls back to the classic call, so behaviour is identical, just slower.
+     */
+    private static Cursor queryLimited(Context context, Uri uri, String[] projection,
+                                       String selection, String[] selectionArgs, String order, int limit) {
+        final ContentResolver cr = context.getContentResolver();
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                Bundle args = new Bundle();
+                if (selection != null) args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
+                if (selectionArgs != null) args.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
+                if (order != null) args.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, order);
+                args.putInt(ContentResolver.QUERY_ARG_LIMIT, limit);
+                Cursor c = cr.query(uri, projection, args, null);
+                if (c != null) return c;
+            } catch (SecurityException e) {
+                throw e;
+            } catch (Throwable t) {
+                Log.w(TAG, "limited query unsupported, falling back", t);
+            }
+        }
+        return cr.query(uri, projection, selection, selectionArgs, order);
+    }
+
+    /** Small shared pool so the images and videos tables of one page are queried concurrently (2 IPCs overlap instead of queueing). */
+    private static volatile java.util.concurrent.ExecutorService sSideQuery;
+
+    private static java.util.concurrent.ExecutorService sideQuery() {
+        java.util.concurrent.ExecutorService e = sSideQuery;
+        if (e == null) {
+            synchronized (RecentMediaLoader.class) {
+                e = sSideQuery;
+                if (e == null) {
+                    java.util.concurrent.ThreadPoolExecutor t = new java.util.concurrent.ThreadPoolExecutor(
+                            0, 2, 20, java.util.concurrent.TimeUnit.SECONDS,
+                            new java.util.concurrent.SynchronousQueue<Runnable>(), r -> {
+                                Thread th = new Thread(r, "AttachSideQuery");
+                                th.setDaemon(true);
+                                return th;
+                            }, new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+                    sSideQuery = e = t;
+                }
+            }
+        }
+        return e;
     }
 
     /** sort key DESC (date taken / added), images before videos, then _id DESC — must match the SQL ORDER BY + keyset clauses below. */
@@ -611,7 +678,7 @@ public final class RecentMediaLoader {
         }
 
         List<Item> out = new ArrayList<>();
-        try (Cursor c = context.getContentResolver().query(uri, projection, selection, selectionArgs, order)) {
+        try (Cursor c = queryLimited(context, uri, projection, selection, selectionArgs, order, limit)) {
             if (c == null) return out;
             int idIdx = c.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
             int addedIdx = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED);
@@ -669,7 +736,7 @@ public final class RecentMediaLoader {
         }
 
         List<Item> out = new ArrayList<>();
-        try (Cursor c = context.getContentResolver().query(uri, projection, selection, selectionArgs, order)) {
+        try (Cursor c = queryLimited(context, uri, projection, selection, selectionArgs, order, limit)) {
             if (c == null) return out;
             int idIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID);
             int addedIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED);

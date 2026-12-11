@@ -972,8 +972,21 @@ public class ChatPresenceController {
                 "recording:" + chatId + ":" + partnerUid, ref, s -> {
             boolean recording = Boolean.TRUE.equals(s.getValue(Boolean.class));
             partnerRecordingActive = recording;
+            final PartnerRecordingListener l = partnerRecordingListener;
+            if (l != null) l.onChanged(recording);   // v1388: RecordingPreviewController rides this one observer
             if (recording) showVoiceRecordingStrip(); else hideVoiceRecordingStrip();
         });
+    }
+
+    /** minSdk 23: own interface instead of java.util.function.Consumer (API 24). */
+    public interface PartnerRecordingListener { void onChanged(boolean recording); }
+    private PartnerRecordingListener partnerRecordingListener;
+
+    /** v1388: lets RecordingPreviewController reuse this controller's chatRecording observer instead of attaching a
+     *  second Firebase listener to the same node. Delivers the current state immediately. */
+    public void setPartnerRecordingListener(PartnerRecordingListener l) {
+        partnerRecordingListener = l;
+        if (l != null && partnerRecordingActive) l.onChanged(true);
     }
 
     private void showVoiceRecordingStrip() {

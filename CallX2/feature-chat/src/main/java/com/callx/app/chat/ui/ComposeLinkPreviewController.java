@@ -64,6 +64,18 @@ public class ComposeLinkPreviewController {
         onTextChanged(text, text != null && mayContainUrl(text));
     }
 
+    /**
+     * PERF: caller already knows where the earliest "http" is (incremental tracker). Only the URL itself is
+     * copied — never the whole field — and no regex runs (hand matcher equal to LinkPreviewFetcher's pattern).
+     */
+    public void onTextChanged(CharSequence text, int urlSignalIdx) {
+        if (text == null || urlSignalIdx < 0) {
+            onTextChanged(text, false);
+            return;
+        }
+        handleUrl(findFirstUrl(text, urlSignalIdx));
+    }
+
     /** PERF: caller already ran mayContainUrl() for this frame — don't scan the whole field a second time. */
     public void onTextChanged(CharSequence text, boolean urlPossible) {
         if (text == null || !urlPossible) {
@@ -75,26 +87,68 @@ public class ComposeLinkPreviewController {
             hide();
             return;
         }
-        onTextChanged(text.toString());
+        handleUrl(findFirstUrl(text, indexOfUrlSignal(text, 0, text.length())));
     }
 
     /** Call this from the message EditText's TextWatcher on every change. */
     public void onTextChanged(String text) {
+        // Cheap gate before extractFirstUrl(): most chat input does not
+        // contain a URL at all. Avoid parser work, allocations, and preview
+        // state churn until the text has at least one URL-shaped signal.
+        if (!mayContainUrl(text)) {
+            if (pendingFetch != null) {
+                handler.removeCallbacks(pendingFetch);
+                pendingFetch = null;
+            }
+            dismissedUrl = null;
+            hide();
+            return;
+        }
+        handleUrl(findFirstUrl(text, indexOfUrlSignal(text, 0, text.length())));
+    }
+
+    /**
+     * Leftmost match of LinkPreviewFetcher's URL_PATTERN ("https?://" + one or more URL chars, greedy,
+     * case-insensitive scheme) starting the search at a known "http" index. Returns just the URL (small copy)
+     * or null. Any match must start at an "http", so trying signal positions in order equals regex find().
+     */
+    public static String findFirstUrl(CharSequence t, int signalIdx) {
+        if (t == null) return null;
+        final int n = t.length();
+        int i = signalIdx;
+        while (i >= 0) {
+            int j = i + 4;                                            // after "http"
+            if (j < n && (t.charAt(j) | 0x20) == 's') j++;
+            if (j + 2 < n && t.charAt(j) == ':' && t.charAt(j + 1) == '/' && t.charAt(j + 2) == '/') {
+                int k = j + 3;
+                final int bodyStart = k;
+                while (k < n && isUrlChar(t.charAt(k))) k++;
+                if (k > bodyStart) return t.subSequence(i, k).toString();
+            }
+            i = indexOfUrlSignal(t, i + 1, n);
+        }
+        return null;
+    }
+
+    /** [\w\-._~:/?#\[\]@!$&'()*+,;=%] — \w is ASCII [A-Za-z0-9_] (no UNICODE_CHARACTER_CLASS). */
+    private static boolean isUrlChar(char c) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return true;
+        switch (c) {
+            case '_': case '-': case '.': case '~': case ':': case '/': case '?': case '#':
+            case '[': case ']': case '@': case '!': case '$': case '&': case '\'':
+            case '(': case ')': case '*': case '+': case ',': case ';': case '=': case '%':
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void handleUrl(String url) {
         if (pendingFetch != null) {
             handler.removeCallbacks(pendingFetch);
             pendingFetch = null;
         }
 
-        // Cheap gate before extractFirstUrl(): most chat input does not
-        // contain a URL at all. Avoid parser work, allocations, and preview
-        // state churn until the text has at least one URL-shaped signal.
-        if (!mayContainUrl(text)) {
-            dismissedUrl = null;
-            hide();
-            return;
-        }
-
-        String url = LinkPreviewFetcher.extractFirstUrl(text);
         if (url == null) {
             dismissedUrl = null;
             hide();
@@ -127,20 +181,26 @@ public class ComposeLinkPreviewController {
      */
     public static boolean mayContainUrl(CharSequence text) {
         if (text == null) return false;
-        // v958: ONE pass for '.', "http", "www" (was: a '.' scan + two substring scans per keystroke).
+        return indexOfUrlSignal(text, 0, text.length()) >= 0;
+    }
+
+    /**
+     * First "http" (any case) starting in [from, to), or -1. LinkPreviewFetcher.extractFirstUrl() only ever matches
+     * text containing "http", so '.' / "www" are not signals: a normal sentence with a full stop no longer turns
+     * on the per-frame toString() + URL parse.
+     */
+    public static int indexOfUrlSignal(CharSequence text, int from, int to) {
         final int n = text.length();
-        for (int i = 0; i < n; i++) {
+        if (from < 0) from = 0;
+        if (to > n - 3) to = n - 3;
+        for (int i = from; i < to; i++) {
             final char c = text.charAt(i);
-            if (c == '.') return true;
-            if ((c == 'h' || c == 'H') && i + 3 < n
-                    && Character.toLowerCase(text.charAt(i + 1)) == 't'
-                    && Character.toLowerCase(text.charAt(i + 2)) == 't'
-                    && Character.toLowerCase(text.charAt(i + 3)) == 'p') return true;
-            if ((c == 'w' || c == 'W') && i + 2 < n
-                    && Character.toLowerCase(text.charAt(i + 1)) == 'w'
-                    && Character.toLowerCase(text.charAt(i + 2)) == 'w') return true;
+            if ((c == 'h' || c == 'H')
+                    && (text.charAt(i + 1) | 0x20) == 't'
+                    && (text.charAt(i + 2) | 0x20) == 't'
+                    && (text.charAt(i + 3) | 0x20) == 'p') return i;
         }
-        return false;
+        return -1;
     }
 
     private static boolean containsIgnoreCase(CharSequence text, String needle) {
@@ -179,9 +239,10 @@ public class ComposeLinkPreviewController {
 
     private boolean isStillCurrent(String url) {
         CharSequence current = editText.getText();
-        if (!mayContainUrl(current)) return false;
-        String currentUrl = current != null
-                ? LinkPreviewFetcher.extractFirstUrl(current.toString()) : null;
+        if (current == null) return false;
+        final int sig = indexOfUrlSignal(current, 0, current.length());
+        if (sig < 0) return false;
+        String currentUrl = findFirstUrl(current, sig);
         return url.equals(currentUrl);
     }
 

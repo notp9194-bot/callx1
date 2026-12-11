@@ -169,6 +169,13 @@ public class CallxApp extends Application implements Configuration.Provider {
             }
         }, "bubble-color-preload").start();
 
+        // v1388: chat input bar warm-up OFF the main thread: the 5 mic/send/attach/camera/schedule icons into
+        // IconTintCache + the voice-use flag, so the first chat open of the process does 5 cache hits instead of
+        // 5 vector-drawable tint+draw passes on the UI thread.
+        final Thread inputWarm = new Thread(() -> com.callx.app.chat.ui.ChatInputPrewarm.run(this), "chat-input-prewarm");
+        inputWarm.setPriority(Thread.MIN_PRIORITY + 1);
+        inputWarm.start();
+
         // FIX (cold-start priority queue): marks process-start time so
         // AvatarBinderCore#prefetch can stagger its LOW-priority
         // scroll-ahead work for the next couple seconds instead of letting

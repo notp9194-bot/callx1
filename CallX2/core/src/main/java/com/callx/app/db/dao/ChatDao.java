@@ -130,19 +130,7 @@ public interface ChatDao {
     @Query("SELECT COUNT(*) FROM chats")
     int getChatCount();
 
-    // ── v18 IMPROVEMENT 2: Draft persist ──────────────────────────────────
-
-    /** Draft save karo — user navigate kare tab call karo. */
-    @Query("UPDATE chats SET draft = :draft WHERE chatId = :chatId")
-    void saveDraft(String chatId, String draft);
-
-    /** Draft load karo — chat open hone par. */
-    @Query("SELECT draft FROM chats WHERE chatId = :chatId LIMIT 1")
-    String getDraft(String chatId);
-
-    /** Draft LiveData — observe karo for reactive UI updates. */
-    @Query("SELECT draft FROM chats WHERE chatId = :chatId LIMIT 1")
-    LiveData<String> getDraftLive(String chatId);
+    // v76: drafts live only in DraftStore (SharedPreferences); the chats.draft column and its queries are gone.
 
     // ── v18 IMPROVEMENT 4: Read receipt offline queue ─────────────────────
 

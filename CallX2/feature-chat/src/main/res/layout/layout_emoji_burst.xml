@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v1402: inflated on a background thread by ChatEmojiBurstController on the first emoji-only burst.
+     Size/gravity come from the ViewStub in activity_chat.xml. Rests at alpha 0; never intercepts touches. -->
+<com.callx.app.conversation.canvas.EmojiBurstCanvasView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="240dp"
+    android:layout_height="240dp"
+    android:clickable="false"
+    android:focusable="false"
+    android:importantForAccessibility="no"
+    android:alpha="0"/>

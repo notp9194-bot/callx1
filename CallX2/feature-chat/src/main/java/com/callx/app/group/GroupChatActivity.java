@@ -47,6 +47,7 @@ import com.callx.app.db.paging.MessageCursor;
 import com.callx.app.models.Message;
 import com.callx.app.repository.ChatRepository;
 import com.callx.app.utils.VoiceRecorder;
+import com.callx.app.conversation.controllers.VoiceRecordController;
 import com.callx.app.utils.VoiceTrimmer;
 import com.callx.app.utils.CloudinaryUploader;
 import com.callx.app.utils.FileUtils;
@@ -415,10 +416,8 @@ public class GroupChatActivity extends AppCompatActivity
 
     // ── Handlers ───────────────────────────────────────────────────────────
     private final android.os.Handler typingHandler  = new android.os.Handler(android.os.Looper.getMainLooper());
-    private static final long DRAFT_SAVE_DEBOUNCE_MS = 650L;
-    private final android.os.Handler draftSaveHandler =
-            new android.os.Handler(android.os.Looper.getMainLooper());
-    private Runnable pendingDraftSave;
+    // Draft: shared engine with 1:1 / topic chat (ChatDraftController).
+    private com.callx.app.chat.ui.ChatDraftController draftController;
     // ── Disappearing messages expiry cleanup ──────────────────────────────
     private final android.os.Handler expiryHandler  = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable expiryRunnable;
@@ -512,47 +511,26 @@ public class GroupChatActivity extends AppCompatActivity
     private androidx.activity.result.ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest> multiMediaPicker;
     private ActivityResultLauncher<Intent> mediaEditLauncher;
     private static final int MAX_MULTI_PICK = 30;
-    private final VoiceRecorder recorder = new VoiceRecorder();
-
-    // ── Voice recording gesture state (WhatsApp-style press/hold) ─────────
-    // Mirrors ChatMediaController's mic gesture in the 1:1 chat screen —
-    // waveform + swipe-to-cancel/lock, ported here since GroupChatActivity
-    // previously only had a bare tap-to-toggle mic with no capsule UI.
-    private enum RecordState { IDLE, DRAGGING, LOCKED_RECORDING, LOCKED_PAUSED }
-    private RecordState recordState = RecordState.IDLE;
-
-    /** Full amplitude history of the current recording — feeds the frozen
-     *  whole-clip preview waveform once paused (Feature: pause/resume/
-     *  play/adjust/send). Mirrors ChatMediaController's 1:1 chat version. */
-    private final List<Float> allAmplitudeSamples = new ArrayList<>();
-    private final VoicePreviewPlayer previewPlayer = new VoicePreviewPlayer();
-    /** Snapshot of recorder.getDuration() taken when preview mode starts
-     *  (pauseRecording()) — used to turn the trim handles' fractions into
-     *  the selected clip's actual length for tv_preview_timer. */
-    private long previewTotalDurationMs = 0L;
-    private enum DragAxis { HORIZONTAL, VERTICAL }
-    private DragAxis dragAxis;
-
-    private static final float CANCEL_THRESHOLD_DP = 110f;
-    private static final float LOCK_THRESHOLD_DP    = 90f;
-    private static final float MAX_CANCEL_DRAG_DP   = 140f;
-    private static final float MAX_LOCK_DRAG_DP     = 96f;
-    private static final float AXIS_DEADZONE_DP     = 12f;
-    private static final long  AMPLITUDE_POLL_MS    = 100L;
-    private static final long  MIN_RECORD_DURATION_MS = 1000L;
-
-    private float micDownX, micDownY;
-    private float cancelThresholdPx, lockThresholdPx, maxCancelDragPx, maxLockDragPx, axisDeadzonePx;
+    // v1390: voice recording = the shared VoiceRecordController (same code as 1:1 chat).
+    private final VoiceRecordController voice = new VoiceRecordController(this, new VoiceRecordController.Host() {
+        @Override public ActivityChatBinding getBinding() { return binding; }
+        @Override public void setRecording(boolean recording) { isRecording = recording; }
+        @Override public void onVoiceNoteReady(Uri uri, String wave, long durationMs) {
+            if (isFinishing() || isDestroyed()) return;
+            nextAudioWave = wave;
+            nextAudioDurationMs = durationMs;   // v1392: bubble shows the duration from the first frame
+            uploadAndSend(uri, "audio", "raw", null);
+        }
+    });
+    /** v1247: waveform of the voice note being sent right now; consumed (and cleared) by uploadAndSend(). */
+    private String nextAudioWave;
+    private long nextAudioDurationMs;
 
     // GROUP TICK FIX v61: fires ackRead() a beat after ackDelivered(), so the
     // grey (delivered) and blue (read) ticks are two separate Firebase writes
     // instead of landing in the same call — see markRead() below.
     private final android.os.Handler readAckHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final long READ_ACK_DELAY_MS = 900L;
-
-    private final android.os.Handler recordHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private Runnable recordTickRunnable;
-    private ObjectAnimator dotBlinkAnim;
 
     // ── Contact / Location share ───────────────────────────────────────────
     private ChatContactShareController  contactShareController;
@@ -609,8 +587,7 @@ public class GroupChatActivity extends AppCompatActivity
         com.callx.app.utils.LinkPreviewFetcher.init(this);
         // v961: warm the drafts SharedPreferences file on IO while the layout inflates (restoreGroupDraft reads it sync).
         {
-            final android.content.Context warmCtx = getApplicationContext();
-            com.callx.app.utils.AppBgExecutor.execute(() -> com.callx.app.utils.DraftStore.get(warmCtx, "warm"));   // v1142: pooled, not a new Thread per open
+            com.callx.app.chat.ui.ChatDraftController.warm(this);   // once per process
         }
         binding = ActivityChatBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
@@ -1109,6 +1086,7 @@ public class GroupChatActivity extends AppCompatActivity
     protected void onDestroy() {
         // v1347: hand a playing / paused song to the app-wide player and drop every listener that points at this Activity
         if (pagingAdapter != null) pagingAdapter.onChatScreenDestroyed();
+        voice.release();   // v1390
         releaseGroupUploadQueue();
         if (memberSheet != null) { memberSheet.dismiss(); memberSheet = null; }
         if (groupMoreMenu != null) groupMoreMenu.dismiss();   // v942: never leak the popup window
@@ -1116,6 +1094,7 @@ public class GroupChatActivity extends AppCompatActivity
         profileFlushHandler.removeCallbacks(profileFlushRunnable);   // v1125
         profileFlushHandler.removeCallbacks(presenceFlushRunnable);  // v1127
         flushGroupDraftSave();
+        if (draftController != null) draftController.release();
         // PERF FIX: matching leak-safety half of switching to the shared
         // static Canvas ViewHolder pool above — same trim ChatActivity does.
         com.callx.app.conversation.MessagePagingAdapter.trimSharedCanvasPool();
@@ -1198,7 +1177,7 @@ public class GroupChatActivity extends AppCompatActivity
         // it down; doing so used to race delayed posts (see the 10s
         // pruneOldMessages post in onDbReady()) and could crash with
         // RejectedExecutionException.
-        if (attachPool != null) { attachPool.release(); attachPool = null; }
+        if (attachSheet != null) { attachSheet.release(); attachSheet = null; }
         attachMediaExecutor.shutdownNow();
 
         if (groupSettingsRef != null && groupSettingsListener != null)
@@ -1342,48 +1321,46 @@ public class GroupChatActivity extends AppCompatActivity
         });
     }
 
-    // ── Draft persistence (SharedPreferences-backed — see DraftStore) ──────
+    // ── Draft persistence (DraftStore via the shared ChatDraftController) ──
     private String draftKey() {
         return groupId != null ? "group_" + groupId : null;
     }
 
-    private void saveGroupDraft() {
-        String key = draftKey();
-        if (key == null || binding.etMessage == null) return;
-        String text = binding.etMessage.getText() != null
-                ? binding.etMessage.getText().toString() : "";
-        com.callx.app.utils.DraftStore.save(this, key, text);
+    private com.callx.app.chat.ui.ChatDraftController draftController() {
+        if (draftController == null && groupId != null && binding != null && binding.etMessage != null) {
+            draftController = new com.callx.app.chat.ui.ChatDraftController(this, draftKey(), binding.etMessage);
+        }
+        return draftController;
     }
 
     private void scheduleGroupDraftSave() {
-        if (pendingDraftSave != null) {
-            draftSaveHandler.removeCallbacks(pendingDraftSave);
-        }
-        pendingDraftSave = () -> {
-            pendingDraftSave = null;
-            saveGroupDraft();
-        };
-        draftSaveHandler.postDelayed(pendingDraftSave, DRAFT_SAVE_DEBOUNCE_MS);
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController;
+        if (dc != null) dc.onTextChanged();
     }
 
-    /** Flushes the latest group draft immediately when the screen pauses. */
+    /** Flushes the latest group draft immediately when the screen pauses (no-op when unchanged). */
     private void flushGroupDraftSave() {
-        if (pendingDraftSave != null) {
-            draftSaveHandler.removeCallbacks(pendingDraftSave);
-            pendingDraftSave = null;
-        }
-        saveGroupDraft();
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController;
+        if (dc != null) dc.flush();
     }
 
     private void restoreGroupDraft() {
-        String key = draftKey();
-        if (key == null || binding.etMessage == null) return;
-        String draft = com.callx.app.utils.DraftStore.get(this, key);
-        if (draft != null && !draft.isEmpty()) {
-            binding.etMessage.setText(draft);
-            binding.etMessage.setSelection(draft.length());
-        }
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController();
+        if (dc == null) return;
+        dc.restore(binding.chatIconBar, binding.cvInputCapsule, groupDraftRestoreCallback);
     }
+
+    private final com.callx.app.chat.ui.ChatDraftController.RestoreCallback groupDraftRestoreCallback =
+            new com.callx.app.chat.ui.ChatDraftController.RestoreCallback() {
+        @Override public void onHasText() { /* group icon bar state is guarded inside setHasText */ }
+        @Override public void onRestoredSilently(@NonNull String draft) {
+            // Always silent: no "typing…" to the group, no watcher pass — even for long / URL drafts.
+            if (draft.length() > MAX_MESSAGE_LENGTH - 200) updateGroupCharCount(binding.etMessage.getText());
+            if (urlSignalIndexOf(binding.etMessage.getText()) >= 0) {
+                android.os.Looper.myQueue().addIdleHandler(() -> { refreshLinkPreviewForField(); return false; });
+            }
+        }
+    };
 
     // ─────────────────────────────────────────────────────────────────────
     // NETWORK MONITORING (Task 5)
@@ -3081,56 +3058,122 @@ public class GroupChatActivity extends AppCompatActivity
                 linkPreviewCancelView);
     }
 
-    private void setupInputBar() {
-        binding.etMessage.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) {}
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
-                boolean has = android.text.TextUtils.getTrimmedLength(s) > 0;   // v957: no String copy per keystroke
-                binding.chatIconBar.setHasText(has);
-                if (composeLinkPreview == null
-                        && com.callx.app.chat.ui.ComposeLinkPreviewController
-                                .mayContainUrl(s)) {
-                    ensureComposeLinkPreviewController();
-                }
-                if (composeLinkPreview != null) composeLinkPreview.onTextChanged(s.toString());
+    // Cached char-counter state (same idea as ChatActivity): no per-keystroke setText / getColor / setError.
+    private String lastCharCountText;
+    private Integer lastCharCountColor;
+    private long lastTypingRearmMs = 0L;
+    private int cachedCountUiMode = Integer.MIN_VALUE;
+    private int cachedCountErrorColor, cachedCountMutedColor;
 
-                // Character counter: 200 se kam bacha ho toh dikhao
-                int remaining = MAX_MESSAGE_LENGTH - s.length();
-                if (binding.tvCharCount != null) {
-                    if (remaining <= 200) {
-                        binding.tvCharCount.setVisibility(View.VISIBLE);
-                        binding.tvCharCount.setText(s.length() + "/" + MAX_MESSAGE_LENGTH);
-                        binding.tvCharCount.setTextColor(androidx.core.content.ContextCompat.getColor(
-                                GroupChatActivity.this,
-                                remaining < 0 ? R.color.error_red : R.color.text_muted));
-                    } else {
-                        binding.tvCharCount.setVisibility(View.GONE);
-                    }
-                }
-                binding.etMessage.setError(remaining < 0
-                        ? "Limit exceeded! (" + Math.abs(remaining) + " extra)"
-                        : null);
+    private String replyTargetIdNow() {
+        return replyingTo == null ? null
+                : (replyingTo.messageId != null ? replyingTo.messageId : replyingTo.id);
+    }
 
-                if (has) {
-                    setMyTyping(true);
-                    typingHandler.removeCallbacks(stopTyping);
-                    typingHandler.postDelayed(stopTyping, 4_000L);
-                } else {
-                    typingHandler.removeCallbacks(stopTyping);
-                    setMyTyping(false);
-                }
-                scheduleGroupDraftSave();
+    /** Earliest "http" in the composer text (-1 = none); incremental on the GifAwareEditText. */
+    private int urlSignalIndexOf(CharSequence text) {
+        if (text == null) return -1;
+        if (binding.etMessage instanceof com.callx.app.chat.ui.GifAwareEditText && text == binding.etMessage.getText()) {
+            return ((com.callx.app.chat.ui.GifAwareEditText) binding.etMessage).urlSignalIndex();
+        }
+        return com.callx.app.chat.ui.ComposeLinkPreviewController.indexOfUrlSignal(text, 0, text.length());
+    }
+
+    private void refreshLinkPreviewForField() {
+        if (binding == null || isFinishing() || isDestroyed()) return;
+        final CharSequence t = binding.etMessage.getText();
+        final int urlSignal = urlSignalIndexOf(t);
+        if (urlSignal < 0) return;
+        ensureComposeLinkPreviewController();
+        if (composeLinkPreview != null) composeLinkPreview.onTextChanged(t, urlSignal);
+    }
+
+    /** Char counter (shown when < 200 chars are left). Shared by typing and the silent draft restore. */
+    private void updateGroupCharCount(CharSequence s) {
+        // Character counter: shown when < 200 chars are left; the red colour marks the limit (no EditText.setError popup).
+        final int length = s.length();
+        final int remaining = MAX_MESSAGE_LENGTH - length;
+        if (binding.tvCharCount != null) {
+            final boolean show = remaining <= 200;
+            if ((binding.tvCharCount.getVisibility() == View.VISIBLE) != show) {
+                binding.tvCharCount.setVisibility(show ? View.VISIBLE : View.GONE);
             }
-        });
+            if (show) {
+                final String countText = length + "/" + MAX_MESSAGE_LENGTH;
+                if (!countText.equals(lastCharCountText)) {
+                    binding.tvCharCount.setText(countText);
+                    lastCharCountText = countText;
+                }
+                // Resolve the two colours once per uiMode (was a resource lookup every frame while shown).
+                final int uiMode = getResources().getConfiguration().uiMode;
+                if (uiMode != cachedCountUiMode) {
+                    cachedCountUiMode = uiMode;
+                    cachedCountErrorColor = androidx.core.content.ContextCompat.getColor(GroupChatActivity.this, R.color.error_red);
+                    cachedCountMutedColor = androidx.core.content.ContextCompat.getColor(GroupChatActivity.this, R.color.text_muted);
+                }
+                final int color = remaining < 0 ? cachedCountErrorColor : cachedCountMutedColor;
+                if (lastCharCountColor == null || lastCharCountColor != color) {
+                    binding.tvCharCount.setTextColor(color);
+                    lastCharCountColor = color;
+                }
+            }
+        }
+    }
+
+    /**
+     * Input-bar work for one text change. Driven by GifAwareEditText's frame-coalesced dispatcher (one pass per
+     * frame, like 1:1 chat) instead of a synchronous TextWatcher callback per keystroke.
+     */
+    private void handleGroupTextChanged(CharSequence s) {
+        final boolean has = android.text.TextUtils.getTrimmedLength(s) > 0;   // no String copy per keystroke
+        binding.chatIconBar.setHasText(has);   // no-op (guarded) unless the empty <-> non-empty state flipped
+        // Composer field: incremental scan of only the edited window (long drafts stay O(edit) per frame).
+        final int urlSignal = urlSignalIndexOf(s);
+        if (composeLinkPreview == null && urlSignal >= 0) ensureComposeLinkPreviewController();
+        if (composeLinkPreview != null) composeLinkPreview.onTextChanged(s, urlSignal);   // copies only the URL
+
+        updateGroupCharCount(s);
+
+        if (has) {
+            // Publish only on the false->true flip or when the reply target changed (setMyTyping would otherwise
+            // build Firebase refs on every frame of typing); re-arm the idle stop at most every 400 ms.
+            final String target = replyTargetIdNow();
+            if (!amTyping || !java.util.Objects.equals(target, lastWrittenReplyTargetId)) setMyTyping(true);
+            final long now = android.os.SystemClock.uptimeMillis();
+            if (now - lastTypingRearmMs >= 400L) {
+                lastTypingRearmMs = now;
+                typingHandler.removeCallbacks(stopTyping);
+                typingHandler.postDelayed(stopTyping, 4_000L);
+            }
+        } else {
+            lastTypingRearmMs = 0L;
+            typingHandler.removeCallbacks(stopTyping);
+            setMyTyping(false);
+        }
+        scheduleGroupDraftSave();
+    }
+
+    private void setupInputBar() {
+        if (binding.etMessage instanceof com.callx.app.chat.ui.GifAwareEditText) {
+            ((com.callx.app.chat.ui.GifAwareEditText) binding.etMessage)
+                    .setTextChangeListener((s, st, before, count) -> handleGroupTextChanged(s));
+        } else {
+            binding.etMessage.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                @Override public void afterTextChanged(Editable s) {}
+                @Override public void onTextChanged(CharSequence s, int a, int b, int c) { handleGroupTextChanged(s); }
+            });
+        }
         binding.chatIconBar.setOnAttachClickListener(() -> showAttachSheet());
+        binding.chatIconBar.setOnAttachTouchDownListener(this::warmAttachSheetNow);
+        binding.etMessage.setOnFocusChangeListener((v, hasFocus) -> { if (hasFocus) { warmAttachSheetSoon(); voice.warmRecordingBarNow(); } });
         binding.chatIconBar.setOnCameraClickListener(() -> imagePicker.launch("image/*"));
         binding.chatIconBar.setOnSendClickListener(this::sendText);
         // v1369: method refs (no per-open lambda allocs); ChatIconBarView already fires the long-press haptic.
         binding.chatIconBar.setOnScheduleClickListener(this::scheduleGroupCurrentText);
         binding.chatIconBar.setOnSendLongClickListener(this::scheduleGroupCurrentText);
-        attachMicGesture();
-        prewarmRecordingBar();   // idle: first mic press no longer inflates the recording bar
+        voice.attachMicGesture();
+        voice.prewarmRecordingBar();   // idle: first mic press no longer inflates the recording bar
 
         // ── @Mention suggest (group) ───────────────────────────────────────
         // Wire "Seen by" strip → Message info sheet.
@@ -3467,8 +3510,8 @@ public class GroupChatActivity extends AppCompatActivity
         lastSentMs = System.currentTimeMillis();
         clearReply();
         if (composeLinkPreview != null) composeLinkPreview.reset();
-        String draftKey = draftKey();
-        if (draftKey != null) com.callx.app.utils.DraftStore.clear(this, draftKey);
+        final com.callx.app.chat.ui.ChatDraftController dc = draftController();
+        if (dc != null) dc.clear();
     }
 
     private Message buildOutgoing() {
@@ -5454,25 +5497,19 @@ public class GroupChatActivity extends AppCompatActivity
     // WHATSAPP-STYLE SCROLL STATE MANAGEMENT
     // ─────────────────────────────────────────────────────────────────────
 
+    private static final java.util.concurrent.atomic.AtomicBoolean LEGACY_SCROLL_PREFS_DELETED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /**
+     * v1405: "pos_/off_/lastTs_" in group_scroll_prefs_v2 had no reader anywhere (open path does zero programmatic
+     * scrolls and the group chat has no unread-boundary feature), yet every pause rewrote the whole prefs file.
+     * Writes are gone; the stale file is deleted once, off the main thread.
+     */
     private void saveScrollState() {
-        if (binding == null || groupId == null || pagingAdapter == null) return;
-        LinearLayoutManager llm = (LinearLayoutManager) binding.rvMessages.getLayoutManager();
-        if (llm == null) return;
-        int firstPos = llm.findFirstVisibleItemPosition();
-        if (firstPos < 0) return;
-        android.view.View firstView = llm.findViewByPosition(firstPos);
-        int offset = (firstView != null) ? firstView.getTop() : 0;
-        long lastMsgTs = 0;
-        int total = pagingAdapter.getItemCount();
-        if (total > 0) {
-            com.callx.app.models.Message last = pagingAdapter.peek(total - 1);
-            if (last != null && last.timestamp != null) lastMsgTs = last.timestamp;
-        }
-        getSharedPreferences(SCROLL_PREFS, MODE_PRIVATE).edit()
-                .putInt("pos_" + groupId, firstPos)
-                .putInt("off_" + groupId, offset)
-                .putLong("lastTs_" + groupId, lastMsgTs)
-                .apply();
+        if (!LEGACY_SCROLL_PREFS_DELETED.compareAndSet(false, true)) return;
+        final android.content.Context app = getApplicationContext();
+        com.callx.app.utils.ChatIoExecutor.execute(() ->
+                androidx.core.content.ContextCompat.deleteSharedPreferences(app, SCROLL_PREFS));
     }
 
     private void restoreScrollOrGoToUnread() {
@@ -5937,155 +5974,103 @@ public class GroupChatActivity extends AppCompatActivity
                 });
     }
 
-    private com.callx.app.conversation.controllers.AttachSheetPrewarmPool attachPool;
+    // Attach sheet: shared with 1-1 chat (see AttachSheetController); this class only supplies what each chip does.
+    private com.callx.app.conversation.controllers.AttachSheetController attachSheet;
 
-    /** Idle-time pre-inflate of the attach sheet + warm Recents cache/thumbs (see AttachSheetPrewarmPool). */
+    private com.callx.app.conversation.controllers.AttachSheetController attachSheet() {
+        if (attachSheet == null) {
+            // supportsViewOnce=false: group chat has no ChatViewOnceController-equivalent send/state-machine yet,
+            // so the toggle is hidden rather than left as a dead control (1-1 ChatMediaController has the working one).
+            attachSheet = new com.callx.app.conversation.controllers.AttachSheetController(
+                    this, () -> attachMediaExecutor,
+                    new com.callx.app.conversation.controllers.AttachSheetRecentMediaBinder.Config()
+                            .viewOnce(false).precompress(true),
+                    new com.callx.app.conversation.controllers.AttachSheetController.Host() {
+                @Override public void onGallery() {
+                    // Combined image+video picker (covers old Gallery + Video + Multi chips).
+                    multiMediaPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder()
+                            .setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo.INSTANCE)
+                            .build());
+                }
+                @Override public void onDocument() { filePicker.launch("*/*"); }
+                @Override public void onPdf() {
+                    pdfToolsLauncher.launch(new Intent(GroupChatActivity.this, com.callx.app.pdf.PdfToolsActivity.class)
+                            .putExtra(com.callx.app.pdf.PdfUtils.EXTRA_CHAT_MODE, true));
+                }
+                @Override public void onAudio() { audioPicker.launch("audio/*"); }
+                @Override public void onPoll() { showCreatePollDialog(); }
+                @Override public void onContact() { contactShareController.launch(); }
+                @Override public void onLocation() { locationShareController.launch(); }
+                // Group payment: choose a real member first, then reuse the tested payment flow with that member
+                // as the counterparty. A group itself is never treated as a bank-account recipient.
+                @Override public void onPayment() { showGroupPaymentPicker(); }
+                @Override public void onEvent() { showCreateGroupEventDialog(); }
+                @Override public void onAiImages() { showAiImagePromptDialog(); }
+                // Group: the camera tile opens the image picker (1-1 opens the real camera).
+                @Override public void onCamera() { imagePicker.launch("image/*"); }
+                @Override public void onMoreApps() {
+                    Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.setType("*/*");
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    moreAppsChooser.launch(Intent.createChooser(intent, "Open with"));
+                }
+                @Override public void onSeeMore() {
+                    multiMediaPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder()
+                            .setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo.INSTANCE)
+                            .build());
+                }
+                @Override public void onMediaSend(
+                        java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,
+                        String caption, boolean isHD, boolean isViewOnce) {
+                    if (items.isEmpty()) return;
+                    // v956: stage above the input bar; sent from the input bar's Send (text = caption).
+                    // v959: only when the user typed something; empty input bar = send straight away.
+                    if (pendingMedia != null && pendingMedia.shouldStage()) {
+                        pendingMedia.stage(items, caption, isHD, isViewOnce);
+                        return;
+                    }
+                    dispatchGroupMediaSend(items, caption, isHD);
+                }
+                @Override public void onMediaEdit(
+                        java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,
+                        String caption, boolean isHD) {
+                    if (items.isEmpty()) return;
+                    java.util.ArrayList<String> uriStrings = new java.util.ArrayList<>();
+                    java.util.ArrayList<Integer> videoFlags = new java.util.ArrayList<>();
+                    for (com.callx.app.conversation.controllers.RecentMediaLoader.Item item : items) {
+                        uriStrings.add(item.uri.toString());
+                        videoFlags.add(item.isVideo ? 1 : 0);
+                    }
+                    Intent intent = new Intent(GroupChatActivity.this,
+                            com.callx.app.conversation.controllers.MediaEditActivity.class);
+                    intent.putStringArrayListExtra(
+                            com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_URIS, uriStrings);
+                    intent.putIntegerArrayListExtra(
+                            com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_IS_VIDEO, videoFlags);
+                    intent.putExtra(com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_CAPTION, caption);
+                    intent.putExtra(com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_HD, isHD);
+                    mediaEditLauncher.launch(intent);
+                }
+            });
+        }
+        return attachSheet;
+    }
+
+    /** Idle-time pre-build of the attach sheet + warm Recents cache/thumbs (see AttachSheetPrewarmPool). */
     private void prewarmAttachSheet() {
-        final com.callx.app.conversation.controllers.AttachSheetPrewarmPool p =
-                new com.callx.app.conversation.controllers.AttachSheetPrewarmPool();
-        attachPool = p;
-        android.os.Looper.myQueue().addIdleHandler(() -> {
-            if (attachPool == p && !isFinishing() && !isDestroyed()) p.start(this, attachMediaExecutor);
-            return false;
-        });
+        attachSheet().prewarm();
     }
 
     private void showAttachSheet() {
-        android.os.Trace.beginSection("AttachSheet#open");
-        try { showAttachSheetImpl(); } finally { android.os.Trace.endSection(); }
+        attachSheet().show();
     }
 
-    private void showAttachSheetImpl() {
-        final com.callx.app.conversation.controllers.AttachSheetPrewarmPool.Prebuilt pre =
-                attachPool != null ? attachPool.take() : null;
-        BottomSheetDialog sheet = pre != null ? pre.dialog : new BottomSheetDialog(this);
-        final View v = pre != null ? pre.view
-                : LayoutInflater.from(this).inflate(R.layout.bottom_sheet_attach, null);
-        // Gallery now opens the combined image+video picker (covers old Gallery + Video + Multi chips).
-        v.findViewById(R.id.opt_gallery).setOnClickListener(x -> {
-            sheet.dismiss();
-            multiMediaPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder()
-                    .setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo.INSTANCE)
-                    .build());
-        });
-        View optDocument = v.findViewById(R.id.opt_document);
-        if (optDocument != null) {
-            optDocument.setOnClickListener(x -> { sheet.dismiss(); filePicker.launch("*/*"); });
-        }
-        View optPoll = v.findViewById(R.id.opt_poll);
-        if (optPoll != null) {
-            optPoll.setOnClickListener(x -> { sheet.dismiss(); showCreatePollDialog(); });
-        }
-        View optContact = v.findViewById(R.id.opt_contact);
-        if (optContact != null) {
-            optContact.setOnClickListener(x -> { sheet.dismiss(); contactShareController.launch(); });
-        }
-        View optLocation = v.findViewById(R.id.opt_location);
-        if (optLocation != null) {
-            optLocation.setOnClickListener(x -> { sheet.dismiss(); locationShareController.launch(); });
-        }
-        View optPdf = v.findViewById(R.id.opt_pdf);
-        if (optPdf != null) {
-            optPdf.setOnClickListener(x -> {
-                sheet.dismiss();
-                pdfToolsLauncher.launch(new Intent(this, com.callx.app.pdf.PdfToolsActivity.class)
-                        .putExtra(com.callx.app.pdf.PdfUtils.EXTRA_CHAT_MODE, true));
-            });
-        }
-        View optAudio = v.findViewById(R.id.opt_audio);
-        if (optAudio != null) {
-            optAudio.setOnClickListener(x -> {
-                sheet.dismiss();
-                audioPicker.launch("audio/*");
-            });
-        }
-        // Camera tile is now the first item of the Recents grid (inline with
-        // recent gallery thumbnails) rather than a separate opt_camera row —
-        // see AttachSheetRecentMediaBinder / RecentMediaGridAdapter.
-        com.callx.app.conversation.controllers.AttachSheetRecentMediaBinder.bind(
-                // supportsViewOnce=false — group chat has no
-                // ChatViewOnceController-equivalent send/state-machine yet,
-                // so the toggle is hidden here rather than left sitting in
-                // the sheet as a dead control (see 1-1 ChatMediaController
-                // for the working version of this UI).
-                this, sheet, v, attachMediaExecutor,
-                new com.callx.app.conversation.controllers.AttachSheetRecentMediaBinder.Config()
-                        .viewOnce(false).precompress(true),
-                new com.callx.app.conversation.controllers.AttachSheetRecentMediaBinder.Callbacks() {
-                    @Override public void onCameraTapped() {
-                        sheet.dismiss();
-                        imagePicker.launch("image/*");
-                    }
-                    @Override public void onMoreAppsRequested() {
-                        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-                        intent.setType("*/*");
-                        intent.addCategory(Intent.CATEGORY_OPENABLE);
-                        moreAppsChooser.launch(Intent.createChooser(intent, "Open with"));
-                    }
-                    @Override public void onSeeMoreRequested() {
-                        multiMediaPicker.launch(new androidx.activity.result.PickVisualMediaRequest.Builder()
-                                .setMediaType(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo.INSTANCE)
-                                .build());
-                    }
-                    @Override public void onMediaSend(
-                            java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,
-                            String caption, boolean isHD, boolean isViewOnce) {
-                        if (items.isEmpty()) return;
-                        // v956: stage above the input bar; sent from the input bar's Send (text = caption).
-                        // v959: only when the user typed something; empty input bar = send straight away.
-                        if (pendingMedia != null && pendingMedia.shouldStage()) {
-                            pendingMedia.stage(items, caption, isHD, isViewOnce);
-                            return;
-                        }
-                        dispatchGroupMediaSend(items, caption, isHD);
-                    }
-                    @Override public void onMediaEdit(
-                            java.util.List<com.callx.app.conversation.controllers.RecentMediaLoader.Item> items,
-                            String caption, boolean isHD) {
-                        if (items.isEmpty()) return;
-                        java.util.ArrayList<String> uriStrings = new java.util.ArrayList<>();
-                        java.util.ArrayList<Integer> videoFlags = new java.util.ArrayList<>();
-                        for (com.callx.app.conversation.controllers.RecentMediaLoader.Item item : items) {
-                            uriStrings.add(item.uri.toString());
-                            videoFlags.add(item.isVideo ? 1 : 0);
-                        }
-                        Intent intent = new Intent(GroupChatActivity.this,
-                                com.callx.app.conversation.controllers.MediaEditActivity.class);
-                        intent.putStringArrayListExtra(
-                                com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_URIS, uriStrings);
-                        intent.putIntegerArrayListExtra(
-                                com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_IS_VIDEO, videoFlags);
-                        intent.putExtra(com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_CAPTION, caption);
-                        intent.putExtra(com.callx.app.conversation.controllers.MediaEditActivity.EXTRA_HD, isHD);
-                        mediaEditLauncher.launch(intent);
-                    }
-                });
-        // Group payment: choose a real member first, then reuse the tested
-        // payment flow with that member as the counterparty. A group itself
-        // is never treated as a bank-account recipient.
-        View optPayment = v.findViewById(R.id.opt_payment);
-        if (optPayment != null) {
-            optPayment.setOnClickListener(x -> {
-                sheet.dismiss();
-                showGroupPaymentPicker();
-            });
-        }
-        View optEvent = v.findViewById(R.id.opt_event);
-        if (optEvent != null) {
-            optEvent.setOnClickListener(x -> {
-                sheet.dismiss();
-                showCreateGroupEventDialog();
-            });
-        }
-        View optAiImages = v.findViewById(R.id.opt_ai_images);
-        if (optAiImages != null) {
-            optAiImages.setOnClickListener(x -> {
-                sheet.dismiss();
-                showAiImagePromptDialog();
-            });
-        }
-        if (pre == null) sheet.setContentView(v);
-        sheet.show();
+    private void warmAttachSheetNow() {
+        if (attachSheet != null) attachSheet.warmNow();
+    }
+
+    private void warmAttachSheetSoon() {
+        if (attachSheet != null) attachSheet.warmSoon();
     }
 
     /** Pick a member before opening the existing payment flow. */
@@ -6760,7 +6745,11 @@ public class GroupChatActivity extends AppCompatActivity
         pending.mediaResourceType = resourceType;
         pending.fileName = fileName;
         if (caption != null && !caption.isEmpty()) { pending.caption = caption; pending.text = caption; }
-        if ("audio".equals(msgType)) { pending.wave = nextAudioWave; nextAudioWave = null; }
+        if ("audio".equals(msgType)) {
+            pending.wave = nextAudioWave; nextAudioWave = null;
+            if (nextAudioDurationMs > 0) pending.duration = nextAudioDurationMs;
+            nextAudioDurationMs = 0L;
+        }
         clearReply();
         if (online) com.callx.app.sync.OfflineOutbox.markForegroundUpload(key);
         final boolean visual = "image".equals(msgType) || "video".equals(msgType);
@@ -7168,44 +7157,6 @@ public class GroupChatActivity extends AppCompatActivity
     // sends the recording as-is (this is what makes a plain quick tap record
     // + send a short clip — same as WhatsApp, not a bug).
 
-    /** Drives ChatIconBarView's micIconScale bean property, replacing the
-     *  old direct btnMic.animate().scaleX/scaleY() calls now that the mic
-     *  icon is drawn inside the combined canvas view instead of being its
-     *  own ImageButton. */
-    private void animateMicScale(float target, android.view.animation.Interpolator interpolator) {
-        ObjectAnimator anim = ObjectAnimator.ofFloat(binding.chatIconBar, "micIconScale", target);
-        anim.setDuration(150);
-        anim.setInterpolator(interpolator);
-        anim.start();
-    }
-
-    // PERF: ll_recording_bar is behind a ViewStub in activity_chat.xml
-    // (see layout_recording_bar.xml) — only inflated the first time a mic
-    // press actually starts a recording, instead of on every chat screen
-    // open. Cached here once inflated; use recordingBar() to get it, never
-    // reference the field directly (it's null until first recording).
-    private LayoutRecordingBarBinding recordingBarBinding;
-
-    /** Lazily inflates the recording-bar ViewStub on first use. Safe to
-     *  call repeatedly — only actually inflates once per activity lifetime. */
-    private LayoutRecordingBarBinding recordingBar() {
-        if (recordingBarBinding == null) {
-            binding.stubRecordingBar.inflate(); // triggers the OnInflateListener set in attachMicGesture()
-        }
-        return recordingBarBinding;
-    }
-
-    /** Idle pre-inflate of the recording bar (inflated GONE) — the first mic press no longer inflates it in-gesture. */
-    private void prewarmRecordingBar() {
-        if (recordingBarBinding != null) return;
-        android.os.Looper.myQueue().addIdleHandler(() -> {
-            if (!isFinishing() && !isDestroyed() && recordingBarBinding == null) {
-                recordingBar().getRoot().setVisibility(View.GONE);
-            }
-            return false; // one-shot
-        });
-    }
-
     private void scheduleGroupCurrentText() {
         String text = binding.etMessage.getText().toString().trim();
         getGroupScheduledController().showSchedulePicker(text, () -> {
@@ -7214,462 +7165,15 @@ public class GroupChatActivity extends AppCompatActivity
         });
     }
 
-    private void attachMicGesture() {
-        float density = getResources().getDisplayMetrics().density;
-        cancelThresholdPx = CANCEL_THRESHOLD_DP * density;
-        lockThresholdPx   = LOCK_THRESHOLD_DP   * density;
-        maxCancelDragPx   = MAX_CANCEL_DRAG_DP  * density;
-        maxLockDragPx     = MAX_LOCK_DRAG_DP    * density;
-        axisDeadzonePx    = AXIS_DEADZONE_DP    * density;
-
-        binding.chatIconBar.setMicTouchListener(this::onMicTouch);
-        binding.stubRecordingBar.setOnInflateListener((stub, inflated) -> {
-            LayoutRecordingBarBinding rb = LayoutRecordingBarBinding.bind(inflated);
-            recordingBarBinding = rb;
-            rb.btnRecordDelete.setOnClickListener(v -> finishCancel());
-            rb.btnRecordSend.setOnClickListener(v -> finishAndSend());
-            rb.btnPauseResume.setOnClickListener(v -> onPauseResumeClicked());
-            rb.btnPreviewResetTrim.setOnClickListener(v -> rb.waveformPreview.resetTrim());
-            rb.btnPreviewLoop.setOnClickListener(v -> {
-                boolean nowEnabled = !previewPlayer.isLoopEnabled();
-                previewPlayer.setLoopEnabled(nowEnabled);
-                setLoopButtonUi(rb, nowEnabled);
-            });
-            rb.btnPreviewPlaypause.setOnClickListener(v -> onPreviewPlayPauseClicked());
-            rb.waveformPreview.setOnSeekListener((progress, released) -> {
-                if (released) seekPreviewTo(progress);
-                else rb.waveformPreview.setProgress(progress);
-            });
-            // "Adjust" — drag the left/right edge handles in to trim dead
-            // air off the start/end before send (Feature: preview trim
-            // handles, Telegram-style). The actual cut only happens once,
-            // in finishAndSend(); dragging just narrows the preview window.
-            rb.waveformPreview.setOnTrimChangeListener((trimStart, trimEnd, released) -> {
-                previewPlayer.setTrimRange(trimStart, trimEnd);
-                long selectedMs = Math.round((trimEnd - trimStart) * previewTotalDurationMs);
-                rb.tvPreviewTimer.setText(formatTimer(selectedMs));
-                if (released) {
-                    float clamped = Math.max(trimStart, Math.min(trimEnd, rb.waveformPreview.getProgress()));
-                    rb.waveformPreview.setProgress(clamped);
-                    if (previewPlayer.isPrepared()) previewPlayer.seekTo(clamped);
-                }
-            });
-            previewPlayer.setListener(new VoicePreviewPlayer.Listener() {
-                @Override public void onProgress(float progress0to1) {
-                    rb.waveformPreview.setProgress(progress0to1);
-                }
-                @Override public void onPlaybackFinished() {
-                    rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play);
-                    rb.waveformPreview.setProgress(0f);
-                    previewPlayer.seekTo(0f);
-                }
-            });
-        });
-    }
-
-    private boolean onMicTouch(View v, MotionEvent event) {
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                return onMicDown(v, event);
-            case MotionEvent.ACTION_MOVE:
-                if (recordState != RecordState.DRAGGING) return true;
-                onMicDrag(event.getRawX() - micDownX, event.getRawY() - micDownY);
-                return true;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                if (recordState != RecordState.DRAGGING) return true;
-                if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
-                if (recorder.getDuration() < MIN_RECORD_DURATION_MS) {
-                    finishTooShort();
-                } else {
-                    finishAndSend();
-                }
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private boolean onMicDown(View v, MotionEvent event) {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.RECORD_AUDIO}, REQ_AUDIO);
-            return true;
-        }
-        // Guard against a stray second DOWN while a previous gesture is
-        // still winding down (e.g. a very quick re-tap).
-        if (recordState != RecordState.IDLE) return true;
-
-        micDownX = event.getRawX();
-        micDownY = event.getRawY();
-        dragAxis = null;
-
-        if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
-
-        beginRecording();
-        return true;
-    }
-
-    private void beginRecording() {
-        if (!recorder.start(this)) {
-            Toast.makeText(this, "Couldn't start recording", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        recordState = RecordState.DRAGGING;
-        dragAxis = null;
-        isRecording = true;
-
-        LayoutRecordingBarBinding rb = recordingBar();
-
-        binding.cvInputCapsule.setInputContentVisible(false);
-        rb.getRoot().setAlpha(0f);
-        rb.getRoot().setVisibility(View.VISIBLE);
-        rb.getRoot().animate().alpha(1f).setDuration(120).start();
-
-        rb.llSlideCancel.setLayerType(View.LAYER_TYPE_HARDWARE, null);   // PERF: drag = GPU composite only
-        lastCancelDx = Float.NaN;
-        rb.llSlideCancel.setVisibility(View.VISIBLE);
-        rb.llSlideCancel.setTranslationX(0f);
-        rb.llSlideCancel.setAlpha(1f);
-        rb.llRecordActions.setVisibility(View.GONE);
-        rb.llRecordTopPreview.setVisibility(View.GONE);
-        rb.llRecordTopLive.setVisibility(View.VISIBLE);
-        rb.tvRecordTimer.setText("00:00");
-        rb.waveformRecording.reset();
-        rb.waveformPreview.reset();
-        allAmplitudeSamples.clear();
-        startDotBlink(rb.ivRecordDot);
-
-        binding.cvRecordLock.setTranslationY(0f);
-        binding.cvRecordLock.setAlpha(0f);
-        binding.cvRecordLock.setVisibility(View.VISIBLE);
-        binding.cvRecordLock.animate().alpha(1f).setDuration(120).start();
-        binding.ivRecordLockIcon.setImageResource(R.drawable.ic_record_lock_open);
-
-        animateMicScale(1.15f, new OvershootInterpolator());
-        binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-
-        recordTickRunnable = () -> {
-            if (recordState == RecordState.IDLE) return;
-            rb.tvRecordTimer.setText(formatTimer(recorder.getDuration()));
-            float level = normalizeAmplitude(recorder.getMaxAmplitudeSafe());
-            rb.waveformRecording.pushLevel(level);
-            allAmplitudeSamples.add(level);
-            recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
-        };
-        recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
-    }
-
-    private void onMicDrag(float dx, float dy) {
-        if (dragAxis == null) {
-            if (Math.max(Math.abs(dx), Math.abs(dy)) < axisDeadzonePx) return;
-            dragAxis = (-dy > Math.abs(dx)) ? DragAxis.VERTICAL : DragAxis.HORIZONTAL;
-        }
-        if (dragAxis == DragAxis.VERTICAL) updateLockDrag(dy);
-        else updateCancelDrag(dx);
-    }
-
-    private void updateLockDrag(float dy) {
-        float clampedDy = clamp(dy, -maxLockDragPx, 0f);
-        binding.cvRecordLock.setTranslationY(clampedDy);
-        if (-dy >= lockThresholdPx) lockRecording();
-    }
-
-    /** Last applied cancel-drag offset; skips redundant per-MOVE property writes. */
-    private float lastCancelDx = Float.NaN;
-
-    private void updateCancelDrag(float dx) {
-        LayoutRecordingBarBinding rb = recordingBar();
-        float clampedDx = clamp(dx, -maxCancelDragPx, 0f);
-        if (clampedDx == lastCancelDx) return;   // PERF: identical MOVE sample -> no property writes / invalidates
-        lastCancelDx = clampedDx;
-        rb.llSlideCancel.setTranslationX(clampedDx * 0.6f);
-        float cancelProgress = Math.min(1f, -clampedDx / cancelThresholdPx);
-        rb.llSlideCancel.setAlpha(1f - cancelProgress * 0.85f);
-        float micShrink = 1.15f - cancelProgress * 0.15f;
-        binding.chatIconBar.setMicIconScale(micShrink);
-
-        if (-dx >= cancelThresholdPx) {
-            binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.REJECT);
-            finishCancel();
-        }
-    }
-
-    private static float clamp(float value, float min, float max) {
-        return Math.max(min, Math.min(max, value));
-    }
-
-    private void lockRecording() {
-        if (recordState == RecordState.LOCKED_RECORDING) return;
-        recordState = RecordState.LOCKED_RECORDING;
-        LayoutRecordingBarBinding rb = recordingBar();
-        binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-        binding.ivRecordLockIcon.setImageResource(R.drawable.ic_record_lock_closed);
-        binding.cvInputCapsule.releaseRecordingMic();
-
-        binding.cvRecordLock.animate()
-                .alpha(0f)
-                .translationY(-maxLockDragPx - (24f * getResources().getDisplayMetrics().density))
-                .setDuration(180)
-                .withEndAction(() -> binding.cvRecordLock.setVisibility(View.GONE))
-                .start();
-
-        animateMicScale(1f, new OvershootInterpolator());
-
-        rb.llSlideCancel.animate().alpha(0f).setDuration(150)
-                .withEndAction(() -> rb.llSlideCancel.setVisibility(View.INVISIBLE)).start();
-
-        setPauseResumeUi(rb, true /* showPause */);
-        rb.btnPauseResume.setVisibility(
-                VoiceRecorder.isPauseResumeSupported() ? View.VISIBLE : View.GONE);
-
-        rb.llRecordActions.setAlpha(0f);
-        rb.llRecordActions.setVisibility(View.VISIBLE);
-        rb.llRecordActions.animate().alpha(1f).setDuration(150).start();
-    }
-
-    private void setPauseResumeUi(LayoutRecordingBarBinding rb, boolean showPause) {
-        rb.ivPauseResumeIcon.setImageResource(showPause ? R.drawable.ic_pause : R.drawable.ic_mic);
-        rb.tvPauseResumeLabel.setText(showPause ? R.string.record_pause : R.string.record_resume);
-    }
-
-    private void onPauseResumeClicked() {
-        if (recordState == RecordState.LOCKED_RECORDING) {
-            pauseRecording();
-        } else if (recordState == RecordState.LOCKED_PAUSED) {
-            resumeRecording();
-        }
-    }
-
-    private void setLoopButtonUi(LayoutRecordingBarBinding rb, boolean enabled) {
-        int color = androidx.core.content.ContextCompat.getColor(this,
-                enabled ? R.color.brand_primary : R.color.text_muted);
-        rb.btnPreviewLoop.setColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN);
-    }
-
-    /** Pauses the in-progress recording and switches to the frozen,
-     *  scrubbable whole-clip preview (Feature: pause/resume/play/adjust/
-     *  send). Mirrors ChatMediaController's 1:1 chat version. */
-    private void pauseRecording() {
-        if (!recorder.pause()) return;
-        LayoutRecordingBarBinding rb = recordingBar();
-
-        recordState = RecordState.LOCKED_PAUSED;
-        recordHandler.removeCallbacksAndMessages(null);
-        stopDotBlink();
-
-        float[] samples = new float[allAmplitudeSamples.size()];
-        for (int i = 0; i < samples.length; i++) samples[i] = allAmplitudeSamples.get(i);
-        rb.waveformPreview.setSamples(samples);
-        // Fresh preview each pause — full clip selected by default, not a
-        // stale trim window from before resumeRecording() added more audio.
-        rb.waveformPreview.setTrimRange(0f, 1f);
-        rb.waveformPreview.setProgress(0f);
-        previewTotalDurationMs = recorder.getDuration();
-        rb.tvPreviewTimer.setText(formatTimer(previewTotalDurationMs));
-        rb.waveformPreview.setTotalDurationMs((int) previewTotalDurationMs);
-
-        String path = recorder.getOutputFilePathForPreview();
-        boolean prepared = path != null && previewPlayer.prepare(path);
-        rb.waveformPreview.setDraggable(prepared);
-        rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play);
-        previewPlayer.setLoopEnabled(false);
-        setLoopButtonUi(rb, false);
-
-        rb.llRecordTopLive.setVisibility(View.GONE);
-        rb.llRecordTopPreview.setVisibility(View.VISIBLE);
-        setPauseResumeUi(rb, false /* showResume */);
-    }
-
-    private void resumeRecording() {
-        LayoutRecordingBarBinding rb = recordingBar();
-
-        previewPlayer.release();
-        if (!recorder.resume()) return;
-
-        recordState = RecordState.LOCKED_RECORDING;
-        rb.llRecordTopPreview.setVisibility(View.GONE);
-        rb.llRecordTopLive.setVisibility(View.VISIBLE);
-        setPauseResumeUi(rb, true /* showPause */);
-        startDotBlink(rb.ivRecordDot);
-        rb.waveformRecording.pushGapMarker();
-
-        recordTickRunnable = () -> {
-            if (recordState != RecordState.LOCKED_RECORDING && recordState != RecordState.DRAGGING) return;
-            rb.tvRecordTimer.setText(formatTimer(recorder.getDuration()));
-            float level = normalizeAmplitude(recorder.getMaxAmplitudeSafe());
-            rb.waveformRecording.pushLevel(level);
-            allAmplitudeSamples.add(level);
-            recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
-        };
-        recordHandler.postDelayed(recordTickRunnable, AMPLITUDE_POLL_MS);
-    }
-
-    private void onPreviewPlayPauseClicked() {
-        LayoutRecordingBarBinding rb = recordingBar();
-        if (!previewPlayer.isPrepared()) return;
-        if (previewPlayer.isPlaying()) {
-            previewPlayer.pause();
-            rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play);
-        } else {
-            if (rb.waveformPreview.getProgress() >= 0.999f) previewPlayer.seekTo(0f);
-            previewPlayer.play();
-            rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_pause);
-        }
-    }
-
-    private void seekPreviewTo(float progress0to1) {
-        LayoutRecordingBarBinding rb = recordingBar();
-        rb.waveformPreview.setProgress(progress0to1);
-        if (previewPlayer.isPrepared()) previewPlayer.seekTo(progress0to1);
-    }
-
-    /** Below this margin from either edge, the trim handles are treated as
-     *  "still at the default full range" — skips the extra file-copy for a
-     *  drag that didn't meaningfully move anything. */
-    private static final float TRIM_NOOP_EPSILON = 0.01f;
-
-    private void finishAndSend() {
-        LayoutRecordingBarBinding rb = recordingBar();
-        recordState = RecordState.IDLE;
-        isRecording = false;
-        stopDotBlink();
-        recordHandler.removeCallbacksAndMessages(null);
-
-        // Capture the trim selection (Feature: preview adjust — trim
-        // start/end drag handles) before resetRecordingUi() wipes it.
-        float trimStart = rb.waveformPreview.getTrimStart();
-        float trimEnd = rb.waveformPreview.getTrimEnd();
-
-        // v1247: real waveform from the amplitude history (snapshot before resetRecordingUi() clears it).
-        final float[] waveSamples = new float[allAmplitudeSamples.size()];
-        for (int i = 0; i < waveSamples.length; i++) waveSamples[i] = allAmplitudeSamples.get(i);
-        previewPlayer.release();
-        File finalFile = recorder.stopToFile(this);
-        resetRecordingUi();
-
-        if (finalFile == null) {
-            Toast.makeText(this, "Recording was empty", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        File toSend = finalFile;
-        boolean trimmed = trimStart > TRIM_NOOP_EPSILON || trimEnd < 1f - TRIM_NOOP_EPSILON;
-        if (trimmed) {
-            File workDir = recorder.getWorkingDir();
-            File out = new File(workDir != null ? workDir : finalFile.getParentFile(),
-                    "vm_trim_" + System.currentTimeMillis() + ".m4a");
-            File result = VoiceTrimmer.trim(finalFile, out, trimStart, trimEnd);
-            if (result != null) {
-                finalFile.delete();
-                toSend = result;
-            }
-        }
-
-        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", toSend);
-        nextAudioWave = com.callx.app.utils.VoiceWave.encode(
-                waveSamples, waveSamples.length, trimmed ? trimStart : 0f, trimmed ? trimEnd : 1f);
-        uploadAndSend(uri, "audio", "raw", null);
-    }
-
-    /** v1247: waveform of the voice note being sent right now; consumed (and cleared) by uploadAndSend(). */
-    private String nextAudioWave;
-
-    /** Release happened before MIN_RECORD_DURATION_MS — treat like a
-     *  cancel (discard the clip) but with a distinct hint. */
-    private void finishTooShort() {
-        recordState = RecordState.IDLE;
-        isRecording = false;
-        stopDotBlink();
-        recordHandler.removeCallbacksAndMessages(null);
-        previewPlayer.release();
-        recorder.cancel();
-        resetRecordingUi();
-        binding.chatIconBar.performHapticFeedback(HapticFeedbackConstants.REJECT);
-        Toast.makeText(this, "Hold the mic to record a voice message", Toast.LENGTH_SHORT).show();
-    }
-
-    private void finishCancel() {
-        recordState = RecordState.IDLE;
-        isRecording = false;
-        stopDotBlink();
-        recordHandler.removeCallbacksAndMessages(null);
-        previewPlayer.release();
-        recorder.cancel();
-        resetRecordingUi();
-        Toast.makeText(this, "Recording cancelled", Toast.LENGTH_SHORT).show();
-    }
-
-    private void resetRecordingUi() {
-        dragAxis = null;
-        LayoutRecordingBarBinding rb = recordingBar();
-
-        animateMicScale(1f, new OvershootInterpolator());
-
-        // PERF/flicker: hide the bar and restore the input capsule in the SAME frame (one relayout, no fade, no
-        // in-between frame). The bar's inner rows are reset only AFTER it is GONE, so the locked UI can never
-        // morph into the slide-to-cancel row while it is still on screen.
-        rb.getRoot().animate().cancel();
-        rb.getRoot().setVisibility(View.GONE);
-        rb.getRoot().setAlpha(1f);
-        binding.cvInputCapsule.setInputContentVisible(true);
-
-        binding.cvRecordLock.animate().cancel();
-        binding.cvRecordLock.setVisibility(View.GONE);
-        binding.cvRecordLock.setTranslationY(0f);
-        binding.cvRecordLock.setAlpha(0f);
-
-        rb.llSlideCancel.setLayerType(View.LAYER_TYPE_NONE, null);
-        rb.llSlideCancel.animate().cancel();   // a pending lock-time fade-out must not re-hide it later
-        rb.llSlideCancel.setVisibility(View.VISIBLE);
-        rb.llSlideCancel.setTranslationX(0f);
-        rb.llSlideCancel.setAlpha(1f);
-
-        rb.llRecordActions.animate().cancel();
-        rb.llRecordActions.setAlpha(1f);
-        rb.llRecordActions.setVisibility(View.GONE);
-        rb.llRecordTopPreview.setVisibility(View.GONE);
-        rb.llRecordTopLive.setVisibility(View.VISIBLE);
-        setPauseResumeUi(rb, true /* showPause */);
-
-        rb.waveformRecording.reset();
-        rb.waveformPreview.reset();
-        allAmplitudeSamples.clear();
-    }
-
-    private void startDotBlink(View dot) {
-        stopDotBlink();
-        dotBlinkAnim = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f);
-        dotBlinkAnim.setDuration(600);
-        dotBlinkAnim.setRepeatMode(ObjectAnimator.REVERSE);
-        dotBlinkAnim.setRepeatCount(ObjectAnimator.INFINITE);
-        dotBlinkAnim.start();
-    }
-
-    private void stopDotBlink() {
-        if (dotBlinkAnim != null) { dotBlinkAnim.cancel(); dotBlinkAnim = null; }
-    }
-
-    private static String formatTimer(long ms) {
-        long totalSec = ms / 1000;
-        return String.format(Locale.US, "%02d:%02d", totalSec / 60, totalSec % 60);
-    }
-
-    private static float normalizeAmplitude(int amp) {
-        if (amp <= 0) return 0.06f;
-        double norm = Math.log10(1 + amp) / Math.log10(32767);
-        return (float) Math.max(0.06, Math.min(1.0, norm));
-    }
-
     @Override
     public void onRequestPermissionsResult(int req, @NonNull String[] perms, @NonNull int[] res) {
         super.onRequestPermissionsResult(req, perms, res);
         // Original press gesture is gone by the time the permission dialog
         // resolves — closest equivalent is to start recording straight away
         // (user taps mic again for the full hold gesture next time).
-        if (req == REQ_AUDIO && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED)
-            beginRecording();
+        if (req == REQ_AUDIO && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+            voice.onAudioPermissionGranted();
+        }
     }
 
     @Override
