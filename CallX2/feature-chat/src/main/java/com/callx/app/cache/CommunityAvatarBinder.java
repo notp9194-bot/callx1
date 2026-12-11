@@ -171,7 +171,10 @@ public final class CommunityAvatarBinder {
         if (rawUrl == null || rawUrl.isEmpty() || bitmap == null) return;
         String url = url(ctx, rawUrl, tier);
         if (url == null) return;
-        ChatAvatarL2Cache.get(ctx).put(url, bitmap);
+        // Own copy: the preloader's bitmap is Glide-owned/pooled and can be recycled once its request ends.
+        Bitmap owned = com.callx.app.cache.AvatarBinderCore.ownedCopy(bitmap);
+        if (owned == null) return;
+        ChatAvatarL2Cache.get(ctx).put(url, owned);
         // v821: no L3 write — chat's L3 is never read. (Not promoted to the pipeline's hot cache
         // either: the preloader's bitmap is Glide-owned/pooled, only pipeline-made copies are safe to pin.)
     }

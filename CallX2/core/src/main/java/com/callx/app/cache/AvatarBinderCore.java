@@ -338,7 +338,7 @@ public final class AvatarBinderCore {
      * call (the entry was already recorded when Glide first decoded this bitmap).
      */
     /** HARDWARE bitmaps are never pooled by Glide, so they can be shared; everything else is copied. */
-    private static Bitmap ownedCopy(Bitmap src) {
+    public static Bitmap ownedCopy(Bitmap src) {
         if (src == null || src.isRecycled()) return null;
         final Bitmap.Config cfg = src.getConfig();
         if (android.os.Build.VERSION.SDK_INT >= 26 && cfg == Bitmap.Config.HARDWARE) return src;

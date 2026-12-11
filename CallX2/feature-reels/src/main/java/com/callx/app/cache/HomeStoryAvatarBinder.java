@@ -242,9 +242,11 @@ public final class HomeStoryAvatarBinder {
                     // FIX (L2/L3 write-through): a future bind of this exact
                     // URL (re-scroll, tray rebuild, warm restart) is instant.
                     if (resource instanceof android.graphics.drawable.BitmapDrawable) {
-                        Bitmap bmp = ((android.graphics.drawable.BitmapDrawable) resource).getBitmap();
-                        ReelsAvatarL2Cache.get(ctx).put(url, bmp);
-                        ReelsAvatarL2Cache.l3(ctx).put(url, bmp);
+                        Bitmap bmp = com.callx.app.cache.AvatarBinderCore.ownedCopy(((android.graphics.drawable.BitmapDrawable) resource).getBitmap()); // own copy: Glide recycles its pooled bitmap
+                        if (bmp != null) {
+                            ReelsAvatarL2Cache.get(ctx).put(url, bmp);
+                            ReelsAvatarL2Cache.l3(ctx).put(url, bmp);
+                        }
                     }
                     return false; // let Glide still deliver the drawable into the ImageView
                 }

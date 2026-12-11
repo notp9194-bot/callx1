@@ -511,9 +511,11 @@ public class ReelUiController {
                     // reel — re-scroll, warm restart, OR a fresh cold start —
                     // can skip Glide's request pipeline entirely.
                     if (resource instanceof android.graphics.drawable.BitmapDrawable) {
-                        Bitmap bmp = ((android.graphics.drawable.BitmapDrawable) resource).getBitmap();
-                        ReelsAvatarL2Cache.get(avatarCtx).put(resizedUrl, bmp);
-                        ReelsAvatarL2Cache.l3(avatarCtx).put(resizedUrl, bmp);
+                        Bitmap bmp = com.callx.app.cache.AvatarBinderCore.ownedCopy(((android.graphics.drawable.BitmapDrawable) resource).getBitmap()); // own copy: Glide recycles its pooled bitmap
+                        if (bmp != null) {
+                            ReelsAvatarL2Cache.get(avatarCtx).put(resizedUrl, bmp);
+                            ReelsAvatarL2Cache.l3(avatarCtx).put(resizedUrl, bmp);
+                        }
                     }
                     return false;
                 }

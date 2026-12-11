@@ -1236,7 +1236,7 @@ import com.callx.app.utils.AlertDialogStyler;
               pb.setMax(1000);
               // rounded track (white 30%) + rounded white fill — was a whole-drawable WHITE filter (track turned white too)
               pb.setProgressDrawable(androidx.core.content.ContextCompat.getDrawable(this, R.drawable.status_segment_progress));
-              box.addView(pb, new LinearLayout.LayoutParams(0, dpToPx(2), 1f));
+              box.addView(pb, new LinearLayout.LayoutParams(0, Math.max(1, Math.round(1.5f * getResources().getDisplayMetrics().density)), 1f)); // thinner (was 2dp)
               segmentBars.add(pb);
           }
           final int gap = dpToPx(2);
@@ -4765,7 +4765,7 @@ import com.callx.app.utils.AlertDialogStyler;
           if (chromeHidden == hide) return;
           chromeHidden = hide;
           final View[] chrome = { binding.llTopChrome, binding.llBottomChrome, binding.llReplyBar,
-                  binding.btnMute, binding.viewTopScrim, binding.viewBottomScrim };
+                  binding.btnMute, binding.viewBottomScrim };
           for (View c : chrome) {
               if (c == null) continue;
               c.animate().cancel();

@@ -122,13 +122,6 @@
            touch_layer). Keep header + caption/reply bar readable over any photo,
            independent of how tall the caption is. -->
       <com.callx.app.viewer.NoOverlapView
-          android:id="@+id/view_top_scrim"
-          android:layout_width="match_parent"
-          android:layout_height="80dp"
-          android:layout_gravity="top"
-          android:background="@drawable/bg_status_top_scrim"
-          android:importantForAccessibility="no"/>
-      <com.callx.app.viewer.NoOverlapView
           android:id="@+id/view_bottom_scrim"
           android:layout_width="match_parent"
           android:layout_height="80dp"

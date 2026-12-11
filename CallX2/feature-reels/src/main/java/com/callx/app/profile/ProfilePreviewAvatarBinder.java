@@ -85,9 +85,11 @@ public final class ProfilePreviewAvatarBinder {
                 public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
                     AvatarCacheAnalytics.getInstance(ctx).record(AvatarCacheAnalytics.fromGlideDataSource(dataSource));
                     if (resource instanceof BitmapDrawable) {
-                        Bitmap bmp = ((BitmapDrawable) resource).getBitmap();
-                        ReelsAvatarL2Cache.get(ctx).put(photoUrl, bmp);
-                        ReelsAvatarL2Cache.l3(ctx).put(photoUrl, bmp);
+                        Bitmap bmp = com.callx.app.cache.AvatarBinderCore.ownedCopy(((BitmapDrawable) resource).getBitmap()); // own copy: Glide recycles its pooled bitmap
+                        if (bmp != null) {
+                            ReelsAvatarL2Cache.get(ctx).put(photoUrl, bmp);
+                            ReelsAvatarL2Cache.l3(ctx).put(photoUrl, bmp);
+                        }
                     }
                     return false;
                 }

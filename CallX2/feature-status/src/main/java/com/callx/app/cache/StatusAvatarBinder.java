@@ -236,9 +236,11 @@ public final class StatusAvatarBinder {
                     // circleCrop() forces a fresh bitmap so this is always a
                     // plain BitmapDrawable, never a hardware/animated one.
                     if (resource instanceof android.graphics.drawable.BitmapDrawable) {
-                        Bitmap bmp = ((android.graphics.drawable.BitmapDrawable) resource).getBitmap();
-                        StatusAvatarL2Cache.get(ctx).put(url, bmp);
-                        StatusAvatarL2Cache.l3(ctx).put(url, bmp);
+                        Bitmap bmp = com.callx.app.cache.AvatarBinderCore.ownedCopy(((android.graphics.drawable.BitmapDrawable) resource).getBitmap()); // own copy: Glide recycles its pooled bitmap
+                        if (bmp != null) {
+                            StatusAvatarL2Cache.get(ctx).put(url, bmp);
+                            StatusAvatarL2Cache.l3(ctx).put(url, bmp);
+                        }
                     }
                     return false; // let Glide still deliver the drawable into the ImageView
                 }

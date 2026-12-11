@@ -116,9 +116,11 @@ public final class ChannelAvatarBinder {
                     AvatarCacheAnalytics.getInstance(ctx)
                         .record(AvatarCacheAnalytics.fromGlideDataSource(dataSource));
                     if (resource instanceof BitmapDrawable) {
-                        Bitmap bmp = ((BitmapDrawable) resource).getBitmap();
-                        StatusAvatarL2Cache.get(ctx).put(url, bmp);
-                        StatusAvatarL2Cache.l3(ctx).put(url, bmp);
+                        Bitmap bmp = com.callx.app.cache.AvatarBinderCore.ownedCopy(((BitmapDrawable) resource).getBitmap()); // own copy: Glide recycles its pooled bitmap
+                        if (bmp != null) {
+                            StatusAvatarL2Cache.get(ctx).put(url, bmp);
+                            StatusAvatarL2Cache.l3(ctx).put(url, bmp);
+                        }
                     }
                     return false;
                 }
