@@ -74,6 +74,7 @@ public class BubblePreviewCanvasView extends View {
 
     private int sentFill, recvFill, sentText, recvText;   // resolved colours, 0 = theme default requested
     private int reqSent, reqRecv;
+    private int mediaInsetDp = com.callx.app.utils.BubbleColorStore.MEDIA_INSET_DEFAULT_DP;   // v1426
     private int avatarSentColor = 0xFF6C2BD9, avatarRecvColor = 0xFF9A8FB8;
 
     public BubblePreviewCanvasView(Context c) { this(c, null); }
@@ -117,6 +118,13 @@ public class BubblePreviewCanvasView extends View {
         recvText = recv != 0 ? BubbleColorStore.readableOn(recv) : themeRecvText;
         sentDrawable.configure(sentFill, radius, tailW, tailH, density);
         recvDrawable.configure(recvFill, radius, tailW, tailH, density);
+        invalidate();
+    }
+
+    /** v1426: media gap in dp (draft value). Draw-only: row sizes are fixed, so just invalidate. */
+    public void setMediaInset(int dp) {
+        if (dp == mediaInsetDp) return;
+        mediaInsetDp = dp;
         invalidate();
     }
 
@@ -236,10 +244,11 @@ public class BubblePreviewCanvasView extends View {
         final BubbleTailDrawable d = recvDrawable;
         d.setBounds(Math.round(left), Math.round(top), Math.round(left + mediaW), Math.round(top + h));
         d.draw(c);
-        final float in = 6f * density;
+        final float in = mediaInsetDp * density;
         rect.set(left + in, top + in, left + mediaW - in, top + h - 26f * density);
         imgPaint.setShader(imageShader(rect));
-        c.drawRoundRect(rect, mediaRadius * 0.7f, mediaRadius * 0.7f, imgPaint);
+        final float mr = Math.max(0f, radius - in);   // concentric with the bubble, same rule as the chat
+        c.drawRoundRect(rect, mr, mr, imgPaint);
         timePaint.setColor(withAlpha(recvText, 170));
         c.drawText(time, left + in + 2f * density, top + h - 8f * density, timePaint);
     }

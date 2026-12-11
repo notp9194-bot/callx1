@@ -300,17 +300,20 @@ public class MessageBubbleCanvasView extends View {
 
     // ── v926 PERF: corner radii in px, computed once per density (not dp*density on every draw) ──
     private static float sCpxDensity = -1f, sCpxReply, sCpxMedia;
+    private static int sCpxInset = -1;   // v1426: media corner = bubble radius - media gap (concentric), so it follows the gap setting
     static float replyCornerPx(float density) {
         if (density != sCpxDensity) refreshCornerPx(density);
         return sCpxReply;
     }
     static float mediaCornerPx(float density) {
-        if (density != sCpxDensity) refreshCornerPx(density);
+        if (density != sCpxDensity || sCpxInset != com.callx.app.utils.BubbleColorStore.sMediaInsetDp) refreshCornerPx(density);
         return sCpxMedia;
     }
     private static void refreshCornerPx(float density) {
+        final int inset = com.callx.app.utils.BubbleColorStore.sMediaInsetDp;
         sCpxReply = REPLY_CORNER_RADIUS_DP * density;   // values first, key last: a racing reader
-        sCpxMedia = MEDIA_CORNER_RADIUS_DP * density;   // only ever sees the same density's values
+        sCpxMedia = Math.max(0f, CORNER_RADIUS_DP - inset) * density;   // only ever sees the same density's values
+        sCpxInset = inset;
         sCpxDensity = density;
     }
 
@@ -364,7 +367,7 @@ public class MessageBubbleCanvasView extends View {
     // H_PADDING_DP/V_PADDING_DP text-style gap. Only applied to the media
     // rect itself; a caption's text (if any) still uses the normal
     // hPad/vPad padding, same as a text bubble.
-    static final float MEDIA_TIGHT_INSET_DP    = 4f;   // v1316: was 2dp
+    static final float MEDIA_TIGHT_INSET_DP    = 4f;   // v1426: DEFAULT only — the live value is BubbleColorStore.sMediaInsetDp (user-adjustable 0..8dp)
     // v33: single image/video bubbles get a near-square tail corner (vs.
     // the 4dp TAIL_RADIUS_DP every other bubble type uses) so that corner
     // visibly "pokes out" past the media's own rounded corner — the
@@ -2280,12 +2283,12 @@ public class MessageBubbleCanvasView extends View {
     /** v1316: reply box -> content gap; 4dp on photo/album bubbles to match their frame. */
     private int replyGapPx() {
         if (!hasReply) return 0;
-        return Math.round((isMedia || isMediaGroup ? 4f : REPLY_GAP_TO_MESSAGE_DP) * density);
+        return Math.round((isMedia || isMediaGroup ? com.callx.app.utils.BubbleColorStore.sMediaInsetDp : REPLY_GAP_TO_MESSAGE_DP) * density);
     }
 
     /** v1315: on photo/album bubbles the reply box lines up with the media's tight inset (2dp). */
     private int replyMarginPx() {
-        return Math.round((isMedia || isMediaGroup ? MEDIA_TIGHT_INSET_DP : REPLY_MARGIN_DP) * density);
+        return Math.round((isMedia || isMediaGroup ? com.callx.app.utils.BubbleColorStore.sMediaInsetDp : REPLY_MARGIN_DP) * density);
     }
     int replyBoxHeight = 0;
     /** v1335: Telegram-style name row INSIDE the bubble (top band). nameInH = band height (0 when not inside);
@@ -8097,7 +8100,11 @@ public class MessageBubbleCanvasView extends View {
                 : com.callx.app.utils.BubbleColorStore.sEpochRecv)) return;   // v931: per-side
         final long _cp = com.callx.app.debug.BubblePerfStats.t();
         android.os.Trace.beginSection("BubbleColor#refresh");
-        try { refreshThemeColors(); } finally {
+        try {
+            refreshThemeColors();
+            // v1426: media gap changed -> only photo/video/album rows re-measure (signature carries the gap; text rows untouched)
+            if (isMedia || isMediaGroup) requestLayoutIfSizeChanged();
+        } finally {
             android.os.Trace.endSection();
             if (_cp != 0L) com.callx.app.debug.BubblePerfStats.colorRefresh(System.nanoTime() - _cp);
         }
@@ -9442,7 +9449,7 @@ public class MessageBubbleCanvasView extends View {
             boolean mediaDrivesWidth = mediaW >= textDrivenContentWidth;
             bubbleContentWidth = Math.min(mediaDrivesWidth ? mediaW : textDrivenContentWidth, maxTextWidth);
             mediaWidthPad = mediaDrivesWidth
-                    ? Math.round(MEDIA_TIGHT_INSET_DP * density)
+                    ? Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density)
                     : hPad;
 
             // Captionless images get a tight WhatsApp-style margin around
@@ -9450,7 +9457,7 @@ public class MessageBubbleCanvasView extends View {
             // media margin plus the caption+footer block below (footer
             // overlay is skipped when there's a caption — see onDraw —
             // matching the text-bubble footer placement).
-            int mediaTightVPad = Math.round(MEDIA_TIGHT_INSET_DP * density);
+            int mediaTightVPad = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
             final int voiceStripH = hasVoiceStrip() ? Math.round(VOICE_STRIP_HEIGHT_DP * density)
                     : (hasFooterStrip() ? Math.round(MEDIA_FOOTER_STRIP_DP * density) : 0);
             bubbleHeight = headH + replyGap + mediaTightVPad + mediaH + voiceStripH + mediaTightVPad + captionBlockHeight;
@@ -9902,7 +9909,7 @@ public class MessageBubbleCanvasView extends View {
             // media (MEDIA_TIGHT_INSET_DP) on left/right/top (+bottom when
             // captionless) instead of the 12dp/8dp text-style padding. Caption
             // + footer keep the normal hPad (see MediaGroupRenderer).
-            final int groupTight = Math.round(MEDIA_TIGHT_INSET_DP * density);
+            final int groupTight = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
             final int groupTextW = Math.max(replyBoxContentWidth, groupCaptionWidth);
             final boolean groupDrivesWidth = groupTextW <= 0
                     || gridW + groupTight * 2 >= groupTextW + hPad * 2;
@@ -10342,7 +10349,7 @@ public class MessageBubbleCanvasView extends View {
             // fill that extra width so it doesn't look randomly narrow
             // inside its own bubble).
             int mediaPadH = mediaWidthPad >= 0 ? mediaWidthPad : hPad;
-            int mediaPadV = Math.round(MEDIA_TIGHT_INSET_DP * density);
+            int mediaPadV = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
             int mediaLeft = bubbleLeft + mediaPadH;
             int mediaWidthAvailable = bubbleWidth - mediaPadH * 2;
             int mediaWActual = Math.max(mediaW, mediaWidthAvailable);
@@ -10477,7 +10484,7 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (isMediaGroup) {
-            final int groupTightL = Math.round(MEDIA_TIGHT_INSET_DP * density);
+            final int groupTightL = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
             float gridTop = bubbleTop + headH + replyGap + groupTightL;
             layoutGroupCells(bubbleLeft + groupTightL, gridTop);
             // groupContentRect is just the grid's own bounds — the caption
@@ -11908,7 +11915,7 @@ public class MessageBubbleCanvasView extends View {
             // make requestLayoutIfSizeChanged() wrongly think nothing
             // changed and skip the relayout that grows/shrinks the bubble
             // from the placeholder square to its real WhatsApp-style size.
-            sb.append("|M"); appendTextKey(sb, mediaHasCaption ? messageText : "");
+            sb.append("|M").append(com.callx.app.utils.BubbleColorStore.sMediaInsetDp); appendTextKey(sb, mediaHasCaption ? messageText : "");
             sb
                     .append('\u0001').append(Math.round(mediaAspectRatio * 1000))
                     .append(isVideoNote ? "|VN1" : "|VN0")
@@ -11945,7 +11952,7 @@ public class MessageBubbleCanvasView extends View {
                 for (String opt : pollOptions) sb.append('\u0001').append(opt);
             }
         } else if (isMediaGroup) {
-            sb.append("|MG").append(groupVisibleCount).append('\u0001')
+            sb.append("|MG").append(com.callx.app.utils.BubbleColorStore.sMediaInsetDp).append('.').append(groupVisibleCount).append('\u0001')
                     .append('\u0001'); appendTextKey(sb, groupHasCaption ? messageText : "");
             // Same fix as the isMedia branch above, for group captions.
             if (groupHasCaption) sb.append('|').append(isTextExpanded ? 'X' : 'x');

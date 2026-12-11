@@ -29,6 +29,7 @@ public final class BubbleColorStore {
     private static final String K_SENT   = "sent";
     private static final String K_RECV   = "recv";
     private static final String K_RECENT = "recent";
+    private static final String K_INSET  = "media_inset";
 
     /** Bumped on every apply()/reset(). Hot-path consumers compare this int to their cached copy. */
     // v929: plain (non-volatile) on purpose — written only from the main thread (apply), read on the main thread
@@ -48,6 +49,15 @@ public final class BubbleColorStore {
     /** v931: bumped only when the SENT colour really changed (tick bitmaps follow the sent side only). */
     public static int sVersionSent = 0;
     private static int sUiMode = -1;
+
+    /**
+     * v1426: gap (dp) between a photo / video / album and the bubble edge. User-adjustable (0..MAX), default 4.
+     * Same contract as {@link #sVersion}: plain static, written only on the main thread by {@link #apply},
+     * read at measure time as ONE ldr (no prefs, no allocation). Changing it bumps {@link #sVersion} + all epochs so
+     * the existing "bubble colour changed" refresh path also re-lays-out the media rows (nothing new on the hot path).
+     */
+    public static final int MEDIA_INSET_DEFAULT_DP = 4, MEDIA_INSET_MAX_DP = 8;
+    public static int sMediaInsetDp = MEDIA_INSET_DEFAULT_DP;
 
     /**
      * Call with the current {@code Configuration.uiMode} wherever it may have changed (Application /
@@ -127,6 +137,7 @@ public final class BubbleColorStore {
             if (sLoaded) return;
             SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             setInternal(sp.getInt(K_SENT, 0), sp.getInt(K_RECV, 0));
+            sMediaInsetDp = clampInset(sp.getInt(K_INSET, MEDIA_INSET_DEFAULT_DP));
             sRecent = parseRecent(sp.getString(K_RECENT, ""));
             sLoaded = true;
         }
@@ -137,12 +148,26 @@ public final class BubbleColorStore {
         sRecv = recv != 0 ? new Side(recv) : Side.NONE;
     }
 
-    /** 0 for a side means "keep the theme default" for that side. */
+    /** 0 for a side means "keep the theme default" for that side. Media gap is left as saved. */
     public static void apply(@NonNull Context ctx, int sent, int recv) {
         ensureLoaded(ctx);
+        apply(ctx, sent, recv, sMediaInsetDp);
+    }
+
+    public static int clampInset(int dp) { return Math.max(0, Math.min(MEDIA_INSET_MAX_DP, dp)); }
+
+    /** Raw saved media gap in dp (picker preselect). */
+    public static int savedMediaInset() { return sMediaInsetDp; }
+
+    /** v1426: also sets the media gap (dp, clamped 0..{@link #MEDIA_INSET_MAX_DP}). */
+    public static void apply(@NonNull Context ctx, int sent, int recv, int mediaInsetDp) {
+        ensureLoaded(ctx);
+        final int inset = clampInset(mediaInsetDp);
         final String recentCsv;
         synchronized (BubbleColorStore.class) {
             final boolean sentChanged = sent != sSent.bg, recvChanged = recv != sRecv.bg;
+            final boolean insetChanged = inset != sMediaInsetDp;
+            sMediaInsetDp = inset;
             setInternal(sent, recv);
             pushRecent(sent, SEND_PRESETS);
             pushRecent(recv, RECV_PRESETS);
@@ -150,7 +175,8 @@ public final class BubbleColorStore {
             sVersion++;
             if (sentChanged) { sVersionSent++; sEpochSent++; }
             if (recvChanged) sEpochRecv++;
-            if (sentChanged || recvChanged) sEpoch++;   // nothing changed -> no row is touched at all
+            if (insetChanged) { sEpochSent++; sEpochRecv++; }   // v1426: every row must pass the refresh guard once (media rows re-layout)
+            if (sentChanged || recvChanged || insetChanged) sEpoch++;   // nothing changed -> no row is touched at all
         }
         // v932: in-memory state is already current (all readers use it); the disk write goes to one background
         // thread so Apply never touches SharedPreferences (getSharedPreferences / edit / apply) on main.
@@ -160,6 +186,7 @@ public final class BubbleColorStore {
             if (sent != 0) e.putInt(K_SENT, sent); else e.remove(K_SENT);
             if (recv != 0) e.putInt(K_RECV, recv); else e.remove(K_RECV);
             e.putString(K_RECENT, recentCsv);
+            if (inset != MEDIA_INSET_DEFAULT_DP) e.putInt(K_INSET, inset); else e.remove(K_INSET);
             e.apply();
         });
     }
@@ -183,7 +210,7 @@ public final class BubbleColorStore {
         return w;
     }
 
-    public static void reset(@NonNull Context ctx) { apply(ctx, 0, 0); }
+    public static void reset(@NonNull Context ctx) { apply(ctx, 0, 0, MEDIA_INSET_DEFAULT_DP); }
 
     public static boolean isCustom() { return sSent.custom || sRecv.custom; }
     public static boolean isCustom(boolean sent) { return (sent ? sSent : sRecv).custom; }

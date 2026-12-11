@@ -16,6 +16,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -142,6 +143,8 @@ public class BubblePreviewActivity extends AppCompatActivity {
     private BubbleUi ui;
     private BubblePreviewCanvasView preview;
     private TextView undoBtn, redoBtn;
+    private SeekBar insetBar;      // v1426
+    private TextView insetLabel;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -195,8 +198,10 @@ public class BubblePreviewActivity extends AppCompatActivity {
         preview = new BubblePreviewCanvasView(this);
         preview.setAvatarColors(BubbleUi.ACCENT, ui.dark ? 0xFF5A5470 : 0xFFB9B1D6);
         preview.setColors(BubbleColorDraft.sent, BubbleColorDraft.recv);
+        preview.setMediaInset(BubbleColorDraft.inset);
         body.addView(preview, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(buildInsetCard());
         body.addView(buildInputBarMock());
         scroll.addView(body, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -208,7 +213,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(54));
         ap.setMargins(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(14));
         apply.setOnClickListener(v -> {
-            BubbleColorStore.apply(getApplicationContext(), BubbleColorDraft.sent, BubbleColorDraft.recv);
+            BubbleColorStore.apply(getApplicationContext(), BubbleColorDraft.sent, BubbleColorDraft.recv, BubbleColorDraft.inset);
             // v930: build the new tick bitmaps / accent memo off-thread so the first chat frame has no hitch
             com.callx.app.conversation.canvas.MessageBubbleCanvasView.prewarmBubbleColors(getApplicationContext());
             // v931: shared bubble drawable pool rebuilt now (main thread, 4 tiny objects) instead of in the first bind
@@ -643,6 +648,54 @@ public class BubblePreviewActivity extends AppCompatActivity {
         return pane;
     }
 
+    /** v1426: "Photo gap" slider (0..8 dp) — gap between photo/video/album and the bubble edge. Draft only until Apply. */
+    private View buildInsetCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(8));
+        card.setBackground(ui.round(ui.card, 18f, ui.stroke));
+        insetLabel = ui.label(this, "", 14.5f, ui.text, true);
+        card.addView(insetLabel);
+        insetBar = new SeekBar(this);
+        insetBar.setMax(BubbleColorStore.MEDIA_INSET_MAX_DP);
+        insetBar.setProgress(BubbleColorDraft.inset);
+        insetBar.setContentDescription("Photo and video gap inside the bubble");
+        insetBar.setProgressTintList(android.content.res.ColorStateList.valueOf(BubbleUi.ACCENT));
+        insetBar.setThumbTintList(android.content.res.ColorStateList.valueOf(BubbleUi.ACCENT));
+        insetBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                if (!fromUser || p == BubbleColorDraft.inset) return;
+                BubbleColorDraft.inset = p;
+                BubbleColorDraft.commit();
+                preview.setMediaInset(p);      // draw-only
+                setInsetLabel(p);
+                refreshHistoryButtons();
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { }
+            @Override public void onStopTrackingTouch(SeekBar sb) { }
+        });
+        card.addView(insetBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setInsetLabel(BubbleColorDraft.inset);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = ui.dp(10);
+        lp.bottomMargin = ui.dp(4);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private void setInsetLabel(int dp) {
+        if (insetLabel != null) insetLabel.setText("Photo gap  \u00B7  " + dp + " dp");
+    }
+
+    /** Undo / redo / reset changed the draft: bring the slider + sample back in line. */
+    private void syncInsetUi() {
+        if (preview != null) preview.setMediaInset(BubbleColorDraft.inset);
+        if (insetBar != null && insetBar.getProgress() != BubbleColorDraft.inset) insetBar.setProgress(BubbleColorDraft.inset);
+        setInsetLabel(BubbleColorDraft.inset);
+    }
+
     /** A swatch / picker changed the draft: record undo step, repaint the sample chat only. */
     private void onDraftChanged() {
         BubbleColorDraft.commit();
@@ -814,8 +867,9 @@ public class BubblePreviewActivity extends AppCompatActivity {
         }
         // bubble colours: only touch the store (and bump the repaint version) if the draft really changed
         if (BubbleColorDraft.sent != BubbleColorStore.savedSent()
-                || BubbleColorDraft.recv != BubbleColorStore.savedRecv()) {
-            BubbleColorStore.apply(app, BubbleColorDraft.sent, BubbleColorDraft.recv);
+                || BubbleColorDraft.recv != BubbleColorStore.savedRecv()
+                || BubbleColorDraft.inset != BubbleColorStore.savedMediaInset()) {
+            BubbleColorStore.apply(app, BubbleColorDraft.sent, BubbleColorDraft.recv, BubbleColorDraft.inset);
             com.callx.app.conversation.canvas.MessageBubbleCanvasView.prewarmBubbleColors(app);
             com.callx.app.conversation.canvas.MessageBubbleCanvasView.prewarmBubblePool(this);
         }
@@ -866,20 +920,24 @@ public class BubblePreviewActivity extends AppCompatActivity {
         undoBtn = actionBtn("\u21B6", "Undo", () -> {          // ↶
             BubbleColorDraft.undo();
             preview.setColors(BubbleColorDraft.sent, BubbleColorDraft.recv);
+            syncInsetUi();
             refreshHistoryButtons();
             syncPanels();
         });
         redoBtn = actionBtn("\u21B7", "Redo", () -> {          // ↷
             BubbleColorDraft.redo();
             preview.setColors(BubbleColorDraft.sent, BubbleColorDraft.recv);
+            syncInsetUi();
             refreshHistoryButtons();
             syncPanels();
         });
         TextView reset = actionBtn("\u21BA", "Reset to default", () -> {   // ↺ (now undoable)
             BubbleColorDraft.sent = 0;
             BubbleColorDraft.recv = 0;
+            BubbleColorDraft.inset = BubbleColorStore.MEDIA_INSET_DEFAULT_DP;
             BubbleColorDraft.commit();
             preview.setColors(0, 0);
+            syncInsetUi();
             refreshHistoryButtons();
             syncPanels();
         });

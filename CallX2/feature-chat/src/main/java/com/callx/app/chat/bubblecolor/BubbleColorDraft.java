@@ -20,6 +20,7 @@ import java.util.ArrayList;
  */
 final class BubbleColorDraft {
     static int sent, recv;
+    static int inset = BubbleColorStore.MEDIA_INSET_DEFAULT_DP;   // v1426: media gap (dp)
     static boolean sInit;
 
     private static final int MAX_HISTORY = 50;
@@ -34,6 +35,7 @@ final class BubbleColorDraft {
         BubbleColorStore.ensureLoaded(c);
         sent = BubbleColorStore.savedSent();
         recv = BubbleColorStore.savedRecv();
+        inset = BubbleColorStore.savedMediaInset();
         sInit = true;
         resetHistory();
     }
@@ -45,7 +47,7 @@ final class BubbleColorDraft {
 
     private static void resetHistory() {
         sHist.clear();
-        sHist.add(new int[]{sent, recv});
+        sHist.add(new int[]{sent, recv, inset});
         sPos = 0;
         sLastCommitMs = 0L;
     }
@@ -54,14 +56,14 @@ final class BubbleColorDraft {
     static void commit() {
         if (sPos < 0 || sHist.isEmpty()) resetHistory();
         final int[] cur = sHist.get(sPos);
-        if (cur[0] == sent && cur[1] == recv) return;        // nothing actually changed
+        if (cur[0] == sent && cur[1] == recv && cur[2] == inset) return;        // nothing actually changed
         final long now = SystemClock.uptimeMillis();
         // drop the redo tail — a new change invalidates it
         while (sHist.size() > sPos + 1) sHist.remove(sHist.size() - 1);
         if (sPos > 0 && now - sLastCommitMs < COALESCE_MS) {
-            sHist.set(sPos, new int[]{sent, recv});          // same gesture: replace top step
+            sHist.set(sPos, new int[]{sent, recv, inset});          // same gesture: replace top step
         } else {
-            sHist.add(new int[]{sent, recv});
+            sHist.add(new int[]{sent, recv, inset});
             sPos++;
             if (sHist.size() > MAX_HISTORY) { sHist.remove(0); sPos--; }
         }
@@ -88,6 +90,7 @@ final class BubbleColorDraft {
         final int[] s = sHist.get(sPos);
         sent = s[0];
         recv = s[1];
+        inset = s[2];
         sLastCommitMs = 0L;                                   // next change is always a new step
     }
 }

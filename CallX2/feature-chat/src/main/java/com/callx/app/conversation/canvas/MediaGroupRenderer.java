@@ -105,7 +105,7 @@ final class MediaGroupRenderer {
         final float d = host.density;
         final float inner = MessageBubbleCanvasView.GROUP_CORNER_R * d;
         final float outer = Math.max(inner,
-                (MessageBubbleCanvasView.CORNER_RADIUS_DP - MessageBubbleCanvasView.MEDIA_TIGHT_INSET_DP) * d);
+                (MessageBubbleCanvasView.CORNER_RADIUS_DP - com.callx.app.utils.BubbleColorStore.sMediaInsetDp) * d);
         final float tailR = GROUP_TAIL_CORNER_DP * d;
         final RectF g = host.groupContentRect;
         final boolean tailTop = host.isBubbleTailShown() && !host.hasReply;

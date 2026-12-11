@@ -636,7 +636,8 @@ public class MediaViewerActivity extends AppCompatActivity {
 
     /** Bubble media corner radius (MessageBubbleCanvasView#MEDIA_CORNER_RADIUS_DP) — kept in sync so the
      *  docking animation's final rounding matches the actual chat-bubble thumbnail exactly. */
-    private static final float BUBBLE_MEDIA_CORNER_RADIUS_DP = 10f;
+    /** v1426: concentric with the 12dp bubble corner, so it follows the user's media gap (default 4dp -> 8dp). */
+    private static float bubbleMediaCornerDp() { return Math.max(0f, 12f - com.callx.app.utils.BubbleColorStore.sMediaInsetDp); }
     /** Base duration for the dock-to-source / expand-from-source animation, before velocity adjusts it. */
     private static final long DOCK_ANIM_BASE_MS = 300L;
     private static final long DOCK_ANIM_MIN_MS = 170L;
@@ -917,7 +918,7 @@ public class MediaViewerActivity extends AppCompatActivity {
         final float startBgAlpha = scrimAlphaNow();
         final float startChromeAlpha = binding.llTopBar.getAlpha();
         final float startOnScreenRadius = swipeHelper != null ? swipeHelper.getCurrentOnScreenRadiusPx() : 0f;
-        final float endOnScreenRadius = dp(BUBBLE_MEDIA_CORNER_RADIUS_DP);
+        final float endOnScreenRadius = dp(bubbleMediaCornerDp());
 
         // A fast fling should feel like the photo is being THROWN into the slot.
         long duration = velocityAdjustedDuration(velocityY);
@@ -966,7 +967,7 @@ public class MediaViewerActivity extends AppCompatActivity {
             final float vw = v.getWidth(), vh = v.getHeight();
             final float[] g = dockGeometry(v, source, baseCx, baseCy);
             final float startScale = g[0], startTx = g[1], startTy = g[2];
-            final float startOnScreenRadius = dp(BUBBLE_MEDIA_CORNER_RADIUS_DP);
+            final float startOnScreenRadius = dp(bubbleMediaCornerDp());
 
             v.setScaleX(startScale);
             v.setScaleY(startScale);
