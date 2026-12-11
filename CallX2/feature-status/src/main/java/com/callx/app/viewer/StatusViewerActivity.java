@@ -5192,6 +5192,19 @@ import com.callx.app.utils.AlertDialogStyler;
               binding.llReplyRow.setVisibility(View.GONE); // own story: no reply/react row (bar stays as the nav-bar spacer)
               return;
           }
+          // Same card geometry as the OWN story: the reply row (44dp) overlaps the card's bottom instead of
+          // shrinking the card, so header + media sit at exactly the same spot for own and other's status.
+          {
+              final int rowPx = dpToPx(44);
+              android.view.ViewGroup.MarginLayoutParams barLp =
+                      (android.view.ViewGroup.MarginLayoutParams) binding.llReplyBar.getLayoutParams();
+              barLp.topMargin = -rowPx;
+              binding.llReplyBar.setLayoutParams(barLp);
+              // keep caption / location / live comments above the overlapping reply row
+              binding.llBottomChrome.setPadding(binding.llBottomChrome.getPaddingLeft(),
+                      binding.llBottomChrome.getPaddingTop(), binding.llBottomChrome.getPaddingRight(),
+                      binding.llBottomChrome.getPaddingBottom() + rowPx);
+          }
           // v511: "Send message" pill = PRIVATE reply (chat DM only). Typing happens inline,
           // like Instagram. No bottom sheet opens from the pill anymore.
           binding.etReply.setOnFocusChangeListener((v, has) -> {
