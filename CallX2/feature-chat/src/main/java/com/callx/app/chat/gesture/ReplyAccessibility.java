@@ -66,6 +66,7 @@ public final class ReplyAccessibility {
             }
 
             @Override public void onChildViewDetachedFromWindow(@NonNull View v) {
+                if (ids.isEmpty()) return; // v1409: nothing decorated (no accessibility service)
                 Integer old = ids.remove(v);
                 if (old != null) ViewCompat.removeAccessibilityAction(v, old);
             }

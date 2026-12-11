@@ -183,6 +183,28 @@ public class MessageKeysetPagingSource extends RxPagingSource<MessageCursor, Mes
     // one case.
     private volatile MessageCursor lastKnownAnchor;
 
+    // v1408: builds each row's UI model for the whole page on the load thread (one pass, no per-row hop later).
+    private volatile ModelMapper modelMapper;
+    // v1408: > 0 only for an "open at unread boundary" first load: rows to fetch from the anchor onwards.
+    private volatile int openWindowAfter;
+
+    /** Own interface: java.util.function needs API 24. */
+    public interface ModelMapper { Object apply(MessageEntity e); }
+
+    private volatile boolean atTail;
+
+    /** True once this generation's loaded window reaches the newest message. */
+    public boolean isAtTail() { return atTail; }
+
+    public void setModelMapper(@Nullable ModelMapper mapper) {
+        this.modelMapper = mapper;
+    }
+
+    public void setOpenWindow(int before, int after) {
+        this.lastKnownBeforeCount = before;
+        this.openWindowAfter = after;
+    }
+
     public MessageKeysetPagingSource(MessageDao dao,
                                      String chatId,
                                      int pageSize) {
@@ -321,8 +343,11 @@ public class MessageKeysetPagingSource extends RxPagingSource<MessageCursor, Mes
                 // longer be derived from (pageSize - before.size()) like it
                 // used to be: before.size() can now be much larger than
                 // pageSize (fix #5 above), which would go negative.
-                int afterLimit = refreshAtLatest
-                        ? MAX_BOTTOM_CATCHUP_AFTER
+                final int openAfter = openWindowAfter;
+                openWindowAfter = 0;
+                if (openAfter > 0) lastKnownAnchor = anchor; // an early invalidate stays on the boundary
+                int afterLimit = openAfter > 0 ? openAfter
+                        : refreshAtLatest ? MAX_BOTTOM_CATCHUP_AFTER
                         : Math.max(pageSize / 2, MIN_BOTTOM_CONTEXT);
                 // DEBUG (temporary — remove once the flicker-on-send root
                 // cause is confirmed from a real device log): logs exactly
@@ -376,6 +401,13 @@ public class MessageKeysetPagingSource extends RxPagingSource<MessageCursor, Mes
                         lastKnownAnchor = cursorOf(page.get(page.size() - 1));
                     }
                 }
+            }
+
+            if (!(params instanceof LoadParams.Prepend)) atTail = nextKey == null;
+
+            final ModelMapper mapper = modelMapper;
+            if (mapper != null) {
+                for (MessageEntity e : page) e.uiModel = mapper.apply(e);
             }
 
             return (LoadResult<MessageCursor, MessageEntity>) new LoadResult.Page<>(

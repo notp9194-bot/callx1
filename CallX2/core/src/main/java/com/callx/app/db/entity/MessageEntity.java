@@ -40,6 +40,10 @@ import androidx.annotation.NonNull;
     }
 )
 public class MessageEntity {
+    /** v1408: UI model built by the paging source on its load thread. Not persisted. */
+    @androidx.room.Ignore
+    public transient Object uiModel;
+
 
     @PrimaryKey
     @NonNull

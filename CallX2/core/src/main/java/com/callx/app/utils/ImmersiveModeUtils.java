@@ -1,11 +1,9 @@
 package com.callx.app.utils;
 
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.graphics.Color;
 import android.view.View;
 import android.view.Window;
-import android.view.animation.OvershootInterpolator;
 
 import androidx.annotation.NonNull;
 import androidx.core.graphics.Insets;
@@ -275,70 +273,84 @@ public final class ImmersiveModeUtils {
     /**
      * Same job as {@link #applyImeBottomPadding(View)} — pads {@code root}
      * by the keyboard height so the floating input capsule never sits
-     * underneath the IME — but with a spring/overshoot bounce instead of
-     * an instant jump (Feature: capsule bottom-margin spring animation on
-     * keyboard open/close).
+     * underneath the IME — but driven by the REAL per-frame
+     * WindowInsetsAnimation progress (v1414).
      *
-     * We deliberately DON'T track the real per-frame WindowInsetsAnimation
-     * curve here: on API 30+ the system already delivers a smooth (but
-     * plain, non-bouncy) animation, which is what {@link #applyImeBottomPadding}
-     * gives you. Instead, {@link WindowInsetsAnimationCompat.Callback#onStart}
-     * is used purely as a trigger — it fires exactly once per show/hide
-     * gesture and hands us the final target inset via its bounds — and we
-     * drive the padding ourselves with a single {@link ValueAnimator} using
-     * {@link OvershootInterpolator} for the bounce. This also works on
-     * pre-R devices, where the compat shim still calls onStart once (with
-     * no real per-frame animation to fight over).
+     * History: this used to run its own 380ms ValueAnimator with an
+     * OvershootInterpolator, started from onStart and fully independent of the
+     * system keyboard. That made the capsule/list overshoot past the keyboard
+     * and drift out of sync with it (newest messages briefly peeked behind /
+     * jumped over the input bar) and always cost 380ms of per-frame relayout.
+     * Now the padding simply follows the system's own insets each frame, so the
+     * bar, the list and the keyboard move together and the animation lasts
+     * exactly as long as the keyboard's own. The final value is re-applied in
+     * onEnd from the real root insets, so the resting padding is always exact.
+     * Works pre-R too: the compat shim drives onProgress there as well.
      */
     public static void applyImeBottomPaddingAnimated(View root) {
+        applyImeBottomPaddingAnimated(root, null);
+    }
+
+    /**
+     * v1415: lets a screen move its bottom-anchored content with a plain
+     * {@code translationY} while the keyboard animates, instead of re-measuring
+     * the whole screen (RecyclerView + every visible bubble) on every frame.
+     */
+    public interface ImeShiftHost {
+        /** Asked once per keyboard animation: may this animation be done by translation only? */
+        boolean canShift();
+
+        /**
+         * Called every frame (and with 0 at the end). The host translates its bottom-anchored content by
+         * {@code -shiftPx}; {@code shiftPx} is how far the keyboard is from the state the layout currently reflects.
+         */
+        void onShift(int shiftPx);
+    }
+
+    /**
+     * Fast path (host != null && host.canShift()):
+     *  - OPENING: layout is NOT touched while the keyboard rises; the host's content is translated up with the
+     *    keyboard (RenderNode-only, no measure/layout). The final padding is applied ONCE in onEnd.
+     *  - CLOSING: the final (no-keyboard) padding is applied ONCE in onStart, then the content is translated
+     *    from "keyboard height" down to 0 with the keyboard.
+     * Otherwise (host == null, or canShift() == false e.g. wallpaper / empty state / shimmer visible) the padding
+     * simply follows the real per-frame IME inset.
+     */
+    public static void applyImeBottomPaddingAnimated(View root, final ImeShiftHost host) {
         if (root == null) return;
         final int baseLeft   = root.getPaddingLeft();
         final int baseTop    = root.getPaddingTop();
         final int baseRight  = root.getPaddingRight();
         final int baseBottom = root.getPaddingBottom();
-        final long SPRING_DURATION_MS = 380L;
-
-        final ValueAnimator[] activeAnim = new ValueAnimator[1];
 
         ViewCompat.setWindowInsetsAnimationCallback(root,
                 new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_STOP) {
+
+                    private boolean shiftMode;
+                    private int layoutIme;   // keyboard height the CURRENT layout already reflects (shift mode only)
 
                     @NonNull
                     @Override
                     public WindowInsetsAnimationCompat.BoundsCompat onStart(
                             @NonNull WindowInsetsAnimationCompat animation,
                             @NonNull WindowInsetsAnimationCompat.BoundsCompat bounds) {
-
-                        if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) == 0) {
-                            return bounds;
-                        }
-
-                        int startPadding  = root.getPaddingBottom();
-                        // bounds.getUpperBound() is NOT "the end state" — it's
-                        // always the larger (keyboard-open) inset regardless of
-                        // whether the keyboard is opening or closing. Using it
-                        // directly meant a CLOSING keyboard would spring the
-                        // capsule's padding back up to the open height instead
-                        // of down to baseline. By the time onStart fires, the
-                        // window has already recalculated insets for the real
-                        // target state, so read the actual target from the
-                        // view's current window insets instead.
-                        WindowInsetsCompat current = ViewCompat.getRootWindowInsets(root);
-                        int targetImeBottom = current != null
-                                ? current.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                        if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) == 0) return bounds;
+                        shiftMode = host != null && host.canShift();
+                        if (!shiftMode) return bounds;
+                        final int current = root.getPaddingBottom() - baseBottom;   // what the layout reflects now
+                        WindowInsetsCompat now = ViewCompat.getRootWindowInsets(root);
+                        final int target = now != null
+                                ? now.getInsets(WindowInsetsCompat.Type.ime()).bottom
                                 : bounds.getUpperBound().bottom;
-                        int endPadding    = baseBottom + targetImeBottom;
-
-                        if (activeAnim[0] != null && activeAnim[0].isRunning()) activeAnim[0].cancel();
-
-                        ValueAnimator anim = ValueAnimator.ofInt(startPadding, endPadding);
-                        anim.setDuration(SPRING_DURATION_MS);
-                        anim.setInterpolator(new OvershootInterpolator(1.1f));
-                        anim.addUpdateListener(a ->
-                                root.setPadding(baseLeft, baseTop, baseRight, (int) a.getAnimatedValue()));
-                        anim.start();
-                        activeAnim[0] = anim;
-
+                        if (target < current) {
+                            // closing: lay out the final state once, then animate the content down
+                            setBottom(target);
+                            layoutIme = target;
+                            host.onShift(current - target);
+                        } else {
+                            layoutIme = current;     // opening: keep layout, shift follows the keyboard
+                            host.onShift(0);
+                        }
                         return bounds;
                     }
 
@@ -347,11 +359,38 @@ public final class ImmersiveModeUtils {
                     public WindowInsetsCompat onProgress(
                             @NonNull WindowInsetsCompat insets,
                             @NonNull List<WindowInsetsAnimationCompat> runningAnimations) {
-                        // Real IME progress is intentionally ignored — our own
-                        // ValueAnimator (started in onStart) owns the padding
-                        // for the whole gesture so it can bounce/overshoot
-                        // instead of following the system's plain curve.
+                        boolean imeRunning = false;
+                        for (int i = 0; i < runningAnimations.size(); i++) {
+                            if ((runningAnimations.get(i).getTypeMask() & WindowInsetsCompat.Type.ime()) != 0) {
+                                imeRunning = true;
+                                break;
+                            }
+                        }
+                        if (!imeRunning) return insets;
+                        final int ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+                        if (shiftMode) host.onShift(ime - layoutIme);
+                        else setBottom(ime);
                         return insets;
+                    }
+
+                    @Override
+                    public void onEnd(@NonNull WindowInsetsAnimationCompat animation) {
+                        if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) == 0) return;
+                        WindowInsetsCompat current = ViewCompat.getRootWindowInsets(root);
+                        if (current != null) {
+                            setBottom(current.getInsets(WindowInsetsCompat.Type.ime()).bottom);
+                        }
+                        if (shiftMode) {
+                            shiftMode = false;
+                            host.onShift(0);    // after the final layout: translation resets, positions already match
+                        }
+                    }
+
+                    private void setBottom(int imeBottom) {
+                        final int want = baseBottom + imeBottom;
+                        if (root.getPaddingBottom() != want) {
+                            root.setPadding(baseLeft, baseTop, baseRight, want);
+                        }
                     }
                 });
 

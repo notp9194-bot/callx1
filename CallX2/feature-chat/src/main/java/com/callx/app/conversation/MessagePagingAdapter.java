@@ -1621,8 +1621,25 @@ public class MessagePagingAdapter
     private static final java.util.concurrent.ExecutorService REPLY_DECODE_EXECUTOR =
             java.util.concurrent.Executors.newFixedThreadPool(2);
 
+    /** v1409: source (url or base64) -> pool key, so rebinds don't concat a new String. */
+    private static final android.util.LruCache<String, String> REPLY_KEYS = new android.util.LruCache<>(64);
+
     private static String replyThumbKey(String b64) {
-        return poolKey("b64r:" + b64.hashCode() + ':' + b64.length(), 88, 88);
+        String key = REPLY_KEYS.get(b64);
+        if (key == null) {
+            key = poolKey("b64r:" + b64.hashCode() + ':' + b64.length(), 88, 88);
+            REPLY_KEYS.put(b64, key);
+        }
+        return key;
+    }
+
+    private static String replyUrlKey(String url) {
+        String key = REPLY_KEYS.get(url);
+        if (key == null) {
+            key = poolKey(url, 88, 88);
+            REPLY_KEYS.put(url, key);
+        }
+        return key;
     }
 
     /** Bounded decode: never allocates more than REPLY_THUMB_MAX_SIDE^2 px, whatever the JPEG header claims. */
@@ -6601,64 +6618,6 @@ public class MessagePagingAdapter
         
         // v824: the old row-height pin (messagHeightCache -> lp.height) was removed: it forced EXACTLY
         // measures with a stale height (edit/reaction/expand/font-scale) and was never reset to WRAP_CONTENT.
-        // ── DATE SEPARATOR / SECURITY EVENT — standalone chip row ────────
-        if (m.chipKind == 1) { // unread_divider (memoized by viewTypeOf; no string compare per bind)
-            // "N unread messages" divider above the first unread message (WhatsApp/Telegram
-            // style). Count is owned by the adapter so it can change without a new row.
-            if (h.dateSeparatorView != null) {
-                // PERF: label formatted once per count (not per bind): no plural lookup /
-                // NumberFormat allocation while scrolling past the divider.
-                if (unreadDividerLabel == null) {
-                    int n = Math.max(1, unreadDividerCount);
-                    unreadDividerLabel = h.itemView.getResources()
-                            .getQuantityString(R.plurals.chat_unread_divider, n,
-                                    java.text.NumberFormat.getInstance().format(n));
-                }
-                h.dateSeparatorView.setLabel(unreadDividerLabel);
-                h.dateSeparatorView.setShowRules(true);
-                h.dateSeparatorView.setAvatar(null);
-            }
-            return;
-        }
-        if (m.chipKind == 2 || m.chipKind == 3) { // date_separator / security_event
-            if (h.dateSeparatorView != null) {
-                h.dateSeparatorView.setLabel("date_separator".equals(m.type) ? PagingDateLabels.displayLabel(m) : m.text);
-                h.dateSeparatorView.setShowRules("date_separator".equals(m.type)); // rules on date rows only
-                h.dateSeparatorView.setAvatar(null); // no avatar on these — clears any stale recycled bitmap
-            }
-            return;
-        }
-        // ── SYSTEM (join/leave) — same chip row, now with a small avatar of
-        // the member the row is about (see viewTypeOf's Feature 8 comment). ──
-        if (m.chipKind == 4) { // system chip
-            if (h.dateSeparatorView != null) {
-                h.dateSeparatorView.setLabel(m.text);
-                h.dateSeparatorView.setShowRules(false);
-                String photo = (m.eventUid != null && !m.eventUid.isEmpty()) ? m.eventPhoto : null;
-                // v446: L2 hit → set the avatar inline (no stale-clear pass, no tag String concat, no lambda).
-                // Tag reset to null so an older in-flight async load for a previous row is ignored.
-                if (photo != null && !photo.isEmpty()) {
-                    final android.graphics.Bitmap l2 =
-                            com.callx.app.cache.ChatAvatarBinder.peekInline(h.itemView.getContext(), photo);
-                    if (l2 != null) {
-                        h.dateSeparatorView.setTag(null);
-                        h.dateSeparatorView.setAvatar(l2);
-                        return;
-                    }
-                }
-                h.dateSeparatorView.setAvatar(null); // clear any stale bitmap from a recycled holder first
-                if (photo != null && !photo.isEmpty()) {
-                    final android.view.View tagTarget = h.dateSeparatorView;
-                    final String expectedTag = m.eventUid + "|" + m.messageId;
-                    tagTarget.setTag(expectedTag);
-                    com.callx.app.cache.ChatAvatarBinder.bindBitmap(h.itemView.getContext(), photo, 0L, resource -> {
-                        if (!expectedTag.equals(tagTarget.getTag())) return; // recycled/rebound since this fetch started
-                        h.dateSeparatorView.setAvatar(resource);
-                    });
-                }
-            }
-            return;
-        }
         // ── CANVAS PATH — text/media/contact/location/poll/view-once/
         // seen-system-rows etc. all render through MessageBubbleCanvasView
         // now; checked before any of the legacy per-type branches below so
@@ -10300,15 +10259,18 @@ public class MessagePagingAdapter
                 // v923 PERF: content-keyed (not msgId-keyed) so the sender's prewarm, repeat replies
                 // to the same media, and rebinds all share ONE decoded bitmap; tiny thumbs decode
                 // synchronously (no thread hop -> no blank->pop-in), big ones go async + deduped.
-                final Bitmap replySync = resolveReplyThumb(replyThumbB64, new B64ThumbCallback() {
-                    @Override public void onDecoded(Bitmap decoded) {
-                        if (h.canvasBindToken != myToken) return;
-                        cv.setReply(replyLabel, m.replyToText, decoded);
-                    }
-                });
+                Bitmap replySync = REPLY_THUMB_BITMAP_CACHE.get(replyThumbKey(replyThumbB64));
+                if (replySync == null || replySync.isRecycled()) { // miss only: callback allocated here
+                    replySync = resolveReplyThumb(replyThumbB64, new B64ThumbCallback() {
+                        @Override public void onDecoded(Bitmap decoded) {
+                            if (h.canvasBindToken != myToken) return;
+                            cv.setReply(replyLabel, m.replyToText, decoded);
+                        }
+                    });
+                }
                 cv.setReply(replyLabel, m.replyToText, replySync);
             } else if (replyThumbUrl != null && !replyThumbUrl.isEmpty()) {
-                android.graphics.Bitmap replyPoolHit = REPLY_THUMB_BITMAP_CACHE.get(poolKey(replyThumbUrl, 88, 88));
+                android.graphics.Bitmap replyPoolHit = REPLY_THUMB_BITMAP_CACHE.get(replyUrlKey(replyThumbUrl));
                 if (replyPoolHit != null && !replyPoolHit.isRecycled()) {
                     cv.setReply(replyLabel, m.replyToText, replyPoolHit);
                 } else {

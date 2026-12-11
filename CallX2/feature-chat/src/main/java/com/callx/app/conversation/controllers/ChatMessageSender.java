@@ -42,15 +42,27 @@ public class ChatMessageSender {
      * Saves message to Room as "pending", then pushes to Firebase if online.
      * If offline, the message stays pending until retryPendingMessages() is called.
      */
+    private ChatPrivacyManager privacyManagerCache;
+    private String privacyManagerChatId;
+
+    private ChatPrivacyManager privacyManager() {
+        final String chatId = delegate.getChatId();
+        if (privacyManagerCache == null || chatId == null || !chatId.equals(privacyManagerChatId)) {
+            privacyManagerCache = new ChatPrivacyManager(delegate.getActivity(), chatId, false);
+            privacyManagerChatId = chatId;
+        }
+        return privacyManagerCache;
+    }
+
     public void pushMessage(Message m, String previewText) {
         String key = delegate.getMessagesRef().push().getKey();
         if (key == null) return;
         m.id = key;
         m.messageId = key;
 
-        ChatPrivacyManager privMgr =
-                new ChatPrivacyManager(delegate.getActivity(), delegate.getChatId(), false);
-        long disappearMs = privMgr.getDisappearingMs();
+        // v1416: one manager per sender (it only wraps the chat's SharedPreferences and reads the value live,
+        // so the disappearing-timer setting is still picked up the moment it changes) — not one per send tap.
+        long disappearMs = privacyManager().getDisappearingMs();
         if (disappearMs > 0) m.expiresAt = m.timestamp + disappearMs;
 
         // Feature 13: View Once — if caller tagged this message as view-once,

@@ -170,6 +170,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // Must stay >= PAGE_SIZE + 2*PREFETCH_DIST (=75) and above the keyset source's 400-row
     // anchored-refresh window (MAX_PRESERVED_BEFORE_CONTEXT) so a refresh never trims itself.
     private static final int    MAX_PAGED_ITEMS = 600;
+    /** v1407/v1408: separator generators and the model field read run inline on the collecting thread instead of
+     *  hopping to ioExecutor and back per row. Models are built by the paging source on its load thread. */
+    private static final Executor DIRECT_EXECUTOR = Runnable::run;
     private static final int    MAX_MESSAGE_LENGTH = 4000;
     // Threshold above which the send button shows a "Send as Text / Send as
     // .txt file" choice instead of immediately pushing the message — mirrors
@@ -931,7 +934,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // ChatDisplayModePrefs / applyChatDisplayMode below).
         applyChatDisplayMode();
         com.callx.app.utils.ImmersiveModeUtils.applyTopInsetPadding(binding.toolbar);
-        com.callx.app.utils.ImmersiveModeUtils.applyImeBottomPaddingAnimated(binding.getRoot());
+        com.callx.app.utils.ImmersiveModeUtils.applyImeBottomPaddingAnimated(binding.getRoot(), imeShiftHost);
         mark("a2 displayMode+insets");
 
         // First time the user EVER opens a chat: ask which display mode they
@@ -1324,6 +1327,28 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         });
     }
 
+    /** v1407: no unreadHint -> size the first page from Room (indexed COUNT, off main) before building the Pager. */
+    private void attachPagerAfterUnreadCount() {
+        safeIoExecute(() -> {
+            long count = 0L;
+            try {
+                final long boundary = unreadBoundaryTs();
+                if (boundary > 0L && db != null) {
+                    count = db.messageDao().countMessagesAfterTimestamp(chatId, boundary);
+                }
+            } catch (Exception e) {
+                android.util.Log.w("ChatActivity", "unread count failed, using default page", e);
+            }
+            final long rows = count;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                openRowsAfterBoundary = rows;
+                observePagedMessages();
+                markMessagesReadOnOpen();
+            });
+        });
+    }
+
     private void onDbReady() {
         mark("db ready (onDbReady)");
         if (isFinishing() || isDestroyed()) return;
@@ -1334,8 +1359,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         writeFlushHandler.removeCallbacks(writeFlushRunnable);
         flushPendingRoomWrites(() -> {
             if (isFinishing() || isDestroyed()) return;
-            observePagedMessages();
-            markMessagesReadOnOpen();
+            if (unreadHintExtra() >= 0L) {
+                observePagedMessages();
+                markMessagesReadOnOpen();
+            } else {
+                attachPagerAfterUnreadCount();
+            }
         });
 
 
@@ -2309,6 +2338,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
         fastNextPagingRefresh = true;
         messageSender.pushMessage(m, previewText);
+        exitOpenWindow();
 
         // TELEGRAM-STYLE SEND ANIMATION: messageSender.pushMessage() sets
         // m.id synchronously before returning, so by this point the id is
@@ -3442,6 +3472,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     for (int i = positionStart; i < end; i++) {
                         Message m = pagingAdapter.peek(i);
                         if (m == null || m.senderId == null) continue;
+                        // v1408: older unread pages appended into the window are not "new" arrivals.
+                        if (openWindowed && m.timestamp != null && m.timestamp <= unreadOpenMs) continue;
                         if (m.senderId.equals(currentUid)) {
                             ownMessageInThisInsert = true;
                             break; // own send wins the auto-scroll; count is irrelevant then
@@ -3456,6 +3488,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         && insertedRowsAreUnread(positionStart, Math.min(positionStart + itemCount, total))) {
                     postUnreadAnchor();
                     return;
+                }
+                // v1407: a bigger first page can add the divider ABOVE the warm seed (not a tail insert).
+                if (!isTailInsert && unreadPhaseOpen()
+                        && insertedRowsContainDivider(positionStart, Math.min(positionStart + itemCount, total))) {
+                    postUnreadAnchor();
                 }
                 if (com.callx.app.core.BuildConfig.DEBUG) {
                     com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
@@ -3484,17 +3521,36 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     if (pendingAutoScrollRunnable != null) {
                         binding.rvMessages.removeCallbacks(pendingAutoScrollRunnable);
                     }
-                    pendingAutoScrollRunnable = () -> {
-                        pendingAutoScrollRunnable = null;
-                        if (binding == null) return;
-                        // Don't fight an active user gesture — if they started
-                        // dragging/flinging between the insert and this posted
-                        // frame, let their gesture win. stackFromEnd() means
-                        // the tail keeps growing underneath them regardless,
-                        // and onScrolled()'s own atBottom check will pick up
-                        // cleanly once they let go.
-                        if (binding.rvMessages.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return;
-                        smoothScrollToBottomWhatsAppStyle(pagingAdapter.getItemCount() - 1);
+                    // v1417: the old runnable returned when the list was not IDLE and never retried, so a new row
+                    // landed in the bottom padding zone (= behind the floating capsule) and stayed there (burst of
+                    // messages, send right after a reveal, list still settling). Now: finger down -> gesture wins;
+                    // own message -> stop the running scroll and reveal; otherwise retry every 40 ms (max ~480 ms).
+                    boolean ownTmp = ownMessageInThisInsert;
+                    if (!ownTmp && total > 0 && currentUid != null) {
+                        final Message tail = pagingAdapter.peek(total - 1);
+                        ownTmp = tail != null && currentUid.equals(tail.senderId);
+                    }
+                    final boolean ownInsert = ownTmp;
+                    pendingAutoScrollRunnable = new Runnable() {
+                        int tries = 0;
+                        @Override public void run() {
+                            if (binding == null || isFinishing() || isDestroyed()) { pendingAutoScrollRunnable = null; return; }
+                            final RecyclerView rvm = binding.rvMessages;
+                            if (rvm.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+                                if (isUserTouchOnMessages) { pendingAutoScrollRunnable = null; return; }
+                                if (ownInsert) {
+                                    rvm.stopScroll();
+                                } else if (++tries <= 12) {
+                                    rvm.postDelayed(this, 40);
+                                    return;
+                                } else {
+                                    pendingAutoScrollRunnable = null;
+                                    return;
+                                }
+                            }
+                            pendingAutoScrollRunnable = null;
+                            smoothScrollToBottomWhatsAppStyle(pagingAdapter.getItemCount() - 1);
+                        }
                     };
                     binding.rvMessages.post(pendingAutoScrollRunnable);
                     pendingNewMsgCount = 0;
@@ -3525,6 +3581,15 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // replay, same as before.
         final boolean[] pagesReadyForReveal = {false};
         pagingAdapter.addOnPagesUpdatedListener(() -> {
+            // v1409: window reached the newest message -> back to normal bottom behaviour.
+            if ((openWindowed || scrollToEndPending)
+                    && currentKeysetSource != null && currentKeysetSource.isAtTail()) {
+                openWindowed = false;
+                if (scrollToEndPending && pagingAdapter.getItemCount() > 0) {
+                    scrollToEndPending = false;
+                    binding.rvMessages.scrollToPosition(pagingAdapter.getItemCount() - 1);
+                }
+            }
             if (!pagesReadyForReveal[0] && pagingAdapter.getItemCount() > 0) {
                 pagesReadyForReveal[0] = true;
                 startPostponedContentTransition();
@@ -3742,6 +3807,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (!LastMessagesCache.getInstance().has(chatId)) return; // nothing to seed — cold open, no shortcut
         java.util.List<Message> cached = LastMessagesCache.getInstance().get(chatId);
         if (cached.isEmpty()) return;
+        // v1408: every cached row is unread -> the divider is above them. Seeding would flash the bottom, then jump.
+        final long seedBoundary = unreadBoundaryTs();
+        final Long oldestCached = cached.get(0).timestamp;
+        if (seedBoundary > 0L && oldestCached != null && oldestCached > seedBoundary) return;
         seededFromCache = true;
         final int[] unreadN = new int[1];
         // v1406: getter (not the raw field, which is still -1 on a cold open): the seed now carries the same divider
@@ -3769,7 +3838,30 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * in-memory count-cache from the previous fix, which is now removed.
      */
     private void attachFreshBottomAnchoredPager() {
+        final long boundary = unreadBoundaryTs();
+        long unread = unreadHintExtra();
+        if (unread < 0L) unread = openRowsAfterBoundary;
+        if (OPEN_AT_BOUNDARY_WINDOW && boundary > 0L && unread > OPEN_WINDOW_AFTER) {
+            openWindowed = true;
+            openWindowPending = true;
+            openWindowAfterRows = OPEN_WINDOW_AFTER;
+            openWindowUnread = (int) Math.min(Integer.MAX_VALUE, unread);
+            attachPagerWithKey(new com.callx.app.db.paging.MessageCursor(boundary, ""));
+            return;
+        }
         attachPagerWithKey(null);
+    }
+
+    /** v1408: leave the unread window and show the newest messages (send / back-to-latest). */
+    private boolean exitOpenWindow() {
+        if (!openWindowed) return false;
+        openWindowed = false;
+        openWindowPending = false;
+        userTouchedList = true;
+        isUserAtBottom = true;
+        scrollToEndPending = true;
+        attachPagerWithKey(null);
+        return true;
     }
 
     /**
@@ -3801,6 +3893,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     com.callx.app.db.paging.MessageKeysetPagingSource src =
                             new com.callx.app.db.paging.MessageKeysetPagingSource(
                                     db.messageDao(), chatId, PAGE_SIZE);
+                    src.setModelMapper(ChatActivity::entityToModel);
                     // FIX: carry the previous generation's last-known anchor
                     // forward — see MessageKeysetPagingSource#lastKnownAnchor's
                     // doc. Without this, back-to-back sends (e.g. an image
@@ -3853,6 +3946,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     // reanchorPagingToBottom() below, or from any other
                     // invalidation path) — always keep the reference pointed
                     // at whichever instance is actually live right now.
+                    if (openWindowPending) { // first generation of a windowed open/jump; must follow the seeding
+                        openWindowPending = false;
+                        src.setOpenWindow(OPEN_WINDOW_BEFORE, openWindowAfterRows);
+                    }
                     currentKeysetSource = src;
                     return src;
                 }
@@ -3862,13 +3959,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 pagingData -> {
                     PagingDateLabels.refresh(); // once per Paging generation (throttled), not per item
                     PagingData<Message> mapped =
-                            PagingDataTransforms.map(pagingData, ioExecutor, ChatActivity::entityToModel);
+                            PagingDataTransforms.map(pagingData, DIRECT_EXECUTOR, ChatActivity::pagedModel);
                     // Insert date separators as synthetic Message rows (type="date_separator").
                     // insertSeparators() is called with (before, after):
                     //   • before=null  → after is first item → always insert a date chip above it.
                     //   • after=null   → before is last item  → no chip needed at the end.
                     //   • both non-null → insert chip only when they belong to different days.
-                    PagingData<Message> withDates = PagingDataTransforms.insertSeparators(mapped, ioExecutor,
+                    PagingData<Message> withDates = PagingDataTransforms.insertSeparators(mapped, DIRECT_EXECUTOR,
                             (before, after) -> {
                                 if (after == null) return null; // end of list — no separator needed
                                 // PERF: per-message day key is memoized (computed once at model build);
@@ -3894,7 +3991,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     // PERF: no unread at open (the common case) -> once the open burst window is
                     // over, later Paging generations skip this whole transform pass.
                     if (boundary <= 0L || !unreadDividerPossible()) return withDates;
-                    return PagingDataTransforms.insertSeparators(withDates, ioExecutor,
+                    return PagingDataTransforms.insertSeparators(withDates, DIRECT_EXECUTOR,
                             (before, after) -> {
                                 if (before == null || after == null) return null;
                                 Long beforeTs = before.sepDayKey != Long.MIN_VALUE // date-separator row (no string compare)
@@ -4742,10 +4839,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         scheduleWriteFlush();
     }
 
+    /** v1419: uptime of the last Room flush — an event after an idle gap is flushed at once (leading edge). */
+    private long lastRoomFlushUptimeMs = 0L;
+    private static final long WRITE_FLUSH_IDLE_GAP_MS = 150L;
+
     private void scheduleWriteFlush() {
         if (writeFlushScheduled) return;
         writeFlushScheduled = true;
-        writeFlushHandler.postDelayed(writeFlushRunnable, WRITE_FLUSH_DEBOUNCE_MS);
+        // v1419: a single incoming message after a quiet period no longer waits the 30 ms debounce; only bursts
+        // (and the chat-open backlog, which is not "rendered" yet) are still batched into one transaction.
+        final boolean idle = initialScrollDone && firstPageRendered
+                && android.os.SystemClock.uptimeMillis() - lastRoomFlushUptimeMs >= WRITE_FLUSH_IDLE_GAP_MS;
+        writeFlushHandler.postDelayed(writeFlushRunnable, idle ? 0L : WRITE_FLUSH_DEBOUNCE_MS);
     }
 
     /**
@@ -4779,6 +4884,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      */
     private void flushPendingRoomWrites(@Nullable Runnable afterCommit) {
         writeFlushScheduled = false;
+        lastRoomFlushUptimeMs = android.os.SystemClock.uptimeMillis();
         if (pendingUpserts.isEmpty() && pendingRemovals.isEmpty() && pendingReadIds.isEmpty()) {
             if (afterCommit != null) afterCommit.run();
             return;
@@ -4811,6 +4917,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // a half-written message and never performs two refreshes for one send.
         boolean willRefresh = pendingStructuralPagingRefresh && severPagingIfAtBottom();
         pendingStructuralPagingRefresh = false;
+        // v1419: a small batch of new messages while the reader sits at the bottom refreshes paging at once
+        // (like our own send already does) instead of waiting another PAGING_REFRESH_DEBOUNCE_MS (50 ms).
+        final boolean fastRefresh = willRefresh && isUserAtBottom && !openWindowed && initialScrollDone
+                && removalsSnapshot.isEmpty() && upsertsSnapshot.size() <= 3;
 
         safeIoExecute(() -> {
             java.util.List<MessageEntity> entities = new java.util.ArrayList<>(upsertsSnapshot.size());
@@ -4823,6 +4933,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 }
             }
 
+            if (fastRefresh) fastNextPagingRefresh = true;
             if (willRefresh) reanchorPagingToBottom();
             if (afterCommit != null) runOnUiThread(afterCommit);
         });
@@ -4933,7 +5044,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // in view on first layout. We only reset the indicator/state here.
         pendingNewMsgCount = 0;
         hideNewMessagesIndicator();
-        isUserAtBottom = true;
+        isUserAtBottom = !openWindowed; // windowed open starts mid-history
         if (unreadPhaseDeadlineMs == 0L) {
             unreadPhaseDeadlineMs = android.os.SystemClock.uptimeMillis() + UNREAD_PHASE_MS;
         }
@@ -4953,9 +5064,22 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     /** v1406: the divider needs hint+1 rows in the first Paging window (unread rows + the last seen one); the 45-row
      *  default silently dropped the divider/anchor for bigger unread blocks. Only the null-key open REFRESH honours
      *  initialLoadSize (see MessageKeysetPagingSource), so later refreshes stay as small as before. */
-    private static final int UNREAD_INITIAL_LOAD_CAP = 200;
+    /** v1407: rows newer than the last-seen boundary, for opens without a hint. Main thread only. */
+    private long openRowsAfterBoundary = 0L;
+    private static final int UNREAD_INITIAL_LOAD_CAP = 400; // same span as the anchor scan
+    /** v1408, EXPERIMENTAL, off until device-tested: open a big unread block with only the rows around the boundary. */
+    private static final boolean OPEN_AT_BOUNDARY_WINDOW = false;
+    private static final int OPEN_WINDOW_BEFORE = 15;
+    private static final int OPEN_WINDOW_AFTER = 45;
+    private static final int JUMP_WINDOW_AFTER = 30;
+    private int openWindowAfterRows;
+    private boolean scrollToEndPending;
+    private boolean openWindowed;
+    private boolean openWindowPending;
+    private int openWindowUnread;
     private int pagingInitialLoad() {
-        final long hint = unreadHintExtra();
+        long hint = unreadHintExtra();
+        if (hint < 0L) hint = openRowsAfterBoundary; // notification / deep link: counted from Room in onDbReady()
         if (hint <= 0L) return PAGING_INITIAL_LOAD;
         return (int) Math.min(UNREAD_INITIAL_LOAD_CAP, Math.max(PAGING_INITIAL_LOAD, hint + 20L));
     }
@@ -5065,6 +5189,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         return false;
     }
 
+    private boolean insertedRowsContainDivider(int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (pagingAdapter.peek(i) == UNREAD_DIVIDER_ROW) return true;
+        }
+        return false;
+    }
+
     private void postUnreadAnchor() {
         if (binding == null) return;
         if (unreadAnchorRunnable == null) unreadAnchorRunnable = this::applyUnreadAnchorIfNeeded;
@@ -5100,6 +5231,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
         if (divPos < 0) return; // boundary not loaded (yet) — phase stays open for the burst
         if (n == 0) return;
+        if (openWindowed) n = openWindowUnread; // only part of the unread block is loaded
         unreadAnchorApplied = true;
         pagingAdapter.setUnreadDividerCount(n, divPos);
         RecyclerView.LayoutManager lm = binding.rvMessages.getLayoutManager();
@@ -5137,6 +5269,44 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * batch landed beyond the pre-layout window), LinearSmoothScroller still
      * handles it correctly, just without the exact-pixel precision.
      */
+    /** v1417: final safety net — after a reveal / padding change the newest row must end ABOVE the input stack. */
+    private final Runnable tailSnapRunnable = this::snapTailClearOfInputStack;
+
+    private void scheduleTailSnap(long delayMs) {
+        if (binding == null) return;
+        binding.rvMessages.removeCallbacks(tailSnapRunnable);
+        binding.rvMessages.postDelayed(tailSnapRunnable, delayMs);
+    }
+
+    private void snapTailClearOfInputStack() {
+        if (binding == null || isFinishing() || isDestroyed()) return;
+        if (!isUserAtBottom || isUserTouchOnMessages || pagingAdapter == null) return;
+        final RecyclerView rv = binding.rvMessages;
+        if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+            rv.postDelayed(tailSnapRunnable, 60);
+            return;
+        }
+        final RecyclerView.LayoutManager rawLm = rv.getLayoutManager();
+        final int n = pagingAdapter.getItemCount();
+        if (!(rawLm instanceof LinearLayoutManager) || n <= 0) return;
+        final LinearLayoutManager lm = (LinearLayoutManager) rawLm;
+        final android.view.View last = lm.findViewByPosition(n - 1);
+        if (last == null) return;
+        final int over = lm.getDecoratedBottom(last) - (rv.getHeight() - rv.getPaddingBottom());
+        if (over > 0) rv.scrollBy(0, over);
+    }
+
+    /** v1417: cached voice-recording strip (was findViewById on the whole tree every keyboard-animation frame). */
+    private android.view.View voiceStripView;
+
+    private android.view.View voiceStrip() {
+        if (voiceStripView == null && binding != null && binding.stubVoiceRecordingStrip != null
+                && binding.stubVoiceRecordingStrip.getParent() == null) {
+            voiceStripView = binding.getRoot().findViewById(R.id.ll_voice_recording_strip);
+        }
+        return voiceStripView;
+    }
+
     private void smoothScrollToBottomWhatsAppStyle(int targetPosition) {
         if (binding == null || targetPosition < 0) return;
         RecyclerView rv = binding.rvMessages;
@@ -5152,8 +5322,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             int duration = (int) Math.max(WHATSAPP_REVEAL_MIN_DURATION_MS,
                     Math.min(WHATSAPP_REVEAL_MAX_DURATION_MS, dy * WHATSAPP_REVEAL_MS_PER_PIXEL));
             rv.smoothScrollBy(0, dy, WHATSAPP_REVEAL_INTERPOLATOR, duration);
+            scheduleTailSnap(duration + 60);
             return;
         }
+        scheduleTailSnap(WHATSAPP_REVEAL_MAX_DURATION_MS + 120);
         LinearSmoothScroller scroller = new LinearSmoothScroller(this) {
             @Override protected int getVerticalSnapPreference() {
                 return LinearSmoothScroller.SNAP_TO_END;
@@ -5280,6 +5452,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         return PagingDateLabels.displayLabel(timestamp);
     }
 
+    private static Message pagedModel(MessageEntity e) {
+        final Object model = e.uiModel;
+        return model != null ? (Message) model : entityToModel(e);
+    }
+
     static Message entityToModel(MessageEntity e) {
         // PERF (item 3): skip the full field-copy + JSON re-parse + Canvas
         // precompute below entirely when this exact message hasn't actually
@@ -5358,8 +5535,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     .precomputeReplyLayoutIfPossible(
                             m.replyToSenderName,
                             m.replyToText,
-                            (m.replyToMediaUrl != null && !m.replyToMediaUrl.isEmpty())
-                                    || (m.replyToThumbBase64 != null && !m.replyToThumbBase64.isEmpty()));
+                            com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                                    .replyHasThumbSrc(m.replyToMediaUrl, m.replyToThumbBase64));   // v1411: same rule as the adapter
         }
         // PERF: off-thread waveform-mask precompute — mirrors the text
         // precompute above one layer further down (actual pixels, not a
@@ -7344,6 +7521,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (binding == null || pagingAdapter == null) return;
         // Animated show (was instant VISIBLE + alpha 1).
         MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
+        // v1409: load only the rows around the target (was up to 400 after it when tapped from the bottom).
+        openWindowed = true;
+        openWindowPending = true;
+        openWindowAfterRows = JUMP_WINDOW_AFTER;
+        scrollToEndPending = false;
+        userTouchedList = true;
+        isUserAtBottom = false;
         attachPagerWithKey(new com.callx.app.db.paging.MessageCursor(anchorTimestamp, anchorId));
         final kotlin.jvm.functions.Function0<kotlin.Unit>[] listenerHolder = new kotlin.jvm.functions.Function0[1];
         listenerHolder[0] = () -> {
@@ -7461,7 +7645,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // PERF (v905): inflate the lazy reply-bar stub while the app is idle, so the first
         // swipe-to-reply doesn't pay for the inflate in the release frame. It stays GONE.
         binding.rvMessages.postDelayed(() -> android.os.Looper.myQueue().addIdleHandler(() -> {
-            if (!isFinishing() && !isDestroyed() && binding != null) ensureReplyBarViews();
+            if (!isFinishing() && !isDestroyed() && binding != null) {
+                ensureReplyBarViews();
+                handler.prewarm(binding.rvMessages); // v1409: no addView + layout on the first touch
+            }
             return false;
         }), 1200L);
     }
@@ -7899,7 +8086,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         binding.fabBackToLatest.setOnClickListener(v -> {
             pendingNewMsgCount = 0;
             hideNewMessagesIndicator();
-            int last = pagingAdapter.getItemCount() - 1;
+            int last = exitOpenWindow() ? -1 : pagingAdapter.getItemCount() - 1;
             if (last >= 0) {
                 // scrollToPositionWithOffset(pos, 0) anchors the target item flush at the
                 // top of the viewport instantly — no animation, no jank, no mid-scroll
@@ -7916,7 +8103,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             binding.tvNewMessagesIndicator.setOnClickListener(v -> {
                 pendingNewMsgCount = 0;
                 hideNewMessagesIndicator();
-                int last = pagingAdapter.getItemCount() - 1;
+                int last = exitOpenWindow() ? -1 : pagingAdapter.getItemCount() - 1;
                 if (last >= 0) {
                     ((LinearLayoutManager) binding.rvMessages.getLayoutManager())
                             .scrollToPositionWithOffset(last, 0);
@@ -7948,6 +8135,91 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      *   chip lift          = same as FAB (chip sits bottom-right, FAB stays centred)
      * Both are horizontally centred (layout_gravity in XML), so they form one tidy column.
      */
+    /** Extra px the floating strips are lifted above their XML baseline (see anchorScrollIndicatorsToInputStack). */
+    private int inputStackExtraLiftPx = 0;
+
+    /** Lift (px) currently applied to the FAB / new-messages chip above the input stack. */
+    private float fabLiftPx = 0f;
+    /** Keyboard shift (px) currently applied by the fast IME path (0 outside a keyboard animation). */
+    private int imeShiftPx = 0;
+
+    /**
+     * v1415: keyboard open/close without per-frame relayout. While the keyboard animates, the bottom-anchored
+     * content (list, input stack, FAB/chip, strips) is moved with translationY only; the real padding change
+     * (one relayout) happens once at the start (closing) or end (opening) — see
+     * ImmersiveModeUtils.applyImeBottomPaddingAnimated(View, ImeShiftHost). Falls back to the per-frame padding
+     * path whenever something that is NOT shifted could visibly disagree with the layout (wallpaper, shimmer,
+     * empty-chat state, list not shown yet).
+     */
+    private final com.callx.app.utils.ImmersiveModeUtils.ImeShiftHost imeShiftHost =
+            new com.callx.app.utils.ImmersiveModeUtils.ImeShiftHost() {
+                @Override public boolean canShift() {
+                    if (binding == null || isFinishing() || isDestroyed()) return false;
+                    if (binding.rvMessages.getVisibility() != View.VISIBLE) return false;
+                    if (binding.shimmerContainer != null && binding.shimmerContainer.getVisibility() == View.VISIBLE) return false;
+                    final View root = binding.getRoot();
+                    // v1418: views come from the binding / a one-time cache instead of 2 findViewById per keyboard animation.
+                    final View wall = binding.ivChatWallpaper;
+                    if (wall != null && wall.getVisibility() == View.VISIBLE && !wallpaperPinnedForShift(root, wall)) return false;
+                    if (emptyChatView == null && binding.stubEmptyChat != null
+                            && binding.stubEmptyChat.getParent() == null) {
+                        emptyChatView = root.findViewById(R.id.ll_empty_chat);
+                    }
+                    return emptyChatView == null || emptyChatView.getVisibility() != View.VISIBLE;
+                }
+                @Override public void onShift(int shiftPx) { applyImeShift(shiftPx); }
+            };
+
+    /** v1418: lazily found once the empty-chat ViewStub has been inflated (see canShift). */
+    private View emptyChatView;
+
+    /**
+     * v1418: the wallpaper used to force the slow per-frame keyboard path (it is match_parent inside the padded root,
+     * so the keyboard's final padding would re-scale its centerCrop). With a FIXED height equal to the keyboard-closed
+     * size it ignores the padding change (the root clips it to the padded area), so the translate-only path is safe.
+     * The first keyboard animation after the wallpaper appears pins it (one same-size relayout) and still takes the
+     * old path; later ones are fast. A stale pin (rotation / insets change) is detected while the keyboard is closed.
+     */
+    private boolean wallpaperPinnedForShift(View root, View wall) {
+        final androidx.core.view.WindowInsetsCompat wi = androidx.core.view.ViewCompat.getRootWindowInsets(root);
+        final boolean imeOpen = wi != null && wi.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime());
+        final android.view.ViewGroup.LayoutParams lp = wall.getLayoutParams();
+        if (lp == null) return false;
+        if (!imeOpen) {
+            final int restH = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom();
+            if (restH <= 0) return false;
+            if (lp.height == android.view.ViewGroup.LayoutParams.MATCH_PARENT) {
+                if (wall.getHeight() != restH) return false;
+                lp.height = restH;
+                wall.setLayoutParams(lp);
+                return false;                       // pinned now; this animation keeps the old path
+            }
+            if (lp.height != restH) {                // stale pin: back to match_parent, re-pin next time
+                lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+                wall.setLayoutParams(lp);
+                return false;
+            }
+            return true;
+        }
+        return lp.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+    }
+
+    private void applyImeShift(int shiftPx) {
+        if (binding == null) return;
+        imeShiftPx = shiftPx;
+        final float s = -shiftPx;
+        binding.rvMessages.setTranslationY(s);
+        binding.llFloatingBottomStack.setTranslationY(s);
+        binding.fabBackToLatest.setTranslationY(-fabLiftPx + s);
+        if (binding.tvNewMessagesIndicator != null) binding.tvNewMessagesIndicator.setTranslationY(-fabLiftPx + s);
+        final float strip = -inputStackExtraLiftPx + s;
+        if (binding.llTypingStrip != null) binding.llTypingStrip.setTranslationY(strip);
+        if (binding.llLiveTypingPreview != null) binding.llLiveTypingPreview.setTranslationY(strip);
+        final View voice = voiceStrip();
+        if (voice != null) voice.setTranslationY(strip);
+    }
+
+
     private void anchorScrollIndicatorsToInputStack() {
         final View stack = binding.llFloatingBottomStack;
         final View fab   = binding.fabBackToLatest;
@@ -7961,18 +8233,45 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // RenderNode property: no measure, no layout, no display-list re-record — the GPU just
         // draws the same recorded view at a new offset. The XML bottom margins are therefore 0
         // (the views sit at the very bottom) and the translation lifts them above the stack.
+        // v1414 FIX (messages hiding behind the input bar): rv_messages used to keep a FIXED 76dp bottom
+        // padding while the stack is wrap_content and grows with multi-line text / reply bar / pending media /
+        // link preview / block banner / char counter — so the newest bubbles slid UNDER the capsule. The list's
+        // bottom padding (and the typing / live-typing / voice strips that sit above the stack) now follow the
+        // stack's REAL height. LinearLayoutManager (stackFromEnd) already keeps the bottom item pinned when its
+        // available space changes, so no extra scroll call is needed. Runs only when the HEIGHT changes.
+        final View rv = binding.rvMessages;
+        final int baseLiftPx = dp(76);                       // the old fixed XML value = single-row stack + gap
         final Runnable apply = () -> {
             if (binding == null) return;
             int stackH = stack.getHeight();
             if (stackH <= 0) return; // not laid out yet — views are INVISIBLE anyway
             float fabLift = stackH + dp(12);
-            fab.setTranslationY(-fabLift);
+            fabLiftPx = fabLift;
+            fab.setTranslationY(-fabLift - imeShiftPx);
             if (chip != null) {
                 // Chip lives at the bottom-RIGHT (layout_gravity bottom|end) on the same row
                 // as the FAB; it only needs the same lift above the input stack.
-                chip.setTranslationY(-fabLift);
+                chip.setTranslationY(-fabLift - imeShiftPx);
             }
+            final int wantPad = Math.max(baseLiftPx, stackH + dp(6));
+            if (rv != null && rv.getPaddingBottom() != wantPad) {
+                rv.setPadding(rv.getPaddingLeft(), rv.getPaddingTop(), rv.getPaddingRight(), wantPad);
+                if (isUserAtBottom) scheduleTailSnap(0);   // v1417: keep the newest row clear of the resized stack
+            }
+            // Strips whose XML bottom margin is the old fixed 76dp/126dp: lift only by the EXTRA height
+            // (translationY = no layout pass, same trick as the FAB above).
+            inputStackExtraLiftPx = wantPad - baseLiftPx;
+            final float lift = -inputStackExtraLiftPx - imeShiftPx;
+            if (binding.llTypingStrip != null) binding.llTypingStrip.setTranslationY(lift);
+            if (binding.llLiveTypingPreview != null) binding.llLiveTypingPreview.setTranslationY(lift);
+            final View voice = voiceStrip();
+            if (voice != null) voice.setTranslationY(lift);
         };
+        if (binding.stubVoiceRecordingStrip != null) {
+            // Lazily inflated strip (see layout_voice_recording_strip): give it the current lift the moment it appears.
+            binding.stubVoiceRecordingStrip.setOnInflateListener(
+                    (s, inflated) -> { voiceStripView = inflated; inflated.setTranslationY(-inputStackExtraLiftPx - imeShiftPx); });
+        }
 
         stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             // Only the HEIGHT matters; ignore pure position shifts (keyboard open/close).
@@ -7987,7 +8286,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (rv.getLayoutManager() == null) return;
         int total   = pagingAdapter.getItemCount();
         boolean atBottom = (lastVis >= total - 3);
-        isUserAtBottom = atBottom;
+        isUserAtBottom = atBottom && !openWindowed; // window end is not the chat's end
         if (atBottom) {
             if (unreadDividerInserted && !unreadDividerRetired) maybeRetireUnreadDivider(rv);
             if (!historyPrependInProgress) {

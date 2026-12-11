@@ -3168,3 +3168,12 @@ HSPLcom/callx/app/db/dao/ScheduledMessageDao;->**(**)**
 HSPLcom/callx/app/conversation/controllers/RecentMediaThumbLoader**;->**(**)**
 Lcom/callx/app/conversation/controllers/AttachMediaExecutors;
 HSPLcom/callx/app/chat/ui/ChatIconBarView;->onTouchEvent(Landroid/view/MotionEvent;)Z
+HSPLcom/callx/app/utils/ImmersiveModeUtils;->applyImeBottomPaddingAnimated(Landroid/view/View;)V
+HSPLcom/callx/app/utils/ImmersiveModeUtils;->applyImeBottomPaddingAnimated(Landroid/view/View;Lcom/callx/app/utils/ImmersiveModeUtils$ImeShiftHost;)V
+HSPLcom/callx/app/conversation/ChatActivity;->anchorScrollIndicatorsToInputStack()V
+HSPLcom/callx/app/conversation/ChatActivity;->applyImeShift(I)V
+HSPLcom/callx/app/utils/E2EEncryptionManager;->encrypt(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+HSPLcom/callx/app/utils/E2EEncryptionManager;->loadSession(Ljava/lang/String;)Lcom/callx/app/utils/E2EEncryptionManager$Session;
+HSPLcom/callx/app/utils/E2EEncryptionManager;->saveSession(Ljava/lang/String;Lcom/callx/app/utils/E2EEncryptionManager$Session;)V
+HSPLcom/callx/app/utils/E2EEncryptionManager$Session;->copy()Lcom/callx/app/utils/E2EEncryptionManager$Session;
+HSPLcom/callx/app/utils/E2EEncryptionManager;->takeRatchetKeyPair()Ljava/security/KeyPair;

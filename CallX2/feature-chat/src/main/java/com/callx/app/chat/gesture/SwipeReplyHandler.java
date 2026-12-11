@@ -781,6 +781,11 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
         }
     }
 
+    /** v1409: build the overlay at idle time instead of on the first ACTION_DOWN. */
+    public void prewarm(@NonNull RecyclerView rv) {
+        ensureOverlay(rv);
+    }
+
     /** Adds the overlay once per RecyclerView. Never called from a draw pass. */
     private void ensureOverlay(@NonNull RecyclerView rv) {
         if (overlay != null && overlayRv == rv && overlay.getParent() != null) return;

@@ -1543,6 +1543,53 @@ public class MessageBubbleCanvasView extends View {
     // text column width by REPLY_THUMB_SIZE_DP + margins.
     private static volatile int sLastKnownReplyWidthNoThumb = -1;
     private static volatile int sLastKnownReplyWidthWithThumb = -1;
+    private static volatile int[] sReplySeedCols;   // v1412: see the seed block below
+
+    static {
+        // v1411 PERF: seed the reply text-column widths at class-load, exactly like sLastKnownMaxTextWidth above.
+        // They used to stay -1 until a real reply bubble was measured, so on the FIRST chat open of a process
+        // precomputeReplyLayoutIfPossible() silently no-opped and every visible reply strip built its two
+        // StaticLayouts on the main thread inside onMeasure(). Same formula as the reply branch of onMeasure():
+        //   colW = maxTextWidth - bar - 2*padH [- thumb - 2*thumbMargin].
+        // Declared AFTER the two fields on purpose: their "= -1" initializers would otherwise overwrite the seed.
+        // A mismatch (group avatar gutter, split-screen) only means a cache-key miss -> the old synchronous build.
+        try {
+            final int mtw = sLastKnownMaxTextWidth;
+            if (mtw > 0) {
+                final float d = android.content.res.Resources.getSystem().getDisplayMetrics().density;
+                final int bar = Math.round(REPLY_BAR_WIDTH_DP * d);
+                final int padH = Math.round(REPLY_PADDING_H_DP * d);
+                final int thumb = Math.round(REPLY_THUMB_SIZE_DP * d);
+                final int thumbM = Math.round(REPLY_THUMB_MARGIN_DP * d);
+                sLastKnownReplyWidthNoThumb = Math.max(1, mtw - bar - padH * 2);
+                sLastKnownReplyWidthWithThumb = Math.max(1, mtw - bar - padH * 2 - thumb - thumbM * 2);
+                // v1412: group chats measure received bubbles with the avatar gutter taken off and sent bubbles
+                // without it, so the self-calibrated widths above flap between the two. These are the fixed,
+                // non-flapping columns used by precomputeReplyLayoutForGroupIfPossible():
+                // {noThumb, noThumb+gutter, withThumb, withThumb+gutter}.
+                final int gut = Math.round((GROUP_AVATAR_SIZE_DP + GROUP_AVATAR_GAP_DP) * d);
+                final int noT = Math.max(1, mtw - bar - padH * 2);
+                final int wT = Math.max(1, mtw - bar - padH * 2 - thumb - thumbM * 2);
+                sReplySeedCols = new int[] {
+                        noT, Math.max(1, mtw - gut - bar - padH * 2),
+                        wT,  Math.max(1, mtw - gut - bar - padH * 2 - thumb - thumbM * 2) };
+            }
+        } catch (Exception ignored) {
+            // stay -1: precompute simply waits for the first measured reply bubble, as before
+        }
+    }
+
+    /**
+     * v1411: single source of truth for "does this reply reserve a thumbnail slot" — MUST match the adapter's
+     * replyHasThumbSrc (an E2E-encrypted base64 thumb is NOT drawable, so it must not count). Used by the
+     * background precompute so its width variant (with/without thumb) equals the one onMeasure() will ask for.
+     */
+    public static boolean replyHasThumbSrc(@Nullable String mediaUrl, @Nullable String thumbBase64) {
+        if (mediaUrl != null && !mediaUrl.isEmpty()) return true;
+        return thumbBase64 != null && !thumbBase64.isEmpty()
+                && !com.callx.app.utils.E2EEncryptionManager.isEncrypted(thumbBase64)
+                && !com.callx.app.utils.GroupE2EManager.isEncrypted(thumbBase64);
+    }
 
     /**
      * Call off the UI thread (see entityToModel()/PagingDataTransforms.map
@@ -1563,6 +1610,42 @@ public class MessageBubbleCanvasView extends View {
         synchronized (sReplyLayoutCacheLock) {
             sReplyLayoutCache.put(key, built);
         }
+    }
+
+    /** v1412: builds + caches one reply layout pair for (sender, text, width) unless it is already cached. */
+    private static void putReplyLayoutIfAbsent(String sender, String text, int width) {
+        if (width <= 0) return;
+        final String key = replyCacheKey(sender, text, width);
+        synchronized (sReplyLayoutCacheLock) {
+            if (sReplyLayoutCache.containsKey(key)) return;
+        }
+        final CachedReplyLayout built = buildReplyLayoutPair(sender, text, width);
+        if (built == null) return;
+        synchronized (sReplyLayoutCacheLock) {
+            sReplyLayoutCache.put(key, built);
+        }
+    }
+
+    /**
+     * v1412: group-chat variant of precomputeReplyLayoutIfPossible(). A group row's text width depends on whether
+     * the bubble carries the sender-avatar gutter (received) or not (sent), and the single self-calibrated width
+     * flaps between the two, so the plain precompute often targets the wrong one. Here BOTH columns are baked
+     * (plus the currently calibrated one, e.g. split-screen). The cache key carries the width, so a layout that
+     * is not the one onMeasure() asks for is simply never used. Call off the UI thread.
+     */
+    public static void precomputeReplyLayoutForGroupIfPossible(String senderName, String text, boolean hasThumb) {
+        if (text == null || text.isEmpty()) return;
+        final String sender = senderName != null ? senderName : "";
+        final int[] cols = sReplySeedCols;
+        int a = -1, b = -1;
+        if (cols != null) {
+            a = hasThumb ? cols[2] : cols[0];
+            b = hasThumb ? cols[3] : cols[1];
+        }
+        final int cal = hasThumb ? sLastKnownReplyWidthWithThumb : sLastKnownReplyWidthNoThumb;
+        putReplyLayoutIfAbsent(sender, text, a);
+        if (b != a) putReplyLayoutIfAbsent(sender, text, b);
+        if (cal != a && cal != b) putReplyLayoutIfAbsent(sender, text, cal);
     }
 
     private static String replyCacheKey(String sender, String text, int width) {
@@ -2125,18 +2208,22 @@ public class MessageBubbleCanvasView extends View {
     String replyText = "";
     Bitmap replyThumb;
 
-    final Paint replyBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    final Paint replyBarPaint = new Paint();
-    final TextPaint replySenderPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    final TextPaint replyTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    // v1410 PERF: the reply paints are allocated lazily on the FIRST setReply() of this view (most bubbles
+    // never carry a reply, so a pooled holder no longer pays 4 Paint + Matrix + shader-paint allocations).
+    // Every reader below is guarded by hasReply, which is only ever set after ensureReplyPaints().
+    Paint replyBgPaint;
+    Paint replyBarPaint;
+    TextPaint replySenderPaint;
+    TextPaint replyTextPaint;
     final Rect replyThumbSrcRect = new Rect();
     final RectF replyThumbDstRect = new RectF();
-    final android.graphics.Path replyThumbClipPath = new android.graphics.Path();
     android.graphics.BitmapShader replyThumbShader;
     Bitmap replyThumbShaderBmp;
     final RectF replyThumbSrcRectF = new RectF();
-    final android.graphics.Matrix replyThumbShaderMatrix = new android.graphics.Matrix();
-    final Paint replyThumbShaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    android.graphics.Matrix replyThumbShaderMatrix;   // lazy: only thumb replies need it
+    Paint replyThumbShaderPaint;                      // lazy: only thumb replies need it
+    // v1410 PERF: shader matrix (crop->dst) only changes with the bitmap or the thumb slot geometry.
+    private boolean replyShaderMatrixValid = false;
     // ── Reply decorations (status-reply polish) ──
     /** Reserve the 44dp thumbnail slot even before the bitmap has decoded (no layout jump on arrival). */
     boolean replyReserveSlot = false;
@@ -2159,7 +2246,6 @@ public class MessageBubbleCanvasView extends View {
     TextPaint replyExpiredPaint;
 
     private boolean hasThumbSlot() { return replyThumb != null || replyReserveSlot; }
-    final Paint replyThumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
     // ── Big story/reel-reaction emoji badge (Instagram-style) ─────────
     // Set via setBigReactionEmoji() whenever this bubble is a "You
@@ -3559,8 +3645,7 @@ public class MessageBubbleCanvasView extends View {
         if (thumbLeft != geomL || thumbTop != geomT || thumbSize != geomS || tr != geomR) {
             geomL = thumbLeft; geomT = thumbTop; geomS = thumbSize; geomR = tr;
             replyThumbDstRect.set(thumbLeft, thumbTop, thumbLeft + thumbSize, thumbTop + thumbSize);
-            replyThumbClipPath.rewind();
-            replyThumbClipPath.addRoundRect(replyThumbDstRect, tr, tr, android.graphics.Path.Direction.CW);
+            replyShaderMatrixValid = false;   // v1410: dst rect moved -> shader matrix must be rebuilt
             replyPlayPathValid = false;
         }
     }
@@ -4468,9 +4553,7 @@ public class MessageBubbleCanvasView extends View {
         footerPaint.setTextSize(spToPx(FOOTER_TEXT_SP));
         footerPaint.getFontMetrics(footerFmScratch);   // PERF: size is fixed -> metrics computed once, not per draw/anchor
         footerDropPx = FOOTER_INLINE_DROP_DP * density;
-        replySenderPaint.setTextSize(spToPx(REPLY_SENDER_SIZE_SP));
-        replySenderPaint.setFakeBoldText(true);
-        replyTextPaint.setTextSize(spToPx(REPLY_TEXT_SIZE_SP));
+        // v1410: reply paint text sizes are set in ensureReplyPaints() (lazy).
         mediaPillBgPaint.setColor(MEDIA_PILL_BG);
         mediaPillTextPaint.setColor(MEDIA_PILL_TEXT);
         mediaPillTextPaint.setTextSize(spToPx(FOOTER_TEXT_SP));
@@ -7861,6 +7944,7 @@ public class MessageBubbleCanvasView extends View {
         }
         final boolean fadeIn = this.hasReply && this.replyThumb == null && thumb != null
                 && this.replyReserveSlot && isAttachedToWindow();
+        ensureReplyPaints();   // v1410: lazy paints, must exist before hasReply flips
         this.hasReply = true;
         this.replySenderName = sn;
         this.replyText = tx;
@@ -8850,6 +8934,19 @@ public class MessageBubbleCanvasView extends View {
 
     // v829: received-side colors resolved once per night-mode state (was 2 ContextCompat.getColor per bind).
     private static int sRcvBrand, sRcvText, sRcvNightKey = -1;
+    /** v1410: allocates + configures the reply paints once, on the first reply bound to this view. */
+    private void ensureReplyPaints() {
+        if (replyBgPaint != null) return;
+        replyBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        replyBarPaint = new Paint();
+        replySenderPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        replyTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        replySenderPaint.setTextSize(spToPx(REPLY_SENDER_SIZE_SP));
+        replySenderPaint.setFakeBoldText(true);
+        replyTextPaint.setTextSize(spToPx(REPLY_TEXT_SIZE_SP));
+        replyColorsKey = Integer.MIN_VALUE;   // force the colour pass: the paints are brand new
+    }
+
     private int replyColorsKey = -1; // 0/1 sent, | night<<1 ; skips the 5 setColor calls on same-state rebinds
 
     private void resolveReplyColors(Context ctx) {
@@ -8868,19 +8965,24 @@ public class MessageBubbleCanvasView extends View {
         replyColorsKey = key;
         // v928: when the user picked a custom bubble colour every overlay colour is derived from it
         // (contrast-safe); with the default theme these all return the original constants unchanged.
+        final boolean replyPaints = replyBgPaint != null;   // v1410: false until the first reply is bound
         if (sent) {
-            replyBgPaint.setColor(com.callx.app.utils.BubbleColorStore.replyBg(true, SENT_REPLY_BG));
-            replyBarPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, SENT_REPLY_BAR));
-            replySenderPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, SENT_REPLY_SENDER));
-            replyTextPaint.setColor(com.callx.app.utils.BubbleColorStore.replyText(true, SENT_REPLY_TEXT));
+            if (replyPaints) {
+                replyBgPaint.setColor(com.callx.app.utils.BubbleColorStore.replyBg(true, SENT_REPLY_BG));
+                replyBarPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, SENT_REPLY_BAR));
+                replySenderPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, SENT_REPLY_SENDER));
+                replyTextPaint.setColor(com.callx.app.utils.BubbleColorStore.replyText(true, SENT_REPLY_TEXT));
+            }
             // bg_reply_preview_sent — same #33000000 6dp-radius card background the
             // link-preview card reuses (see LINK_PREVIEW_* constants doc).
             linkCardBgPaint.setColor(com.callx.app.utils.BubbleColorStore.linkCardBg(true, SENT_REPLY_BG));
         } else {
-            replyBgPaint.setColor(com.callx.app.utils.BubbleColorStore.replyBg(false, RECEIVED_REPLY_BG));
-            replyBarPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(false, sRcvBrand));
-            replySenderPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(false, sRcvBrand));
-            replyTextPaint.setColor(com.callx.app.utils.BubbleColorStore.replyText(false, sRcvText));
+            if (replyPaints) {
+                replyBgPaint.setColor(com.callx.app.utils.BubbleColorStore.replyBg(false, RECEIVED_REPLY_BG));
+                replyBarPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(false, sRcvBrand));
+                replySenderPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(false, sRcvBrand));
+                replyTextPaint.setColor(com.callx.app.utils.BubbleColorStore.replyText(false, sRcvText));
+            }
             // bg_reply_preview_received — same #22000000 card background.
             linkCardBgPaint.setColor(com.callx.app.utils.BubbleColorStore.linkCardBg(false, RECEIVED_REPLY_BG));
         }
@@ -12131,27 +12233,35 @@ public class MessageBubbleCanvasView extends View {
             if (thumbLeft != geomL || thumbTop != geomT || thumbSize != geomS || tr != geomR) {
                 geomL = thumbLeft; geomT = thumbTop; geomS = thumbSize; geomR = tr;
                 replyThumbDstRect.set(thumbLeft, thumbTop, thumbLeft + thumbSize, thumbTop + thumbSize);
-                replyThumbClipPath.rewind();
-                replyThumbClipPath.addRoundRect(replyThumbDstRect, tr, tr, android.graphics.Path.Direction.CW);
+                replyShaderMatrixValid = false;   // v1410: dst rect moved -> shader matrix must be rebuilt
                 replyPlayPathValid = false;
             }
             if (replyThumb != null) {
-                // Center-crop to a square so non-square bitmaps are not stretched.
-                int bw = replyThumb.getWidth(), bh = replyThumb.getHeight();
-                int side = Math.min(bw, bh);
-                int sx = (bw - side) / 2, sy = (bh - side) / 2;
-                replyThumbSrcRect.set(sx, sy, sx + side, sy + side);
                 // PERF: BitmapShader + drawRoundRect instead of clipPath (no clip-stack/stencil work).
+                if (replyThumbShaderPaint == null) {   // v1410: lazy, only thumb replies
+                    replyThumbShaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                    replyThumbShaderMatrix = new android.graphics.Matrix();
+                }
                 if (replyThumbShader == null || replyThumbShaderBmp != replyThumb) {
                     replyThumbShader = new android.graphics.BitmapShader(replyThumb,
                             android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
                     replyThumbShaderBmp = replyThumb;
                     replyThumbShaderPaint.setShader(replyThumbShader);
+                    replyShaderMatrixValid = false;
                 }
-                replyThumbSrcRectF.set(replyThumbSrcRect);
-                replyThumbShaderMatrix.setRectToRect(replyThumbSrcRectF, replyThumbDstRect,
-                        android.graphics.Matrix.ScaleToFit.FILL);
-                replyThumbShader.setLocalMatrix(replyThumbShaderMatrix);
+                // v1410 PERF: crop rect + matrix + setLocalMatrix only when the bitmap or the slot changed
+                // (was: every record pass). Center-crop to a square so non-square bitmaps are not stretched.
+                if (!replyShaderMatrixValid) {
+                    int bw = replyThumb.getWidth(), bh = replyThumb.getHeight();
+                    int side = Math.min(bw, bh);
+                    int sx = (bw - side) / 2, sy = (bh - side) / 2;
+                    replyThumbSrcRect.set(sx, sy, sx + side, sy + side);
+                    replyThumbSrcRectF.set(replyThumbSrcRect);
+                    replyThumbShaderMatrix.setRectToRect(replyThumbSrcRectF, replyThumbDstRect,
+                            android.graphics.Matrix.ScaleToFit.FILL);
+                    replyThumbShader.setLocalMatrix(replyThumbShaderMatrix);
+                    replyShaderMatrixValid = true;
+                }
                 final boolean fading = replyThumbAlpha < 1f;
                 replyThumbShaderPaint.setAlpha(fading ? Math.round(255f * replyThumbAlpha) : 255);
                 canvas.drawRoundRect(replyThumbDstRect, tr, tr, replyThumbShaderPaint);

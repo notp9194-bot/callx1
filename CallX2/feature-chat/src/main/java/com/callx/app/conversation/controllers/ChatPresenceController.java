@@ -194,7 +194,8 @@ public class ChatPresenceController {
         final android.os.Handler h = MAIN_H;
         final Runnable batch2 = () -> {
             if (released) return;
-            watchPartnerTypingReplyTarget();
+            // v1413: the reply-target glow listener is no longer attached on every open — it is driven by the
+            // typing watcher (setReplyTargetWatchActive), because the glow only exists while the partner types.
             watchPartnerInChatScreen();
         };
         final Runnable batch3 = () -> {
@@ -366,7 +367,28 @@ public class ChatPresenceController {
             }
             lastPartnerTypingState = typing;
             if (typing) showTypingStrip(); else hideTypingStrip();
+            setReplyTargetWatchActive(typing);   // v1413: listener only while the partner is typing
         });
+    }
+
+    /**
+     * v1413 PERF: chatTypingReply/{chat}/{partner} is only ever non-null while the partner is typing with a reply
+     * bar open, so listening to it on every chat open is a listener + initial read that is idle ~always. Attach it
+     * when typing starts (the initial snapshot delivers the current target), drop it + clear the glow when it ends.
+     * ChatPresenceRepo keeps the shared listener warm for its grace window, so typing flapping stays cheap.
+     */
+    private void setReplyTargetWatchActive(boolean active) {
+        if (active) {
+            if (typingReplyUnsub == null && !released) watchPartnerTypingReplyTarget();
+            return;
+        }
+        if (typingReplyUnsub != null) { typingReplyUnsub.run(); typingReplyUnsub = null; }
+        if (lastPartnerReplyTargetId != null) {
+            lastPartnerReplyTargetId = null;
+            if (delegate.getPagingAdapter() != null) {
+                delegate.getPagingAdapter().setReplyTargetMessageIds(java.util.Collections.emptySet());
+            }
+        }
     }
 
     /** Call from the Activity's onPause(). Stops the dots loop (the strip

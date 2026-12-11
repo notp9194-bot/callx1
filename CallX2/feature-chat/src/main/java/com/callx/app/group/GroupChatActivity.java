@@ -1799,20 +1799,23 @@ public class GroupChatActivity extends AppCompatActivity
             @Override public Message get(int index) { return pagingAdapter.peek(index); }
             @Override public int size() { return pagingAdapter.getItemCount(); }
         };
-        new com.callx.app.chat.gesture.SwipeReplyHandler(this,
+        final com.callx.app.chat.gesture.SwipeReplyHandler swipeHandler = new com.callx.app.chat.gesture.SwipeReplyHandler(this,
                         swipeMessages,
                         currentUid,
                         (message, adapterPosition) -> {
                             com.callx.app.chat.analytics.ReplyAnalyticsTracker.get()
                                     .onSwipeAttempt(GroupChatActivity.this, 100f);
                             startReply(message);
-                        }).setGate(this::canSwipeReplyNow)
-                .attachTo(binding.rvMessages);
+                        }).setGate(this::canSwipeReplyNow);
+        swipeHandler.attachTo(binding.rvMessages);
 
         // PERF (v905): inflate the lazy reply-bar stub while the app is idle, so the first
         // swipe-to-reply doesn't pay for the inflate in the release frame. It stays GONE.
         binding.rvMessages.postDelayed(() -> android.os.Looper.myQueue().addIdleHandler(() -> {
-            if (!isFinishing() && !isDestroyed() && binding != null) ensureReplyBarViews();
+            if (!isFinishing() && !isDestroyed() && binding != null) {
+                ensureReplyBarViews();
+                swipeHandler.prewarm(binding.rvMessages); // v1412: no addView + layout on the first touch (parity with 1:1)
+            }
             return false;
         }), 1200L);
         // v819: TalkBack / switch-access "Reply" action on every replyable row (same rules as swipe).
@@ -2877,11 +2880,11 @@ public class GroupChatActivity extends AppCompatActivity
         // PERF ADV: same reply-preview precompute as 1:1 ChatActivity.
         if (m.replyToText != null && !m.replyToText.isEmpty()) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                    .precomputeReplyLayoutIfPossible(
+                    .precomputeReplyLayoutForGroupIfPossible(   // v1412: avatar-gutter aware
                             m.replyToSenderName,
                             m.replyToText,
-                            (m.replyToMediaUrl != null && !m.replyToMediaUrl.isEmpty())
-                                    || (m.replyToThumbBase64 != null && !m.replyToThumbBase64.isEmpty()));
+                            com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                                    .replyHasThumbSrc(m.replyToMediaUrl, m.replyToThumbBase64));   // v1411: same rule as the adapter
         }
         // PERF: off-thread waveform-mask precompute — same idea/safety
         // contract as 1:1 ChatActivity's entityToModel(). Group chat uses
@@ -5022,6 +5025,7 @@ public class GroupChatActivity extends AppCompatActivity
                 if (typingScratch.equals(typingNames)) return;
                 typingNames.clear();
                 typingNames.putAll(typingScratch);
+                setReplyTargetWatchActive(!typingNames.isEmpty());   // v1413: glow listener only while someone types
                 refreshSubtitle();
                 refreshTypingStrip();
             }
@@ -5046,8 +5050,23 @@ public class GroupChatActivity extends AppCompatActivity
             }
             @Override public void onCancelled(@NonNull DatabaseError e) {}
         };
-        typingReplyRef.addValueEventListener(typingReplyListener);
+        // v1413 PERF: NOT attached here any more — the node is only non-empty while somebody types into a reply bar,
+        // so setReplyTargetWatchActive() attaches it from the typing listener above and drops it when typing stops.
         subtitleHandler.post(subtitleTick);
+    }
+
+    private boolean typingReplyAttached;
+
+    /** v1413: attach/detach the per-message "being replied to" glow listener; detaching also clears the glow. */
+    private void setReplyTargetWatchActive(boolean active) {
+        if (typingReplyRef == null || typingReplyListener == null || active == typingReplyAttached) return;
+        typingReplyAttached = active;
+        if (active) {
+            typingReplyRef.addValueEventListener(typingReplyListener);
+        } else {
+            typingReplyRef.removeEventListener(typingReplyListener);
+            if (pagingAdapter != null) pagingAdapter.setReplyTargetMessageIds(java.util.Collections.emptySet());
+        }
     }
 
     /** v1129: one members child -> diff name/role into the live maps. Untouched member = 2 map lookups. */

@@ -37,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -208,6 +209,32 @@ public class E2EEncryptionManager {
         return partnerLocks.computeIfAbsent(partnerUid, k -> new Object());
     }
 
+    // ── v1416 send-path speed ─────────────────────────────────────────────────────────────────────────────
+    // sessionPrefs is EncryptedSharedPreferences: EVERY getString() decrypts (AES-SIV key + AES-GCM value via
+    // Keystore-backed Tink) and every putString() encrypts — and encrypt() used to do one of each, plus a JSON
+    // parse and 3 KeyFactory EC key decodes, ON THE MAIN THREAD on every single send tap (before the bubble
+    // shows). Now:
+    //  * sessionCache holds the last known state of each session as an immutable snapshot; loadSession() hands
+    //    out a private COPY (so a decrypt that mutates a session and then fails still can't corrupt the cache,
+    //    same as when every load re-parsed prefs);
+    //  * saveSession() updates the cache at once and persists to the encrypted prefs on a single background
+    //    thread (latest snapshot per partner wins);
+    //  * the next DH-ratchet key pair is pre-generated off the main thread (see takeRatchetKeyPair()).
+    private final java.util.concurrent.ConcurrentHashMap<String, Session> sessionCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, Session> pendingSessionPersist =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** Orders background persists against removals (evict / clear), so a stale write can never resurrect a session. */
+    private final Object sessionPersistLock = new Object();
+    private final ExecutorService sessionIo = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "e2e-session-io");
+        t.setPriority(Thread.NORM_PRIORITY + 1);
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicReference<KeyPair> spareRatchetKey = new AtomicReference<>();
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     public interface SetupCallback {
         void onComplete(boolean success);
     }
@@ -224,7 +251,7 @@ public class E2EEncryptionManager {
         this.sentCachePrefs = openEncryptedPrefs(SENT_CACHE_PREFS);
         this.recvCachePrefs = openEncryptedPrefs(RECV_CACHE_PREFS);
         ensureIdentityAndPreKeysExist();
-
+        refillRatchetKeyAsync();
     }
 
     public static E2EEncryptionManager getInstance(Context ctx) {
@@ -259,6 +286,22 @@ public class E2EEncryptionManager {
         KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
         kpg.initialize(new ECGenParameterSpec("secp256r1"));
         return kpg.generateKeyPair();
+    }
+
+    /** Ephemeral DH-ratchet key pair: a pre-generated one if ready (no keygen on the caller's thread), else fresh. */
+    private KeyPair takeRatchetKeyPair() throws Exception {
+        KeyPair k = spareRatchetKey.getAndSet(null);
+        refillRatchetKeyAsync();
+        return k != null ? k : genEcKeyPair();
+    }
+
+    private void refillRatchetKeyAsync() {
+        if (spareRatchetKey.get() != null) return;
+        executor.execute(() -> {
+            try {
+                if (spareRatchetKey.get() == null) spareRatchetKey.compareAndSet(null, genEcKeyPair());
+            } catch (Exception ignored) { /* next takeRatchetKeyPair() simply generates inline */ }
+        });
     }
 
     private void ensureIdentityAndPreKeysExist() {
@@ -410,7 +453,7 @@ public class E2EEncryptionManager {
 
     /** Removes our local session with {@code partnerUid} so the next {@link #ensureSession} starts a fresh X3DH handshake. */
     private void clearSession(String partnerUid) {
-        sessionPrefs.edit().remove("session_" + partnerUid).apply();
+        removeSessionNow(partnerUid);
     }
 
     /**
@@ -630,7 +673,7 @@ public class E2EEncryptionManager {
             if (s.sendChainKey == null) {
                 // Direction changed since our last send (or this is our first
                 // send after receiving) — perform a fresh DH ratchet step.
-                KeyPair newRatchet = genEcKeyPair();
+                KeyPair newRatchet = takeRatchetKeyPair();
                 byte[] dhOut = ecdh(newRatchet.getPrivate(), s.dhRemotePub);
                 byte[][] rkAndCk = kdfRootKey(s.rootKey, dhOut);
                 s.rootKey = rkAndCk[0];
@@ -648,7 +691,7 @@ public class E2EEncryptionManager {
             int n = s.ns++;
 
             byte[] iv = new byte[GCM_IV_LEN];
-            new SecureRandom().nextBytes(iv);
+            SECURE_RANDOM.nextBytes(iv);
             byte[] padded = padPlaintext(plaintext.getBytes(StandardCharsets.UTF_8));
             byte[] ciphertext = aesGcmEncrypt(messageKey, iv, padded);
 
@@ -1086,7 +1129,7 @@ public class E2EEncryptionManager {
 
     /** Drop the session with a partner (e.g. "Reset security code") — next message re-runs X3DH. */
     public void evictSharedKey(String partnerUid) {
-        sessionPrefs.edit().remove("session_" + partnerUid).apply();
+        removeSessionNow(partnerUid);
     }
 
     /**
@@ -1139,7 +1182,11 @@ public class E2EEncryptionManager {
     /** Wipe everything on logout. */
     public void clearAllKeys() {
         identityPrefs.edit().clear().apply();
-        sessionPrefs.edit().clear().apply();
+        synchronized (sessionPersistLock) {
+            sessionCache.clear();
+            pendingSessionPersist.clear();
+            sessionPrefs.edit().clear().apply();
+        }
         sentCachePrefs.edit().clear().apply();
         recvCachePrefs.edit().clear().apply();
     }
@@ -1163,14 +1210,44 @@ public class E2EEncryptionManager {
         /** The partner's identity public key this session was established against — lets us tell a genuine re-key (partner reinstalled) apart from a stale replay of an old handshake message. Null for sessions saved before this field existed. */
         String remoteIdentityPub;
         Map<String, byte[]> skippedKeys = new LinkedHashMap<>();
+
+        /** Deep copy of everything mutable (byte[] + skipped-key map); EC key objects are immutable, shared by reference. */
+        Session copy() {
+            Session c = new Session();
+            c.rootKey = rootKey == null ? null : rootKey.clone();
+            c.sendChainKey = sendChainKey == null ? null : sendChainKey.clone();
+            c.recvChainKey = recvChainKey == null ? null : recvChainKey.clone();
+            c.dhSelfPriv = dhSelfPriv; c.dhSelfPub = dhSelfPub; c.dhRemotePub = dhRemotePub;
+            c.ns = ns; c.nr = nr; c.pn = pn;
+            c.handshakeAcked = handshakeAcked;
+            c.pendingIdentityPub = pendingIdentityPub;
+            c.pendingSpkId = pendingSpkId;
+            c.pendingOpkId = pendingOpkId;
+            c.remoteIdentityPub = remoteIdentityPub;
+            for (Map.Entry<String, byte[]> e : skippedKeys.entrySet()) {
+                c.skippedKeys.put(e.getKey(), e.getValue() == null ? null : e.getValue().clone());
+            }
+            return c;
+        }
     }
 
     private boolean hasSession(String partnerUid) {
-        return sessionPrefs.contains("session_" + partnerUid);
+        return sessionCache.containsKey(partnerUid) || sessionPrefs.contains("session_" + partnerUid);
+    }
+
+    /** Removes a session from cache, pending writes AND prefs, ordered against the background persister. */
+    private void removeSessionNow(String partnerUid) {
+        synchronized (sessionPersistLock) {
+            sessionCache.remove(partnerUid);
+            pendingSessionPersist.remove(partnerUid);
+            sessionPrefs.edit().remove("session_" + partnerUid).apply();
+        }
     }
 
     @Nullable
     private Session loadSession(String partnerUid) {
+        final Session cached = sessionCache.get(partnerUid);
+        if (cached != null) return cached.copy();           // v1416: no prefs decrypt, no JSON, no KeyFactory
         String raw = sessionPrefs.getString("session_" + partnerUid, null);
         if (raw == null) return null;
         try {
@@ -1196,6 +1273,7 @@ public class E2EEncryptionManager {
                     s.skippedKeys.put(k, Base64.decode(skipped.getString(k), Base64.NO_WRAP));
                 }
             }
+            sessionCache.putIfAbsent(partnerUid, s.copy());
             return s;
         } catch (Exception e) {
             Log.e(TAG, "loadSession corrupted for " + partnerUid + " — resetting session", e);
@@ -1204,6 +1282,28 @@ public class E2EEncryptionManager {
     }
 
     private void saveSession(String partnerUid, Session s) throws Exception {
+        // v1416: publish to the in-memory cache right away (all later loads see it), serialize + encrypt-to-prefs
+        // on the background thread. Latest snapshot per partner wins; a removal in between cancels the write.
+        final Session snap = s.copy();
+        sessionCache.put(partnerUid, snap);
+        pendingSessionPersist.put(partnerUid, snap);
+        sessionIo.execute(() -> persistSessionNow(partnerUid));
+    }
+
+    private void persistSessionNow(String partnerUid) {
+        synchronized (sessionPersistLock) {
+            final Session snap = pendingSessionPersist.remove(partnerUid);
+            if (snap == null) return;                              // already persisted by an earlier task / removed
+            if (sessionCache.get(partnerUid) != snap) return;      // removed or superseded (its own task follows)
+            try {
+                writeSessionToPrefs(partnerUid, snap);
+            } catch (Exception e) {
+                Log.e(TAG, "persist session failed for " + partnerUid, e);
+            }
+        }
+    }
+
+    private void writeSessionToPrefs(String partnerUid, Session s) throws Exception {
         JSONObject o = new JSONObject();
         o.put("rk", b64(s.rootKey));
         if (s.sendChainKey != null) o.put("sck", b64(s.sendChainKey));
