@@ -106,18 +106,20 @@ public final class AttachSheetController {
             if (p != null) p.trim();
         }
     };
-    private final LifecycleEventObserver lifecycleObserver = (src, event) -> {
-        final AttachSheetPrewarmPool p = pool;
-        if (p == null) return;
-        if (event == Lifecycle.Event.ON_STOP && RecentMediaCache.lowEnd(activity)) p.trim();
-        else if (event == Lifecycle.Event.ON_START) p.rearm();
-    };
+    // Assigned in the constructor: a lambda field initializer cannot read the blank final `activity` (javac: "might not have been initialized").
+    private final LifecycleEventObserver lifecycleObserver;
 
     public AttachSheetController(@NonNull AppCompatActivity activity,
                                  @NonNull Supplier<ExecutorService> mediaExecutor,
                                  @NonNull AttachSheetRecentMediaBinder.Config config,
                                  @NonNull Host host) {
         this.activity = activity;
+        this.lifecycleObserver = (src, event) -> {
+            final AttachSheetPrewarmPool p = pool;
+            if (p == null) return;
+            if (event == Lifecycle.Event.ON_STOP && RecentMediaCache.lowEnd(this.activity)) p.trim();
+            else if (event == Lifecycle.Event.ON_START) p.rearm();
+        };
         this.executor = mediaExecutor;
         this.config = config;
         this.host = host;
