@@ -1836,10 +1836,6 @@ import com.callx.app.utils.AlertDialogStyler;
           }
           if (url == null || url.isEmpty()) return;
           try {
-              Glide.with(this).asBitmap().load(url)
-                      .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
-                      .priority(adjacent ? com.bumptech.glide.Priority.HIGH : com.bumptech.glide.Priority.NORMAL)
-                      .apply(imgBgOptions()).preload(); // same key as loadRootBackdrop()
               Glide.with(this).load(url)
                       .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
                       .priority(adjacent ? com.bumptech.glide.Priority.HIGH : com.bumptech.glide.Priority.NORMAL)
@@ -2287,14 +2283,12 @@ import com.callx.app.utils.AlertDialogStyler;
       /** Same blurred/dimmed copy as iv_status_bg, but spanning the WHOLE window (status bar,
        *  card gap, reply bar) so the area around the rounded card is color-matched, not flat dark. */
       private void loadRootBackdrop(final String url) {
-          if (binding.ivRootBg == null || url == null || url.isEmpty()) return;
-          binding.ivRootBg.setVisibility(View.VISIBLE);
-          binding.flStoryCard.setBackgroundColor(Color.TRANSPARENT); // let the blurred backdrop show through the card
-          Glide.with(this).asBitmap().load(url)
-               .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
-               .apply(imgBgOptions())
-               .transition(com.bumptech.glide.load.resource.bitmap.BitmapTransitionOptions.withCrossFade(150))
-               .into(binding.ivRootBg);
+          // Blur backdrop removed: no decode/blur pass, only the sharp photo inside its box.
+          if (binding.ivRootBg != null) {
+              binding.ivRootBg.setVisibility(View.GONE);
+              binding.ivRootBg.setImageDrawable(null);
+          }
+          binding.flStoryCard.setBackgroundColor(Color.BLACK);
       }
       // ── Instagram-style reposted story: the original story sits in a rounded 9:16 card (≈80% width)
       //    over the blurred backdrop, with the ORIGINAL owner's avatar + name on the card's top-left.
@@ -2965,6 +2959,7 @@ import com.callx.app.utils.AlertDialogStyler;
           int r = 0x3A, g = 0x3A, b = 0x3A;
           try {
               int[] rgb = sampleBackdropAt(cardX, cardY);
+              if (rgb == null) rgb = sampleDrawableAverage(binding.ivStatus);
               if (rgb == null) rgb = sampleDrawableAverage(binding.ivVideoPoster);
               if (rgb != null) { r = rgb[0]; g = rgb[1]; b = rgb[2]; }
           } catch (Exception ignored) { /* keep grey */ }
