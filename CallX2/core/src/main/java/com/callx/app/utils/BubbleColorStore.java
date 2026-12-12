@@ -58,6 +58,10 @@ public final class BubbleColorStore {
      */
     public static final int MEDIA_INSET_DEFAULT_DP = 4, MEDIA_INSET_MAX_DP = 8;
     public static int sMediaInsetDp = MEDIA_INSET_DEFAULT_DP;
+    /** v1427: bumped ONLY when the media gap changes (separate from the colour epochs, so text/audio/file rows never repaint for a gap change). */
+    public static int sInsetEpoch = 0;
+    /** v1430: bumped ONLY by an explicit user Apply that changed the gap (never by the cold-start load) — gates the chat scroll-anchor pin. */
+    public static int sInsetApplyEpoch = 0;
 
     /**
      * Call with the current {@code Configuration.uiMode} wherever it may have changed (Application /
@@ -138,6 +142,7 @@ public final class BubbleColorStore {
             SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             setInternal(sp.getInt(K_SENT, 0), sp.getInt(K_RECV, 0));
             sMediaInsetDp = clampInset(sp.getInt(K_INSET, MEDIA_INSET_DEFAULT_DP));
+            if (sMediaInsetDp != MEDIA_INSET_DEFAULT_DP) sInsetEpoch++;   // v1427: a row measured before the load self-heals
             sRecent = parseRecent(sp.getString(K_RECENT, ""));
             sLoaded = true;
         }
@@ -175,8 +180,8 @@ public final class BubbleColorStore {
             sVersion++;
             if (sentChanged) { sVersionSent++; sEpochSent++; }
             if (recvChanged) sEpochRecv++;
-            if (insetChanged) { sEpochSent++; sEpochRecv++; }   // v1426: every row must pass the refresh guard once (media rows re-layout)
-            if (sentChanged || recvChanged || insetChanged) sEpoch++;   // nothing changed -> no row is touched at all
+            if (insetChanged) { sInsetEpoch++; sInsetApplyEpoch++; }   // v1427: media rows only (per-side colour epochs untouched)
+            if (sentChanged || recvChanged) sEpoch++;   // v1428: colour/theme epoch only — a gap change never touches non-media rows
         }
         // v932: in-memory state is already current (all readers use it); the disk write goes to one background
         // thread so Apply never touches SharedPreferences (getSharedPreferences / edit / apply) on main.

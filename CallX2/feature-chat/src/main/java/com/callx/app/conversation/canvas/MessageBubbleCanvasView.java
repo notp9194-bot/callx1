@@ -300,20 +300,20 @@ public class MessageBubbleCanvasView extends View {
 
     // ── v926 PERF: corner radii in px, computed once per density (not dp*density on every draw) ──
     private static float sCpxDensity = -1f, sCpxReply, sCpxMedia;
-    private static int sCpxInset = -1;   // v1426: media corner = bubble radius - media gap (concentric), so it follows the gap setting
+    private static int sCpxInsetEpoch = -1;   // v1426/27: media corner = bubble radius - media gap (concentric); keyed on the gap epoch
     static float replyCornerPx(float density) {
         if (density != sCpxDensity) refreshCornerPx(density);
         return sCpxReply;
     }
     static float mediaCornerPx(float density) {
-        if (density != sCpxDensity || sCpxInset != com.callx.app.utils.BubbleColorStore.sMediaInsetDp) refreshCornerPx(density);
+        if (density != sCpxDensity || sCpxInsetEpoch != com.callx.app.utils.BubbleColorStore.sInsetEpoch) refreshCornerPx(density);
         return sCpxMedia;
     }
     private static void refreshCornerPx(float density) {
         final int inset = com.callx.app.utils.BubbleColorStore.sMediaInsetDp;
         sCpxReply = REPLY_CORNER_RADIUS_DP * density;   // values first, key last: a racing reader
         sCpxMedia = Math.max(0f, CORNER_RADIUS_DP - inset) * density;   // only ever sees the same density's values
-        sCpxInset = inset;
+        sCpxInsetEpoch = com.callx.app.utils.BubbleColorStore.sInsetEpoch;
         sCpxDensity = density;
     }
 
@@ -2180,6 +2180,7 @@ public class MessageBubbleCanvasView extends View {
     // pool lazily instead of leaving stale colors baked in forever.
     private static float sBubblePoolDensity = -1f;
     private static int sBubblePoolSentColor = 0;
+    private int boundInsetEpoch = -1;                // v1427: per-view stamp of BubbleColorStore.sInsetEpoch (media rows only act on it)
     private int boundEpoch = -1;                      // v930: per-view stamp of BubbleColorStore.sEpoch (uiMode + colour version)
     private static int sBubblePoolEpoch = -1;     // v930: BubbleColorStore.sEpoch the pool was built for
     private static int sBubblePoolReceivedColor = 0;
@@ -8094,16 +8095,22 @@ public class MessageBubbleCanvasView extends View {
      * v929: bubble-colour-only refresh. A row already bound/refreshed at the current colour version
      * returns immediately (no paint writes, no invalidate); everything else takes the normal theme refresh.
      */
+    /** v1429: true for photo/video/album rows — the only rows whose height depends on the media gap. */
+    public boolean usesMediaGap() { return isMedia || isMediaGroup; }
+
     public void refreshBubbleColors() {
         com.callx.app.debug.BubblePerfStats.colorCall();
+        // v1427: media gap changed -> only photo/video/album rows re-measure (1 int compare; signature carries the gap). No repaint.
+        if (boundInsetEpoch != com.callx.app.utils.BubbleColorStore.sInsetEpoch) {
+            boundInsetEpoch = com.callx.app.utils.BubbleColorStore.sInsetEpoch;
+            if (isMedia || isMediaGroup) requestLayoutIfSizeChanged();
+        }
         if (boundEpoch == (sent ? com.callx.app.utils.BubbleColorStore.sEpochSent
                 : com.callx.app.utils.BubbleColorStore.sEpochRecv)) return;   // v931: per-side
         final long _cp = com.callx.app.debug.BubblePerfStats.t();
         android.os.Trace.beginSection("BubbleColor#refresh");
         try {
             refreshThemeColors();
-            // v1426: media gap changed -> only photo/video/album rows re-measure (signature carries the gap; text rows untouched)
-            if (isMedia || isMediaGroup) requestLayoutIfSizeChanged();
         } finally {
             android.os.Trace.endSection();
             if (_cp != 0L) com.callx.app.debug.BubblePerfStats.colorRefresh(System.nanoTime() - _cp);
@@ -9056,6 +9063,7 @@ public class MessageBubbleCanvasView extends View {
         // "this view's colours are current for that bubble-colour version" (see refreshBubbleColors()).
         boundEpoch = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent
                 : com.callx.app.utils.BubbleColorStore.sEpochRecv;   // v931: per-side stamp
+        boundInsetEpoch = com.callx.app.utils.BubbleColorStore.sInsetEpoch;   // v1427: bind measures with the current gap
         // v930/v931: ONE epoch compare (uiMode + colour version) + density; rebuild logic lives in ensureBubblePool().
         ensureBubblePool(ctx, density);
         final int sentColor = sBubblePoolSentColor;
@@ -9181,6 +9189,7 @@ public class MessageBubbleCanvasView extends View {
     }
 
     private void onMeasureInner(int widthMeasureSpec, int heightMeasureSpec) {
+        final int insetPx = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);   // v1427: read once per measure
         int parentWidth = MeasureSpec.getSize(widthMeasureSpec);
         // WhatsApp-style group-avatar column — reserved only for received
         // group messages (hasGroupSenderAvatar, set by
@@ -9449,7 +9458,7 @@ public class MessageBubbleCanvasView extends View {
             boolean mediaDrivesWidth = mediaW >= textDrivenContentWidth;
             bubbleContentWidth = Math.min(mediaDrivesWidth ? mediaW : textDrivenContentWidth, maxTextWidth);
             mediaWidthPad = mediaDrivesWidth
-                    ? Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density)
+                    ? insetPx
                     : hPad;
 
             // Captionless images get a tight WhatsApp-style margin around
@@ -9457,7 +9466,7 @@ public class MessageBubbleCanvasView extends View {
             // media margin plus the caption+footer block below (footer
             // overlay is skipped when there's a caption — see onDraw —
             // matching the text-bubble footer placement).
-            int mediaTightVPad = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
+            int mediaTightVPad = insetPx;
             final int voiceStripH = hasVoiceStrip() ? Math.round(VOICE_STRIP_HEIGHT_DP * density)
                     : (hasFooterStrip() ? Math.round(MEDIA_FOOTER_STRIP_DP * density) : 0);
             bubbleHeight = headH + replyGap + mediaTightVPad + mediaH + voiceStripH + mediaTightVPad + captionBlockHeight;
@@ -9909,7 +9918,7 @@ public class MessageBubbleCanvasView extends View {
             // media (MEDIA_TIGHT_INSET_DP) on left/right/top (+bottom when
             // captionless) instead of the 12dp/8dp text-style padding. Caption
             // + footer keep the normal hPad (see MediaGroupRenderer).
-            final int groupTight = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
+            final int groupTight = insetPx;
             final int groupTextW = Math.max(replyBoxContentWidth, groupCaptionWidth);
             final boolean groupDrivesWidth = groupTextW <= 0
                     || gridW + groupTight * 2 >= groupTextW + hPad * 2;
@@ -10349,7 +10358,7 @@ public class MessageBubbleCanvasView extends View {
             // fill that extra width so it doesn't look randomly narrow
             // inside its own bubble).
             int mediaPadH = mediaWidthPad >= 0 ? mediaWidthPad : hPad;
-            int mediaPadV = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
+            int mediaPadV = insetPx;
             int mediaLeft = bubbleLeft + mediaPadH;
             int mediaWidthAvailable = bubbleWidth - mediaPadH * 2;
             int mediaWActual = Math.max(mediaW, mediaWidthAvailable);
@@ -10484,7 +10493,7 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (isMediaGroup) {
-            final int groupTightL = Math.round(com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density);
+            final int groupTightL = insetPx;
             float gridTop = bubbleTop + headH + replyGap + groupTightL;
             layoutGroupCells(bubbleLeft + groupTightL, gridTop);
             // groupContentRect is just the grid's own bounds — the caption

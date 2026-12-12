@@ -4052,8 +4052,23 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (binding == null || isFinishing() || isDestroyed()) return;
         if (pendingPagingRefreshRunnable == null) {
             pendingPagingRefreshRunnable = () -> {
+                final Runnable self = pendingPagingRefreshRunnable;
                 pendingPagingRefreshRunnable = null;
                 if (isFinishing() || isDestroyed()) return;
+                // v1430: never swap the Paging generation under the user's finger. A refresh that lands mid-drag/fling
+                // re-anchors the stackFromEnd list and the list "snaps" to the bottom. Wait for idle (bounded, so a long
+                // fling can't starve a live update); the refresh is just a coalesced invalidate(), so waiting loses nothing.
+                if (self != null && binding != null
+                        && binding.rvMessages.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) {
+                    final long now = android.os.SystemClock.uptimeMillis();
+                    if (pagingRefreshDeferStartMs == 0L) pagingRefreshDeferStartMs = now;
+                    if (now - pagingRefreshDeferStartMs < PAGING_REFRESH_MAX_DEFER_MS) {
+                        pendingPagingRefreshRunnable = self;
+                        binding.rvMessages.postDelayed(self, PAGING_REFRESH_DEFER_POLL_MS);
+                        return;
+                    }
+                }
+                pagingRefreshDeferStartMs = 0L;
                 com.callx.app.db.paging.MessageKeysetPagingSource src = currentKeysetSource;
                 if (com.callx.app.core.BuildConfig.DEBUG) {
                     com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
@@ -5074,6 +5089,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private static final int JUMP_WINDOW_AFTER = 30;
     private int openWindowAfterRows;
     private boolean scrollToEndPending;
+    /** v1430: first moment a Paging refresh was held back because the list was being scrolled (0 = not deferring). */
+    private long pagingRefreshDeferStartMs = 0L;
+    private static final long PAGING_REFRESH_DEFER_POLL_MS = 48L;
+    private static final long PAGING_REFRESH_MAX_DEFER_MS = 900L;
     private boolean openWindowed;
     private boolean openWindowPending;
     private int openWindowUnread;

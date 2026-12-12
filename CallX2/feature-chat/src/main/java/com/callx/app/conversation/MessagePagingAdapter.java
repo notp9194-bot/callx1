@@ -3776,12 +3776,52 @@ public class MessagePagingAdapter
     }
 
     /** v929: user applied new bubble colours — repaint only visible rows that are not yet on this colour version. */
+    private int lastInsetEpochSeen = com.callx.app.utils.BubbleColorStore.sInsetEpoch;   // v1428
+    private int lastInsetApplyEpochSeen = com.callx.app.utils.BubbleColorStore.sInsetApplyEpoch;   // v1430
+
+    private static void pinAnchorForInsetChange(RecyclerView rv) {
+        final RecyclerView.LayoutManager lm = rv.getLayoutManager();
+        if (!(lm instanceof androidx.recyclerview.widget.LinearLayoutManager)) return;
+        final androidx.recyclerview.widget.LinearLayoutManager llm = (androidx.recyclerview.widget.LinearLayoutManager) lm;
+        final boolean rev = llm.getReverseLayout();
+        final int pos = rev ? llm.findFirstVisibleItemPosition() : llm.findLastVisibleItemPosition();
+        if (pos == RecyclerView.NO_POSITION) return;
+        final View v = llm.findViewByPosition(pos);
+        if (v == null) return;
+        final int offset = rev ? (rv.getHeight() - rv.getPaddingBottom() - v.getBottom())   // start edge = bottom when reversed
+                               : (v.getTop() - rv.getPaddingTop());
+        llm.scrollToPositionWithOffset(pos, offset);
+    }
+
     public void notifyBubbleColorChanged() {
         // v933: no notifyItemRangeChanged (no RecyclerView change dispatch / layout pass): refresh the attached
         // holders directly. Cached off-screen holders self-heal in onViewAttachedToWindow via colorEpoch.
         final RecyclerView rv = attachedRecyclerView;
         if (rv == null) { notifyVisibleRangeChanged(PAYLOAD_BUBBLE_COLOR, 0); return; }
         final int ep = com.callx.app.utils.BubbleColorStore.sEpoch;
+        final int iep = com.callx.app.utils.BubbleColorStore.sInsetEpoch;
+        // v1428: the media gap changed -> photo rows change height. Pin the bottom-most visible row (chat is stackFromEnd)
+        // to its current screen offset BEFORE the relayout, so the conversation doesn't slide under the user's thumb.
+        // scrollToPositionWithOffset only records a pending anchor (no extra layout pass); it is consumed by the one
+        // layout pass the row relayouts already cause. Once per Apply.
+        if (iep != lastInsetEpochSeen) {
+            lastInsetEpochSeen = iep;
+            // v1430: pin ONLY for a real user Apply (not the cold-start settings load) and only while the list is idle, so the
+            // chat-open path keeps its zero-programmatic-scroll rule and a drag/fling is never hijacked.
+            final int aep = com.callx.app.utils.BubbleColorStore.sInsetApplyEpoch;
+            final boolean userApplied = aep != lastInsetApplyEpochSeen;
+            lastInsetApplyEpochSeen = aep;
+            // v1429: pin only if a visible row will really change height (no media on screen -> no extra layout pass at all)
+            if (userApplied && rv.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+                for (int i = 0, c = rv.getChildCount(); i < c; i++) {
+                    final RecyclerView.ViewHolder vh0 = rv.getChildViewHolder(rv.getChildAt(i));
+                    if (vh0 instanceof VH && ((VH) vh0).canvasView != null && ((VH) vh0).canvasView.usesMediaGap()) {
+                        pinAnchorForInsetChange(rv);
+                        break;
+                    }
+                }
+            }
+        }
         final long _d0 = com.callx.app.debug.BubblePerfStats.t();
         int _rows = 0;
         final int n = rv.getChildCount();
@@ -3789,12 +3829,16 @@ public class MessagePagingAdapter
             final RecyclerView.ViewHolder vh = rv.getChildViewHolder(rv.getChildAt(i));
             if (!(vh instanceof VH)) continue;
             final VH h = (VH) vh;
-            if (h.colorEpoch == ep) continue;
-            h.colorEpoch = ep;
-            _rows++;
             if (h.canvasView != null) {
-                h.canvasView.refreshBubbleColors();   // per-side int compare; repaints only the changed side
+                if (h.colorEpoch == ep && h.insetEpoch == iep) continue;
+                h.colorEpoch = ep;
+                h.insetEpoch = iep;
+                _rows++;
+                h.canvasView.refreshBubbleColors();   // per-side int compare; repaints only the changed side; media rows re-layout on a gap change
             } else {
+                if (h.colorEpoch == ep) continue;     // v1428: gap-only change -> date/system rows untouched
+                h.colorEpoch = ep;
+                _rows++;
                 final int pos = h.getBindingAdapterPosition();
                 if (pos != RecyclerView.NO_POSITION) onBindViewHolder(h, pos);
             }
@@ -6141,6 +6185,7 @@ public class MessagePagingAdapter
         if (!payloads.isEmpty() && (PAYLOAD_THEME.equals(payloads.get(0))
                 || PAYLOAD_BUBBLE_COLOR.equals(payloads.get(0)))) {
             h.colorEpoch = com.callx.app.utils.BubbleColorStore.sEpoch;   // v930
+            h.insetEpoch = com.callx.app.utils.BubbleColorStore.sInsetEpoch;
             Message m = getItem(position);
             if (m != null && h.canvasView != null) {
                 // Canvas bubbles can swap their theme paints/drawable without
@@ -6544,6 +6589,7 @@ public class MessagePagingAdapter
         android.os.Trace.beginSection("Msg#bind");
         try {
         h.colorEpoch = com.callx.app.utils.BubbleColorStore.sEpoch;   // v930: holder is current for this theme epoch
+        h.insetEpoch = com.callx.app.utils.BubbleColorStore.sInsetEpoch;   // v1428
         final long _sp = com.callx.app.debug.BubblePerfStats.t();
         Message m = getItem(position);
         if (m == null) {
@@ -14603,12 +14649,18 @@ public class MessagePagingAdapter
             }
         }
         final int ep = com.callx.app.utils.BubbleColorStore.sEpoch;
-        if (holder.colorEpoch == ep) return;
-        holder.colorEpoch = ep;
-        com.callx.app.debug.BubblePerfStats.colorAttachFix();
+        final int iep = com.callx.app.utils.BubbleColorStore.sInsetEpoch;
         if (holder.canvasView != null) {
+            if (holder.colorEpoch == ep && holder.insetEpoch == iep) return;
+            holder.colorEpoch = ep;
+            holder.insetEpoch = iep;
+            com.callx.app.debug.BubblePerfStats.colorAttachFix();
             holder.canvasView.refreshBubbleColors();
         } else {
+            // v1428: non-canvas rows (date / system chips) only care about colour/theme — a gap change is a no-op for them
+            if (holder.colorEpoch == ep) return;
+            holder.colorEpoch = ep;
+            com.callx.app.debug.BubblePerfStats.colorAttachFix();
             final int pos = holder.getBindingAdapterPosition();
             if (pos != RecyclerView.NO_POSITION) onBindViewHolder(holder, pos);
         }
@@ -15619,6 +15671,8 @@ public class MessagePagingAdapter
     static class VH extends RecyclerView.ViewHolder {
         /** v930: BubbleColorStore.sEpoch this holder's colours were last resolved for. */
         int colorEpoch = -1;
+        /** v1428: BubbleColorStore.sInsetEpoch this holder (canvas rows) last re-laid-out for. */
+        int insetEpoch = -1;
         /**
          * One Glide target instance can be re-armed for a holder slot. The
          * callback is deliberately detached before RequestManager.clear():
