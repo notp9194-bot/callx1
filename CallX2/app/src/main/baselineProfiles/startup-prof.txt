@@ -1,19 +1,19 @@
 # v803 approximate startup profile (subset of baseline-prof.txt: first-frame classes only).
 # Regenerate a measured one with: ./gradlew :macrobenchmark:generateBaselineProfile
+# v1436: R8 (dex-startup-optimization) parses this file strictly - NO wildcards (*, **) allowed, exact signatures only.
+# (wildcard rules caused ":app:minifyReleaseWithR8 FAILED - Unable to parse rule ... from ART profile").
 HSPLcom/callx/app/CallxApp;->onCreate()V
 HSPLcom/callx/app/CallxApp;->createChannels()V
 HSPLcom/callx/app/CallxApp;->registerForegroundTracking()V
 HSPLcom/callx/app/CallxApp;-><clinit>()V
 HSPLcom/callx/app/CallxApp;-><init>()V
 HSPLcom/callx/app/activities/MainActivity;->onCreate(Landroid/os/Bundle;)V
-HSPLcom/callx/app/activities/MainActivity;->on*(**)V
 HSPLcom/callx/app/db/AppDatabase;->getInstance(Landroid/content/Context;)Lcom/callx/app/db/AppDatabase;
 HSPLcom/callx/app/db/AppDatabase;-><clinit>()V
-HSPLcom/callx/app/chatlist/ChatsFragment;->onCreateView(**)Landroid/view/View;
+HSPLcom/callx/app/chatlist/ChatsFragment;->onCreateView(Landroid/view/LayoutInflater;Landroid/view/ViewGroup;Landroid/os/Bundle;)Landroid/view/View;
 HSPLcom/callx/app/chatlist/ChatListAdapter;->onCreateViewHolder(Landroid/view/ViewGroup;I)Landroidx/recyclerview/widget/RecyclerView$ViewHolder;
 HSPLcom/callx/app/chatlist/ChatListAdapter;->onBindViewHolder(Landroidx/recyclerview/widget/RecyclerView$ViewHolder;I)V
 HSPLcom/callx/app/chatlist/ChatListAdapter;->onBindViewHolder(Landroidx/recyclerview/widget/RecyclerView$ViewHolder;ILjava/util/List;)V
-HSPLcom/callx/app/chatlist/ChatListAdapter$VH;-><init>(**)V
 HSPLcom/callx/app/chatlist/canvas/ChatListNameTimeView;->onDraw(Landroid/graphics/Canvas;)V
 HSPLcom/callx/app/chatlist/canvas/ChatListLastMessageView;->onDraw(Landroid/graphics/Canvas;)V
 HSPLcom/callx/app/chatlist/canvas/ChatListUnreadBadgeView;->onDraw(Landroid/graphics/Canvas;)V
@@ -370,21 +370,4 @@ HPLcom/callx/app/db/dao/MessageDao;->applyBufferedChanges(Ljava/util/List;Ljava/
 #  interpreted for the first frames of the Chats tab. Wildcards close that gap for ONLY the packages that paint the first
 #  screen (Application → MainActivity → Chats list → chat row). Everything else stays on-demand (no install-size blow-up).
 # ══════════════════════════════════════════════════════════════════════
-HSPLcom/callx/app/databinding/ActivityMainBinding;->**(**)**
-HSPLcom/callx/app/chat/databinding/FragmentChatsBinding;->**(**)**
-HSPLcom/callx/app/chat/databinding/**;->inflate(**)**
-HSPLcom/callx/app/chat/databinding/**;->bind(**)**
-HSPLcom/callx/app/chatlist/**;->**(**)**
-HSPLcom/callx/app/chatlist/canvas/**;->**(**)**
-HSPLcom/callx/app/activities/MainActivity;->**(**)**
-HSPLcom/callx/app/activities/MainActivity$*;->**(**)**
-HSPLcom/callx/app/ui/NeonTheme;->**(**)**
-HSPLcom/callx/app/ui/DefaultDrawables;->**(**)**
-HSPLcom/callx/app/ui/NeonIconCache;->**(**)**
-HSPLcom/callx/app/utils/FastTime;->**(**)**
-HSPLcom/callx/app/utils/BubbleColorStore;->**(**)**
-HSPLcom/callx/app/cache/AvatarBinderCore;->**(**)**
-HSPLcom/callx/app/cache/AvatarColdStartQueue;->**(**)**
-Lcom/callx/app/chatlist/**;
-Lcom/callx/app/chatlist/canvas/**;
 Lcom/callx/app/activities/MainActivity;
