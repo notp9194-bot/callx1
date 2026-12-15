@@ -53,3 +53,15 @@ subprojects {
         if (t.name.startsWith('verify') && t.name.endsWith('Resources')) t.enabled = false
     }
 }
+
+// ══════════════════════════════════════════════════════════════════════
+//  v1437 — RELEASE RUNTIME CRASH FIX: NoSuchFieldError "No field a of type C in class Lorg/json/JSONStringer;"
+// ══════════════════════════════════════════════════════════════════════
+// 'org.json:json' (feature-x / feature-youtube) bundles its OWN org.json.* classes. R8 obfuscated that copy (fields -> a, b ..)
+// and rewrote Firebase Database's calls to it, but on the device Android's built-in org.json (boot classpath) always wins,
+// which has no such fields -> crash in Firebase runloop. Android already ships org.json, so the library is excluded everywhere.
+allprojects {
+    configurations.all {
+        exclude group: 'org.json', module: 'json'
+    }
+}

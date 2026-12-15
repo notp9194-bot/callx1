@@ -134,3 +134,7 @@
     public static int v(...);
     public static int d(...);
 }
+
+# v1437: never obfuscate/rewrite org.json (Android framework provides it; mismatched copy crashed Firebase with NoSuchFieldError)
+-keep class org.json.** { *; }
+-dontwarn org.json.**

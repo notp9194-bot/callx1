@@ -63,7 +63,6 @@ plugins {
       implementation 'com.google.firebase:firebase-messaging'
 
       // JSON (for Cloudinary HTTP upload)
-      implementation 'org.json:json:20231013'
 
       // ExoPlayer / Media3 — XTweetCacheManager, XTweetMediaPreloader & XVideoPlayerActivity ke liye
       implementation 'androidx.media3:media3-exoplayer:1.2.1'
