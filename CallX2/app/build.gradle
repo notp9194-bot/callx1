@@ -123,6 +123,9 @@ android {
     // physically adjacent dex pages mein aayein — page faults kam, faster
     // class resolution, measurable in Macrobenchmark frameDurationCpuMs.
     experimentalProperties["android.experimental.art-profile-r8-rewriting"] = true
+    // v1432: the dex-startup-optimization (dexLayoutOptimization = true below) makes R8 look for the startup profile in
+    // app/src/main/baselineProfiles/startup-prof.txt — it was sitting in app/src/main/, so :app:minifyReleaseWithR8 failed
+    // ("no input baseline profile found in the baselineProfiles sources"). The file now lives in the expected folder.
     experimentalProperties["android.experimental.r8.dex-startup-optimization"] = true
 
     compileOptions {
