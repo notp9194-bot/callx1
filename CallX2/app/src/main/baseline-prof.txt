@@ -3177,3 +3177,28 @@ HSPLcom/callx/app/utils/E2EEncryptionManager;->loadSession(Ljava/lang/String;)Lc
 HSPLcom/callx/app/utils/E2EEncryptionManager;->saveSession(Ljava/lang/String;Lcom/callx/app/utils/E2EEncryptionManager$Session;)V
 HSPLcom/callx/app/utils/E2EEncryptionManager$Session;->copy()Lcom/callx/app/utils/E2EEncryptionManager$Session;
 HSPLcom/callx/app/utils/E2EEncryptionManager;->takeRatchetKeyPair()Ljava/security/KeyPair;
+
+# ══════════════════════════════════════════════════════════════════════
+#  v1431 — first-screen coverage (wildcards). The explicit lines above are a hand-picked subset: methods added since
+#  (lambdas, bridges, newer helpers) and the ViewBinding inflate classes were never listed, so on a fresh install they ran
+#  interpreted for the first frames of the Chats tab. Wildcards close that gap for ONLY the packages that paint the first
+#  screen (Application → MainActivity → Chats list → chat row). Everything else stays on-demand (no install-size blow-up).
+# ══════════════════════════════════════════════════════════════════════
+HSPLcom/callx/app/databinding/ActivityMainBinding;->**(**)**
+HSPLcom/callx/app/chat/databinding/FragmentChatsBinding;->**(**)**
+HSPLcom/callx/app/chat/databinding/**;->inflate(**)**
+HSPLcom/callx/app/chat/databinding/**;->bind(**)**
+HSPLcom/callx/app/chatlist/**;->**(**)**
+HSPLcom/callx/app/chatlist/canvas/**;->**(**)**
+HSPLcom/callx/app/activities/MainActivity;->**(**)**
+HSPLcom/callx/app/activities/MainActivity$*;->**(**)**
+HSPLcom/callx/app/ui/NeonTheme;->**(**)**
+HSPLcom/callx/app/ui/DefaultDrawables;->**(**)**
+HSPLcom/callx/app/ui/NeonIconCache;->**(**)**
+HSPLcom/callx/app/utils/FastTime;->**(**)**
+HSPLcom/callx/app/utils/BubbleColorStore;->**(**)**
+HSPLcom/callx/app/cache/AvatarBinderCore;->**(**)**
+HSPLcom/callx/app/cache/AvatarColdStartQueue;->**(**)**
+Lcom/callx/app/chatlist/**;
+Lcom/callx/app/chatlist/canvas/**;
+Lcom/callx/app/activities/MainActivity;

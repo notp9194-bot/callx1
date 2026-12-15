@@ -363,3 +363,28 @@ HSPLcom/callx/app/db/AppDatabase;-><clinit>()V
 HPLcom/callx/app/db/dao/MessageDao;->getMessagesByIds(Ljava/util/List;)Ljava/util/List;
 HPLcom/callx/app/db/dao/MessageDao;->mergeIncomingMessages(Ljava/util/List;)V
 HPLcom/callx/app/db/dao/MessageDao;->applyBufferedChanges(Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+
+# ══════════════════════════════════════════════════════════════════════
+#  v1431 — first-screen coverage (wildcards). The explicit lines above are a hand-picked subset: methods added since
+#  (lambdas, bridges, newer helpers) and the ViewBinding inflate classes were never listed, so on a fresh install they ran
+#  interpreted for the first frames of the Chats tab. Wildcards close that gap for ONLY the packages that paint the first
+#  screen (Application → MainActivity → Chats list → chat row). Everything else stays on-demand (no install-size blow-up).
+# ══════════════════════════════════════════════════════════════════════
+HSPLcom/callx/app/databinding/ActivityMainBinding;->**(**)**
+HSPLcom/callx/app/chat/databinding/FragmentChatsBinding;->**(**)**
+HSPLcom/callx/app/chat/databinding/**;->inflate(**)**
+HSPLcom/callx/app/chat/databinding/**;->bind(**)**
+HSPLcom/callx/app/chatlist/**;->**(**)**
+HSPLcom/callx/app/chatlist/canvas/**;->**(**)**
+HSPLcom/callx/app/activities/MainActivity;->**(**)**
+HSPLcom/callx/app/activities/MainActivity$*;->**(**)**
+HSPLcom/callx/app/ui/NeonTheme;->**(**)**
+HSPLcom/callx/app/ui/DefaultDrawables;->**(**)**
+HSPLcom/callx/app/ui/NeonIconCache;->**(**)**
+HSPLcom/callx/app/utils/FastTime;->**(**)**
+HSPLcom/callx/app/utils/BubbleColorStore;->**(**)**
+HSPLcom/callx/app/cache/AvatarBinderCore;->**(**)**
+HSPLcom/callx/app/cache/AvatarColdStartQueue;->**(**)**
+Lcom/callx/app/chatlist/**;
+Lcom/callx/app/chatlist/canvas/**;
+Lcom/callx/app/activities/MainActivity;
