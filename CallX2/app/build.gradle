@@ -285,3 +285,14 @@ dependencies {
 
     implementation 'com.google.code.gson:gson:2.10.1'
 }
+
+// ══════════════════════════════════════════════════════════════════════
+//  v1435 — RELEASE (R8) FIX: "Type com.callx.app.views.EmojiRainView$EmojiParticle is defined multiple times"
+// ══════════════════════════════════════════════════════════════════════
+// EmojiRainView lives in :core. A byte-identical copy also sat in :app/src/main/java/com/callx/app/views/, so R8 saw the
+// class twice (core classes.jar + app javac output). The app copy is deleted in this zip, but extracting a zip over a git
+// checkout never deletes a file that already exists in the repo — so the stale copy kept getting compiled in CI. This
+// excludes it from :app's compile no matter what is on disk (harmless once the file is really gone).
+tasks.withType(JavaCompile).configureEach {
+    exclude 'com/callx/app/views/EmojiRainView*.java'
+}
