@@ -62,6 +62,20 @@ public class AppLockManager {
 
     private final SharedPreferences prefs;
 
+    // v1441: plain copy of the on/off flag (no secrets), so a resume with App Lock OFF never waits for Keystore.
+    private static final String FLAG_PREFS = "callx_app_lock_flag";
+    private final Context appCtx;
+    private boolean encrypted;
+
+    /** True only when the lock is known to be OFF. Unknown or ON returns false (full check runs). */
+    public static boolean knownDisabled(@NonNull Context ctx) {
+        return !ctx.getSharedPreferences(FLAG_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", true);
+    }
+
+    private void saveFlag(boolean on) {
+        appCtx.getSharedPreferences(FLAG_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", on).apply();
+    }
+
     // FIX-AL1: Singleton — avoid expensive EncryptedSharedPreferences re-init
     private static AppLockManager sInstance;
 
@@ -72,6 +86,7 @@ public class AppLockManager {
 
     private AppLockManager(@NonNull Context ctx) {
         SharedPreferences sp;
+        appCtx = ctx;
         try {
             MasterKey masterKey = new MasterKey.Builder(ctx)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -80,6 +95,7 @@ public class AppLockManager {
                 ctx, PREFS_NAME, masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM);
+            encrypted = true;
         } catch (Exception e) {
             sp = ctx.getSharedPreferences(PREFS_NAME + "_plain", Context.MODE_PRIVATE);
         }
@@ -102,7 +118,10 @@ public class AppLockManager {
 
     public boolean isLockEnabled() {
         Boolean c = enabledCache;
-        if (c == null) enabledCache = c = prefs.getBoolean(KEY_ENABLED, false);
+        if (c == null) {
+            enabledCache = c = prefs.getBoolean(KEY_ENABLED, false);
+            if (encrypted) saveFlag(c);   // never trust the plain-fallback store for the flag
+        }
         return c;
     }
 
@@ -204,6 +223,7 @@ public class AppLockManager {
     // ── PIN ───────────────────────────────────────────────────────────────
 
     public void setPin(@NonNull String pin) {
+        saveFlag(true);
         byte[] salt = generateSalt();
         String hash = pbkdf2Hash(pin, salt);
         prefs.edit()
@@ -230,6 +250,7 @@ public class AppLockManager {
     // ── Pattern ───────────────────────────────────────────────────────────
 
     public void setPattern(@NonNull String patternKey) {
+        saveFlag(true);
         byte[] salt = generateSalt();
         String hash = pbkdf2Hash(patternKey, salt);
         prefs.edit()
@@ -256,6 +277,7 @@ public class AppLockManager {
     // ── Fingerprint ───────────────────────────────────────────────────────
 
     public void setFingerprint() {
+        saveFlag(true);
         prefs.edit()
             .putString(KEY_TYPE, FINGERPRINT)
             .putString(KEY_HASH, "")
@@ -276,6 +298,7 @@ public class AppLockManager {
     // ── Clear ─────────────────────────────────────────────────────────────
 
     public void clearLock() {
+        saveFlag(false);
         prefs.edit()
             .putString(KEY_TYPE, NONE)
             .putString(KEY_HASH, "")

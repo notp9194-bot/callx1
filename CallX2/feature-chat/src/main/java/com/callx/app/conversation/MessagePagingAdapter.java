@@ -5864,6 +5864,13 @@ public class MessagePagingAdapter
     public boolean warmUpRecycledViewPoolStep(@NonNull ViewGroup parent,
                                               @NonNull RecyclerView.RecycledViewPool pool,
                                               int countPerType) {
+        // v1441: remember across app launches that legacy rows exist, so the first one is warmed too.
+        final android.content.SharedPreferences legacy = parent.getContext()
+                .getSharedPreferences("callx_row_warm", android.content.Context.MODE_PRIVATE);
+        if (sLegacySentSeen) { if (!legacy.getBoolean("sent", false)) legacy.edit().putBoolean("sent", true).apply(); }
+        else sLegacySentSeen = legacy.getBoolean("sent", false);
+        if (sLegacyRecvSeen) { if (!legacy.getBoolean("recv", false)) legacy.edit().putBoolean("recv", true).apply(); }
+        else sLegacyRecvSeen = legacy.getBoolean("recv", false);
         if (pool.getRecycledViewCount(TYPE_CANVAS_SENT) < countPerType) {
             sWarmCreate = true;
             VH svh;

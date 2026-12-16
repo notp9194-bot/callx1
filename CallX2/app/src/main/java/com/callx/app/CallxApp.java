@@ -1069,7 +1069,8 @@ public class CallxApp extends Application implements Configuration.Provider {
 
             @Override public void onActivityResumed(Activity a) {
                 if (!(a instanceof LockScreenActivity)
-                        && !(a instanceof AuthActivity)) {
+                        && !(a instanceof AuthActivity)
+                        && !AppLockManager.knownDisabled(a)) {
                     // FIX-AL1: Singleton use karo — heavy EncryptedSharedPreferences
                     // init har resume pe nahi hoga
                     AppLockManager lm = AppLockManager.getInstance(a);
