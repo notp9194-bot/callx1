@@ -2525,7 +2525,7 @@ public class GroupChatActivity extends AppCompatActivity
         // PERF (edit path): warm canvas text layout/spans off the UI thread.
         if ("text".equals(m.type)) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                    .precomputeTextLayoutIfPossible(m.text, Boolean.TRUE.equals(m.deleted), m.senderId);
+                    .precomputeTextLayoutIfPossible(m.text, Boolean.TRUE.equals(m.deleted), m.senderId, true);
         }
         chatUiEventBatcher.postForMessage(m.id, () -> {
             if (isFinishing() || isDestroyed()) return;
@@ -2847,7 +2847,7 @@ public class GroupChatActivity extends AppCompatActivity
         // anything not a plain, non-deleted text message.
         if ("text".equals(m.type)) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                    .precomputeTextLayoutIfPossible(m.text, Boolean.TRUE.equals(m.deleted), m.senderId);
+                    .precomputeTextLayoutIfPossible(m.text, Boolean.TRUE.equals(m.deleted), m.senderId, true);
         }
         // PERF: same shared cache reuse as 1:1 ChatActivity — single-image/
         // video and media-group captions measure at the same maxTextWidth
@@ -2855,7 +2855,7 @@ public class GroupChatActivity extends AppCompatActivity
         if (m.caption != null && !m.caption.isEmpty()
                 && ("image".equals(m.type) || "video".equals(m.type) || "multi_media".equals(m.type))) {
             com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                    .precomputeTextLayoutIfPossible(m.caption, false, m.senderId);
+                    .precomputeTextLayoutIfPossible(m.caption, false, m.senderId, true);
         }
         if ("poll".equals(m.type) && m.pollOptions != null) {
             for (String opt : m.pollOptions) {

@@ -268,7 +268,7 @@ public class MessageBubbleCanvasView extends View {
     // content per frame's worth of layout/bind work (fewer bind calls per
     // screenful during a fling). Kept modest (8→6) so tap targets and text
     // legibility aren't hurt.
-    static final float V_PADDING_DP      = 8f;
+    static final float V_PADDING_DP      = 6f;
     static final float TEXT_SIZE_SP      = 16f;
 
     // ── Read-more / Read-less collapse feature ───────────────────────────
@@ -1017,16 +1017,45 @@ public class MessageBubbleCanvasView extends View {
     // and media-group captions (see isMedia/isMediaGroup measure branches),
     // not just plain text bubbles, so it holds more distinct entries per
     // screenful of chat than before.
-    private static final int TEXT_LAYOUT_CACHE_CAPACITY = 220;
-    private static final Object sTextLayoutCacheLock = new Object();
-    private static final java.util.LinkedHashMap<Long, CachedTextLayout> sTextLayoutCache =
-            new java.util.LinkedHashMap<Long, CachedTextLayout>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(
-                        java.util.Map.Entry<Long, CachedTextLayout> eldest) {
-                    return size() > TEXT_LAYOUT_CACHE_CAPACITY;
-                }
-            };
+    // v1442 PERF: 220 -> 512 (shared by text + captions; group chats also bake 2 widths per received message)
+    // and LinkedHashMap(accessOrder) + one global lock -> 4 striped LruCaches, so the UI-thread get() no longer
+    // queues behind every background put() on a single monitor (only 1 in 4 collide).
+    private static final int TEXT_LAYOUT_CACHE_CAPACITY = 512;
+    private static final class TextLayoutLru {
+        private static final int STRIPES = 4;   // power of two
+        private final android.util.LruCache<Long, CachedTextLayout>[] stripes;
+        @SuppressWarnings("unchecked")
+        TextLayoutLru(int capacity) {
+            stripes = new android.util.LruCache[STRIPES];
+            final int per = Math.max(8, capacity / STRIPES);
+            for (int i = 0; i < STRIPES; i++) stripes[i] = new android.util.LruCache<>(per);
+        }
+        private android.util.LruCache<Long, CachedTextLayout> stripe(long key) {
+            int h = (int) (key ^ (key >>> 32));
+            h ^= (h >>> 16);
+            return stripes[h & (STRIPES - 1)];
+        }
+        CachedTextLayout get(long key) { return stripe(key).get(key); }
+        void put(long key, CachedTextLayout v) { stripe(key).put(key, v); }
+        void clear() { for (android.util.LruCache<Long, CachedTextLayout> c : stripes) c.evictAll(); }
+        /** Keeps only the hottest quarter of every stripe. */
+        void trimToQuarter() {
+            for (android.util.LruCache<Long, CachedTextLayout> c : stripes) c.trimToSize(Math.max(1, c.size() / 4));
+        }
+    }
+    private static final TextLayoutLru sTextLayoutCache = new TextLayoutLru(TEXT_LAYOUT_CACHE_CAPACITY);
+
+    /**
+     * v1442: cache read that also verifies the source text. textLayoutKey() is only a 32-bit hash + length + width,
+     * so two different messages could collide and show the wrong text; String.equals short-circuits on identity
+     * (the common case: same String instance) and on length, so the check is effectively free.
+     */
+    private static CachedTextLayout getCachedText(long key, String text) {
+        final CachedTextLayout c = sTextLayoutCache.get(key);
+        if (c == null) return null;
+        final String src = c.src;
+        return (src != null && src.equals(text)) ? c : null;
+    }
 
     // ── v971 DELETED-BUBBLE PERF ─────────────────────────────────────────────
     // A deleted bubble only ever shows one of TWO fixed strings, but it used to bypass the layout cache
@@ -1066,8 +1095,19 @@ public class MessageBubbleCanvasView extends View {
 
     /** Call off the UI thread: warms the (sent / received) deleted-placeholder layout at the calibrated width. */
     public static void precomputeDeletedLayoutIfPossible(boolean sent) {
-        final int width = sLastKnownMaxTextWidth;
-        if (width <= 0) return;
+        precomputeDeletedLayoutIfPossible(sent, false);
+    }
+
+    /** v1442: group variant — a received group bubble also measures at (base - avatar gutter), so bake that too. */
+    public static void precomputeDeletedLayoutIfPossible(boolean sent, boolean group) {
+        final int base = sBaseTextWidth > 0 ? sBaseTextWidth : sLastKnownMaxTextWidth;
+        if (base <= 0) return;
+        bakeDeletedLayout(sent, base);
+        final int gut = sTextGutterPx;
+        if (group && !sent && gut > 0 && base - gut > 0) bakeDeletedLayout(false, base - gut);
+    }
+
+    private static void bakeDeletedLayout(boolean sent, int width) {
         final String t = sent ? DELETED_TEXT_SENT : DELETED_TEXT_RECV;
         final long key = textLayoutKey(t, width, sent);
         synchronized (sDeletedLayoutLock) {
@@ -1097,6 +1137,8 @@ public class MessageBubbleCanvasView extends View {
 
     private static final class CachedTextLayout {
         final StaticLayout layout;
+        /** v1442: original message text this layout was built for (collision check in getCachedText). */
+        String src;
         // v891 PERF: O(1) onMeasure — line stats are computed ONCE here (background thread), not per measure
         // (maxLineWidth() used to loop over every line of the layout on every measure; 100+ lines when expanded).
         final int lineCount, maxLineW, lastLineW;
@@ -1199,7 +1241,7 @@ public class MessageBubbleCanvasView extends View {
     public static void trimMemory(int level) {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             trimSharedNodesOnMain(true);
-            synchronized (sTextLayoutCacheLock) { sTextLayoutCache.clear(); }
+            sTextLayoutCache.clear();
             synchronized (sDeletedLayoutLock) { sDeletedLayoutCache.clear(); }
             synchronized (sPollOptionLayoutCacheLock) { sPollOptionLayoutCache.clear(); }
             synchronized (sReplyLayoutCacheLock) { sReplyLayoutCache.clear(); }
@@ -1211,7 +1253,7 @@ public class MessageBubbleCanvasView extends View {
             synchronized (sLinkTitleLayoutCacheLock) { sLinkTitleLayoutCache.clear(); }
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
             trimSharedNodesOnMain(false);
-            trimToQuarter(sTextLayoutCacheLock, sTextLayoutCache, TEXT_LAYOUT_CACHE_CAPACITY);
+            sTextLayoutCache.trimToQuarter();
             trimToQuarter(sPollOptionLayoutCacheLock, sPollOptionLayoutCache, POLL_OPTION_LAYOUT_CACHE_CAPACITY);
             trimToQuarter(sReplyLayoutCacheLock, sReplyLayoutCache, REPLY_LAYOUT_CACHE_CAPACITY);
             trimToQuarter(sAudioLevelsCacheLock, sAudioLevelsCache, AUDIO_LEVELS_CACHE_CAPACITY);
@@ -1247,6 +1289,10 @@ public class MessageBubbleCanvasView extends View {
     // -1 (precompute disabled) until at least one real bubble has been
     // measured this process.
     private static volatile int sLastKnownMaxTextWidth = -1;
+    // v1442: NON-flapping text column (no group-avatar gutter) + the gutter itself. sLastKnownMaxTextWidth flaps
+    // between (base) and (base - gutter) in group chats, so precompute bakes both explicitly.
+    private static volatile int sBaseTextWidth = -1;
+    private static volatile int sTextGutterPx = 0;
 
     // ── Self-calibrated inputs for precomputeAudioWaveformBitmapsIfPossible()
     // below — same "-1 until a real bubble has actually been measured
@@ -1290,6 +1336,8 @@ public class MessageBubbleCanvasView extends View {
             int maxBubbleWidth = Math.round(dm.widthPixels * MAX_BUBBLE_WIDTH_FRACTION);
             int hPad = Math.round(H_PADDING_DP * dm.density);
             sLastKnownMaxTextWidth = Math.max(1, maxBubbleWidth - hPad * 2);
+            sBaseTextWidth = sLastKnownMaxTextWidth;
+            sTextGutterPx = Math.round((GROUP_AVATAR_SIZE_DP + GROUP_AVATAR_GAP_DP) * dm.density);
             // v979: same for the voice-note waveform. onMeasure sizes an idle audio row to
             // round(AUDIO_CONTENT_WIDTH_DP*d) and lays the waveform out as
             // contentWidth - btn - 2*gap - durSlot (layout branch: audioWaveformRect), height AUDIO_WAVEFORM_HEIGHT_DP.
@@ -1328,24 +1376,38 @@ public class MessageBubbleCanvasView extends View {
     }
 
     public static void precomputeTextLayoutIfPossible(String text, boolean deleted, String senderId) {
-        if (deleted) { precomputeDeletedLayoutIfPossible(isSentByCurrentUser(senderId)); return; }
-        if (text == null || text.isEmpty()) return;
+        precomputeTextLayoutIfPossible(text, deleted, senderId, false);
+    }
+
+    /**
+     * v1442: {@code group} = the message is shown in a group chat. A received group bubble can be measured with the
+     * avatar gutter taken off, a sent one never is, and the single self-calibrated width flaps between the two, so
+     * for received group messages BOTH columns are baked (the cache key carries the width, so a layout that is not
+     * the one onMeasure() asks for is simply never used). 1:1 chats and sent bubbles bake one width only.
+     */
+    public static void precomputeTextLayoutIfPossible(String text, boolean deleted, String senderId, boolean group) {
         final boolean sentFlag = isSentByCurrentUser(senderId);
+        if (deleted) { precomputeDeletedLayoutIfPossible(sentFlag, group); return; }
+        if (text == null || text.isEmpty()) return;
         // PERF: warm the markdown + EmojiCompat span caches off the UI thread so bind()'s
         // formatBody() is a cache hit instead of a main-thread format/emoji pass (13 ms spike).
         CharSequence body = text;
         try { body = formatBody(text); } catch (Throwable ignored) {}
-        int width = sLastKnownMaxTextWidth;
-        if (width <= 0) return; // no real bubble measured yet this session
+        final int base = sBaseTextWidth > 0 ? sBaseTextWidth : sLastKnownMaxTextWidth;
+        if (base <= 0) return; // no real bubble measured yet this session
         // The cached layout must be built from the SAME spanned text bind() draws (markdown spans +
         // EmojiCompat), else a cache hit shows literal *markers* / different emoji widths and line breaks.
         // EmojiCompat not ready yet + non-ASCII text -> don't cache a layout that would differ later.
         if (body == null) body = text;
         if (!emojiCompatReady() && hasNonAscii(text)) return;
+        bakeTextLayout(text, body, base, sentFlag);
+        final int gut = sTextGutterPx;
+        if (group && !sentFlag && gut > 0 && base - gut > 0) bakeTextLayout(text, body, base - gut, false);
+    }
+
+    private static void bakeTextLayout(String text, CharSequence body, int width, boolean sentFlag) {
         long key = textLayoutKey(text, width, sentFlag);
-        synchronized (sTextLayoutCacheLock) {
-            if (sTextLayoutCache.containsKey(key)) return;
-        }
+        if (getCachedText(key, text) != null) return;
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         paint.setTextSize(sp2pxStatic(TEXT_SIZE_SP));
         StaticLayout layout;
@@ -1360,22 +1422,20 @@ public class MessageBubbleCanvasView extends View {
                     // line-breaking pass, and HYPHENATION_FREQUENCY_NONE
                     // skips hyphenation analysis entirely. Telegram/WhatsApp
                     // use the same combo for message bubbles. Must stay
-                    // identical to the sync-fallback build below so a
+                    // identical to the sync-fallback build in onMeasure so a
                     // cache hit never differs from a cache miss.
                     .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
                     .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                     .build();
         } catch (Exception ex) {
             // Never let a background precompute failure affect anything —
-            // onMeasure() below simply won't find a cache entry and will
-            // build synchronously exactly as before.
+            // onMeasure() simply won't find a cache entry and builds synchronously.
             return;
         }
         // v891: collapsed layout is NOT built here any more (lazy, see CachedTextLayout#collapsed()).
         final CachedTextLayout entry = new CachedTextLayout(layout);   // line stats computed off the UI thread
-        synchronized (sTextLayoutCacheLock) {
-            sTextLayoutCache.put(key, entry);
-        }
+        entry.src = text;
+        sTextLayoutCache.put(key, entry);
         // v892: bounded background prewarm of the collapsed layout for the most recently precomputed long messages
         // (the chat-open window), so their first collapsed measure is a hit instead of a main-thread build.
         if (entry.lineCount > MAX_COLLAPSED_LINES) {
@@ -9218,6 +9278,7 @@ public class MessageBubbleCanvasView extends View {
         // with what real bubbles are actually being measured at — see the
         // cache javadoc near the textPaint fields above.
         sLastKnownMaxTextWidth = maxTextWidth;
+        sBaseTextWidth = Math.max(1, maxTextWidth + avatarColW);   // v1442: gutter-free column, never flaps
 
         // ── Pinned label / group sender-name (+ broadcast badge, which
         // reuses the same row via setGroupSender) / forwarded label — all
@@ -9389,9 +9450,7 @@ public class MessageBubbleCanvasView extends View {
                 CachedTextLayout cachedCaption = null;
                 if (!messageText.isEmpty()) {
                     long capCacheKey = textLayoutKey(messageText, maxTextWidth, sent);
-                    synchronized (sTextLayoutCacheLock) {
-                        cachedCaption = sTextLayoutCache.get(capCacheKey);
-                    }
+                    cachedCaption = getCachedText(capCacheKey, messageText);
                 }
                 if (cachedCaption != null) {
                     textLayout = cachedCaption.layout;
@@ -9859,9 +9918,7 @@ public class MessageBubbleCanvasView extends View {
                 CachedTextLayout cachedGroupCaption = null;
                 if (!messageText.isEmpty()) {
                     long capCacheKey = textLayoutKey(messageText, maxTextWidth, sent);
-                    synchronized (sTextLayoutCacheLock) {
-                        cachedGroupCaption = sTextLayoutCache.get(capCacheKey);
-                    }
+                    cachedGroupCaption = getCachedText(capCacheKey, messageText);
                 }
                 if (cachedGroupCaption != null) {
                     groupCaptionLayout = cachedGroupCaption.layout;
@@ -10017,9 +10074,7 @@ public class MessageBubbleCanvasView extends View {
                 }
             } else if (!messageText.isEmpty()) {
                 long cacheKey = textLayoutKey(messageText, maxTextWidth, sent);
-                synchronized (sTextLayoutCacheLock) {
-                    cachedLayout = sTextLayoutCache.get(cacheKey);
-                }
+                cachedLayout = getCachedText(cacheKey, messageText);
             }
             if (cachedLayout != null) {
                 textLayout = cachedLayout.layout;
