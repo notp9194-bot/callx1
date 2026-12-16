@@ -14,7 +14,7 @@ import com.callx.app.ui.NeonExec;
  * Extends ImageButton so it stays a drop-in replacement for the old layout tag.
  *
  * Usage: setOnClickListener(v -> view.play(() -> doForward()));
- * The action fires at ForwardNeonButton.ACTION_AT_MS; extra taps while playing
+ * The action fires at ForwardNeonButton.ACTION_AT_MS (= end of the animation); extra taps while playing
  * are ignored; animation + pending action are cancelled on detach / cancel().
  */
 public class ForwardNeonView extends ImageButton {
@@ -95,7 +95,7 @@ public class ForwardNeonView extends ImageButton {
 
     /** Play the animation, then run {@code action} at ACTION_AT_MS. */
     public void play(Runnable action) {
-        if (animStart >= 0) return;                       // already running
+        if (animStart >= 0 || pendingAction != null) return;   // already running (or waiting to fire at the end)
         if (ForwardNeonButton.motionReduced(getContext())) {
             if (action != null) action.run();             // animations off: act now
             return;

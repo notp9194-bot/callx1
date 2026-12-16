@@ -91,6 +91,9 @@ public interface OnBubbleClickListener {
      *  (setQuickForwardVisible only) — caller should forward this message,
      *  same as the legacy btn_quick_forward click listener. */
     default void onForwardClick() {}
+    /** v1451: the quick-forward tap just started its neon animation (the forward itself fires at its end, 1.6 s later):
+     *  caller can warm the forward target list during the animation. */
+    default void onForwardTapStart() {}
 
     /** Feature: Group sender-avatar tap. Tapped the WhatsApp-style 20dp
      *  sender-avatar circle beside a received group bubble (setGroupSender

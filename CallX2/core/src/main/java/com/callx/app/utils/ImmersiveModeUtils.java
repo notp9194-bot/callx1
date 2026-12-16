@@ -296,6 +296,60 @@ public final class ImmersiveModeUtils {
      * {@code translationY} while the keyboard animates, instead of re-measuring
      * the whole screen (RecyclerView + every visible bubble) on every frame.
      */
+    /**
+     * v1447: the chat wallpaper is match_parent inside the padded root, so with the keyboard's final padding it would
+     * re-scale (centerCrop). Pinned to the keyboard-closed height it ignores the padding change and the translate-only
+     * path is safe. Returns true when the wallpaper is pinned (fast path allowed). Pins (and returns false) when it is
+     * not yet, or when the pin is stale (rotation / insets change) - see {@link #keepWallpaperPinned}.
+     */
+    public static boolean wallpaperPinnedForShift(@NonNull View root, @NonNull View wall) {
+        final android.view.ViewGroup.LayoutParams lp = wall.getLayoutParams();
+        if (lp == null) return false;
+        // BUG FIX (wallpaper stuck short/high after the keyboard closes): the keyboard-closed height must NOT be measured
+        // from the CURRENT root padding. When a keyboard close starts, the insets already say "ime hidden" but the padding
+        // still reflects the OPEN keyboard, so the wallpaper used to be pinned to the keyboard-open (short) height and
+        // stayed that short after the keyboard left. The root's own height does not change with the keyboard, so
+        // restH = height - paddingTop - BASE bottom padding is always the keyboard-closed height.
+        final Integer base = BASE_BOTTOM.get(root);
+        if (base == null) return false;
+        final int restH = root.getHeight() - root.getPaddingTop() - base;
+        if (restH <= 0) return false;
+        if (lp.height == restH) return true;                 // correctly pinned: translate-only path is safe
+        // Not pinned yet / stale (rotation, nav-bar change): (re)pin, but only while the layout really is the
+        // keyboard-closed one, so a pin never changes the wallpaper mid keyboard animation.
+        if (root.getPaddingBottom() == base) {
+            lp.height = restH;
+            wall.setLayoutParams(lp);
+        }
+        return false;
+    }
+
+    /**
+     * v1447 PERF: pins the wallpaper as soon as it is laid out (and re-pins after rotation), instead of during the FIRST
+     * keyboard animation - which then had to take the slow per-frame relayout path. Call once after inflating.
+     */
+    public static void keepWallpaperPinned(@NonNull final View root, @androidx.annotation.Nullable final View wall) {
+        if (wall == null) return;
+        final Runnable sync = () -> { if (wall.getVisibility() == View.VISIBLE) wallpaperPinnedForShift(root, wall); };
+        // wallpaper laid out (first show / size change): the keyboard-closed layout is the moment to pin it
+        wall.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (v.getVisibility() != View.VISIBLE) return;
+            v.removeCallbacks(sync);
+            v.post(sync);
+        });
+        // a pinned (fixed-height) wallpaper does not resize with its parent, so also watch the ROOT: keyboard closed
+        // (padding back to base), rotation, immersive/nav-bar change -> re-pin to the new keyboard-closed height
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (wall.getVisibility() != View.VISIBLE) return;
+            wall.removeCallbacks(sync);
+            wall.post(sync);
+        });
+    }
+
+    /** v1447: base (keyboard-closed) bottom padding of every root registered by applyImeBottomPaddingAnimated(). */
+    private static final java.util.Map<View, Integer> BASE_BOTTOM =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<View, Integer>());
+
     public interface ImeShiftHost {
         /** Asked once per keyboard animation: may this animation be done by translation only? */
         boolean canShift();
@@ -322,6 +376,7 @@ public final class ImmersiveModeUtils {
         final int baseTop    = root.getPaddingTop();
         final int baseRight  = root.getPaddingRight();
         final int baseBottom = root.getPaddingBottom();
+        BASE_BOTTOM.put(root, baseBottom);
 
         ViewCompat.setWindowInsetsAnimationCallback(root,
                 new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_STOP) {

@@ -66,32 +66,123 @@ public final class WallpaperApplier {
             if (prevGlide) Glide.with(act).clear(iv);          // Glide.with() lookup only when a request exists
             iv.setImageDrawable(null);
             iv.setVisibility(View.GONE);
+            restoreRootBackground(iv);                          // no wallpaper -> root paints its own bg again
             iv.setTag(new Painted(chatId, null, ver, false));
         } else if (ChatWallpaperManager.isColorValue(value)) {
             if (prevGlide) Glide.with(act).clear(iv);
-            iv.setImageDrawable(new ColorDrawable(ChatWallpaperManager.parseColor(value)));
-            iv.setVisibility(View.VISIBLE);
+            final int color = ChatWallpaperManager.parseColor(value);
+            if (android.graphics.Color.alpha(color) == 255) {
+                // v1449: opaque solid colour = the ROOT background itself. No full-screen ImageView at all:
+                // one fill instead of two, nothing to pin, and the keyboard translate-only path stays allowed.
+                iv.setImageDrawable(null);
+                iv.setVisibility(View.GONE);
+                setRootColor(iv, color);
+            } else {
+                // translucent colour needs the chat bg behind it -> keep the ImageView layer
+                iv.setImageDrawable(new ColorDrawable(color));
+                iv.setVisibility(View.VISIBLE);
+                restoreRootBackground(iv);
+            }
             iv.setTag(new Painted(chatId, value, ver, false));
         } else {
             final Bitmap hit = cached(value);
             if (hit != null) {
                 // FAST PATH: baked wallpaper already decoded (hardware bitmap): no Glide request, no builder,
-                // no executor hop, no stats listener — one BitmapDrawable and the first frame has it.
+                // no executor hop, no stats listener: one BitmapDrawable and the first frame has it.
                 if (prevGlide) Glide.with(act).clear(iv);
-                iv.setImageDrawable(new BitmapDrawable(act.getResources(), hit));
-                iv.setVisibility(View.VISIBLE);
+                paintBitmap(act, iv, hit);
                 iv.setTag(new Painted(chatId, value, ver, false));
                 return;
             }
-            iv.setTag(new Painted(chatId, value, ver, true));
-            iv.setVisibility(View.VISIBLE);
             final boolean owned = ChatWallpaperManager.get(act).isOwnedFile(value);
-            com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> rb = request(act, value);
-            // dashboard stats only for legacy gallery uris; the baked local file needs no per-load bookkeeping
-            if (!owned) rb = rb.listener(com.callx.app.cache.CacheDashboardStats.glideListener(act, "wallpaper:" + value));
-            rb.into(iv);
-            if (owned) decodeAsync(act.getApplicationContext(), value);   // next open uses the fast path
+            if (owned) {
+                // v1449: baked local file not decoded yet (first open after process start). Do NOT start a second
+                // decode through Glide: wait for the decode preloadFor() already started (or start it now) and paint
+                // the moment it lands. Glide stays only as a fallback if the decode fails.
+                if (prevGlide) Glide.with(act).clear(iv);
+                final Painted p = new Painted(chatId, value, ver, false);
+                iv.setTag(p);
+                iv.setVisibility(View.VISIBLE);
+                whenDecoded(act.getApplicationContext(), value, bmp -> {
+                    if (!stillWants(iv, value) || act.isDestroyed()) return;   // another wallpaper took over
+                    if (bmp != null) {
+                        paintBitmap(act, iv, bmp);
+                    } else {
+                        final Painted g = new Painted(chatId, value, ver, true);
+                        iv.setTag(g);
+                        glideInto(act, iv, value, g, true);
+                    }
+                });
+                return;
+            }
+            // legacy gallery uri (remote-like source): Glide with disk cache + dashboard stats
+            final Painted g = new Painted(chatId, value, ver, true);
+            iv.setTag(g);
+            iv.setVisibility(View.VISIBLE);
+            glideInto(act, iv, value, g, false);
         }
+    }
+
+    /** Shows a decoded wallpaper and drops the (now fully covered) root background. */
+    private static void paintBitmap(Activity act, ImageView iv, Bitmap bmp) {
+        iv.setImageDrawable(new BitmapDrawable(act.getResources(), bmp));
+        iv.setVisibility(View.VISIBLE);
+        hideRootBackground(iv);
+    }
+
+    private static void glideInto(Activity act, ImageView iv, String value, Painted painted, boolean owned) {
+        com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> rb = request(act, value);
+        // dashboard stats only for legacy gallery uris; the baked local file needs no per-load bookkeeping
+        if (!owned) rb = rb.listener(com.callx.app.cache.CacheDashboardStats.glideListener(act, "wallpaper:" + value));
+        rb = rb.addListener(new com.bumptech.glide.request.RequestListener<android.graphics.drawable.Drawable>() {
+            @Override public boolean onLoadFailed(com.bumptech.glide.load.engine.GlideException e, Object model,
+                    com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> t, boolean first) {
+                return false;
+            }
+            @Override public boolean onResourceReady(android.graphics.drawable.Drawable r, Object model,
+                    com.bumptech.glide.request.target.Target<android.graphics.drawable.Drawable> t,
+                    com.bumptech.glide.load.DataSource ds, boolean first) {
+                if (iv.getTag() == painted || stillWants(iv, value)) hideRootBackground(iv);   // wallpaper is on screen: root bg is overdraw
+                return false;
+            }
+        });
+        rb.into(iv);
+        if (owned) decodeAsync(act.getApplicationContext(), value, null);   // next open uses the fast path
+    }
+
+    // ── root background (overdraw) ───────────────────────────────────────────
+    // While an opaque wallpaper covers the whole chat, the root's own opaque background is a full-screen fill that is
+    // never visible. It is dropped then and put back the moment the wallpaper goes away / is not painted yet.
+    private static final java.util.WeakHashMap<View, android.graphics.drawable.Drawable> ORIG_BG =
+            new java.util.WeakHashMap<>();
+
+    private static View rootOf(ImageView iv) {
+        final android.view.ViewParent outer = iv.getParent() != null ? iv.getParent().getParent() : null;
+        return outer instanceof View ? (View) outer : null;
+    }
+
+    private static void applyRootBg(ImageView iv, int mode, android.graphics.drawable.Drawable color) {
+        final View root = rootOf(iv);
+        if (root == null) return;
+        if (!ORIG_BG.containsKey(root)) ORIG_BG.put(root, root.getBackground());
+        final android.graphics.drawable.Drawable want =
+                mode == 0 ? ORIG_BG.get(root) : mode == 1 ? null : color;
+        if (root.getBackground() != want) root.setBackground(want);
+    }
+
+    /** Root paints its own background again (no wallpaper / translucent colour / not painted yet). */
+    private static void restoreRootBackground(ImageView iv) { applyRootBg(iv, 0, null); }
+
+    /** An opaque wallpaper covers the whole chat: the root background would be a hidden full-screen fill. */
+    private static void hideRootBackground(ImageView iv) { applyRootBg(iv, 1, null); }
+
+    /** Opaque solid-colour wallpaper: the root background IS the wallpaper. */
+    private static void setRootColor(ImageView iv, int color) { applyRootBg(iv, 2, new ColorDrawable(color)); }
+
+    /** True while the view's wallpaper is still the one this callback was started for (tag may be re-created). */
+    private static boolean stillWants(ImageView iv, String value) {
+        final Object t = iv.getTag();
+        return t instanceof Painted && java.util.Objects.equals(((Painted) t).value, value);
     }
 
     /**
@@ -149,9 +240,33 @@ public final class WallpaperApplier {
         }
     }
 
+    /** Callers waiting for an in-flight decode (value -> callbacks). Guarded by CACHE. */
+    private static final java.util.HashMap<String, java.util.ArrayList<java.util.function.Consumer<Bitmap>>> WAITERS =
+            new java.util.HashMap<>();
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+
     private static void decodeAsync(Context app, String value) {
+        decodeAsync(app, value, null);
+    }
+
+    /** Runs {@code cb} on the main thread with the decoded bitmap (null if the decode failed). */
+    private static void whenDecoded(Context app, String value, java.util.function.Consumer<Bitmap> cb) {
+        decodeAsync(app, value, cb);
+    }
+
+    private static void decodeAsync(Context app, String value, java.util.function.Consumer<Bitmap> cb) {
         synchronized (CACHE) {
-            if (cached(value) != null || !IN_FLIGHT.add(value)) return;
+            final Bitmap have = cached(value);
+            if (have != null) {
+                if (cb != null) MAIN.post(() -> cb.accept(have));
+                return;
+            }
+            if (cb != null) {
+                java.util.ArrayList<java.util.function.Consumer<Bitmap>> l = WAITERS.get(value);
+                if (l == null) { l = new java.util.ArrayList<>(2); WAITERS.put(value, l); }
+                l.add(cb);
+            }
+            if (!IN_FLIGHT.add(value)) return;   // already decoding: the waiter above gets called when it lands
         }
         DEC.execute(() -> {
             Bitmap b = null;
@@ -163,12 +278,17 @@ public final class WallpaperApplier {
                 if (b == null && o.inPreferredConfig == Bitmap.Config.HARDWARE) {
                     o.inPreferredConfig = Bitmap.Config.ARGB_8888;
                     b = BitmapFactory.decodeFile(path, o);
+                    if (b != null) b.prepareToDraw();   // software fallback: upload the texture off the first frame
                 }
             } catch (Throwable ignored) { /* best effort: Glide path keeps working */ }
+            final Bitmap result = b;
+            final java.util.ArrayList<java.util.function.Consumer<Bitmap>> waiting;
             synchronized (CACHE) {
-                if (b != null) CACHE.put(value, new java.lang.ref.SoftReference<>(b));
+                if (result != null) CACHE.put(value, new java.lang.ref.SoftReference<>(result));
                 IN_FLIGHT.remove(value);
+                waiting = WAITERS.remove(value);
             }
+            if (waiting != null) MAIN.post(() -> { for (java.util.function.Consumer<Bitmap> w : waiting) w.accept(result); });
         });
     }
 

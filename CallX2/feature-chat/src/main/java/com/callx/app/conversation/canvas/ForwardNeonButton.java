@@ -19,8 +19,8 @@ import android.graphics.RectF;
  *   0.8  fully dotted ring
  *   1.0  sparkle particles burst outward
  *   1.2  arrow dashes right with motion trail + speed lines
- *   1.4  arrow touches ring edge, spark flare  (== ACTION_AT_MS, click fires here)
- *   1.6  solid glowing ring, arrow back at centre
+ *   1.4  arrow touches ring edge, spark flare
+ *   1.6  solid glowing ring, arrow back at centre  (== ACTION_AT_MS, click fires here)
  *
  * Zero allocation in {@link #draw}. One painter per canvas view (lazy);
  * the idle look is a static, size-keyed cached Bitmap (see {@link #staticBitmap}).
@@ -29,10 +29,9 @@ final class ForwardNeonButton {
 
     /** Whole animation length. */
     static final long DURATION_MS  = 1600L;
-    /** Moment (ms) the real forward action is fired — arrow "launch" frame. */
-    // v1376: was 1400 (tap -> nothing visible for 1.4 s). The forward now fires 300 ms after the tap; the target
-    // screen's launch transition covers the rest of the neon animation.
-    static final long ACTION_AT_MS = 300L;
+    /** Moment (ms) the real forward action is fired: v1450 = the END of the animation, so the user sees the whole
+     *  neon animation first and only then the forward screen opens. Same timer as before (no extra work). */
+    static final long ACTION_AT_MS = DURATION_MS;
 
     /** True when the user turned system animations off (animator scale 0):
      *  callers skip the animation and act immediately. */

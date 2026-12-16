@@ -145,3 +145,9 @@
 -keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
 -keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
 -keepattributes Signature,InnerClasses,EnclosingMethod
+
+# v1444 FIX: chat (feature-chat) reaches the Reels peek player ONLY via reflection (ReelSharePeekBridge: Class.forName +
+# getMethod + a java.lang.reflect.Proxy for $Callback). Without these rules R8 renames/strips them in release builds and
+# tapping a reel card in chat silently did nothing.
+-keep class com.callx.app.profile.ReelPeekPreviewController { public <init>(...); public *; }
+-keep interface com.callx.app.profile.ReelPeekPreviewController$Callback { *; }

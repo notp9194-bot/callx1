@@ -237,12 +237,13 @@ public class ContactsActivity extends AppCompatActivity {
         // v1376: process-level cache -> the list is there on the first frame (no Room/Firebase wait, no flicker).
         ensureCacheOwner(FirebaseAuth.getInstance().getCurrentUser() != null ? FirebaseUtils.getCurrentUid() : "");
         final List<User> cu = sUserCache;
+        final List<Group> cg = sGroupCache;
         if (cu != null) {
             userList.addAll(cu);
-            final List<Group> cg = sGroupCache;
             if (cg != null) groupList.addAll(cg);
             rebuildAllContacts();
         } else {
+            if (cg != null) { groupList.addAll(cg); rebuildAllContacts(); }   // v1451: groups cached even when users are not yet
             loadFromRoom();
         }
         loadFromFirebase();
@@ -595,16 +596,28 @@ public class ContactsActivity extends AppCompatActivity {
                 }
                 @Override public void onCancelled(@NonNull DatabaseError e) {}
             });
-        loadGroupsFromFirebase(myUid);
+        if (!(sGroupCache != null && fresh(sGroupsAt))) loadGroupsFromFirebase(myUid);   // v1451: cache warmed at tap time
     }
 
     /** Loads the groups this user is a member of, so they can also be picked
      * as a forward destination (mirrors GroupsFragment's load pattern). */
     private void loadGroupsFromFirebase(String myUid) {
+        fetchGroups(myUid, f -> { if (!isFinishing() && !isDestroyed()) applyFetchedGroups(f); });
+    }
+
+    // v1451: the group fetch is static + de-duplicated so the chat can start it the moment the user taps forward
+    // (see warmForForward) and the screen that opens 1.6 s later finds the groups already cached. Main thread only.
+    private static boolean sGroupsInFlight;
+    private static final List<java.util.function.Consumer<List<Group>>> sGroupsWaiters = new ArrayList<>();
+
+    private static void fetchGroups(String myUid, java.util.function.Consumer<List<Group>> cb) {
+        if (cb != null) sGroupsWaiters.add(cb);
+        if (sGroupsInFlight) return;               // one fetch serves the warm-up and the screen
+        sGroupsInFlight = true;
         FirebaseUtils.getUserGroupsRef(myUid)
             .addListenerForSingleValueEvent(new ValueEventListener() {
                 @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                    if (!snap.hasChildren()) return;
+                    if (!snap.hasChildren()) { finishGroups(myUid, new ArrayList<>(), true); return; }
                     List<Group> fetched = new ArrayList<>();
                     final int[] pending = {(int) snap.getChildrenCount()};
                     for (DataSnapshot gSnap : snap.getChildren()) {
@@ -620,16 +633,47 @@ public class ContactsActivity extends AppCompatActivity {
                                         if (g.id == null) g.id = ds.getKey();
                                         fetched.add(g);
                                     }
-                                    if (--pending[0] == 0) applyFetchedGroups(fetched);
+                                    if (--pending[0] == 0) finishGroups(myUid, fetched, true);
                                 }
                                 @Override public void onCancelled(@NonNull DatabaseError e) {
-                                    if (--pending[0] == 0) applyFetchedGroups(fetched);
+                                    if (--pending[0] == 0) finishGroups(myUid, fetched, true);
                                 }
                             });
                     }
                 }
-                @Override public void onCancelled(@NonNull DatabaseError e) {}
+                @Override public void onCancelled(@NonNull DatabaseError e) { finishGroups(myUid, null, false); }
             });
+    }
+
+    private static void finishGroups(String myUid, List<Group> fetched, boolean ok) {
+        sGroupsInFlight = false;
+        final List<java.util.function.Consumer<List<Group>>> w = new ArrayList<>(sGroupsWaiters);
+        sGroupsWaiters.clear();
+        if (!ok || fetched == null) return;
+        if (myUid != null && myUid.equals(sCacheUid)) {   // account switched meanwhile: do not cache for the wrong user
+            sGroupCache = fetched;
+            sGroupsAt = android.os.SystemClock.elapsedRealtime();
+        }
+        for (java.util.function.Consumer<List<Group>> c : w) c.accept(fetched);
+    }
+
+    /**
+     * v1451: called (reflectively, from the chat) the moment the user taps the quick-forward button. The neon animation
+     * plays for 1.6 s before this screen opens, so that time loads the class, fills the user cache from Room and
+     * fetches the groups: the screen then opens with everything cached. Cheap + idempotent (cache TTL, in-flight guard).
+     */
+    @androidx.annotation.Keep
+    public static void warmForForward(final android.content.Context ctx) {
+        prewarm(ctx);   // users from Room, off-main
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                if (FirebaseAuth.getInstance().getCurrentUser() == null) return;
+                final String uid = FirebaseUtils.getCurrentUid();
+                ensureCacheOwner(uid);
+                if (sGroupCache != null && fresh(sGroupsAt)) return;
+                fetchGroups(uid, null);
+            } catch (Throwable ignored) { }
+        });
     }
 
     private void applyFetchedGroups(List<Group> fetched) {

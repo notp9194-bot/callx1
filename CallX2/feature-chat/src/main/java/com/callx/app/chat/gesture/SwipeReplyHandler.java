@@ -92,9 +92,9 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
      */
     public static boolean USE_LIGHT_ENGINE = true;
     /** Row scales to ~0.98 while dragging (RenderNode property, no layer, no layout). */
-    public static boolean ENABLE_DRAG_SCALE = true;
+    public static boolean ENABLE_DRAG_SCALE = false;   // v1446 PERF: no per-drag scale (no text resample / re-raster)
     /** Replied-to row gets one soft accent pulse right after the reply starts. */
-    public static boolean ENABLE_REPLY_PULSE = true;
+    public static boolean ENABLE_REPLY_PULSE = false;  // v1446 PERF: no 520ms redraw pulse on the replied bubble
 
     // ── Geometry (dp) ──────────────────────────────────────────────────────
     private static final float TRIGGER_DP     = 60f;   // finger travel that arms the reply

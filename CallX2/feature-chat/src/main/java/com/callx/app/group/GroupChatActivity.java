@@ -332,6 +332,37 @@ public class GroupChatActivity extends AppCompatActivity
     // (fired before the post()-delayed restore runs) to scrollToPosition(end)
     // and produce a visible top→bottom scroll on every chat open.
     private boolean isUserAtBottom            = false;
+    /** v1447: keyboard shift (px) currently applied by the fast IME path (0 outside a keyboard animation). */
+    private int imeShiftPx = 0;
+    private final com.callx.app.utils.ImmersiveModeUtils.ImeShiftHost imeShiftHost =
+            new com.callx.app.utils.ImmersiveModeUtils.ImeShiftHost() {
+                @Override public boolean canShift() {
+                    if (binding == null || isFinishing() || isDestroyed()) return false;
+                    if (binding.rvMessages.getVisibility() != android.view.View.VISIBLE) return false;
+                    if (binding.shimmerContainer != null
+                            && binding.shimmerContainer.getVisibility() == android.view.View.VISIBLE) return false;
+                    final android.view.View wall = binding.ivChatWallpaper;
+                    return wall == null || wall.getVisibility() != android.view.View.VISIBLE
+                            || com.callx.app.utils.ImmersiveModeUtils.wallpaperPinnedForShift(binding.getRoot(), wall);
+                }
+                @Override public void onShift(int shiftPx) { applyImeShift(shiftPx); }
+            };
+
+    /** v1447: RenderNode-only move of everything anchored to the bottom (no measure / layout / re-record). */
+    private void applyImeShift(int shiftPx) {
+        if (binding == null) return;
+        imeShiftPx = shiftPx;
+        final float s = -shiftPx;
+        binding.rvMessages.setTranslationY(s);
+        if (binding.llFloatingBottomStack != null) binding.llFloatingBottomStack.setTranslationY(s);
+        if (binding.fabBackToLatest != null) binding.fabBackToLatest.setTranslationY(s);
+        if (binding.tvNewMessagesIndicator != null) binding.tvNewMessagesIndicator.setTranslationY(s);
+        if (binding.llTypingStrip != null) binding.llTypingStrip.setTranslationY(s);
+        if (binding.llLiveTypingPreview != null) binding.llLiveTypingPreview.setTranslationY(s);
+    }
+    // v1444 PERF (ported from ChatActivity): finger-down + boosted-fling flags gate Glide pause and the fling HW layer.
+    private boolean isUserTouchOnMessages     = false;
+    private boolean isBoostedUserFlingActive  = false;
     private int     pendingNewMsgCount        = 0;
     private DatabaseReference  typingRef;
     private ValueEventListener typingListener;
@@ -611,7 +642,10 @@ public class GroupChatActivity extends AppCompatActivity
         // ChatDisplayModePrefs / applyChatDisplayMode below).
         applyChatDisplayMode();
         com.callx.app.utils.ImmersiveModeUtils.applyTopInsetPadding(binding.toolbar);
-        com.callx.app.utils.ImmersiveModeUtils.applyImeBottomPaddingAnimated(binding.getRoot());
+        // v1447 PERF (parity with 1:1): keyboard open/close moves the bottom-anchored content with translationY only,
+        // instead of changing the root padding (-> full RecyclerView relayout) on EVERY animation frame.
+        com.callx.app.utils.ImmersiveModeUtils.applyImeBottomPaddingAnimated(binding.getRoot(), imeShiftHost);
+        com.callx.app.utils.ImmersiveModeUtils.keepWallpaperPinned(binding.getRoot(), binding.ivChatWallpaper);
 
         // First time the user EVER opens a chat (1:1 or group): ask which
         // display mode they want, same UX as the Reels-tab first-visit
@@ -1803,8 +1837,7 @@ public class GroupChatActivity extends AppCompatActivity
                         swipeMessages,
                         currentUid,
                         (message, adapterPosition) -> {
-                            com.callx.app.chat.analytics.ReplyAnalyticsTracker.get()
-                                    .onSwipeAttempt(GroupChatActivity.this, 100f);
+                            // v1446 PERF: swipe analytics removed (WorkManager enqueue + Firebase batch write per swipe)
                             startReply(message);
                         }).setGate(this::canSwipeReplyNow);
         swipeHandler.attachTo(binding.rvMessages);
@@ -1891,6 +1924,24 @@ public class GroupChatActivity extends AppCompatActivity
         binding.rvMessages.setEdgeEffectFactory(new com.callx.app.chat.performance.RubberBandEdgeEffectFactory());
         binding.rvMessages.setLayerType(android.view.View.LAYER_TYPE_NONE, null);
         binding.rvMessages.setSaveEnabled(false);
+        // v1444 PERF: same touch/fling tracking as ChatActivity. A genuine finger-driven drag/fling earns the
+        // hardware layer and pauses Glide; the short programmatic new-message reveal settle never does.
+        binding.rvMessages.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+            @Override public boolean onInterceptTouchEvent(@NonNull RecyclerView rv, @NonNull android.view.MotionEvent e) {
+                int action = e.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN) {
+                    isUserTouchOnMessages = true;
+                } else if (action == android.view.MotionEvent.ACTION_UP
+                        || action == android.view.MotionEvent.ACTION_CANCEL) {
+                    isUserTouchOnMessages = false;
+                }
+                return false; // observe only
+            }
+        });
+        if (binding.rvMessages instanceof com.callx.app.chat.performance.FastFlingRecyclerView) {
+            ((com.callx.app.chat.performance.FastFlingRecyclerView) binding.rvMessages)
+                    .setOnUserFlingListener(boostedVelocityY -> isBoostedUserFlingActive = true);
+        }
 
         binding.rvMessages.addOnScrollListener(new RecyclerView.OnScrollListener() {
             // PERF ADV #4: velocity tracking for MessagePagingAdapter's
@@ -1936,20 +1987,28 @@ public class GroupChatActivity extends AppCompatActivity
                                     .getLastFlingVelocityY());
                 }
                 applyAdaptiveMessageRecyclerBudget(newState, flingVelocity);
-                // PERF: Glide pause during fling — avoids decoding images for items
-                // that scroll past before becoming visible; resume on idle/drag so
-                // images load as soon as the user stops or slows down.
-                if (newState == RecyclerView.SCROLL_STATE_SETTLING) {
-                    // SETTLING = user released, list is flinging — pause Glide.
-                    com.bumptech.glide.Glide.with(GroupChatActivity.this).pauseRequests();
-                    com.callx.app.utils.LinkPreviewFetcher.setScrolling(true);
-                } else if (newState == RecyclerView.SCROLL_STATE_IDLE
-                        || newState == RecyclerView.SCROLL_STATE_DRAGGING) {
-                    // IDLE/DRAGGING = stopped or slow drag — resume Glide.
-                    com.bumptech.glide.Glide.with(GroupChatActivity.this).resumeRequests();
-                    com.callx.app.utils.LinkPreviewFetcher.setScrolling(
-                            newState == RecyclerView.SCROLL_STATE_DRAGGING);
+                // v1444 PERF (ported from ChatActivity): pause Glide only for a real finger-driven drag/fling (incl. the
+                // boosted coast after finger-up), resume ONLY on IDLE. The old code resumed on DRAGGING (decodes while
+                // the list was still moving) and paused on every SETTLING (froze image bubbles on the programmatic
+                // new-message auto-scroll -> flicker).
+                if (isFinishing() || isDestroyed()) return;
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    rv.setLayerType(android.view.View.LAYER_TYPE_NONE, null);
+                    isBoostedUserFlingActive = false;
+                } else if ((isUserTouchOnMessages || isBoostedUserFlingActive)
+                        && rv.getLayerType() != android.view.View.LAYER_TYPE_HARDWARE) {
+                    rv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null);   // bubble canvas isn't repainted per frame
                 }
+                if ((isUserTouchOnMessages || isBoostedUserFlingActive)
+                        && (newState == RecyclerView.SCROLL_STATE_SETTLING
+                        || newState == RecyclerView.SCROLL_STATE_DRAGGING)) {
+                    com.bumptech.glide.Glide.with(GroupChatActivity.this).pauseRequestsRecursive();
+                    com.callx.app.utils.LinkPreviewFetcher.setScrolling(true);
+                } else if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    com.bumptech.glide.Glide.with(GroupChatActivity.this).resumeRequestsRecursive();
+                    com.callx.app.utils.LinkPreviewFetcher.setScrolling(false);
+                }
+                if (pagingAdapter != null) pagingAdapter.setRecyclerViewScrollState(newState);
                 if (newState != RecyclerView.SCROLL_STATE_IDLE) return;
                 if (watchingController == null) return;
                 LinearLayoutManager lm = (LinearLayoutManager) rv.getLayoutManager();
@@ -3908,7 +3967,7 @@ public class GroupChatActivity extends AppCompatActivity
         // WhatsApp-style: swipe-to-reply opens the keyboard right away (same as 1:1).
         // v905: held back two frames + skipped when already visible (see ReplyKeyboard).
         com.callx.app.chat.reply.ReplyKeyboard.showAfterReplyBar(binding.etMessage);
-        com.callx.app.chat.analytics.ReplyAnalyticsTracker.get().onSwipeTriggered(this);
+        // v1446 PERF: onSwipeTriggered analytics removed (WorkManager enqueue per reply)
     }
 
     private void clearReply() {

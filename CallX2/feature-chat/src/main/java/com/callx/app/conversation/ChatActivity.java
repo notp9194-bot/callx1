@@ -935,6 +935,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         applyChatDisplayMode();
         com.callx.app.utils.ImmersiveModeUtils.applyTopInsetPadding(binding.toolbar);
         com.callx.app.utils.ImmersiveModeUtils.applyImeBottomPaddingAnimated(binding.getRoot(), imeShiftHost);
+        com.callx.app.utils.ImmersiveModeUtils.keepWallpaperPinned(binding.getRoot(), binding.ivChatWallpaper);   // v1447: first keyboard open is fast too
         mark("a2 displayMode+insets");
 
         // First time the user EVER opens a chat: ask which display mode they
@@ -2474,7 +2475,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // reply bar's requestFocus() has actually taken effect first.
         // v905: held back two frames + skipped when already visible (see ReplyKeyboard).
         com.callx.app.chat.reply.ReplyKeyboard.showAfterReplyBar(binding.etMessage);
-        ReplyAnalyticsTracker.get().onSwipeTriggered(this);
+        // v1446 PERF: onSwipeTriggered analytics removed (WorkManager enqueue per reply)
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -7635,7 +7636,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 messageList,
                 currentUid,
                 (message, adapterPosition) -> {
-                    ReplyAnalyticsTracker.get().onSwipeAttempt(ChatActivity.this, 100f);
+                    // v1446 PERF: swipe analytics removed (WorkManager enqueue + Firebase batch write per swipe)
                     startReply(message);
                 }).setGate(this::canSwipeReplyNow);
 
@@ -8191,27 +8192,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * old path; later ones are fast. A stale pin (rotation / insets change) is detected while the keyboard is closed.
      */
     private boolean wallpaperPinnedForShift(View root, View wall) {
-        final androidx.core.view.WindowInsetsCompat wi = androidx.core.view.ViewCompat.getRootWindowInsets(root);
-        final boolean imeOpen = wi != null && wi.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime());
-        final android.view.ViewGroup.LayoutParams lp = wall.getLayoutParams();
-        if (lp == null) return false;
-        if (!imeOpen) {
-            final int restH = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom();
-            if (restH <= 0) return false;
-            if (lp.height == android.view.ViewGroup.LayoutParams.MATCH_PARENT) {
-                if (wall.getHeight() != restH) return false;
-                lp.height = restH;
-                wall.setLayoutParams(lp);
-                return false;                       // pinned now; this animation keeps the old path
-            }
-            if (lp.height != restH) {                // stale pin: back to match_parent, re-pin next time
-                lp.height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-                wall.setLayoutParams(lp);
-                return false;
-            }
-            return true;
-        }
-        return lp.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+        return com.callx.app.utils.ImmersiveModeUtils.wallpaperPinnedForShift(root, wall);   // v1447: shared helper
     }
 
     private void applyImeShift(int shiftPx) {

@@ -209,13 +209,18 @@ public final class ReelSharePeekBridge {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
 
         final String reelId = trim(message.reelId);
-        if (reelId.isEmpty()) return;
+        // v1444 FIX: a tap must never be a silent no-op. No reel id (e.g. a plain reel link) -> open the share URL
+        // directly, exactly like the old card tap (deep link, no network call of our own).
+        if (reelId.isEmpty()) { openFullReel(activity, "", message.reelShareUrl); return; }
 
         // v1361: a late reply (offline -> back online) must not pop a peek the user long forgot about.
+        // v1444: ...but if the record never arrives in time (offline / read denied) fall back to opening the reel.
         final java.util.concurrent.atomic.AtomicBoolean live = new java.util.concurrent.atomic.AtomicBoolean(true);
-        MAIN.postDelayed(() -> live.set(false), SHOW_TIMEOUT_MS);
+        MAIN.postDelayed(() -> {
+            if (live.getAndSet(false)) openFullReel(activity, reelId, message.reelShareUrl);
+        }, SHOW_TIMEOUT_MS);
         resolveReel(message, reelId, reel -> {
-            if (!live.get()) return;
+            if (!live.getAndSet(false)) return;
             activity.runOnUiThread(() -> invokeController(activity, reel, message, sourceView));
         });
         prefetch(activity, message, true);   // no-op fetch when cached; just makes sure the first bytes are warming
@@ -261,9 +266,10 @@ public final class ReelSharePeekBridge {
             } else {
                 r.show4.invoke(h.controller, reel, null, h.callback, sourceView);
             }
-        } catch (Throwable ignored) {
-            // The normal card tap is still functional if an older APK has no
-            // peek controller on its classpath.
+        } catch (Throwable t) {
+            // v1444 FIX: peek controller missing / renamed by R8 / reflection mismatch -> this used to swallow the tap
+            // silently ("reel card pe click karne par kuch nahi hota"). Open the full reel instead.
+            openFullReel(activity, message.reelId, message.reelShareUrl);
         }
     }
 

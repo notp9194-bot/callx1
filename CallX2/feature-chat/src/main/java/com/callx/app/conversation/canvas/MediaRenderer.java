@@ -164,9 +164,8 @@ final class MediaRenderer {
     // Before, the fill used drawRoundRect (+ a "square the tail corner" filler painted on top) while the
     // border/scrim kept tracing a fully rounded rect — so on the tail side the hairline cut across the
     // squared image corner. Radii now:
-    //   - every corner  = CORNER_RADIUS_DP - MEDIA_TIGHT_INSET_DP (10dp), i.e. CONCENTRIC with the bubble's
-    //     12dp corner (the media sits 2dp inside it), so the bubble frame has the same width all the way
-    //     round the corner instead of a fat wedge;
+    //   - every corner  = MEDIA_CORNER_RADIUS_DP (fixed 8dp since v1452, same as the bubble's 8dp corner; it used to be
+    //     CORNER_RADIUS_DP - inset, i.e. concentric);
     //   - the corner the bubble tail grows from (run head, nothing above the media) = square, like the bubble.
     // Uniform shapes keep the cheap drawRoundRect path; only the tail-corner shape uses a cached Path.
     private final android.graphics.Path mediaShapePath = new android.graphics.Path();

@@ -7551,6 +7551,11 @@ public class MessagePagingAdapter
             }
 
             @Override
+            public void onForwardTapStart() {
+                warmForwardTargets(h.itemView.getContext());
+            }
+
+            @Override
             public void onForwardClick() {
                 Message m = h.boundMessage;
                 if (m == null) return;
@@ -8474,6 +8479,21 @@ public class MessagePagingAdapter
      * (image/video/audio/file/reel_share+reel_link/multi_media/gif/sticker + text with a URL); the canvas path
      * additionally excludes deleted / view-once / seen / call-entry rows itself.
      */
+    private static java.lang.reflect.Method sWarmFwd;
+    private static boolean sWarmFwdMissing;
+
+    /** v1451: tap on quick-forward -> warm ContactsActivity (class, Room users, groups) while the neon animation plays. */
+    private static void warmForwardTargets(android.content.Context ctx) {
+        if (sWarmFwdMissing || ctx == null) return;
+        try {
+            if (sWarmFwd == null) {
+                sWarmFwd = Class.forName("com.callx.app.activities.ContactsActivity")
+                        .getMethod("warmForForward", android.content.Context.class);
+            }
+            sWarmFwd.invoke(null, ctx.getApplicationContext());
+        } catch (Throwable t) { sWarmFwdMissing = true; }
+    }
+
     private static boolean quickForwardEligibleType(@NonNull Message m) {
         final String t = m.type != null ? m.type : "text";
         switch (t) {
@@ -10730,6 +10750,7 @@ public class MessagePagingAdapter
                             // Same neon animation as the canvas bubble (ForwardNeonView reuses
                             // ForwardNeonButton); the real forward fires at ACTION_AT_MS.
                             final Message fm = h.fwdMsg;
+                            warmForwardTargets(v.getContext());   // v1451: load the forward screen's data during the animation
                             h.btnQuickForward.play(() -> {
                                 if (actionListener != null && fm != null) actionListener.onForward(fm);
                             });

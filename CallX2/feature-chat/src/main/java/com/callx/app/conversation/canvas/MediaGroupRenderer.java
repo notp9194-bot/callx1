@@ -80,9 +80,8 @@ final class MediaGroupRenderer {
     private final CharSequence[] cellCaptionDisplay = new CharSequence[MessageBubbleCanvasView.GROUP_MAX_VISIBLE];
 
     // ── v1059: per-cell corner shapes ───────────────────────────────────────
-    // The album sits 2dp inside the bubble, whose corners are CORNER_RADIUS_DP (12dp). Every cell used a flat 4dp,
-    // so the grid's outer corners poked out past the bubble's curve. Outer grid corners are now concentric with the
-    // bubble (12dp - 2dp inset = 10dp); corners between cells stay 4dp; the corner the bubble tail grows from
+    // The album sits inside the bubble, whose corners are CORNER_RADIUS_DP (8dp). Outer grid corners use the same fixed
+    // MEDIA_CORNER_RADIUS_DP (8dp) as single media (v1452); corners between cells stay 4dp; the corner the bubble tail grows from
     // (top-start on the run's first bubble) is square (v1060: 0dp, was 2dp), exactly like the bubble itself and
     // like single media (MediaRenderer.prepareMediaShape).
     private static final float GROUP_TAIL_CORNER_DP = 0f;
@@ -105,7 +104,7 @@ final class MediaGroupRenderer {
         final float d = host.density;
         final float inner = MessageBubbleCanvasView.GROUP_CORNER_R * d;
         final float outer = Math.max(inner,
-                (MessageBubbleCanvasView.CORNER_RADIUS_DP - com.callx.app.utils.BubbleColorStore.sMediaInsetDp) * d);
+                MessageBubbleCanvasView.MEDIA_CORNER_RADIUS_DP * d);   // v1452: same fixed 8dp as single media
         final float tailR = GROUP_TAIL_CORNER_DP * d;
         final RectF g = host.groupContentRect;
         final boolean tailTop = host.isBubbleTailShown() && !host.hasReply;

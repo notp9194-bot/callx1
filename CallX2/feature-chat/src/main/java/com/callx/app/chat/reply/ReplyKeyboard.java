@@ -20,7 +20,12 @@ public final class ReplyKeyboard {
 
     private ReplyKeyboard() {}
 
+    /** v1446 PERF: the IME resize is the heaviest step of a swipe-reply. false = reply bar only; the keyboard opens when the
+     *  user taps the input. Set true to restore the WhatsApp-style auto-open. */
+    public static boolean SHOW_KEYBOARD_ON_REPLY = false;
+
     public static void showAfterReplyBar(@NonNull final EditText input) {
+        if (!SHOW_KEYBOARD_ON_REPLY) return;
         input.postOnAnimation(() -> input.postOnAnimation(() -> {
             if (!input.isAttachedToWindow()) return;
             final WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(input);

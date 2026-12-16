@@ -259,7 +259,9 @@ public class MessageBubbleCanvasView extends View {
         return out;
     }
 
-    static final float CORNER_RADIUS_DP = 12f;
+    // v1452: 12 -> 8. At ~32dp for a one-line bubble 12dp read as a pill; 8dp keeps it soft but clearly a rounded rect
+    // (draw cost is independent of the radius: single drawRoundRect). Media/album corners are decoupled (MEDIA_CORNER_RADIUS_DP).
+    static final float CORNER_RADIUS_DP = 8f;
     static final float TAIL_RADIUS_DP    = 4f;
     static final float H_PADDING_DP      = 12f;
     // TELEGRAM-STYLE COMPACT PASS: was 8f. Telegram's bubble text padding
@@ -296,7 +298,7 @@ public class MessageBubbleCanvasView extends View {
     static final float REPLY_PADDING_H_DP    = 8f;   // inner horizontal padding (text column)
     static final float REPLY_PADDING_V_DP    = 4f;   // inner vertical padding (text column)
     static final float REPLY_MIN_HEIGHT_DP   = 36f;
-    static final float REPLY_CORNER_RADIUS_DP = 8f;
+    static final float REPLY_CORNER_RADIUS_DP = 6f;   // v1452: 8 -> 6, stays inside the 8dp bubble corner
 
     // ── v926 PERF: corner radii in px, computed once per density (not dp*density on every draw) ──
     private static float sCpxDensity = -1f, sCpxReply, sCpxMedia;
@@ -310,9 +312,9 @@ public class MessageBubbleCanvasView extends View {
         return sCpxMedia;
     }
     private static void refreshCornerPx(float density) {
-        final int inset = com.callx.app.utils.BubbleColorStore.sMediaInsetDp;
-        sCpxReply = REPLY_CORNER_RADIUS_DP * density;   // values first, key last: a racing reader
-        sCpxMedia = Math.max(0f, CORNER_RADIUS_DP - inset) * density;   // only ever sees the same density's values
+        // values first, key last: a racing reader only ever sees the same density's values
+        sCpxReply = REPLY_CORNER_RADIUS_DP * density;
+        sCpxMedia = MEDIA_CORNER_RADIUS_DP * density;   // v1452: fixed 8dp (was CORNER - inset, which would be 4dp now)
         sCpxInsetEpoch = com.callx.app.utils.BubbleColorStore.sInsetEpoch;
         sCpxDensity = density;
     }
@@ -350,16 +352,11 @@ public class MessageBubbleCanvasView extends View {
     static final float MEDIA_MIN_WIDTH_DP      = 120f;  // floor for a very tall/narrow portrait photo
     static final float MEDIA_MAX_HEIGHT_DP     = 300f;  // cap for a very tall portrait photo
     static final float MEDIA_MIN_HEIGHT_DP     = 120f;  // floor for a very wide/short landscape photo
-    // PREMIUM REDESIGN (v32): corner radius bumped from 12→18dp to match the
-    // bubble's own CORNER_RADIUS_DP (8dp) — image/video now reads as one
-    // continuous rounded shape family with the bubble instead of a boxier
-    // nested rect. Pill/badge treatment below also reworked to a softer
-    // "glass" look (bigger radius, subtle border, slightly deeper scrim)
-    // instead of the flat hard-edged translucent rectangle.
-    // v1060: 12 -> 10 = CORNER_RADIUS_DP (12) - MEDIA_TIGHT_INSET_DP (2). The media sits 2dp inside the bubble,
-    // so concentric corners need bubble radius minus inset; with 12 on both, the bubble frame bulged into a fat
-    // wedge at the top-left/top-right corners. Keep MediaViewerActivity.BUBBLE_MEDIA_CORNER_RADIUS_DP in sync.
-    static final float MEDIA_CORNER_RADIUS_DP  = 8f;   // v1316: CORNER_RADIUS_DP (12) - 4dp inset
+    // Media corner: FIXED 8dp (v1452), same size as the bubble's CORNER_RADIUS_DP (8dp), so image/video reads as the
+    // same rounded-shape family as the bubble. It is no longer derived from "bubble radius - media inset" (that would
+    // be 4dp now). Pill/badge treatment is the softer "glass" look. Keep MediaViewerActivity.BUBBLE_MEDIA_CORNER_RADIUS_DP
+    // in sync (8dp).
+    static final float MEDIA_CORNER_RADIUS_DP  = 8f;   // v1452: fixed 8dp, independent of CORNER_RADIUS_DP and the media inset
     static final float MEDIA_MARGIN_DP         = 2f;   // unused (kept for reference) — the real media/bubble-edge gap is MEDIA_TIGHT_INSET_DP, applied where mediaRect is set
     // v34: WhatsApp-level approach — the image/video itself now sits
     // almost flush against the bubble edge (2dp, just enough for the
@@ -3065,15 +3062,19 @@ public class MessageBubbleCanvasView extends View {
     private float fwdGeoL = Float.NaN, fwdGeoT, fwdGeoR, fwdGeoB, fwdGeoDensity;
     private boolean fwdGeoSent;
     private static final float FORWARD_BTN_HIT_SLOP_DP = 5f;
+    private boolean fwdFirePending;
     private final Runnable fwdFireRunnable = new Runnable() {
         @Override public void run() {
-            if (fwdAnimStart < 0) return;          // cancelled (recycled / detached)
+            // v1450: fires at the END of the animation, when draw() has already reset fwdAnimStart, so cancellation is
+            // tracked by its own flag (cancelForwardAnim clears it on recycle / detach).
+            if (!fwdFirePending) return;
+            fwdFirePending = false;
             if (clickListener != null) clickListener.onForwardClick();
         }
     };
 
     private void startForwardAnim() {
-        if (fwdAnimStart >= 0) return;             // already running - ignore extra taps
+        if (fwdAnimStart >= 0 || fwdFirePending) return;   // already running - ignore extra taps
         if (ForwardNeonButton.motionReduced(getContext())) {
             // System animations are off: skip the animation, act right away.
             performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
@@ -3081,15 +3082,18 @@ public class MessageBubbleCanvasView extends View {
             return;
         }
         fwdAnimStart = android.os.SystemClock.uptimeMillis();
+        fwdFirePending = true;
         removeCallbacks(fwdFireRunnable);
         postDelayed(fwdFireRunnable, ForwardNeonButton.ACTION_AT_MS);
         performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+        if (clickListener != null) clickListener.onForwardTapStart();   // v1451: warm the forward screen during the animation
         overlayDirty = true;
         super.postInvalidateOnAnimation(); // v885: forward button is overlay-only, keep cached node valid
     }
 
     private void cancelForwardAnim() {
         removeCallbacks(fwdFireRunnable);
+        fwdFirePending = false;
         fwdPressed = false;
         if (fwdAnimStart >= 0) { fwdAnimStart = -1L; invalidateOverlay(); }
     }
@@ -3560,11 +3564,13 @@ public class MessageBubbleCanvasView extends View {
     // discardDisplayList()'d: a view's display list may still reference an evicted node, the native
     // RenderNode is ref-counted). Main thread only.
     private static final boolean SHARED_TEXT_NODE_ENABLED = true;
-    private static final int SHARED_NODE_MAX = 192;      // default; scaled per device by initSharedBudget()
+    // v1453: 192 -> 256 (scroll-back through a long chat stays lookups, not re-records); a node is a small GPU display
+    // list. Low-RAM factor lowered 0.5 -> 0.375 so those devices keep the old 96 / 144 budget.
+    private static final int SHARED_NODE_MAX = 256;      // default; scaled per device by initSharedBudget()
     private static int sSharedNodeMax = SHARED_NODE_MAX;
-    private static int sSharedNodeMaxWeight = 288;
+    private static int sSharedNodeMaxWeight = 384;
     private static boolean sSharedBudgetInit;
-    /** v895: scale the shared-node budgets by device memory class (low-RAM: half, big devices: up to 2x). */
+    /** v895: scale the shared-node budgets by device memory class (low-RAM: unchanged vs v895, big devices: up to 2x). */
     private static void initSharedBudget(android.content.Context c) {
         if (sSharedBudgetInit) return;
         sSharedBudgetInit = true;
@@ -3573,13 +3579,13 @@ public class MessageBubbleCanvasView extends View {
                     (android.app.ActivityManager) c.getSystemService(android.content.Context.ACTIVITY_SERVICE);
             if (am == null) return;
             final int mc = am.getMemoryClass();
-            final float f = am.isLowRamDevice() ? 0.5f : mc >= 384 ? 2f : mc >= 256 ? 1.5f : mc >= 192 ? 1f : 0.75f;
+            final float f = am.isLowRamDevice() ? 0.375f : mc >= 384 ? 2f : mc >= 256 ? 1.5f : mc >= 192 ? 1f : 0.75f;
             sSharedNodeMax = Math.max(64, (int) (SHARED_NODE_MAX * f));
-            sSharedNodeMaxWeight = Math.max(96, (int) (288 * f));
+            sSharedNodeMaxWeight = Math.max(96, (int) (384 * f));
         } catch (RuntimeException ignored) { }
     }
     // v892: eviction is by WEIGHT (1 + lineCount/16), not just count: a 100-line expanded node costs ~7 short ones.
-    private static final int SHARED_NODE_MAX_WEIGHT = 288;
+    private static final int SHARED_NODE_MAX_WEIGHT = 384;
     private static int sSharedWeight;
     private static final java.util.LinkedHashMap<SharedKey, android.graphics.RenderNode> SHARED_NODES =
             new java.util.LinkedHashMap<SharedKey, android.graphics.RenderNode>(256, 0.75f, true);
@@ -9461,6 +9467,10 @@ public class MessageBubbleCanvasView extends View {
                             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                             .setLineSpacing(0f, 1f)
                             .setIncludePad(false)
+                            // v1442 PERF: identical to the precompute build (greedy, no hyphenation) -> faster miss,
+                            // and a hit/miss can never break lines differently.
+                            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                             .build();
                 }
 
@@ -9929,6 +9939,10 @@ public class MessageBubbleCanvasView extends View {
                             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                             .setLineSpacing(0f, 1f)
                             .setIncludePad(false)
+                            // v1442 PERF: identical to the precompute build (greedy, no hyphenation) -> faster miss,
+                            // and a hit/miss can never break lines differently.
+                            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                             .build();
                 }
 
