@@ -2116,6 +2116,8 @@ public class MessageBubbleCanvasView extends View {
     // (used when the last line is too full, or when a link preview card
     // sits between text and footer).
     boolean footerInlineWithText;
+    /** v1454: media/album caption — time + tick share the caption's last line. Set in onMeasure(). */
+    boolean captionFooterInline;
 
     // ── Read-more / Read-less state ──────────────────────────────────────
     // hasLongText: set in onMeasure() when the full text exceeds
@@ -4103,6 +4105,8 @@ public class MessageBubbleCanvasView extends View {
      */
     /** v883: true when the last outer record put the media into its own child node (see above). */
     private boolean mediaInnerInOuter;
+    /** v1455: true only while recording the media-only child node. */
+    boolean captionOutsideMediaNode;
     /** v893: true when the last outer record put the album grid into its own child node. */
     private boolean groupInnerInOuter;
 
@@ -4343,12 +4347,13 @@ public class MessageBubbleCanvasView extends View {
             final int vPad = Math.round(V_PADDING_DP * density);
             cachedMediaRenderNode.setPosition(0, 0, w, h);
             android.graphics.RecordingCanvas rc = cachedMediaRenderNode.beginRecording();
+            captionOutsideMediaNode = true;
             try {
                 mediaRenderer.draw(rc, hPad, vPad);
             } finally {
+                captionOutsideMediaNode = false;
                 cachedMediaRenderNode.endRecording();
             }
-            saveInnerFooterAnchor();
         } catch (RuntimeException e) {
             return false; // fall back to the normal full invalidate
         }
@@ -4379,17 +4384,20 @@ public class MessageBubbleCanvasView extends View {
             }
             cachedMediaRenderNode.setPosition(0, 0, mw, mh);
             android.graphics.RecordingCanvas mrc = cachedMediaRenderNode.beginRecording();
+            captionOutsideMediaNode = true;
             try {
                 mediaRenderer.draw(mrc, hPad, vPad);
             } finally {
+                captionOutsideMediaNode = false;
                 cachedMediaRenderNode.endRecording();
             }
-            saveInnerFooterAnchor();
             cachedMediaPictureWidth = mw;
             cachedMediaPictureHeight = mh;
             mediaInnerInOuter = true;
             staticPictureDirty = false;
             canvas.drawRenderNode(cachedMediaRenderNode);
+            mediaRenderer.drawCaption(canvas, hPad, vPad);
+            saveInnerFooterAnchor();
             return;
         }
         mediaInnerInOuter = false;
@@ -9271,6 +9279,7 @@ public class MessageBubbleCanvasView extends View {
         int vPad = Math.round(V_PADDING_DP * density);
         int footerHeight = Math.round(spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density);
         footerInlineWithText = false; // only the plain-text branch below may flip this on
+        captionFooterInline = false;  // only the media / album caption branches may flip this on
         // hasLongText/readMoreRect drive the "Read more/Read less" strip for
         // plain-text bubbles AND media/media-group captions (all three reuse
         // these same fields — see each branch below). Reset here so a
@@ -9457,6 +9466,11 @@ public class MessageBubbleCanvasView extends View {
                 if (!messageText.isEmpty()) {
                     long capCacheKey = textLayoutKey(messageText, maxTextWidth, sent);
                     cachedCaption = getCachedText(capCacheKey, messageText);
+                    if (cachedCaption == null) {
+                        // v1454: a miss is baked INTO the cache (own paint), so the next measure is a hit.
+                        if (emojiCompatReady() || !hasNonAscii(messageText)) bakeTextLayout(messageText, messageTextSpanned, maxTextWidth, sent);
+                        cachedCaption = getCachedText(capCacheKey, messageText);
+                    }
                 }
                 if (cachedCaption != null) {
                     textLayout = cachedCaption.layout;
@@ -9507,8 +9521,10 @@ public class MessageBubbleCanvasView extends View {
                 int lastLineW = capLastW;
                 captionWidth = Math.max(captionWidth, (int) (lastLineW + captionFooterReserve));
                 int captionReadMoreRowH = hasLongText ? Math.round(READ_MORE_ROW_HEIGHT_DP * density) : 0;
+                captionFooterInline = canInlineCaptionFooter(textLayout, lastLineW, captionFooterReserve, maxTextWidth);
                 captionBlockHeight = Math.round(MEDIA_CAPTION_GAP_DP * density)
-                        + textLayout.getHeight() + captionReadMoreRowH + vPad + footerHeight;
+                        + textLayout.getHeight() + captionReadMoreRowH + vPad
+                        + (captionFooterInline ? 0 : footerHeight);
                 footerReserveWidth = captionFooterReserve;
             } else {
                 textLayout = null;
@@ -9524,7 +9540,10 @@ public class MessageBubbleCanvasView extends View {
             // normal hPad-padded width for that content (the media rect
             // then simply stretches to match at the layout step below).
             int textDrivenContentWidth = Math.max(replyBoxContentWidth, captionWidth);
-            boolean mediaDrivesWidth = mediaW >= textDrivenContentWidth;
+            // v1454: caption sits at hPad, so it must fit inside the media frame minus that padding.
+            boolean mediaDrivesWidth = mediaHasCaption
+                    ? mediaW + insetPx * 2 >= textDrivenContentWidth + hPad * 2
+                    : mediaW >= textDrivenContentWidth;
             bubbleContentWidth = Math.min(mediaDrivesWidth ? mediaW : textDrivenContentWidth, maxTextWidth);
             mediaWidthPad = mediaDrivesWidth
                     ? insetPx
@@ -9929,6 +9948,11 @@ public class MessageBubbleCanvasView extends View {
                 if (!messageText.isEmpty()) {
                     long capCacheKey = textLayoutKey(messageText, maxTextWidth, sent);
                     cachedGroupCaption = getCachedText(capCacheKey, messageText);
+                    if (cachedGroupCaption == null) {
+                        // v1454: a miss is baked INTO the cache (own paint), so the next measure is a hit.
+                        if (emojiCompatReady() || !hasNonAscii(messageText)) bakeTextLayout(messageText, messageTextSpanned, maxTextWidth, sent);
+                        cachedGroupCaption = getCachedText(capCacheKey, messageText);
+                    }
                 }
                 if (cachedGroupCaption != null) {
                     groupCaptionLayout = cachedGroupCaption.layout;
@@ -9977,8 +10001,10 @@ public class MessageBubbleCanvasView extends View {
                 int lastLineW = gcLastW;
                 groupCaptionWidth = Math.max(groupCaptionWidth, (int) (lastLineW + captionFooterReserve));
                 int groupReadMoreRowH = hasLongText ? Math.round(READ_MORE_ROW_HEIGHT_DP * density) : 0;
+                captionFooterInline = canInlineCaptionFooter(groupCaptionLayout, lastLineW, captionFooterReserve, maxTextWidth);
                 groupCaptionBlockHeight = Math.round(MEDIA_CAPTION_GAP_DP * density)
-                        + groupCaptionLayout.getHeight() + groupReadMoreRowH + vPad + footerHeight;
+                        + groupCaptionLayout.getHeight() + groupReadMoreRowH + vPad
+                        + (captionFooterInline ? 0 : footerHeight);
                 footerReserveWidth = captionFooterReserve;
             } else {
                 groupCaptionLayout = null;
@@ -10089,6 +10115,11 @@ public class MessageBubbleCanvasView extends View {
             } else if (!messageText.isEmpty()) {
                 long cacheKey = textLayoutKey(messageText, maxTextWidth, sent);
                 cachedLayout = getCachedText(cacheKey, messageText);
+                if (cachedLayout == null && (emojiCompatReady() || !hasNonAscii(messageText))) {
+                    // v1456: a miss is baked INTO the cache, so later measures are hits.
+                    bakeTextLayout(messageText, messageTextSpanned, maxTextWidth, sent);
+                    cachedLayout = getCachedText(cacheKey, messageText);
+                }
             }
             if (cachedLayout != null) {
                 textLayout = cachedLayout.layout;
@@ -12097,6 +12128,19 @@ public class MessageBubbleCanvasView extends View {
      * expiry / tick are painted by drawFooterLive() from the overlay layer, so the cached bubble node
      * (text, photo, grid) is never re-recorded for a tick flip or an expiry countdown tick.
      */
+    /** v1454: LTR last line with room for time + tick, and no "Read more" strip in between. */
+    private boolean canInlineCaptionFooter(Layout l, int lastLineW, float reserve, int maxW) {
+        return !hasLongText && lastLineW + reserve <= maxW
+                && l.getParagraphDirection(l.getLineCount() - 1) == Layout.DIR_LEFT_TO_RIGHT;
+    }
+
+    /** v1454: footer baseline for a captioned media / album bubble. */
+    float captionFooterBaseline(Layout l, float captionTop, int vPad) {
+        return captionFooterInline
+                ? captionTop + l.getLineBaseline(l.getLineCount() - 1) + footerDropPx
+                : bubbleRect.bottom - vPad * 0.4f;
+    }
+
     void drawFooter(Canvas canvas, float footerBaselineY, float footerRightX) {
         if (isAudio && !Float.isNaN(audioFooterBaseY)) footerBaselineY = audioFooterBaseY;   // v1260/v1261: footer rides the title / bottom line (audio bubbles only)
         footerLiveValid = true;

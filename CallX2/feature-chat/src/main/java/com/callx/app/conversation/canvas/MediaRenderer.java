@@ -379,6 +379,12 @@ final class MediaRenderer {
             if (host.mediaHasCaption && host.textLayout != null) return;
         }
 
+        // v1455: with a per-view media node the host draws the caption outside it.
+        if (!host.captionOutsideMediaNode) drawCaption(canvas, hPad, vPad);
+    }
+
+    /** v1455: caption + "Read more" + footer anchor; separate so a bitmap swap does not re-record text. */
+    void drawCaption(Canvas canvas, int hPad, int vPad) {
         if (host.mediaHasCaption && host.textLayout != null) {
             float captionTop = host.mediaRect.bottom + host.voiceStripRect.height()
                     + MessageBubbleCanvasView.MEDIA_CAPTION_GAP_DP * host.density;
@@ -394,7 +400,8 @@ final class MediaRenderer {
                 host.readMoreRect.setEmpty();
             }
 
-            host.drawFooter(canvas, host.bubbleRect.bottom - vPad * 0.4f, host.bubbleRect.right - hPad);
+            host.drawFooter(canvas, host.captionFooterBaseline(host.textLayout, captionTop, vPad),
+                    host.bubbleRect.right - hPad);
         } else if (!host.voiceStripRect.isEmpty()) {
             host.readMoreRect.setEmpty(); // v845: time/ticks already drawn inside the voice strip
         } else {
