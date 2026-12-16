@@ -12135,7 +12135,7 @@ public class MessageBubbleCanvasView extends View {
     }
 
     /** v1454: footer baseline for a captioned media / album bubble. */
-    float captionFooterBaseline(Layout l, float captionTop, int vPad) {
+    float captionFooterBaseline(Layout l, float captionTop, float vPad) {
         return captionFooterInline
                 ? captionTop + l.getLineBaseline(l.getLineCount() - 1) + footerDropPx
                 : bubbleRect.bottom - vPad * 0.4f;
