@@ -369,7 +369,7 @@ public class MessagePagingAdapter
                 // DEBUG (temporary): if this is STILL flagging unchanged
                 // messages as "different" on a plain send, this log proves
                 // it directly — with exactly which field tripped it.
-                if (!same && com.callx.app.core.BuildConfig.DEBUG) {
+                if (!same) {
                     com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug", "areContentsTheSame=FALSE id=" + a.messageId
                             + " text=" + safeEquals(a.text, b.text)
                             + " type=" + safeEquals(a.type, b.type)

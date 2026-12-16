@@ -620,23 +620,12 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     // instrumenting inline avoids touching every early-return branch below.
     @Override
     public void onBindViewHolder(@NonNull VH h, int pos) {
-        // v948: bind timing only in debuggable builds (release: no nanoTime x2 + stats add per bind).
-        if (!sPerfTiming(h.itemView.getContext())) { onBindViewHolderTimed(h, pos); return; }
         long __t0 = com.callx.app.perf.PerformanceMonitor.get().beginBind();
         try {
             onBindViewHolderTimed(h, pos);
         } finally {
             com.callx.app.perf.PerformanceMonitor.get().endBind(__t0);
         }
-    }
-
-    private static int sPerfTimingState = -1;   // -1 unknown, 0 off, 1 on
-    private static boolean sPerfTiming(Context ctx) {
-        if (sPerfTimingState < 0) {
-            sPerfTimingState = (ctx.getApplicationInfo().flags
-                    & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 ? 1 : 0;
-        }
-        return sPerfTimingState == 1;
     }
 
     private void onBindViewHolderTimed(@NonNull VH h, int pos) {

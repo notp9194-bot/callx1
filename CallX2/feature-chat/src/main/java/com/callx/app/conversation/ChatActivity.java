@@ -3034,10 +3034,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     private com.callx.app.chat.ui.ChatMoreMenu moreMenu;
 
-    /** v942: the ⋮ menu, built once per screen. Debug-only rows are left out of release builds. */
+    /** v942: the ⋮ menu, built once per screen. v1440: perf report rows are shown in release too. */
     private com.callx.app.chat.ui.ChatMoreMenu ensureMoreMenu() {
         if (moreMenu != null) return moreMenu;
-        final boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         final int[] ids = {
                 R.id.action_view_profile, R.id.action_edit_profile, R.id.action_search, R.id.action_starred,
                 R.id.action_chat_customization, R.id.action_edit_wallpaper, R.id.action_mute, R.id.action_block, R.id.action_clear_chat,
@@ -3053,8 +3052,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 "\uD83D\uDC1E Paging Debug Log", "\uD83D\uDCCA Bubble Perf" };
         moreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.headerActions, ids, titles,
                 id -> handleMenuAction(id));
-        moreMenu.setVisible(R.id.action_paging_debug_log, debuggable);
-        moreMenu.setVisible(R.id.action_bubble_perf, debuggable);
         return moreMenu;
     }
 
@@ -3494,7 +3491,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         && insertedRowsContainDivider(positionStart, Math.min(positionStart + itemCount, total))) {
                     postUnreadAnchor();
                 }
-                if (com.callx.app.core.BuildConfig.DEBUG) {
+                {
                     com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
                             "onItemRangeInserted: positionStart=" + positionStart + " itemCount=" + itemCount
                              + " total=" + total + " isTailInsert=" + isTailInsert
@@ -4070,7 +4067,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 }
                 pagingRefreshDeferStartMs = 0L;
                 com.callx.app.db.paging.MessageKeysetPagingSource src = currentKeysetSource;
-                if (com.callx.app.core.BuildConfig.DEBUG) {
+                {
                     com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
                             "reanchorPagingToBottom FIRING: isUserAtBottom=" + isUserAtBottom
                              + " srcNonNull=" + (src != null));

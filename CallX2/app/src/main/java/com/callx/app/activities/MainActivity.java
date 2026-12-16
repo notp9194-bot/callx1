@@ -2892,7 +2892,7 @@ public class MainActivity extends AppCompatActivity
         android.view.Menu menu = source.getMenu();
         if (chatsTab) {
             mi.inflate(R.menu.main_menu_chats, menu);
-            if (com.callx.app.BuildConfig.DEBUG) mi.inflate(R.menu.main_menu_debug, menu);
+            mi.inflate(R.menu.main_menu_debug, menu);
         }
         mi.inflate(R.menu.main_menu_common, menu);
 

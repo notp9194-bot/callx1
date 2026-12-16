@@ -354,7 +354,7 @@ public class MessageKeysetPagingSource extends RxPagingSource<MessageCursor, Mes
                 // what every anchor-REFRESH actually fetches, so a repro'd
                 // log can show definitively whether this layer is still
                 // discarding/reshaping the window on a plain at-bottom send.
-                if (com.callx.app.core.BuildConfig.DEBUG) {
+                {
                     com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
                             "loadSingle REFRESH(anchored): refreshAtLatest=" + refreshAtLatest
                              + " lastKnownBeforeCount=" + lastKnownBeforeCount
@@ -372,7 +372,7 @@ public class MessageKeysetPagingSource extends RxPagingSource<MessageCursor, Mes
                 if (before.size() < beforeLimit) prevKey = null; // reached true start of history
                 nextKey = page.isEmpty() ? null : cursorOf(page.get(page.size() - 1));
                 if (fromAnchor.size() < afterLimit) nextKey = null; // reached true end of history
-                if (com.callx.app.core.BuildConfig.DEBUG) {
+                {
                     com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
                             "loadSingle REFRESH(anchored) RESULT: before.size=" + before.size()
                              + " fromAnchor.size=" + fromAnchor.size() + " totalPage=" + page.size()
@@ -455,7 +455,7 @@ public class MessageKeysetPagingSource extends RxPagingSource<MessageCursor, Mes
         if (forcedAnchor != null) {
             explicitRefreshAnchor = null;
             lastKnownAnchor = forcedAnchor;
-            if (com.callx.app.core.BuildConfig.DEBUG) {
+            {
                 com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
                         "getRefreshKey: using explicit history viewport anchor="
                                 + forcedAnchor.timestamp + "/" + forcedAnchor.id);
@@ -465,7 +465,7 @@ public class MessageKeysetPagingSource extends RxPagingSource<MessageCursor, Mes
 
         Integer anchorPosition = state.getAnchorPosition();
         MessageEntity anchor = (anchorPosition != null) ? state.closestItemToPosition(anchorPosition) : null;
-        if (com.callx.app.core.BuildConfig.DEBUG) {
+        {
             com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug",
                     "getRefreshKey: anchorPosition=" + anchorPosition
                      + " anchorFound=" + (anchor != null)

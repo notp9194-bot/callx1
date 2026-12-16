@@ -138,3 +138,10 @@
 # v1437: never obfuscate/rewrite org.json (Android framework provides it; mismatched copy crashed Firebase with NoSuchFieldError)
 -keep class org.json.** { *; }
 -dontwarn org.json.**
+
+# v1439: Gson + R8 full mode — generic type info (List<ReelModel>) was stripped, so Gson returned LinkedTreeMap items
+# -> "ClassCastException: LinkedTreeMap cannot be cast to ReelModel" (Reels tab). Keep the cache holder + TypeToken signatures.
+-keep class com.callx.app.feed.ReelsFragment$FeedCache { *; }
+-keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
+-keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+-keepattributes Signature,InnerClasses,EnclosingMethod

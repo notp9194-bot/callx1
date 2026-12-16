@@ -230,6 +230,31 @@ public class CallxApp extends Application implements Configuration.Provider {
                 pw.println("Thread: " + thread.getName());
                 pw.println("Time: " + new java.util.Date());
                 throwable.printStackTrace(pw);
+                // v1438: Firebase run loop swallows its ROOT exception (logs it, shuts the loop down, then a LATER
+                // call fails with RejectedExecutionException). Append our own process's recent error logs (allowed
+                // without READ_LOGS) so the real first exception shows on the crash screen.
+                try {
+                    Process p = Runtime.getRuntime().exec(new String[]{
+                            "logcat", "-d", "-t", "600", "-v", "time", "*:W"});
+                    java.io.BufferedReader br = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(p.getInputStream()));
+                    StringBuilder lg = new StringBuilder();
+                    String ln;
+                    int guard = 0;
+                    while ((ln = br.readLine()) != null && guard++ < 700) {
+                        if (ln.contains("Firebase") || ln.contains("Exception") || ln.contains("Error")
+                                || ln.contains("FATAL") || ln.contains("Caused by") || ln.contains("\tat com.callx")) {
+                            lg.append(ln.length() > 300 ? ln.substring(0, 300) : ln).append('\n');
+                        }
+                    }
+                    p.destroy();
+                    if (lg.length() > 0) {
+                        if (lg.length() > 6000) lg.delete(0, lg.length() - 6000);
+                        pw.flush();
+                        sw.getBuffer().append("\n===== RECENT LOGCAT (root cause usually here) =====\n").append(lg);
+                    }
+                } catch (Throwable ignoredLog) { }
+                pw.flush();
                 String trace = sw.toString();
 
                 com.callx.app.activities.CrashReportActivity.saveTraceToFile(this, trace);

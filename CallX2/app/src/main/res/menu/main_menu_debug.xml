@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- v1167: developer tools — inflated ONLY when BuildConfig.DEBUG (Chats tab only). Not shipped in release menu. -->
+<!-- v1440: performance report tools (Chats tab only), shown in debug and release. -->
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item android:id="@+id/action_performance_report" android:title="Performance"   app:showAsAction="never"/>
