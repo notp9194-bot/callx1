@@ -1917,6 +1917,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     protected void onPause() {
         super.onPause();
         primeLastMessagesCacheOnce();   // PERF: no-op if the deferred run already happened; keeps the warm cache fresh on a quick exit
+        if (presenceController != null) presenceController.resetUnreadOnLeave();
         final boolean toViewer = viewerLaunchUptimeMs != 0L
                 && android.os.SystemClock.uptimeMillis() - viewerLaunchUptimeMs < 3000L;
         viewerLaunchUptimeMs = 0L;

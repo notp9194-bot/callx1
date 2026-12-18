@@ -1,5 +1,17 @@
 {
   "rules": {
+    "unreadCounted": {
+      "$groupId": { ".indexOn": ["at"] }
+    },
+    "readState": {
+      "$chatId": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isNumber() && newData.val() <= now + 5000"
+        }
+      }
+    },
     "e2e_prekeys": {
       ".read": false,
       ".write": false

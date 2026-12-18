@@ -1128,6 +1128,7 @@ public class ChatPresenceController {
         if (delegate.isOnline()) {
             FirebaseUtils.getContactsRef(delegate.getCurrentUid())
                     .child(delegate.getPartnerUid()).child("unread").setValue(0);
+            FirebaseUtils.markChatRead(delegate.getChatId(), delegate.getCurrentUid());
         } else {
             delegate.getIoExecutor().execute(() -> {
                 if (delegate.getDb() != null && delegate.getChatId() != null) {
@@ -1137,10 +1138,27 @@ public class ChatPresenceController {
         }
     }
 
+    private boolean unreadDirty;
+
+    /** v1458: messages that arrived while the chat was open also bumped my counter — clear it on leaving. */
+    public void resetUnreadOnLeave() {
+        if (!unreadDirty) return;
+        unreadDirty = false;
+        final String me = delegate.getCurrentUid(), partner = delegate.getPartnerUid(), chatId = delegate.getChatId();
+        if (me == null || partner == null || chatId == null) return;
+        delegate.getIoExecutor().execute(() -> {
+            if (delegate.getDb() != null) delegate.getDb().chatDao().updateUnread(chatId, 0);
+        });
+        // Offline: the Firebase SDK queues both writes and sends them on reconnect.
+        FirebaseUtils.getContactsRef(me).child(partner).child("unread").setValue(0);
+        FirebaseUtils.markChatRead(chatId, me);
+    }
+
     public void markRead(Message m) {
         if (m == null || m.id == null) return;
         if (delegate.getCurrentUid().equals(m.senderId)) return; // own message, nothing to ack
         if ("read".equals(m.status)) return; // already fully read, nothing left to do
+        unreadDirty = true; // v1458: the sender's +1 for this message is cleared on pause
 
         // Delivered ack is ALWAYS queued the FIRST time — regardless of the
         // read-receipts privacy toggle — matching WhatsApp-style behavior

@@ -3112,3 +3112,42 @@ exports.onRemixApprovalRevoked = functions.database
       "blocked/removed:", Object.keys(updates).length, "paths");
     return null;
   });
+
+// ── v1458: delete-for-everyone removes the message from unread counters ──────
+// The transaction updaters return null for a null cache value so the SDK re-reads the server before deciding.
+const minusOne = (v) => (v === null ? v : Math.max(0, v - 1));
+
+exports.unreadOnGroupDelete = functions.database
+  .ref("/groupMessages/{groupId}/{messageId}/deleted")
+  .onWrite(async (change, context) => {
+    if (change.after.val() !== true || change.before.val() === true) return null;
+    const { groupId, messageId } = context.params;
+    const db = getDatabase();
+    const markRef = db.ref(`unreadCounted/${groupId}/${messageId}`);
+    const mark = (await markRef.once("value")).val();
+    if (!mark || !mark.to) return null; // never counted, or already undone
+    const readState = (await db.ref(`readState/${groupId}`).once("value")).val() || {};
+    await markRef.child("to").remove(); // "at" stays, so a late /notify/group retry cannot count it again
+    return Promise.all(Object.keys(mark.to)
+      .filter((uid) => !(readState[uid] >= mark.at))
+      .map((uid) => Promise.all([
+        db.ref(`groups/${groupId}/unread/${uid}`).transaction(minusOne),
+        db.ref(`userGroupMeta/${uid}/${groupId}/unread`).transaction(minusOne),
+      ])));
+  });
+
+exports.unreadOnChatDelete = functions.database
+  .ref("/messages/{chatId}/{messageId}/deleted")
+  .onWrite(async (change, context) => {
+    if (change.after.val() !== true || change.before.val() === true) return null;
+    const { chatId } = context.params;
+    const msg = (await change.after.ref.parent.once("value")).val();
+    if (!msg || !msg.senderId || msg.status === "read") return null;
+    const uid = chatId.startsWith(`${msg.senderId}_`)
+      ? chatId.slice(msg.senderId.length + 1)
+      : chatId.slice(0, -(msg.senderId.length + 1));
+    const db = getDatabase();
+    const readAt = (await db.ref(`readState/${chatId}/${uid}`).once("value")).val() || 0;
+    if (readAt >= (msg.seqAssignedAt || msg.timestamp || 0)) return null;
+    return db.ref(`contacts/${uid}/${msg.senderId}/unread`).transaction(minusOne);
+  });

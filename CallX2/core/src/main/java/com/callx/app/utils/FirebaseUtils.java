@@ -525,6 +525,17 @@ public class FirebaseUtils {
         upd.put("groups/" + groupId + "/unread/" + uid, 0);
         upd.put("userGroupMeta/" + uid + "/" + groupId + "/unread", null);
         db().getReference().updateChildren(upd);
+        markChatRead(groupId, uid);
+    }
+
+    /**
+     * v1458: server time at which I last cleared a chat's unread counter (used by the delete-for-everyone
+     * decrement). A separate write on purpose: if the readState rule is not deployed, the counter reset still works.
+     */
+    public static void markChatRead(String chatOrGroupId, String uid) {
+        if (chatOrGroupId == null || chatOrGroupId.isEmpty() || uid == null || uid.isEmpty()) return;
+        db().getReference("readState").child(chatOrGroupId).child(uid)
+                .setValue(com.google.firebase.database.ServerValue.TIMESTAMP);
     }
 
     public static DatabaseReference getStatusRef() {

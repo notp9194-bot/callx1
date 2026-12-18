@@ -3732,32 +3732,46 @@ app.post("/notify/group", async (req, res) => {
   if (!groupId) return res.status(400).json({ error: "groupId required" });
 
   try {
-    const db    = admin.database();
-    const gSnap = await db.ref("groups/" + groupId).once("value");
-    const g     = gSnap.val();
-    if (!g) return res.status(404).json({ error: "group not found" });
+    const db  = admin.database();
+    const gp  = "groups/" + groupId + "/";
+    // v1459: four small reads instead of the whole groups/{gid} node (its unread map grows with every member).
+    const [nameS, iconS, membersS, mutedS] = await Promise.all([
+      db.ref(gp + "name").once("value"), db.ref(gp + "iconUrl").once("value"),
+      db.ref(gp + "members").once("value"), db.ref(gp + "mutedBy").once("value")
+    ]);
+    if (!membersS.exists() && !nameS.exists())
+      return res.status(404).json({ error: "group not found" });
 
-    const groupName  = String(g.name    || "Group");
-    const groupIcon  = String(g.iconUrl || "");
-    const memberUids = Object.keys(g.members || {}).filter(uid => uid !== fromUid);
-    const mutedBy    = g.mutedBy || {};
+    const groupName  = String(nameS.val() || "Group");
+    const groupIcon  = String(iconS.val() || "");
+    const memberUids = Object.keys(membersS.val() || {}).filter(uid => uid !== fromUid);
+    const mutedBy    = mutedS.val() || {};
 
-    const sharedReads = [
+    // @mention detection needs names, but only when the text really has a name-style @mention.
+    const lower         = text ? String(text).toLowerCase() : "";
+    const everyone      = lower.includes("@everyone") || lower.includes("@all");
+    const mentionTokens = (!text || everyone) ? []
+      : (String(text).match(/@(\w+)/g) || []).map(t => t.slice(1).toLowerCase());
+
+    const mid     = String(messageId || "");
+    const safeMid = /^[^.#$\[\]\/]+$/.test(mid);
+
+    // v1459: only the fields that are used (was: every member's whole users/{uid} node).
+    const [senderSnap, histSnap, pbResults, tokenResults, nameResults, readBy] = await Promise.all([
       fromUid ? db.ref("users/" + fromUid).once("value") : Promise.resolve(null),
-      db.ref("messages/" + groupId)
-        .orderByChild("timestamp").limitToLast(5).once("value")
-    ];
-    const pbReads    = memberUids.map(uid =>
-      fromUid ? db.ref("permaBlocked/" + uid + "/" + fromUid).once("value")
-              : Promise.resolve(null));
-    const tokenReads = memberUids.map(uid => db.ref("users/" + uid).once("value"));
-
-    const allResults = await Promise.all([...sharedReads, ...pbReads, ...tokenReads]);
-
-    const senderSnap   = allResults[0];
-    const histSnap     = allResults[1];
-    const pbResults    = allResults.slice(2, 2 + memberUids.length);
-    const tokenResults = allResults.slice(2 + memberUids.length);
+      // v1458: group messages live under groupMessages/ (messages/ is 1:1), so history was empty.
+      db.ref("groupMessages/" + groupId).orderByChild("timestamp").limitToLast(5).once("value"),
+      Promise.all(memberUids.map(uid => fromUid
+        ? db.ref("permaBlocked/" + uid + "/" + fromUid).once("value") : Promise.resolve(null))),
+      Promise.all(memberUids.map(uid => db.ref("users/" + uid + "/fcmToken").once("value"))),
+      mentionTokens.length
+        ? Promise.all(memberUids.map(uid => Promise.all([
+            db.ref("users/" + uid + "/name").once("value"),
+            db.ref("users/" + uid + "/displayName").once("value")])))
+        : Promise.resolve(null),
+      safeMid ? db.ref("groupMessages/" + groupId + "/" + mid + "/readBy").once("value")
+              : Promise.resolve(null)
+    ]);
 
     let senderPhoto    = String(fromPhoto || "");
     let senderMobile   = "";
@@ -3770,93 +3784,127 @@ app.post("/notify/group", async (req, res) => {
     }
 
     const history = getHistoryJson(histSnap, null);
+    const blocked = memberUids.map((uid, idx) => !!(pbResults[idx] && pbResults[idx].val() === true));
 
-    // @mention detection
     const mentionedUids = new Set();
-    if (text) {
-      const lower = text.toLowerCase();
-      if (lower.includes("@everyone") || lower.includes("@all")) {
-        memberUids.forEach(uid => mentionedUids.add(uid));
-      } else {
-        const mentionTokens = (text.match(/@(\w+)/g) || [])
-          .map(t => t.slice(1).toLowerCase());
-        if (mentionTokens.length > 0) {
-          tokenResults.forEach((snap, idx) => {
-            if (!snap) return;
-            const u    = snap.val() || {};
-            const name = String(u.name || u.displayName || "").toLowerCase().replace(/\s+/g, "");
-            const first = name.split(" ")[0];
-            if (mentionTokens.some(t => name.startsWith(t) || first.startsWith(t))) {
-              mentionedUids.add(memberUids[idx]);
-            }
-          });
-        }
-      }
+    if (everyone) {
+      memberUids.forEach(uid => mentionedUids.add(uid));
+    } else if (nameResults) {
+      nameResults.forEach((pair, idx) => {
+        const name  = String(pair[0].val() || pair[1].val() || "").toLowerCase().replace(/\s+/g, "");
+        const first = name.split(" ")[0];
+        if (mentionTokens.some(t => name.startsWith(t) || first.startsWith(t))) mentionedUids.add(memberUids[idx]);
+      });
     }
 
-    const updates     = {};
+    // v1458/v1459: unread counting is separate from push delivery (a member without an FCM token still has unread
+    // messages, a retried request must not count twice, a ringing group call is not a message) and now runs
+    // IN PARALLEL with the push fan-out.
+    const countUnread = (async () => {
+      try {
+        let count = type !== "group_call";
+        if (count && safeMid) {
+          const claim = await db.ref("unreadCounted/" + groupId + "/" + mid)
+            .transaction(v => (v ? undefined : { at: Date.now() }));
+          count = claim.committed;
+        }
+        if (!count) return;
+        const rb  = (readBy && readBy.val()) || {};
+        const inc = {};
+        memberUids.forEach((uid, idx) => {
+          if (blocked[idx] || rb[uid]) return; // blocked, or already read before this request arrived
+          inc["groups/" + groupId + "/unread/" + uid] = admin.database.ServerValue.increment(1);
+          inc["userGroupMeta/" + uid + "/" + groupId + "/unread"] = admin.database.ServerValue.increment(1);
+          if (safeMid) inc["unreadCounted/" + groupId + "/" + mid + "/to/" + uid] = true;
+        });
+        if (Object.keys(inc).length) await db.ref().update(inc);
+      } catch (e) {
+        console.warn("group unread count failed:", e.message);
+      }
+    })();
+
     const staleTokens = [];
     let sent = 0, dropped = 0;
-
-    await Promise.all(memberUids.map(async (uid, idx) => {
-      try {
-        const pbSnap = pbResults[idx];
-        if (pbSnap && pbSnap.val() === true) { dropped++; return; }
-
-        const u  = tokenResults[idx] ? (tokenResults[idx].val() || {}) : {};
-        const tk = u.fcmToken;
-        if (!tk) { dropped++; return; }
-
-        const isMuted = mutedBy[uid] === true;
-        updates["groups/" + groupId + "/unread/" + uid] =
-          admin.database.ServerValue.increment(1);
-        // v1143: per-user mirror — the Chats tab listens to userGroupMeta/{me} only (not every member's counter).
-        updates["userGroupMeta/" + uid + "/" + groupId + "/unread"] =
-          admin.database.ServerValue.increment(1);
-
-        await admin.messaging().send({
-          token: tk,
-          data: {
-            type:         String(type || "group_message"),
-            groupId:      String(groupId),
-            groupName:    groupName,
-            groupIcon:    groupIcon,
-            fromUid:      String(fromUid   || ""),
-            fromName:     String(fromName  || ""),
-            fromPhoto:    senderPhoto,
-            fromThumb:    senderPhoto,
-            fromMobile:   senderMobile,
-            fromLastSeen: senderLastSeen,
-            messageId:    String(messageId || ""),
-            msgId:        String(messageId || ""),
-            mediaUrl:     String(mediaUrl  || ""),
-            text:         String(text      || ""),
-            muted:        isMuted ? "1" : "0",
-            mention:      mentionedUids.has(uid) ? "true" : "false",
-            priority:     "false",
-            history:      history
-          },
-          android: {
-            priority:    isMuted ? "normal" : "high",
-            collapseKey: "grp_" + groupId + "_" + (messageId || Date.now()),
-            ttl:         24 * 60 * 60 * 1000
-          }
-        });
-        sent++;
-      } catch (e) {
-        const code = e && (e.code || (e.errorInfo && e.errorInfo.code));
-        if (code === "messaging/registration-token-not-registered" ||
-            code === "messaging/invalid-registration-token") {
-          staleTokens.push(uid);
-        } else {
-          console.warn("group send fail (" + uid + "):", e && e.message ? e.message : e);
+    const targets = [], msgs = [];
+    memberUids.forEach((uid, idx) => {
+      const tk = tokenResults[idx] && tokenResults[idx].val();
+      if (blocked[idx] || !tk) { dropped++; return; }
+      const isMuted = mutedBy[uid] === true;
+      targets.push(uid);
+      msgs.push({
+        token: tk,
+        data: {
+          type:         String(type || "group_message"),
+          groupId:      String(groupId),
+          groupName:    groupName,
+          groupIcon:    groupIcon,
+          fromUid:      String(fromUid   || ""),
+          fromName:     String(fromName  || ""),
+          fromPhoto:    senderPhoto,
+          fromThumb:    senderPhoto,
+          fromMobile:   senderMobile,
+          fromLastSeen: senderLastSeen,
+          messageId:    String(messageId || ""),
+          msgId:        String(messageId || ""),
+          mediaUrl:     String(mediaUrl  || ""),
+          text:         String(text      || ""),
+          muted:        isMuted ? "1" : "0",
+          mention:      mentionedUids.has(uid) ? "true" : "false",
+          priority:     "false",
+          history:      history
+        },
+        android: {
+          priority:    isMuted ? "normal" : "high",
+          collapseKey: "grp_" + groupId + "_" + (messageId || Date.now()),
+          ttl:         24 * 60 * 60 * 1000
         }
-        dropped++;
-      }
-    }));
+      });
+    });
 
-    try { if (Object.keys(updates).length) await db.ref().update(updates); } catch (_) {}
+    const noteResult = (uid, err) => {
+      if (!err) { sent++; return; }
+      const code = err.code || (err.errorInfo && err.errorInfo.code);
+      if (code === "messaging/registration-token-not-registered" ||
+          code === "messaging/invalid-registration-token") {
+        staleTokens.push(uid);
+      } else {
+        console.warn("group send fail (" + uid + "):", err.message ? err.message : err);
+      }
+      dropped++;
+    };
+    const messaging = admin.messaging();
+    const pushAll = (async () => {
+      if (!msgs.length) return;
+      if (typeof messaging.sendEach === "function") {
+        // v1459: one HTTP call per 500 recipients instead of one per recipient.
+        for (let o = 0; o < msgs.length; o += 500) {
+          const part = msgs.slice(o, o + 500);
+          let r;
+          try { r = await messaging.sendEach(part); }
+          catch (e) { part.forEach((_, n) => noteResult(targets[o + n], e)); continue; }
+          r.responses.forEach((x, n) => noteResult(targets[o + n], x.success ? null : x.error));
+        }
+      } else {
+        await Promise.all(msgs.map((m, n) =>
+          messaging.send(m).then(() => noteResult(targets[n], null), e => noteResult(targets[n], e))));
+      }
+    })();
+
+    await Promise.all([countUnread, pushAll]);
+
     try { for (const uid of staleTokens) await db.ref("users/" + uid + "/fcmToken").remove(); } catch (_) {}
+
+    // v1459: bounded growth of unreadCounted/{gid}: an occasional prune (1 in 25 requests) of entries older than 7 days.
+    if (safeMid && Math.random() < 0.04) {
+      db.ref("unreadCounted/" + groupId).orderByChild("at")
+        .endAt(Date.now() - 7 * 24 * 3600 * 1000).limitToFirst(200).once("value")
+        .then(snap => {
+          if (!snap.exists()) return null;
+          const del = {};
+          snap.forEach(c => { del[c.key] = null; });
+          return db.ref("unreadCounted/" + groupId).update(del);
+        }).catch(() => {});
+    }
 
     res.json({ ok: true, sent, dropped, members: memberUids.length });
   } catch (e) {
@@ -3865,8 +3913,6 @@ app.post("/notify/group", async (req, res) => {
   }
 });
 
-// ══════════════════════════════════════════════════════════════════════════════
-// Reset unread counter for a group
 // ══════════════════════════════════════════════════════════════════════════════
 app.post("/group/markRead", async (req, res) => {
   if (!firebaseReady)
@@ -3878,6 +3924,7 @@ app.post("/group/markRead", async (req, res) => {
     const upd = {};
     upd["groups/" + groupId + "/unread/" + uid] = 0;
     upd["userGroupMeta/" + uid + "/" + groupId + "/unread"] = null;   // v1143 (absent == 0)
+    upd["readState/" + groupId + "/" + uid] = admin.database.ServerValue.TIMESTAMP; // v1458
     await admin.database().ref().update(upd);
     res.json({ ok: true });
   } catch (e) {

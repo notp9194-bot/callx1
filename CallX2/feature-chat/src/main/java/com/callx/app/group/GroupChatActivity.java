@@ -1291,6 +1291,10 @@ public class GroupChatActivity extends AppCompatActivity
 
     @Override
     protected void onPause() {
+        if (unreadDirty && groupId != null) {
+            unreadDirty = false;
+            FirebaseUtils.resetGroupUnread(groupId, currentUid);
+        }
         final boolean toViewer = viewerLaunchUptimeMs != 0L
                 && android.os.SystemClock.uptimeMillis() - viewerLaunchUptimeMs < 3000L;
         viewerLaunchUptimeMs = 0L;
@@ -3824,6 +3828,9 @@ public class GroupChatActivity extends AppCompatActivity
     // `status` field advances — which is all MessageBubbleCanvasView#drawTick
     // / the "delivered"/"read".equals(m.status) checks in MessagePagingAdapter
     // need to draw the grey/blue double-tick, same as 1:1.
+    /** v1458: something arrived while this screen was open, so the counter must be cleared on leaving. */
+    private boolean unreadDirty;
+
     private void markRead(Message m) {
         if (m == null || m.id == null || m.senderId == null || currentUid == null
                 || currentUid.equals(m.senderId)) return;
@@ -3835,6 +3842,7 @@ public class GroupChatActivity extends AppCompatActivity
         //                    stuck aggregate whose receipts all exist)
         final boolean haveDelivered = m.deliveredBy != null && m.deliveredBy.containsKey(currentUid);
         final boolean haveRead      = m.readBy != null && m.readBy.containsKey(currentUid);
+        if (!haveRead) unreadDirty = true; // v1458: new for me, so the server counted it
         final String st = m.status;
         final boolean aggRead      = "read".equals(st);
         final boolean aggDelivered = aggRead || "delivered".equals(st);
