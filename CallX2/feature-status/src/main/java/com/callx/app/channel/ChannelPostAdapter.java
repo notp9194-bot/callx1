@@ -16,6 +16,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestManager;
+import com.bumptech.glide.request.target.CustomTarget;
 import com.bumptech.glide.request.target.SimpleTarget;
 import com.bumptech.glide.request.transition.Transition;
 import com.callx.app.channel.canvas.ChannelPostCanvasView;
@@ -23,6 +24,8 @@ import com.callx.app.channel.canvas.ChannelPostGlidePreloader;
 import com.callx.app.channel.canvas.ChannelPostHeightCache;
 import com.callx.app.channel.canvas.ChannelPostLayoutPrewarmer;
 import com.callx.app.channel.canvas.OnPostClickListener;
+import com.callx.app.conversation.canvas.MessageBubbleCanvasView;
+import com.callx.app.conversation.canvas.OnBubbleClickListener;
 import com.callx.app.models.ChannelPost;
 
 import java.util.ArrayList;
@@ -224,11 +227,38 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         return id != null ? id.hashCode() : pos;
     }
 
-    @Override public int getItemViewType(int pos) { return 0; }
+    /** v1461: 0 = old card view, 1 = the shared 1:1 chat bubble view. */
+    static final int TYPE_CARD = 0, TYPE_BUBBLE = 1;
+    /** Channel bubbles are wider than a 1:1 bubble (chat uses 0.75). */
+    static final float CHANNEL_BUBBLE_WIDTH = 0.92f;
+
+    /** Posts the chat bubble can show: text, single image, video with a thumbnail, document, deleted. */
+    static boolean useBubble(ChannelPost p) {
+        if (p == null) return false;
+        if (p.isDeleted) return true;
+        String t = p.type;
+        if (t == null || t.isEmpty() || "text".equals(t)) return true;
+        if ("image".equals(t)) return p.mediaUrl != null && !p.mediaUrl.isEmpty();
+        if ("video".equals(t)) return p.thumbnailUrl != null && !p.thumbnailUrl.isEmpty();
+        if ("document".equals(t) || "file".equals(t)) return p.documentUrl != null && !p.documentUrl.isEmpty();
+        return false;
+    }
+
+    @Override public int getItemViewType(int pos) {
+        return useBubble(differ.getCurrentList().get(pos)) ? TYPE_BUBBLE : TYPE_CARD;
+    }
 
     @NonNull
     @Override
     public CanvasVH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        if (viewType == TYPE_BUBBLE) {
+            MessageBubbleCanvasView b = new MessageBubbleCanvasView(parent.getContext());
+            b.setMaxBubbleWidthFraction(CHANNEL_BUBBLE_WIDTH);
+            b.setLayoutParams(new RecyclerView.LayoutParams(
+                    RecyclerView.LayoutParams.MATCH_PARENT,
+                    RecyclerView.LayoutParams.WRAP_CONTENT));
+            return new CanvasVH(b);
+        }
         ChannelPostCanvasView v = new ChannelPostCanvasView(parent.getContext());
         v.setLayoutParams(new RecyclerView.LayoutParams(
                 RecyclerView.LayoutParams.MATCH_PARENT,
@@ -240,6 +270,10 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     public void onBindViewHolder(@NonNull CanvasVH holder, int pos,
             @NonNull List<Object> payloads) {
         if (payloads.isEmpty()) {
+            onBindViewHolder(holder, pos);
+            return;
+        }
+        if (holder.bubble != null) {   // v1461: engagement/poll changes -> plain rebind of the bubble
             onBindViewHolder(holder, pos);
             return;
         }
@@ -267,6 +301,8 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
                         || myUid.equals(channelOwnerUid)));
 
         if (listener != null) listener.onViewCount(p);
+
+        if (holder.bubble != null) { bindBubble(holder, p, adminPost); return; }
 
         // ── 1. Inject prewarmed layouts BEFORE bind() to skip text shaping. ──
         if (prewarmer != null && p.id != null) {
@@ -309,6 +345,11 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     @Override
     public void onViewRecycled(@NonNull CanvasVH holder) {
         super.onViewRecycled(holder);
+        if (holder.bubble != null) {   // v1461
+            holder.boundPostId = null;
+            clearBubbleTarget(holder);
+            return;
+        }
         // Cancel in-flight Glide requests so the recycled view doesn't receive
         // a stale bitmap after it has been rebound to a different post.
         glideManager.clear(holder.view);
@@ -319,6 +360,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     @Override
     public void onViewAttachedToWindow(@NonNull CanvasVH holder) {
         super.onViewAttachedToWindow(holder);
+        if (holder.view == null) return;   // v1461: bubble holders resume with glideManager.resumeRequests()
         // Resume any Glide request that was paused due to fling.
         if (!flingActive) {
             ChannelPost p = null;
@@ -588,7 +630,125 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     // ── ViewHolder ────────────────────────────────────────────────────────
 
     public static final class CanvasVH extends RecyclerView.ViewHolder {
+        /** Exactly one of {@link #view} (card) and {@link #bubble} (chat bubble) is non-null. */
         final ChannelPostCanvasView view;
-        CanvasVH(ChannelPostCanvasView v) { super(v); this.view = v; }
+        final MessageBubbleCanvasView bubble;
+        String boundPostId;
+        CustomTarget<android.graphics.Bitmap> bubbleTarget;
+        CanvasVH(ChannelPostCanvasView v) { super(v); this.view = v; this.bubble = null; }
+        CanvasVH(MessageBubbleCanvasView b) { super(b); this.view = null; this.bubble = b; }
+    }
+
+    // ── v1461: chat-bubble rendering ──────────────────────────────────────
+
+    private final java.text.SimpleDateFormat bubbleTimeFmt =
+            new java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault());
+
+    private static String compactCount(long n) {
+        if (n < 1000) return String.valueOf(n);
+        if (n < 1_000_000) return (n % 1000 < 100 ? (n / 1000) + "" : String.format(java.util.Locale.US, "%.1f", n / 1000f)) + "K";
+        return String.format(java.util.Locale.US, "%.1fM", n / 1_000_000f);
+    }
+
+    /** Footer text: [pin] [views] [comments] [edited] time. */
+    private String bubbleTime(ChannelPost p) {
+        StringBuilder sb = new StringBuilder();
+        if (p.isPinned) sb.append("\uD83D\uDCCC ");
+        if (p.viewCount > 0) sb.append("\uD83D\uDC41 ").append(compactCount(p.viewCount)).append("  ");
+        if (p.replyCount > 0) sb.append("\uD83D\uDCAC ").append(p.replyCount).append("  ");
+        if (p.wasEdited()) sb.append("edited  ");
+        sb.append(bubbleTimeFmt.format(new java.util.Date(p.timestamp)));
+        return sb.toString();
+    }
+
+    private static String reactionText(ChannelPost p) {
+        java.util.Map<String, Integer> counts = p.getReactionCounts();
+        if (counts.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(e.getKey());
+            if (e.getValue() > 1) sb.append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private void clearBubbleTarget(CanvasVH h) {
+        if (h.bubbleTarget != null) {
+            try { glideManager.clear(h.bubbleTarget); } catch (Throwable ignored) { }
+            h.bubbleTarget = null;
+        }
+    }
+
+    private void bindBubble(CanvasVH h, ChannelPost p, boolean adminPost) {
+        final MessageBubbleCanvasView cv = h.bubble;
+        final String id = p.id;
+        h.boundPostId = id;
+        clearBubbleTarget(h);
+        final String time = bubbleTime(p);
+        final String text = p.text == null ? "" : p.text;
+        final String cap  = text.isEmpty() ? null : text;
+        String imageUrl = null;
+
+        if (p.isDeleted) {
+            cv.bindDeleted("This post was deleted", time, false, false, false);
+        } else if ("image".equals(p.type)) {
+            float ratio = (p.mediaWidth > 0 && p.mediaHeight > 0) ? (float) p.mediaWidth / p.mediaHeight : 0f;
+            cv.bindMedia(null, cap, time, false, false, false, id, ratio);
+            imageUrl = p.mediaUrl;
+        } else if ("video".equals(p.type)) {
+            float ratio = (p.mediaWidth > 0 && p.mediaHeight > 0) ? (float) p.mediaWidth / p.mediaHeight : 0f;
+            cv.bindVideo(null, cap, null, time, false, false, false, id, ratio);
+            imageUrl = p.thumbnailUrl;
+        } else if ("document".equals(p.type) || "file".equals(p.type)) {
+            cv.bindFile(p.documentName, p.documentMimeType,
+                    p.documentSizeBytes > 0
+                            ? android.text.format.Formatter.formatShortFileSize(cv.getContext(), p.documentSizeBytes) : "",
+                    false, time, false, false, false);
+        } else {
+            cv.bind(text, time, false, false, false);
+        }
+        cv.setReactions(reactionText(p));
+
+        if (imageUrl != null && !imageUrl.isEmpty()) {
+            h.bubbleTarget = new CustomTarget<android.graphics.Bitmap>(1080, 1080) {
+                @Override public void onResourceReady(@NonNull android.graphics.Bitmap bmp,
+                        @Nullable Transition<? super android.graphics.Bitmap> t) {
+                    // The view may have been recycled for another post while this image was loading.
+                    if (id != null && id.equals(h.boundPostId)) cv.setMediaBitmap(bmp);
+                }
+                @Override public void onLoadCleared(@Nullable android.graphics.drawable.Drawable placeholder) { }
+            };
+            glideManager.asBitmap().load(imageUrl).into(h.bubbleTarget);
+        }
+
+        cv.setOnBubbleClickListener(new OnBubbleClickListener() {
+            @Override public void onBubbleClick() {
+                if (p.isDeleted) return;
+                if ("image".equals(p.type) || "video".equals(p.type)) {
+                    if (listener != null) listener.onViewMedia(p);
+                } else if (("document".equals(p.type) || "file".equals(p.type)) && p.documentUrl != null) {
+                    try {
+                        cv.getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(p.documentUrl)));
+                    } catch (Exception ignored) { }
+                }
+            }
+            @Override public void onBubbleLongClick() {
+                showPostOptions(cv.getContext(), p, adminPost);
+            }
+            @Override public void onImageClick() {
+                if (listener != null) listener.onViewMedia(p);
+            }
+            @Override public boolean onLinkClick(String url) {
+                if (url == null || url.isEmpty()) return false;
+                try {
+                    cv.getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    return true;
+                } catch (Exception e) { return false; }
+            }
+            @Override public void onReactionsClick() {
+                if (listener != null) listener.onReactionsDetail(p);
+            }
+        });
     }
 }

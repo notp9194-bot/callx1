@@ -385,6 +385,7 @@ public class ChannelViewerActivity extends AppCompatActivity
         LinearLayoutManager lm = new LinearLayoutManager(this);
         lm.setInitialPrefetchItemCount(5);    // prefetch 5 items during RenderThread idle
         lm.setRecycleChildrenOnDetach(true);  // recycle all children when RV detaches
+        lm.setReverseLayout(true);            // v1461: chat order — newest at the bottom, older posts load when scrolling up
         rvPosts.setLayoutManager(lm);
         rvPosts.setAdapter(postAdapter);
 
@@ -396,6 +397,7 @@ public class ChannelViewerActivity extends AppCompatActivity
         // Widen the recycled pool for the single canvas view type.
         RecyclerView.RecycledViewPool pool = new RecyclerView.RecycledViewPool();
         pool.setMaxRecycledViews(0, 25);
+        pool.setMaxRecycledViews(1, 25);   // v1461: chat-bubble view type
         rvPosts.setRecycledViewPool(pool);
 
         // Pre-warm the pool with 5 holders so the first scroll frame is ready.
@@ -405,6 +407,8 @@ public class ChannelViewerActivity extends AppCompatActivity
                         (ChannelPostAdapter.CanvasVH) postAdapter.createViewHolder(rvPosts, 0);
                 pool.putRecycledView(vh);
             }
+            // v1461: bubble holders too, so the first screen of a chat-style channel has no inflate hitch
+            for (int i = 0; i < 6; i++) pool.putRecycledView(postAdapter.createViewHolder(rvPosts, 1));
         });
 
         // ── Fling detection — pause Glide during fast flings ─────────────────

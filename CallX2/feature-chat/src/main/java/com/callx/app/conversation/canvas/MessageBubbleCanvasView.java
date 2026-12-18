@@ -290,6 +290,14 @@ public class MessageBubbleCanvasView extends View {
     static final float TICK_GAP_DP       = 3f;
     static final float TICK_SIZE_DP      = 14f;
     static final float MAX_BUBBLE_WIDTH_FRACTION = 0.75f;
+    /** v1460: per-view bubble width (channels use a wider bubble). Set once at view creation, before the first bind. */
+    float maxBubbleWidthFraction = MAX_BUBBLE_WIDTH_FRACTION;
+    public void setMaxBubbleWidthFraction(float f) {
+        f = Math.max(0.5f, Math.min(1f, f));
+        if (f == maxBubbleWidthFraction) return;
+        maxBubbleWidthFraction = f;
+        requestLayout();
+    }
 
     // ── Reply-preview strip — mirrors ll_reply_preview in
     // item_message_sent/received.xml exactly (margins, sizes, colors) ──
@@ -9274,7 +9282,7 @@ public class MessageBubbleCanvasView extends View {
         // end once bubbleLeft is shifted right by this same amount.
         int avatarColW = hasGroupSenderAvatar
                 ? Math.round((GROUP_AVATAR_SIZE_DP + GROUP_AVATAR_GAP_DP) * density) : 0;
-        int maxBubbleWidth = Math.round(parentWidth * MAX_BUBBLE_WIDTH_FRACTION) - avatarColW;
+        int maxBubbleWidth = Math.round(parentWidth * maxBubbleWidthFraction) - avatarColW;
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
         int footerHeight = Math.round(spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density);
