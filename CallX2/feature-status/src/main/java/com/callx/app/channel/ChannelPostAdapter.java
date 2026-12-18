@@ -147,8 +147,20 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         this.heightCache    = ChannelPostHeightCache.get();
         this.glidePreloader = new ChannelPostGlidePreloader(ctx);
         this.differ         = new AsyncListDiffer<>(this, DIFF_CALLBACK);
+        // v1463: after a diff is committed the date headers / swipe shadow list must be rebuilt
+        this.differ.addListListener((prev, cur) -> { if (onListCommitted != null) onListCommitted.run(); });
         this.glideManager   = Glide.with(ctx);
         setHasStableIds(true);
+    }
+
+    private Runnable onListCommitted;
+    /** Runs on the main thread after every committed list change (date headers, swipe shadow list). */
+    public void setOnListCommitted(Runnable r) { this.onListCommitted = r; }
+
+    /** The post at adapter position {@code pos}, or null when out of range. */
+    @Nullable public ChannelPost getPostAt(int pos) {
+        List<ChannelPost> l = differ.getCurrentList();
+        return pos >= 0 && pos < l.size() ? l.get(pos) : null;
     }
 
     public void setOwnerUid(String uid)          { channelOwnerUid = uid != null ? uid : ""; }
@@ -232,7 +244,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     /** Channel bubbles are wider than a 1:1 bubble (chat uses 0.75). */
     static final float CHANNEL_BUBBLE_WIDTH = 0.92f;
 
-    /** Posts the chat bubble can show: text, single image, video with a thumbnail, document, deleted. */
+    /** Posts the chat bubble can show: everything except events (RSVP card) and unknown types. */
     static boolean useBubble(ChannelPost p) {
         if (p == null) return false;
         if (p.isDeleted) return true;
@@ -241,7 +253,11 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         if ("image".equals(t)) return p.mediaUrl != null && !p.mediaUrl.isEmpty();
         if ("video".equals(t)) return p.thumbnailUrl != null && !p.thumbnailUrl.isEmpty();
         if ("document".equals(t) || "file".equals(t)) return p.documentUrl != null && !p.documentUrl.isEmpty();
-        return false;
+        if ("poll".equals(t))      return p.pollOptions != null && !p.pollOptions.isEmpty();
+        if ("audio".equals(t))     return p.audioUrl != null && !p.audioUrl.isEmpty();
+        if ("link".equals(t))      return p.linkUrl != null && !p.linkUrl.isEmpty();
+        if ("broadcast".equals(t)) return true;
+        return false;   // "event" (RSVP buttons) and unknown types keep the card view
     }
 
     @Override public int getItemViewType(int pos) {
@@ -348,6 +364,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         if (holder.bubble != null) {   // v1461
             holder.boundPostId = null;
             clearBubbleTarget(holder);
+            if (bubbleAudioView == holder.bubble) stopBubbleAudio();   // recycled while playing
             return;
         }
         // Cancel in-flight Glide requests so the recycled view doesn't receive
@@ -615,6 +632,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     }
 
     public static void stopAudio() {
+        stopBubbleAudio();
         if (activePlayer != null) {
             try { activePlayer.stop(); } catch (Exception ignored) {}
             activePlayer.release();
@@ -634,6 +652,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         final ChannelPostCanvasView view;
         final MessageBubbleCanvasView bubble;
         String boundPostId;
+        boolean hadLinkPreview;
         CustomTarget<android.graphics.Bitmap> bubbleTarget;
         CanvasVH(ChannelPostCanvasView v) { super(v); this.view = v; this.bubble = null; }
         CanvasVH(MessageBubbleCanvasView b) { super(b); this.view = null; this.bubble = b; }
@@ -685,6 +704,8 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         final String id = p.id;
         h.boundPostId = id;
         clearBubbleTarget(h);
+        if (h.hadLinkPreview && !"link".equals(p.type)) { cv.clearLinkPreview(); h.hadLinkPreview = false; }
+        boolean linkThumb = false;
         final String time = bubbleTime(p);
         final String text = p.text == null ? "" : p.text;
         final String cap  = text.isEmpty() ? null : text;
@@ -705,17 +726,50 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
                     p.documentSizeBytes > 0
                             ? android.text.format.Formatter.formatShortFileSize(cv.getContext(), p.documentSizeBytes) : "",
                     false, time, false, false, false);
+        } else if ("poll".equals(p.type)) {
+            java.util.List<String> opts = p.pollOptions != null ? p.pollOptions : java.util.Collections.<String>emptyList();
+            int n = opts.size();
+            int[] counts = new int[n];
+            boolean[] mine = new boolean[n];
+            int total = 0;
+            if (p.pollVotes != null) {
+                for (java.util.Map.Entry<String, Long> e : p.pollVotes.entrySet()) {
+                    if (e.getValue() == null) continue;
+                    int idx = e.getValue().intValue();
+                    if (idx < 0 || idx >= n) continue;
+                    counts[idx]++;
+                    total++;
+                    if (myUid != null && myUid.equals(e.getKey())) mine[idx] = true;
+                }
+            }
+            boolean closed = p.pollExpiresAt > 0 && p.pollExpiresAt < System.currentTimeMillis();
+            cv.bindPoll(p.pollQuestion, opts, counts, mine, total, closed, p.pollMultiSelect,
+                    false, time, false, false);
+        } else if ("audio".equals(p.type)) {
+            cv.bindAudio(p.id, time, false, false, false, null, p.getFormattedDuration());
+        } else if ("link".equals(p.type)) {
+            cv.bind(text.isEmpty() ? p.linkUrl : text, time, false, false, false);
+            boolean hasThumb = p.linkImageUrl != null && !p.linkImageUrl.isEmpty();
+            cv.setLinkPreview(p.linkUrl, p.linkTitle, p.linkDomain, hasThumb);
+            h.hadLinkPreview = true;
+            if (hasThumb) { imageUrl = p.linkImageUrl; linkThumb = true; }
+        } else if ("broadcast".equals(p.type)) {
+            String tag = "urgent".equals(p.broadcastPriority) ? "\uD83D\uDEA8 URGENT\n"
+                    : "important".equals(p.broadcastPriority) ? "\u26A0\uFE0F IMPORTANT\n" : "\uD83D\uDCE2 ";
+            cv.bind(tag + text, time, false, false, false);
         } else {
             cv.bind(text, time, false, false, false);
         }
         cv.setReactions(reactionText(p));
 
         if (imageUrl != null && !imageUrl.isEmpty()) {
+            final boolean toLink = linkThumb;
             h.bubbleTarget = new CustomTarget<android.graphics.Bitmap>(1080, 1080) {
                 @Override public void onResourceReady(@NonNull android.graphics.Bitmap bmp,
                         @Nullable Transition<? super android.graphics.Bitmap> t) {
                     // The view may have been recycled for another post while this image was loading.
-                    if (id != null && id.equals(h.boundPostId)) cv.setMediaBitmap(bmp);
+                    if (id == null || !id.equals(h.boundPostId)) return;
+                    if (toLink) cv.setLinkPreviewThumbBitmap(bmp); else cv.setMediaBitmap(bmp);
                 }
                 @Override public void onLoadCleared(@Nullable android.graphics.drawable.Drawable placeholder) { }
             };
@@ -749,6 +803,54 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
             @Override public void onReactionsClick() {
                 if (listener != null) listener.onReactionsDetail(p);
             }
+            @Override public void onPollOptionClick(int optionIndex) {
+                if (listener != null) listener.onVotePoll(p, optionIndex);
+            }
+            @Override public void onAudioPlayPauseClick() {
+                toggleBubbleAudio(p, cv);
+            }
         });
+    }
+
+    // ── Audio playback for bubble holders (separate from the card view's player) ──
+    private static MediaPlayer              bubblePlayer;
+    private static String                   bubbleAudioUrl;
+    private static MessageBubbleCanvasView  bubbleAudioView;
+
+    private static void toggleBubbleAudio(ChannelPost post, MessageBubbleCanvasView view) {
+        String url = post.audioUrl;
+        if (url == null || url.isEmpty()) return;
+        if (url.equals(bubbleAudioUrl) && bubblePlayer != null && bubbleAudioView == view) {
+            if (bubblePlayer.isPlaying()) { bubblePlayer.pause(); view.setAudioPlaying(false); }
+            else                          { bubblePlayer.start(); view.setAudioPlaying(true); }
+            return;
+        }
+        stopBubbleAudio();
+        stopAudio();   // never two players at once
+        bubbleAudioUrl  = url;
+        bubbleAudioView = view;
+        view.setAudioPlaying(true);
+        try {
+            bubblePlayer = new MediaPlayer();
+            bubblePlayer.setDataSource(url);
+            bubblePlayer.setOnPreparedListener(MediaPlayer::start);
+            bubblePlayer.setOnCompletionListener(mp -> stopBubbleAudio());
+            bubblePlayer.prepareAsync();
+        } catch (Exception e) {
+            stopBubbleAudio();
+        }
+    }
+
+    private static void stopBubbleAudio() {
+        if (bubblePlayer != null) {
+            try { bubblePlayer.stop(); } catch (Exception ignored) { }
+            bubblePlayer.release();
+            bubblePlayer = null;
+        }
+        if (bubbleAudioView != null) {
+            bubbleAudioView.setAudioPlaying(false);
+            bubbleAudioView = null;
+        }
+        bubbleAudioUrl = null;
     }
 }

@@ -390,6 +390,29 @@ public class ChannelViewerActivity extends AppCompatActivity
         rvPosts.setAdapter(postAdapter);
 
         rvPosts.setItemAnimator(null);                          // no item-change animations
+
+        // v1463: chat-style date separators + swipe-to-comment, both reused from the 1:1 chat.
+        rvPosts.addItemDecoration(new ChannelDateDecoration(this, postAdapter));
+        final java.util.List<com.callx.app.models.Message> swipeShadow = new java.util.ArrayList<>();
+        new com.callx.app.chat.gesture.SwipeReplyHandler(this, swipeShadow, viewModel.getMyUid(),
+                (m, adapterPos) -> {
+                    ChannelPost sp = postAdapter.getPostAt(adapterPos);
+                    if (sp != null) onReply(sp);   // reply == the post's comments
+                }).attachTo(rvPosts);
+        postAdapter.setOnListCommitted(() -> {
+            // SwipeReplyHandler reads this list by adapter position (id / sender / deleted / type only).
+            swipeShadow.clear();
+            for (int i = 0, n = postAdapter.getItemCount(); i < n; i++) {
+                ChannelPost sp = postAdapter.getPostAt(i);
+                com.callx.app.models.Message sm = new com.callx.app.models.Message();
+                sm.id       = sp != null ? sp.id : null;
+                sm.senderId = "channel";                       // never == my uid -> swipe to the right, like a received bubble
+                sm.deleted  = sp != null && sp.isDeleted;
+                sm.type     = sp != null ? sp.type : null;
+                swipeShadow.add(sm);
+            }
+            rvPosts.invalidateItemDecorations();
+        });
         rvPosts.setHasFixedSize(true);
         rvPosts.setItemViewCacheSize(20);
         rvPosts.setOverScrollMode(RecyclerView.OVER_SCROLL_NEVER); // no edge-glow overhead
