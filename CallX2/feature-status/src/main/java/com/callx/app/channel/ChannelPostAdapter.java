@@ -153,6 +153,14 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         setHasStableIds(true);
     }
 
+    private android.graphics.Rect lastMediaRect;
+    /** On-screen rect of the bubble media that was just tapped (for the viewer's open animation); null if unknown. */
+    @Nullable public android.graphics.Rect takeMediaRect() {
+        android.graphics.Rect r = lastMediaRect;
+        lastMediaRect = null;
+        return r;
+    }
+
     private Runnable onListCommitted;
     /** Runs on the main thread after every committed list change (date headers, swipe shadow list). */
     public void setOnListCommitted(Runnable r) { this.onListCommitted = r; }
@@ -242,7 +250,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     /** v1461: 0 = old card view, 1 = the shared 1:1 chat bubble view. */
     static final int TYPE_CARD = 0, TYPE_BUBBLE = 1;
     /** Channel bubbles are wider than a 1:1 bubble (chat uses 0.75). */
-    static final float CHANNEL_BUBBLE_WIDTH = 0.92f;
+    static final float CHANNEL_BUBBLE_WIDTH = 0.97f;
 
     /** Posts the chat bubble can show: everything except events (RSVP card) and unknown types. */
     static boolean useBubble(ChannelPost p) {
@@ -270,6 +278,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
         if (viewType == TYPE_BUBBLE) {
             MessageBubbleCanvasView b = new MessageBubbleCanvasView(parent.getContext());
             b.setMaxBubbleWidthFraction(CHANNEL_BUBBLE_WIDTH);
+            b.setWideMedia(true);   // v1465: channel-only, chat/group keep the 260dp media cap
             b.setLayoutParams(new RecyclerView.LayoutParams(
                     RecyclerView.LayoutParams.MATCH_PARENT,
                     RecyclerView.LayoutParams.WRAP_CONTENT));
@@ -780,6 +789,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
             @Override public void onBubbleClick() {
                 if (p.isDeleted) return;
                 if ("image".equals(p.type) || "video".equals(p.type)) {
+                    lastMediaRect = cv.getMediaRectOnScreen();
                     if (listener != null) listener.onViewMedia(p);
                 } else if (("document".equals(p.type) || "file".equals(p.type)) && p.documentUrl != null) {
                     try {
@@ -791,6 +801,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
                 showPostOptions(cv.getContext(), p, adminPost);
             }
             @Override public void onImageClick() {
+                lastMediaRect = cv.getMediaRectOnScreen();
                 if (listener != null) listener.onViewMedia(p);
             }
             @Override public boolean onLinkClick(String url) {

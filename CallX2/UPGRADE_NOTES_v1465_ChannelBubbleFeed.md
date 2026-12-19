@@ -18,3 +18,15 @@
 - ChannelPostAdapter: getPostAt(), setOnListCommitted().
 - Not reused on purpose: upload/download queues, voice recorder, search/pin/star, reaction controller, media viewer (tied to Message/Room/chat state).
 - Not build-tested or device-tested.
+
+# v1464 Channel media viewer: helpers reused from the 1:1 chat viewer
+- onViewMedia now sends all image/video posts (oldest -> newest) + start index, so the viewer swipes between posts; caption and Forward follow the current page.
+- Open animation from the tapped bubble (MediaViewerSourceRect + MessageBubbleCanvasView.getMediaRectOnScreen()).
+- Video: VideoOpenPrimer prepares the player at tap time; players come from / return to ExoPlayerPool.
+- The 1:1 MediaViewerActivity itself is NOT reused (lives in :app, tied to chat state).
+- Not build-tested or device-tested.
+
+# v1465 Wider channel bubbles (channel only)
+- Channel bubble max width 0.92 -> 0.97; media slot fills the bubble (up to 420dp tall) via setWideMedia(true).
+- Chat 1:1 / group never call either setter: defaults (0.75, 260dp media cap) unchanged.
+- Not build-tested or device-tested.

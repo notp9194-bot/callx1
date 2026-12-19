@@ -54,6 +54,8 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
     // Pass a list of media items for swipe support
     public static final String EXTRA_MEDIA_URLS   = "mediaUrls";   // ArrayList<String>
     public static final String EXTRA_MEDIA_TYPES  = "mediaTypes";  // ArrayList<String>
+    public static final String EXTRA_POST_IDS     = "postIds";     // ArrayList<String>, parallel to mediaUrls
+    public static final String EXTRA_POST_TEXTS   = "postTexts";   // ArrayList<String>, parallel to mediaUrls
     public static final String EXTRA_START_INDEX  = "startIndex";
 
     private ExoPlayer exoPlayer;
@@ -65,6 +67,9 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
     private ArrayList<String> mediaUrls;
     private ArrayList<String> mediaTypes;
     private int currentIndex = 0;
+    private ArrayList<String> postIds, postTexts;   // v1464: per-page post id / caption (forward + caption follow the swipe)
+    private String fallbackPostId;
+    private com.callx.app.utils.VideoOpenPrimer.Primed primed;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -86,6 +91,12 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
         mediaUrls  = getIntent().getStringArrayListExtra(EXTRA_MEDIA_URLS);
         mediaTypes = getIntent().getStringArrayListExtra(EXTRA_MEDIA_TYPES);
         currentIndex = getIntent().getIntExtra(EXTRA_START_INDEX, 0);
+        postIds   = getIntent().getStringArrayListExtra(EXTRA_POST_IDS);
+        postTexts = getIntent().getStringArrayListExtra(EXTRA_POST_TEXTS);
+        fallbackPostId = postId;
+        primed = com.callx.app.utils.VideoOpenPrimer.take(
+                getIntent().getIntExtra(com.callx.app.utils.VideoOpenPrimer.EXTRA_TOKEN, -1));
+        if (mediaUrls != null && (currentIndex < 0 || currentIndex >= mediaUrls.size())) currentIndex = 0;
 
         // ── Back button ─────────────────────────────────────────────────────
         View btnBack = findViewById(R.id.btn_media_viewer_back);
@@ -138,13 +149,13 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
 
         // ── Forward button ───────────────────────────────────────────────────
         View btnForward = findViewById(R.id.btn_media_viewer_forward);
-        if (btnForward != null && channelId != null && postId != null) {
+        if (btnForward != null && channelId != null && (postId != null || postIds != null)) {
             btnForward.setOnClickListener(v -> {
                 Intent fwd = new Intent(this, ForwardPostActivity.class);
                 fwd.putExtra(ForwardPostActivity.EXTRA_POST_TYPE,      mediaType);
                 fwd.putExtra(ForwardPostActivity.EXTRA_POST_MEDIA_URL, mediaUrl);
                 fwd.putExtra(ForwardPostActivity.EXTRA_CHANNEL_ID,     channelId);
-                fwd.putExtra(ForwardPostActivity.EXTRA_POST_ID,        postId);
+                fwd.putExtra(ForwardPostActivity.EXTRA_POST_ID,        currentPostId());
                 fwd.putExtra(ForwardPostActivity.EXTRA_CHANNEL_NAME,   channelName);
                 startActivity(fwd);
             });
@@ -163,6 +174,11 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
             showVideo();
         } else {
             showImage();
+        }
+        // v1464: grow out of the tapped bubble (same idea as the 1:1 chat viewer), first open only.
+        if (savedInstanceState == null) {
+            android.graphics.Rect src = com.callx.app.utils.MediaViewerSourceRect.read(getIntent());
+            if (src != null) playOpenAnimation(src);
         }
 
         // ── Swipe gesture for multi-media ────────────────────────────────────
@@ -196,11 +212,60 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
         if (playerView == null || mediaUrl == null) return;
 
         playerView.setVisibility(View.VISIBLE);
-        exoPlayer = new ExoPlayer.Builder(this).build();
+        // v1464: the player the tap already prepared (codec init overlapped the open animation), else a pooled one.
+        if (primed != null && mediaUrl.equals(primed.url)) {
+            com.callx.app.utils.VideoOpenPrimer.Primed pp = primed;
+            primed = null;
+            exoPlayer = pp.claimPlayer();
+            if (exoPlayer != null) {
+                playerView.setPlayer(exoPlayer);
+                exoPlayer.setPlayWhenReady(true);
+                return;
+            }
+        }
+        exoPlayer = com.callx.app.utils.ExoPlayerPool.acquire(this);
         playerView.setPlayer(exoPlayer);
         exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(mediaUrl)));
         exoPlayer.prepare();
         exoPlayer.setPlayWhenReady(true);
+    }
+
+    private void releasePlayer() {
+        if (exoPlayer == null) return;
+        PlayerView pv = findViewById(R.id.player_view_video);
+        if (pv != null) pv.setPlayer(null);
+        com.callx.app.utils.ExoPlayerPool.release(exoPlayer);   // back to the pool instead of a full release()
+        exoPlayer = null;
+    }
+
+    private String currentPostId() {
+        return postIds != null && currentIndex >= 0 && currentIndex < postIds.size()
+                ? postIds.get(currentIndex) : fallbackPostId;
+    }
+
+    private void playOpenAnimation(final android.graphics.Rect src) {
+        final View target = findViewById("video".equals(mediaType) ? R.id.player_view_video : R.id.iv_media_viewer_image);
+        if (target == null) return;
+        target.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                target.getViewTreeObserver().removeOnPreDrawListener(this);
+                final float w = target.getWidth(), h = target.getHeight();
+                if (w <= 0f || h <= 0f) return true;
+                int[] loc = new int[2];
+                target.getLocationOnScreen(loc);
+                target.setPivotX(0f);
+                target.setPivotY(0f);
+                target.setScaleX(src.width() / w);
+                target.setScaleY(src.height() / h);
+                target.setTranslationX(src.left - loc[0]);
+                target.setTranslationY(src.top - loc[1]);
+                target.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                        .setDuration(220L)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                        .start();
+                return true;
+            }
+        });
     }
 
     // ── Swipe between media posts ─────────────────────────────────────────
@@ -239,8 +304,16 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
         if (tvCounter != null)
             tvCounter.setText((currentIndex + 1) + " / " + mediaUrls.size());
 
-        // Stop existing player
-        if (exoPlayer != null) { exoPlayer.stop(); exoPlayer.release(); exoPlayer = null; }
+        // Caption follows the page
+        TextView tvCaption = findViewById(R.id.tv_media_viewer_caption);
+        if (tvCaption != null && postTexts != null && currentIndex < postTexts.size()) {
+            String t = postTexts.get(currentIndex);
+            tvCaption.setText(t);
+            tvCaption.setVisibility(t != null && !t.isEmpty() ? View.VISIBLE : View.GONE);
+        }
+
+        // Stop existing player (returned to the pool)
+        releasePlayer();
 
         if ("video".equals(mediaType)) showVideo(); else showImage();
     }
@@ -363,6 +436,7 @@ public class ChannelMediaViewerActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
-        if (exoPlayer != null) { exoPlayer.release(); exoPlayer = null; }
+        releasePlayer();
+        if (primed != null) { primed.releaseUnused(); primed = null; }   // tapped video that was never shown
     }
 }

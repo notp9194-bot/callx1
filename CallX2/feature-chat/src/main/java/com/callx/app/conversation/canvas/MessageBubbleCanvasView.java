@@ -292,6 +292,15 @@ public class MessageBubbleCanvasView extends View {
     static final float MAX_BUBBLE_WIDTH_FRACTION = 0.75f;
     /** v1460: per-view bubble width (channels use a wider bubble). Set once at view creation, before the first bind. */
     float maxBubbleWidthFraction = MAX_BUBBLE_WIDTH_FRACTION;
+    /** v1465: channel posts only — media slot fills the bubble width instead of the 260dp chat cap. */
+    static final float WIDE_MEDIA_MAX_HEIGHT_DP = 420f;
+    boolean wideMedia;
+    private int measuredMediaH;
+    public void setWideMedia(boolean wide) {
+        if (wide == wideMedia) return;
+        wideMedia = wide;
+        requestLayout();
+    }
     public void setMaxBubbleWidthFraction(float f) {
         f = Math.max(0.5f, Math.min(1f, f));
         if (f == maxBubbleWidthFraction) return;
@@ -9205,7 +9214,25 @@ public class MessageBubbleCanvasView extends View {
             outWH[1] = s;
             return;
         }
+        if (wideMedia) {   // v1465: channel posts — photo/video fills the (wide) bubble
+            computeMediaSizeWide(mediaAspectRatio, density, maxWidthPx, outWH);
+            return;
+        }
         computeMediaSizeStatic(mediaAspectRatio, density, maxWidthPx, outWH);
+    }
+
+    /** v1465: channel-only. Largest box of the real aspect ratio that fits maxWidthPx x WIDE_MEDIA_MAX_HEIGHT_DP. */
+    static void computeMediaSizeWide(float mediaAspectRatio, float density, int maxWidthPx, int[] outWH) {
+        float ratio = mediaAspectRatio > 0f ? mediaAspectRatio : FALLBACK_ASPECT_RATIO;
+        int maxW = Math.max(1, maxWidthPx);
+        int maxH = Math.round(WIDE_MEDIA_MAX_HEIGHT_DP * density);
+        int minH = Math.round(MEDIA_MIN_HEIGHT_DP * density);
+        int w = maxW;
+        int h = Math.round(w / ratio);
+        if (h > maxH) { h = maxH; w = Math.round(h * ratio); }
+        if (h < minH) h = minH;
+        outWH[0] = Math.max(1, Math.min(maxW, w));
+        outWH[1] = h;
     }
 
     /** v878: same slot maths as {@link #computeMediaSize}, usable off-view (blur pre-warm, any thread). */
@@ -9454,6 +9481,7 @@ public class MessageBubbleCanvasView extends View {
             computeMediaSize(maxTextWidth, mediaSizeOut);
             int mediaW = mediaSizeOut[0];
             int mediaH = mediaSizeOut[1];
+            measuredMediaH = mediaH;   // v1465: wide (channel) slots depend on the width input, so layout reuses this
             int captionWidth = 0;
             int captionBlockHeight = 0;
 
@@ -10458,7 +10486,7 @@ public class MessageBubbleCanvasView extends View {
             // width/height the bubble was actually measured for above.
             computeMediaSize(bubbleContentWidth, mediaSizeOut);
             int mediaW = mediaSizeOut[0];
-            int mediaH = mediaSizeOut[1];
+            int mediaH = wideMedia && measuredMediaH > 0 ? measuredMediaH : mediaSizeOut[1];
             // Same pad the width/height calc above used — mediaWidthPad
             // when media drove the bubble's width (the WhatsApp-tight
             // case), or the normal hPad when a wider caption/reply forced

@@ -890,6 +890,32 @@ public class ChannelViewerActivity extends AppCompatActivity
         i.putExtra(ChannelMediaViewerActivity.EXTRA_CHANNEL_NAME, channelName);
         i.putExtra(ChannelMediaViewerActivity.EXTRA_CHANNEL_ID,  channelId);
         i.putExtra(ChannelMediaViewerActivity.EXTRA_POST_ID,     post.id);
+
+        // v1464: every image/video post, oldest -> newest, so the viewer can swipe between them.
+        ArrayList<String> urls = new ArrayList<>(), types = new ArrayList<>(),
+                ids = new ArrayList<>(), texts = new ArrayList<>();
+        boolean found = false;
+        List<ChannelPost> all = postAdapter.getPosts();   // newest first
+        for (int k = all.size() - 1; k >= 0; k--) {
+            ChannelPost q = all.get(k);
+            if (q == null || q.isDeleted || q.mediaUrl == null || q.mediaUrl.isEmpty()) continue;
+            if (!"image".equals(q.type) && !"video".equals(q.type)) continue;
+            if (q.id != null && q.id.equals(post.id)) { i.putExtra(ChannelMediaViewerActivity.EXTRA_START_INDEX, urls.size()); found = true; }
+            urls.add(q.mediaUrl); types.add(q.type); ids.add(q.id); texts.add(q.text == null ? "" : q.text);
+        }
+        if (found && urls.size() > 1) {
+            i.putStringArrayListExtra(ChannelMediaViewerActivity.EXTRA_MEDIA_URLS,  urls);
+            i.putStringArrayListExtra(ChannelMediaViewerActivity.EXTRA_MEDIA_TYPES, types);
+            i.putStringArrayListExtra(ChannelMediaViewerActivity.EXTRA_POST_IDS,    ids);
+            i.putStringArrayListExtra(ChannelMediaViewerActivity.EXTRA_POST_TEXTS,  texts);
+        }
+        // Same open animation + fast video start as the 1:1 chat viewer (helpers live in :core).
+        com.callx.app.utils.MediaViewerSourceRect.attach(i, postAdapter.takeMediaRect());
+        if ("video".equals(post.type) && post.mediaUrl != null) {
+            i.putExtra(com.callx.app.utils.VideoOpenPrimer.EXTRA_TAP_UPTIME, android.os.SystemClock.uptimeMillis());
+            i.putExtra(com.callx.app.utils.VideoOpenPrimer.EXTRA_TOKEN,
+                    com.callx.app.utils.VideoOpenPrimer.prime(this, post.mediaUrl, null, null));
+        }
         startActivity(i);
     }
 
