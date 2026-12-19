@@ -7,10 +7,25 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+# Same branch pe naya push aaye to purani run cancel (runner minutes bachte hain)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GRADLE_VERSION_TAG: "8.4.0"
+
 jobs:
+  # ════════════════════════════════════════════════════════════════
+  #  BUILD (debug + lint)
+  # ════════════════════════════════════════════════════════════════
   build:
     name: Build & Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -21,48 +36,38 @@ jobs:
         with:
           java-version: "17"
           distribution: "temurin"
-          cache: gradle
+          cache: gradle # gradle cache yahi handle karta hai (alag actions/cache ki zarurat nahi)
 
       - name: Fix gradle-wrapper.jar (download fresh)
         run: |
-          GRADLE_VERSION="8.4"
-          JAR_URL="https://raw.githubusercontent.com/gradle/gradle/v${GRADLE_VERSION}.0/gradle/wrapper/gradle-wrapper.jar"
-          curl -fsSL "$JAR_URL" -o CallX2/gradle/wrapper/gradle-wrapper.jar
+          curl -fsSL "https://raw.githubusercontent.com/gradle/gradle/v${GRADLE_VERSION_TAG}/gradle/wrapper/gradle-wrapper.jar" \
+            -o CallX2/gradle/wrapper/gradle-wrapper.jar
           ls -lh CallX2/gradle/wrapper/gradle-wrapper.jar
 
       - name: Inject google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 --decode > CallX2/app/google-services.json
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > CallX2/app/google-services.json
           python3 -c "import json; json.load(open('CallX2/app/google-services.json')); print('google-services.json OK')"
-
-      - name: Cache Gradle packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
         working-directory: CallX2
 
-      # ✅ FIXED: Use Termux Debug Keystore
+      # Fixed debug keystore => SHA-1 hamesha same (Firebase me registered wala)
       - name: Use Fixed Debug Keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p ~/.config/.android
-          echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > ~/.config/.android/debug.keystore
-
-      - name: Get SHA-1
-        run: ./gradlew signingReport
-        working-directory: CallX2
+          mkdir -p ~/.config/.android ~/.android
+          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > ~/.config/.android/debug.keystore
+          cp ~/.config/.android/debug.keystore ~/.android/debug.keystore
 
       - name: Print SHA-1 for Firebase
+        working-directory: CallX2
         run: |
-          cd CallX2
-          ./gradlew signingReport 2>&1 | grep -A5 "Variant: debug"
+          ./gradlew signingReport 2>&1 | grep -A5 "Variant: debug" || true
 
       - name: Run Lint
         run: ./gradlew lint
@@ -75,6 +80,7 @@ jobs:
           name: lint-report
           path: CallX2/app/build/reports/lint-results-*.html
           retention-days: 7
+          if-no-files-found: ignore
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
@@ -87,10 +93,14 @@ jobs:
           path: CallX2/app/build/outputs/apk/debug/*.apk
           retention-days: 7
 
+  # ════════════════════════════════════════════════════════════════
+  #  RELEASE
+  # ════════════════════════════════════════════════════════════════
   release:
     name: Release Build
     runs-on: ubuntu-latest
     needs: build
+    timeout-minutes: 60
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
 
     steps:
@@ -105,57 +115,78 @@ jobs:
           cache: gradle
 
       - name: Inject google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 --decode > CallX2/app/google-services.json
-
-      - name: Cache Gradle packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > CallX2/app/google-services.json
+          python3 -c "import json; json.load(open('CallX2/app/google-services.json')); print('google-services.json OK')"
 
       - name: Fix gradle-wrapper.jar
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/gradle/gradle/v8.4.0/gradle/wrapper/gradle-wrapper.jar" \
+          curl -fsSL "https://raw.githubusercontent.com/gradle/gradle/v${GRADLE_VERSION_TAG}/gradle/wrapper/gradle-wrapper.jar" \
             -o CallX2/gradle/wrapper/gradle-wrapper.jar
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
         working-directory: CallX2
 
-      # ✅ SAME FIX HERE ALSO
+      # Fixed debug keystore (fallback signing + Firebase SHA-1)
       - name: Use Fixed Debug Keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p ~/.config/.android
-          echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > ~/.config/.android/debug.keystore
+          mkdir -p ~/.config/.android ~/.android
+          echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > ~/.config/.android/debug.keystore
+          cp ~/.config/.android/debug.keystore ~/.android/debug.keystore
 
-      - name: Get SHA-1
-        run: ./gradlew signingReport
+      # ── Release keystore ko pehle VALIDATE karo ────────────────────
+      # Pehle ka error: "Failed to read key from store ... Tag number over 30 is not supported"
+      # => secret empty / galat base64 / galat format tha, aur injected signing poora build tod deta tha.
+      # Ab: keytool se check; valid ho to release key se sign, warna debug keystore se (build kabhi nahi tootega).
+      - name: Prepare release keystore (validate)
+        id: ks
         working-directory: CallX2
-
-      - name: Print SHA-1 for Firebase
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          cd CallX2
-          ./gradlew signingReport 2>&1 | grep -A5 "Variant: debug"
+          use_release=false
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            if echo "$KEYSTORE_BASE64" | base64 --decode > callx_release.jks 2>/dev/null \
+               && [ -s callx_release.jks ] \
+               && keytool -list -keystore callx_release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              echo "Release keystore VALID -> release key se sign hoga"
+              use_release=true
+            else
+              echo "::warning::Release keystore secrets invalid (empty/galat base64/password/alias). Debug keystore se sign kar raha hu."
+              rm -f callx_release.jks
+            fi
+          else
+            echo "::warning::Release keystore secrets set nahi hain. Debug keystore se sign kar raha hu."
+          fi
+          echo "use_release=$use_release" >> "$GITHUB_OUTPUT"
 
-      - name: Decode Keystore
-        run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > callx_release.jks
+      - name: Build Release APK
         working-directory: CallX2
-
-      - name: Build Release APK (Signed)
+        env:
+          USE_RELEASE: ${{ steps.ks.outputs.use_release }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew assembleRelease \
-            -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/CallX2/callx_release.jks \
-            -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
-            -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
-            -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }} \
-            --stacktrace
-        working-directory: CallX2
+          # ":app:" prefix zaroori: sirf main app build ho (admin module pe injected signing nahi lagta)
+          if [ "$USE_RELEASE" = "true" ]; then
+            ./gradlew :app:assembleRelease \
+              -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/CallX2/callx_release.jks" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASSWORD" \
+              --stacktrace
+          else
+            ./gradlew :app:assembleRelease --stacktrace
+          fi
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
@@ -163,6 +194,18 @@ jobs:
           name: release-apk
           path: CallX2/app/build/outputs/apk/release/*.apk
           retention-days: 30
+
+      # mapping.txt = crash stacktrace deobfuscate karne ke liye (R8 minify on hai)
+      - name: Upload R8 mapping
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping
+          path: |
+            CallX2/app/build/outputs/mapping/release/mapping.txt
+            CallX2/app/build/outputs/mapping/release/missing_rules.txt
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Clean up Keystore
         if: always()
