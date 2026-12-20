@@ -81,6 +81,39 @@ public final class ReplyPreviewBinder {
         @Nullable public String thumbFallbackUrl;
         /** v820: plaintext ThumbHash shown while decoding (same 32x32 key the bubble already cached). */
         @Nullable public String thumbHash;
+        /**
+         * v1483: keep the thumb tile in the layout even while there is no decodable url yet (received E2E
+         * media decoded later). The card height is fixed anyway, but this also keeps the TEXT width stable
+         * so nothing re-wraps when the thumb arrives.
+         */
+        public boolean reserveThumb;
+
+        /** v1484: describe() results are cached per message; callers mutate their Preview, so hand out copies. */
+        @NonNull Preview copy() {
+            final Preview c = new Preview();
+            c.text = text; c.iconRes = iconRes; c.thumbUrl = thumbUrl; c.thumbSource = thumbSource;
+            c.thumbFallbackUrl = thumbFallbackUrl; c.thumbHash = thumbHash; c.reserveThumb = reserveThumb;
+            return c;
+        }
+    }
+
+    // v1484 PERF: describe() used to run 3x per swipe (arm prefetch, release bind, base64 build) - each time a
+    // MediaCache file stat/hash + a new Preview. Now ONE resolve per message: tiny cache keyed by message
+    // identity + a fingerprint of every field describe() reads (so an upload finishing / a delete invalidates it)
+    // + a short TTL (a media download finishing between arm and release must not be hidden for long).
+    private static final long DESC_TTL_MS = 4000L;
+    private static final int DESC_SLOTS = 4;
+    private static final class Cached {
+        final java.lang.ref.WeakReference<Message> ref; final int fp; final long at; final Preview p;
+        Cached(Message m, int fp, long at, Preview p) { this.ref = new java.lang.ref.WeakReference<>(m); this.fp = fp; this.at = at; this.p = p; }
+    }
+    private static final Cached[] DESC_CACHE = new Cached[DESC_SLOTS];
+    private static int descNext = 0;
+
+    private static int fingerprint(@NonNull Message m) {
+        return java.util.Objects.hash(m.type, m.deleted, m.text, m.fileName, m.duration, m.mediaUrl, m.thumbnailUrl,
+                m.imageUrl, m.mediaLocalPath, m.mediaKeyEnc, m.blurHash, m.contactName, m.pollQuestion, m.wave,
+                m.mediaItems == null ? -1 : m.mediaItems.size());
     }
 
     /** Stable colour for a sender (same person -> same colour, every time). */
@@ -117,15 +150,36 @@ public final class ReplyPreviewBinder {
         p.thumbUrl = (u instanceof String && !((String) u).isEmpty()) ? (String) u
                 : (u2 instanceof String && !((String) u2).isEmpty()) ? (String) u2
                 : (lp instanceof String && !((String) lp).isEmpty()) ? (String) lp : null;
+        p.reserveThumb = p.thumbUrl != null;
         return p;
     }
 
-    /** Text + type icon for a message (no gallery-item handling — see the 3-arg overload). */
+    /** Text + type icon for a message (no gallery-item handling — see the 3-arg overload). Cached, returns a private copy. */
     @NonNull
     public static Preview describe(@NonNull Context ctx, @NonNull Message m) {
+        final int fp = fingerprint(m);
+        final long now = android.os.SystemClock.uptimeMillis();
+        synchronized (DESC_CACHE) {
+            for (Cached c : DESC_CACHE) {
+                if (c != null && c.fp == fp && now - c.at < DESC_TTL_MS && c.ref.get() == m) return c.p.copy();
+            }
+        }
+        final Preview fresh = describeUncached(ctx, m);
+        synchronized (DESC_CACHE) {
+            DESC_CACHE[descNext] = new Cached(m, fp, now, fresh.copy());
+            descNext = (descNext + 1) % DESC_SLOTS;
+        }
+        return fresh;
+    }
+
+    @NonNull
+    private static Preview describeUncached(@NonNull Context ctx, @NonNull Message m) {
         Preview p = new Preview();
         p.thumbUrl = thumbUrl(m);
         resolveThumb(ctx, m, p);
+        p.reserveThumb = !Boolean.TRUE.equals(m.deleted)
+                && (p.thumbUrl != null || "image".equals(m.type) || "video".equals(m.type)
+                    || "gif".equals(m.type) || "sticker".equals(m.type));
         if (Boolean.TRUE.equals(m.deleted)) { p.text = ctx.getString(R.string.chat_reply_unavailable); return p; }
         String type = m.type == null ? "" : m.type;
         boolean hasText = m.text != null && !m.text.isEmpty();
@@ -366,9 +420,8 @@ public final class ReplyPreviewBinder {
 
     private static boolean notEmpty(@Nullable String s) { return s != null && !s.isEmpty(); }
 
-    /** Thumb tile is 64dp wide (layout_chat_reply_preview.xml); the card is 48dp..~88dp tall (3 text lines). */
-    private static final int THUMB_W_DP = 64;
-    private static final int THUMB_MAX_H_DP = 88;
+    // v1483: thumb tile is a square of the (fixed) card height -> ReplyBarLayout.heightPx(ctx). The same size is
+    // used for prefetch + load, so the arm-time prefetch is always an exact Glide memory-cache hit.
 
     public static void bind(@NonNull Context ctx, @NonNull View bar, @Nullable String senderName,
                             @NonNull Preview p, @Nullable String thumbUrl) {
@@ -386,83 +439,92 @@ public final class ReplyPreviewBinder {
         }
     }
 
+    /**
+     * v1484: the ONE place that colours the accent line + sender name (1:1, group, theme controller).
+     * The skip-if-unchanged check reads the REAL current colour of the views instead of a private tag, so a
+     * colour set by anyone else (theme change, direct setBackgroundColor) can never leave the binder thinking
+     * "already that colour" and skipping the re-bind (stale accent after a theme switch).
+     */
+    public static void setAccent(@Nullable View accent, @Nullable TextView name, int color) {
+        if (color == 0) return;
+        if (accent != null) {
+            final Drawable bg = accent.getBackground();
+            if (!(bg instanceof ColorDrawable) || ((ColorDrawable) bg).getColor() != color) {
+                accent.setBackgroundColor(color);   // allocates a ColorDrawable only when it really differs
+            }
+        }
+        if (name != null && name.getCurrentTextColor() != color) name.setTextColor(color);
+    }
+
     /** @param accentColor colour for the accent line + sender name; 0 = leave as is. */
     public static void bind(@NonNull Context ctx, @NonNull View bar, @Nullable String senderName,
                             @NonNull Preview p, @Nullable String thumbUrl, int accentColor) {
         final ReplyBarLayout rb = bar instanceof ReplyBarLayout ? (ReplyBarLayout) bar : null;
         TextView name = rb != null ? rb.nameView() : bar.findViewById(R.id.tv_reply_bar_name);
         TextView text = rb != null ? rb.textView() : bar.findViewById(R.id.tv_reply_bar_text);
-        ImageView icon = rb != null ? rb.typeView() : bar.findViewById(R.id.iv_reply_bar_type);
         ImageView thumb = rb != null ? rb.thumbView() : bar.findViewById(R.id.iv_reply_bar_thumb);
         ImageButton close = rb != null ? rb.closeView() : bar.findViewById(R.id.btn_cancel_reply);
-        View texts = rb != null ? rb.textsView() : bar.findViewById(R.id.ll_reply_bar_texts);
         View accent = rb != null ? rb.accentView() : bar.findViewById(R.id.view_reply_accent);
 
-        if (name != null) {
-            setTextIfChanged(name, senderName != null ? senderName : "");
-            if (accentColor != 0 && name.getCurrentTextColor() != accentColor) {
-                name.setTextColor(accentColor);
-            }
-        }
-        // PERF: setBackgroundColor allocates a ColorDrawable — skip when this bar already shows the colour.
-        if (accent != null && accentColor != 0
-                && !Integer.valueOf(accentColor).equals(accent.getTag(R.id.view_reply_accent))) {
-            accent.setBackgroundColor(accentColor);
-            accent.setTag(R.id.view_reply_accent, accentColor);
-        }
-        if (text != null) setTextIfChanged(text, clip(p.text));
+        if (name != null) setTextIfChanged(name, senderName != null ? senderName : "");
+        setAccent(accent, name, accentColor);
 
         final int secondary = ContextCompat.getColor(ctx, R.color.text_secondary);
-        if (icon != null) {
+        if (text != null) {
+            setTextIfChanged(text, clip(p.text));
+            // v1483: type icon is the text's start compound drawable (was a separate ImageView + LinearLayout).
+            // Typed messages (Photo / Audio 0:07 / file name ...) are one line next to the icon; plain text gets 2.
             if (p.iconRes != 0) {
-                // PERF: same icon + colour already applied -> no drawable inflate, no tint list.
                 final long iconKey = ((long) p.iconRes << 32) | (secondary & 0xFFFFFFFFL);
-                if (!Long.valueOf(iconKey).equals(icon.getTag(R.id.iv_reply_bar_type))) {
-                    icon.setImageResource(p.iconRes);
-                    ImageViewCompat.setImageTintList(icon, tint(secondary));
-                    icon.setTag(R.id.iv_reply_bar_type, iconKey);
+                if (!Long.valueOf(iconKey).equals(text.getTag(R.id.reply_bar_icon_key))) {
+                    final Drawable d = icon(ctx, p.iconRes, secondary);
+                    text.setCompoundDrawablesRelative(d, null, null, null);
+                    text.setTag(R.id.reply_bar_icon_key, d != null ? iconKey : null);
                 }
-                if (icon.getVisibility() != View.VISIBLE) icon.setVisibility(View.VISIBLE);
-            } else if (icon.getVisibility() != View.GONE) {
-                icon.setVisibility(View.GONE);
+            } else if (text.getTag(R.id.reply_bar_icon_key) != null) {
+                text.setCompoundDrawablesRelative(null, null, null, null);
+                text.setTag(R.id.reply_bar_icon_key, null);
             }
+            final int lines = p.iconRes != 0 ? 1 : 2;
+            if (text.getMaxLines() != lines) text.setMaxLines(lines);
         }
 
-        boolean hasThumb = thumb != null && thumbUrl != null && !thumbUrl.isEmpty();
+        final boolean hasUrl = thumb != null && thumbUrl != null && !thumbUrl.isEmpty();
+        final boolean showThumb = thumb != null && (hasUrl || p.reserveThumb);
         if (thumb != null) {
-            if (hasThumb) {
-                thumb.setVisibility(View.VISIBLE);
-                // Same source re-bound (retarget / re-show) -> keep the decoded image, no flicker.
-                if (!thumbUrl.equals(thumb.getTag(R.id.iv_reply_bar_thumb))) {
-                    thumb.setTag(R.id.iv_reply_bar_thumb, thumbUrl);
-                    loadThumb(ctx, thumb, p, thumbUrl);
+            if (showThumb) {
+                if (thumb.getVisibility() != View.VISIBLE) thumb.setVisibility(View.VISIBLE);
+                if (hasUrl) {
+                    // Same source re-bound (retarget / re-show) -> keep the decoded image, no flicker.
+                    if (!thumbUrl.equals(thumb.getTag(R.id.iv_reply_bar_thumb))) {
+                        thumb.setTag(R.id.iv_reply_bar_thumb, thumbUrl);
+                        loadThumb(ctx, thumb, p, thumbUrl);
+                    }
+                } else if (thumb.getTag(R.id.iv_reply_bar_thumb) != null) {
+                    // Tile reserved but nothing decodable yet (E2E, not downloaded): grey tile from the layout bg.
+                    thumb.setTag(R.id.iv_reply_bar_thumb, null);
+                    Glide.with(ctx).clear(thumb);
+                    thumb.setImageDrawable(null);
                 }
             } else {
-                thumb.setTag(R.id.iv_reply_bar_thumb, null);
-                Glide.with(ctx).clear(thumb);   // cancel any in-flight load from the previous reply
-                thumb.setImageDrawable(null);
-                thumb.setVisibility(View.GONE);
+                if (thumb.getTag(R.id.iv_reply_bar_thumb) != null || thumb.getVisibility() != View.GONE) {
+                    thumb.setTag(R.id.iv_reply_bar_thumb, null);
+                    Glide.with(ctx).clear(thumb);   // cancel any in-flight load from the previous reply
+                    thumb.setImageDrawable(null);
+                    thumb.setVisibility(View.GONE);
+                }
             }
         }
-
-        // The close button only overlaps the TEXT when there is no thumbnail; with a thumbnail it
-        // sits on the image, so the text column can use the full width.
-        if (texts != null) {
-            float d = ctx.getResources().getDisplayMetrics().density;
-            int endPad = (int) ((hasThumb ? 10f : 32f) * d);
-            if (texts.getPaddingEnd() != endPad) {
-                texts.setPaddingRelative(texts.getPaddingStart(), texts.getPaddingTop(),
-                        endPad, texts.getPaddingBottom());
-            }
-        }
+        // (text column width / thumb / close-button positions are handled by ReplyBarLayout.onMeasure — no
+        //  padding juggling here any more.)
 
         // Close button: translucent dark disc + white X when it sits over the thumbnail,
         // plain muted X otherwise.
         if (close != null) {
             // PERF: only restyle when the look actually changes (thumb <-> no thumb / colour change).
-            final int closeKey = hasThumb ? 1 : (secondary == 1 ? 2 : secondary);
+            final int closeKey = showThumb ? 1 : (secondary == 1 ? 2 : secondary);
             if (!Integer.valueOf(closeKey).equals(close.getTag(R.id.btn_cancel_reply))) {
-                if (hasThumb) {
+                if (showThumb) {
                     close.setBackgroundResource(R.drawable.bg_chat_reply_close);
                     ImageViewCompat.setImageTintList(close, tint(0xFFFFFFFF));
                 } else {
@@ -472,6 +534,31 @@ public final class ReplyPreviewBinder {
                 close.setTag(R.id.btn_cancel_reply, closeKey);
             }
         }
+    }
+
+    // v1483: tinted 16dp type icons are cached as ConstantStates (key = res + colour) — a retarget to another
+    // message of the same type no longer inflates a vector drawable. Main-thread only.
+    private static final java.util.HashMap<Long, Drawable.ConstantState> ICON_CACHE = new java.util.HashMap<>();
+    private static final int ICON_DP = 16;
+
+    @Nullable
+    private static Drawable icon(@NonNull Context ctx, @DrawableRes int res, int color) {
+        final long key = ((long) res << 32) | (color & 0xFFFFFFFFL);
+        final int px = Math.round(ICON_DP * ctx.getResources().getDisplayMetrics().density);
+        Drawable d;
+        final Drawable.ConstantState cs = ICON_CACHE.get(key);
+        if (cs != null) {
+            d = cs.newDrawable(ctx.getResources()).mutate();
+        } else {
+            d = ContextCompat.getDrawable(ctx, res);
+            if (d == null) return null;
+            d = d.mutate();
+            final Drawable.ConstantState made = d.getConstantState();
+            if (made != null) ICON_CACHE.put(key, made);
+        }
+        d.setTint(color);
+        d.setBounds(0, 0, px, px);
+        return d;
     }
 
     /**
@@ -484,9 +571,9 @@ public final class ReplyPreviewBinder {
      */
     private static void loadThumb(@NonNull Context ctx, @NonNull ImageView thumb,
                                   @NonNull Preview p, @NonNull String thumbUrl) {
-        final float d = ctx.getResources().getDisplayMetrics().density;
-        final int w = thumb.getWidth() > 0 ? thumb.getWidth() : Math.round(THUMB_W_DP * d);
-        final int h = thumb.getHeight() > 0 ? thumb.getHeight() : Math.round(THUMB_MAX_H_DP * d);
+        // v1483: tile is a fixed square (card height) -> exact size known before the first layout; identical to prefetchThumb.
+        final int w = ReplyBarLayout.heightPx(ctx);
+        final int h = w;
 
         Drawable ph = null;
         if (p.thumbHash != null) {
@@ -515,9 +602,8 @@ public final class ReplyPreviewBinder {
         if (m == null) return;
         final Preview p = describe(ctx, m, -1);
         if (p.thumbUrl == null || p.thumbUrl.isEmpty()) return;
-        final float d = ctx.getResources().getDisplayMetrics().density;
-        final int w = Math.round(THUMB_W_DP * d);
-        final int h = Math.round(THUMB_MAX_H_DP * d);
+        final int w = ReplyBarLayout.heightPx(ctx);
+        final int h = w;
         final Object src = p.thumbSource != null ? p.thumbSource : p.thumbUrl;
         Glide.with(ctx).load(src).centerCrop().override(w, h).dontAnimate().preload(w, h);
     }

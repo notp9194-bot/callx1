@@ -30,7 +30,6 @@
 -keep class com.callx.app.viewmodel.ChatViewModelFactory { *; }
 
 # ── Chat UI components ────────────────────────────────────────────────
--keep class com.callx.app.chat.ui.ReplyBarView { *; }
 -keep class com.callx.app.chat.ui.TypingDotsAnimator { *; }
 -keep class com.callx.app.chat.ui.MessageHighlightAnimator { *; }
 -keep class com.callx.app.chat.ui.AudioWaveformView { *; }

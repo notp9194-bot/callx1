@@ -44,17 +44,34 @@ public class ReplyBarLayout extends FrameLayout {
     private static final AccelerateInterpolator EXIT_INTERP  = new AccelerateInterpolator();
     private static final DecelerateInterpolator ENTER_INTERP = new DecelerateInterpolator();
 
+    // v1483: FIXED-HEIGHT card. Height never depends on text lines / thumb / type, so swipe-replying to a
+    // text, photo, audio or file message gives the SAME capsule height (no up/down jump on retarget, no
+    // late re-wrap when an async thumb arrives). Scales only with the user's font size (constant per Activity).
+    public static final int HEIGHT_DP = 56;
+    private static final int ACCENT_DP = 4;
+    private static final int TEXT_START_DP = 10;      // gap after accent line
+    private static final int TEXT_END_PLAIN_DP = 32;  // room for the close button when there is no thumb
+    private static final int TEXT_END_THUMB_DP = 10;
+    private static final int NAME_TEXT_GAP_DP = 2;
+    private static final int CLOSE_DP = 26;
+    private static final int CLOSE_MARGIN_DP = 6;
+
+    /** Card height (== thumb edge) in px for this context. Shared with ReplyPreviewBinder so Glide sizes match. */
+    public static int heightPx(@NonNull Context c) {
+        final float fs = Math.max(1f, Math.min(1.3f, c.getResources().getConfiguration().fontScale));
+        return Math.round(HEIGHT_DP * c.getResources().getDisplayMetrics().density * fs);
+    }
+
     private final float density;
+    private final int heightPx, accentPx, textStartPx, textEndPlainPx, textEndThumbPx, gapPx, closePx, closeMarginPx;
     private boolean exiting;
 
     // PERF (same idea as the recording bar's cached LayoutRecordingBarBinding): child views are
     // resolved ONCE in onFinishInflate, so bind() and onLayout() never call findViewById again.
     private TextView  tvName;
     private TextView  tvText;
-    private ImageView ivType;
     private ImageView ivThumb;
     private ImageButton btnClose;
-    private View      llTexts;
     private View      accent;
 
     // PERF: reused across layout passes (onLayout used to allocate a Rect + TouchDelegate on
@@ -68,6 +85,14 @@ public class ReplyBarLayout extends FrameLayout {
     public ReplyBarLayout(@NonNull Context c, @Nullable AttributeSet a, int s) {
         super(c, a, s);
         density = c.getResources().getDisplayMetrics().density;
+        heightPx       = heightPx(c);
+        accentPx       = Math.round(ACCENT_DP * density);
+        textStartPx    = Math.round(TEXT_START_DP * density);
+        textEndPlainPx = Math.round(TEXT_END_PLAIN_DP * density);
+        textEndThumbPx = Math.round(TEXT_END_THUMB_DP * density);
+        gapPx          = Math.round(NAME_TEXT_GAP_DP * density);
+        closePx        = Math.round(CLOSE_DP * density);
+        closeMarginPx  = Math.round(CLOSE_MARGIN_DP * density);
     }
 
     @Override
@@ -75,19 +100,15 @@ public class ReplyBarLayout extends FrameLayout {
         super.onFinishInflate();
         tvName   = findViewById(R.id.tv_reply_bar_name);
         tvText   = findViewById(R.id.tv_reply_bar_text);
-        ivType   = findViewById(R.id.iv_reply_bar_type);
         ivThumb  = findViewById(R.id.iv_reply_bar_thumb);
         btnClose = findViewById(R.id.btn_cancel_reply);
-        llTexts  = findViewById(R.id.ll_reply_bar_texts);
         accent   = findViewById(R.id.view_reply_accent);
     }
 
     @Nullable public TextView  nameView()   { return tvName; }
     @Nullable public TextView  textView()   { return tvText; }
-    @Nullable public ImageView typeView()   { return ivType; }
     @Nullable public ImageView thumbView()  { return ivThumb; }
     @Nullable public ImageButton closeView(){ return btnClose; }
-    @Nullable public View      textsView()  { return llTexts; }
     @Nullable public View      accentView() { return accent; }
 
     // ── Visibility + animation ─────────────────────────────────────────────
@@ -150,11 +171,67 @@ public class ReplyBarLayout extends FrameLayout {
         super.onDetachedFromWindow();
     }
 
-    // ── 48dp touch target for the (visually small) close button ─────────────
+    // ── Single-pass fixed-height measure / layout (no nested LinearLayouts, no double measure) ─────
+
+    private static int exact(int px) { return MeasureSpec.makeMeasureSpec(px, MeasureSpec.EXACTLY); }
+
+    private static boolean shown(@Nullable View v) { return v != null && v.getVisibility() != GONE; }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        final int w = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
+                ? 0 : MeasureSpec.getSize(widthMeasureSpec);
+        final int h = heightPx;                       // height spec from the parent is deliberately ignored
+        setMeasuredDimension(w, h);
+
+        final int exactH = exact(h);
+        if (shown(accent)) accent.measure(exact(accentPx), exactH);
+        final boolean hasThumb = shown(ivThumb);
+        if (hasThumb) ivThumb.measure(exact(h), exactH);   // square tile = card height
+        if (shown(btnClose)) btnClose.measure(exact(closePx), exact(closePx));
+
+        final int avail = Math.max(0, w - accentPx - textStartPx
+                - (hasThumb ? h + textEndThumbPx : textEndPlainPx));
+        final int at = MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST);
+        final int un = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        if (shown(tvName)) tvName.measure(at, un);
+        if (shown(tvText)) tvText.measure(at, un);
+    }
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        super.onLayout(changed, l, t, r, b);
+        final int w = r - l;
+        final int h = b - t;
+        final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+
+        if (shown(accent)) place(accent, 0, 0, accentPx, h, w, rtl);
+        if (shown(ivThumb)) place(ivThumb, w - ivThumb.getMeasuredWidth(), 0, w, h, w, rtl);
+
+        final int textLeft = accentPx + textStartPx;
+        final int nameH = shown(tvName) ? tvName.getMeasuredHeight() : 0;
+        final int textH = shown(tvText) ? tvText.getMeasuredHeight() : 0;
+        final int pairH = nameH + (nameH > 0 && textH > 0 ? gapPx : 0) + textH;
+        final int top = Math.max(0, (h - pairH) / 2);   // name + text centred as one block
+        if (nameH > 0) place(tvName, textLeft, top, textLeft + tvName.getMeasuredWidth(), top + nameH, w, rtl);
+        if (textH > 0) {
+            final int tTop = top + nameH + (nameH > 0 ? gapPx : 0);
+            place(tvText, textLeft, tTop, textLeft + tvText.getMeasuredWidth(), tTop + textH, w, rtl);
+        }
+        if (shown(btnClose)) {
+            place(btnClose, w - closeMarginPx - closePx, closeMarginPx, w - closeMarginPx,
+                    closeMarginPx + closePx, w, rtl);
+        }
+        updateCloseTouchDelegate();
+    }
+
+    /** Lays a child out in start-based coordinates (mirrors for RTL). */
+    private static void place(@NonNull View v, int l, int t, int r, int b, int w, boolean rtl) {
+        if (rtl) v.layout(w - r, t, w - l, b); else v.layout(l, t, r, b);
+    }
+
+    // ── 48dp touch target for the (visually small) close button ─────────────
+
+    private void updateCloseTouchDelegate() {
         final View close = btnClose;
         if (close == null || close.getVisibility() != VISIBLE) return;
         close.getHitRect(hit);

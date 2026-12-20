@@ -200,6 +200,13 @@ public final class ChatMoreMenu {
                     p.measureText(EMOJI_SAMPLE);
                     com.callx.app.conversation.ChatAvatarPrefs.ensureLoaded(app);
                     com.callx.app.utils.ChatDisplayModePrefs.getMode(app);
+                    // v1480: class-load (+ static init) of the Display Mode sheet's Material classes off the main thread, so the
+                    // first sheet open does not pay it between the menu tap and the first frame
+                    try {
+                        Class.forName("com.google.android.material.bottomsheet.BottomSheetDialog");
+                        Class.forName("com.google.android.material.bottomsheet.BottomSheetBehavior");
+                        Class.forName("com.callx.app.chat.ui.ChatDisplayModeBottomSheet");
+                    } catch (Throwable ignored) { /* best-effort */ }
                     // EncryptedSharedPreferences build (~100-300 ms) — the Security sheet used to pay this on main.
                     com.callx.app.utils.SecurityManager.get(app);
                 }

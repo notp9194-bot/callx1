@@ -220,9 +220,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // header-avatar fallback.
     private boolean partnerNodeSingleFetchDone = false;
     private String currentUid;
-    // Embeddable quote thumbnail for the active reply (see activateReplyDirect / buildOutgoing).
-    private volatile String replyThumbB64;
-    private volatile String replyThumbB64Id;
+    // Embeddable quote thumbnail for the active reply (lazy, see ReplyThumbLoader / activateReplyDirect / buildOutgoing).
+    private com.callx.app.chat.reply.ReplyThumbLoader replyThumbLoader;
+    private com.callx.app.chat.reply.ReplyThumbLoader replyThumbLoader() {
+        if (replyThumbLoader == null) replyThumbLoader = new com.callx.app.chat.reply.ReplyThumbLoader(this);
+        return replyThumbLoader;
+    }
     private String currentName;
 
     // ── State flags ────────────────────────────────────────────────────────
@@ -1505,7 +1508,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     @Override
     public void onConfigurationChanged(@NonNull android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        applyChatDisplayMode(true);
+        // v1481 PERF: only a day/night flip needs the FORCED re-apply (bar colours / icon contrast). Rotation, screenSize,
+        // keyboardHidden... just verify the real bar state (cheap, re-asserts only if the system really changed the bars).
+        final boolean nightFlip = (newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != lastUiNightMode;
+        applyChatDisplayMode(nightFlip);
         handlePossibleNightModeChange(newConfig);
     }
 
@@ -2147,6 +2153,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             try { connMgr.unregisterNetworkCallback(netCallback); } catch (Exception ignored) {}
         }
         if (replyController != null) replyController.release();
+        if (replyThumbLoader != null) replyThumbLoader.cancel();
 
         if (presenceController != null) presenceController.release();
         if (playbackPresenceController != null) playbackPresenceController.release();
@@ -2282,10 +2289,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             ReplyDataMapper.applyReplyFields(m, replyingTo, currentUid);
             // Self-contained quote thumbnail (precomputed off-main at swipe time) — the only way an
             // E2E photo/video quote can render, since its mediaUrl is ciphertext.
-            final String rb = replyThumbB64;
-            if (rb != null && m.replyToId != null && m.replyToId.equals(replyThumbB64Id)) {
-                m.replyToThumbBase64 = rb;
-            }
+            final String rb = replyThumbLoader != null ? replyThumbLoader.get(m.replyToId) : null;
+            if (rb != null) m.replyToThumbBase64 = rb;
         }
         return m;
     }
@@ -2382,6 +2387,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     @Override
     public void clearReply() {
         replyingTo = null;
+        if (replyThumbLoader != null) replyThumbLoader.cancel();
         if (replyController != null) replyController.cancel();
         // Don't wait for the next keystroke — replyingTo just became null,
         // so if we're still typing, immediately drop the highlight on
@@ -2453,18 +2459,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 }
             });
         }
-        // Precompute the embeddable quote thumbnail off the main thread (image/video, whole message only).
-        replyThumbB64 = null; replyThumbB64Id = null;
-        if (itemIndex < 0 && ("image".equals(m.type) || "video".equals(m.type))) {
-            final Message src = m;
-            final String srcId = (src.id != null && !src.id.isEmpty()) ? src.id : src.messageId; // same order as ReplyDataMapper.resolveId
-            final android.content.Context appCtx = getApplicationContext();
-            com.callx.app.utils.AppBgExecutor.execute(() -> {
-                String b = com.callx.app.chat.ui.ReplyPreviewBinder.buildThumbBase64(appCtx, src);
-                if (replyingTo == src) { replyThumbB64Id = srcId; replyThumbB64 = b; }
-                MessagePagingAdapter.prewarmReplyThumb(b);   // v923: sent bubble's first bind = sync pool hit
-            });
-        }
+        // Embeddable quote thumbnail (image/video, whole message only): built ~300ms later off-main, cancelled on
+        // retarget / cancel, so a swipe that is cancelled costs nothing (see ReplyThumbLoader).
+        if (itemIndex < 0 && ("image".equals(m.type) || "video".equals(m.type))) replyThumbLoader().schedule(m);
+        else if (replyThumbLoader != null) replyThumbLoader.cancel();
         if (presenceController != null) presenceController.publishTypingReplyTarget();   // cheap no-op if unchanged
         if (restoringReply) return;   // v819: silent restore after recreate — no keyboard / analytics
         binding.etMessage.requestFocus();
@@ -5639,9 +5637,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 getString(R.string.chat_reply_bar_jump), null);
 
         int primary = com.callx.app.utils.ChatThemeManager.get(this).getPrimaryColor();
-        View accent = root.findViewById(R.id.view_reply_accent);
-        if (accent != null) accent.setBackgroundColor(primary);
-        if (replyBarNameView != null) replyBarNameView.setTextColor(primary);
+        com.callx.app.chat.ui.ReplyPreviewBinder.setAccent(
+                root.findViewById(R.id.view_reply_accent), replyBarNameView, primary);
         return true;
     }
 

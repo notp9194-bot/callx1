@@ -1,6 +1,7 @@
 package com.callx.app.chat.ui;
 
 import android.content.Context;
+import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -48,6 +49,22 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
     private String currentMode;
     private boolean firstTime;
 
+    // v1479 PERF: density + the 3 theme colours resolved ONCE per sheet (was a getResources()/getColor() call per dp() /
+    // per row / per text). Sheet is built once per open, so plain fields are enough.
+    // v1480: the 3 Typeface.create() lookups of every open resolved once per process
+    private static Typeface sMediumBold, sMedium, sBold;
+    private static void ensureTypefaces() {
+        if (sMedium != null) return;
+        sMediumBold = Typeface.create("sans-serif-medium", Typeface.BOLD);
+        sBold = Typeface.create("sans-serif", Typeface.BOLD);
+        sMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL);   // set last = "all ready" marker
+    }
+
+    private float density;
+    private int colPrimary, colSecondary, colOptionFill;
+    /** Mode the user tapped; delivered to the host in onDismiss(), i.e. AFTER the sheet has animated away. */
+    private String pendingMode;
+
     public static ChatDisplayModeBottomSheet newInstance(String currentMode, boolean firstTime) {
         ChatDisplayModeBottomSheet sheet = new ChatDisplayModeBottomSheet();
         Bundle args = new Bundle();
@@ -90,6 +107,11 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
                               @Nullable ViewGroup container,
                               @Nullable Bundle savedInstanceState) {
         Context ctx = requireContext();
+        density = ctx.getResources().getDisplayMetrics().density;
+        ensureTypefaces();
+        colPrimary = tc(com.callx.app.core.R.color.sheet_text_primary);
+        colSecondary = tc(com.callx.app.core.R.color.sheet_text_secondary);
+        colOptionFill = tc(com.callx.app.core.R.color.sheet_option_fill);
 
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -121,8 +143,8 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
         header.setLayoutParams(hp2);
         header.setText("🖥️  Chat Display Mode");
         header.setTextSize(17f);
-        header.setTextColor(tc(com.callx.app.core.R.color.sheet_text_primary));
-        header.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        header.setTextColor(colPrimary);
+        header.setTypeface(sMediumBold);
         root.addView(header);
 
         TextView sub = new TextView(ctx);
@@ -133,7 +155,7 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
         sub.setLayoutParams(subLp);
         sub.setText("Choose how chat looks when opened");
         sub.setTextSize(12.5f);
-        sub.setTextColor(tc(com.callx.app.core.R.color.sheet_text_secondary));
+        sub.setTextColor(colSecondary);
         root.addView(sub);
 
         LinearLayout optionsContainer = new LinearLayout(ctx);
@@ -164,6 +186,9 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
             BottomSheetBehavior<FrameLayout> behavior = d.getBehavior();
             behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
             behavior.setSkipCollapsed(true);
+            // v1479: slide the sheet out with the behaviour (one RenderNode translation) and only THEN dismiss/deliver,
+            // instead of tearing the dialog window down in the same frame the heavy mode switch runs.
+            d.setDismissWithAnimation(true);
             d.setCancelable(!firstTime);
             d.setCanceledOnTouchOutside(!firstTime);
         }
@@ -217,13 +242,13 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
         TextView titleView = new TextView(ctx);
         titleView.setText(title);
         titleView.setTextSize(15f);
-        titleView.setTextColor(tc(com.callx.app.core.R.color.sheet_text_primary));
-        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        titleView.setTextColor(colPrimary);
+        titleView.setTypeface(sMedium);
 
         TextView subtitleView = new TextView(ctx);
         subtitleView.setText(subtitle);
         subtitleView.setTextSize(12.5f);
-        subtitleView.setTextColor(tc(com.callx.app.core.R.color.sheet_text_secondary));
+        subtitleView.setTextColor(colSecondary);
         subtitleView.setPadding(0, dp(2), 0, 0);
 
         textCol.addView(titleView);
@@ -242,16 +267,31 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
             check.setText("✓");
             check.setTextSize(20f);
             check.setTextColor(0xFFA855F7);
-            check.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            check.setTypeface(sBold);
             row.addView(check);
         }
 
         row.setOnClickListener(v -> {
-            if (listener != null) listener.onChatModeSelected(mode);
+            if (pendingMode != null) return;   // double tap while the sheet is sliding out
+            pendingMode = mode;
+            // persist NOW (cached write-through + async disk; no-op when unchanged) so the choice survives even if the
+            // host is destroyed during the slide-out; the window/header/list switch runs from onDismiss()
+            final Context c = v.getContext();
+            com.callx.app.utils.ChatDisplayModePrefs.setMode(c, mode);
+            com.callx.app.utils.ChatDisplayModePrefs.markAsked(c);
             dismissAllowingStateLoss();
         });
 
         container.addView(row);
+    }
+
+    /** v1479: the host applies the new mode only once the sheet is gone -> no window/layout work during its exit animation. */
+    @Override
+    public void onDismiss(@NonNull DialogInterface dialog) {
+        super.onDismiss(dialog);
+        final String m = pendingMode;
+        pendingMode = null;
+        if (m != null && listener != null) listener.onChatModeSelected(m);
     }
 
     private GradientDrawable buildOptionBackground(boolean selected) {
@@ -263,7 +303,7 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
             bg.setStroke(dp(1), 0x66A855F7);
         } else {
             bg = new GradientDrawable();
-            bg.setColor(tc(com.callx.app.core.R.color.sheet_option_fill));
+            bg.setColor(colOptionFill);
         }
         bg.setCornerRadius(dp(14));
         return bg;
@@ -283,7 +323,6 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
     }
 
     private int dp(int dp) {
-        float density = requireContext().getResources().getDisplayMetrics().density;
         return Math.round(dp * density);
     }
 }

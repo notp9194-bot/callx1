@@ -52,11 +52,16 @@ public final class ImmersiveModeUtils {
         // of letting our content draw all the way to the true top edge.
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             android.view.WindowManager.LayoutParams attrs = window.getAttributes();
-            attrs.layoutInDisplayCutoutMode =
+            final int cutout =
                     android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
                             ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                             : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            window.setAttributes(attrs);
+            // v1479 PERF: setAttributes() always makes the window manager re-layout the window, even for an identical
+            // value (it ran on every enterImmersive: mode switch, rotation, night flip) -> only when it really changes.
+            if (attrs.layoutInDisplayCutoutMode != cutout) {
+                attrs.layoutInDisplayCutoutMode = cutout;
+                window.setAttributes(attrs);
+            }
         }
 
         WindowInsetsControllerCompat controller =
@@ -134,8 +139,17 @@ public final class ImmersiveModeUtils {
         applyBarColors(window, exitBarColor);
     }
 
+    // v1480 PERF: calculateLuminance() = 3 Math.pow per call and it ran in every enter/exit + applyBarColors (mode switch,
+    // rotation, night flip, focus re-assert). The bar colour is the same chat_unified_bg almost every time -> remember the
+    // last (colour -> light) answer. One volatile long = colour (low 32 bits) + light bit + valid bit, so no torn read.
+    private static volatile long sLumCache;
+
     private static boolean isLightBar(int barColor) {
-        return androidx.core.graphics.ColorUtils.calculateLuminance(barColor) > 0.5;
+        final long c = sLumCache;
+        if ((c & (1L << 33)) != 0 && (int) c == barColor) return (c & (1L << 32)) != 0;
+        final boolean light = androidx.core.graphics.ColorUtils.calculateLuminance(barColor) > 0.5;
+        sLumCache = (barColor & 0xFFFFFFFFL) | (light ? (1L << 32) : 0L) | (1L << 33);
+        return light;
     }
 
     /** Legacy (pre-R) light status/nav bits; SDK-gated so older devices never get unknown flags. */
@@ -173,7 +187,20 @@ public final class ImmersiveModeUtils {
     // both bar colors, which re-dispatches insets and re-lays-out the whole chat window even when nothing
     // changed (visible as the chat "re-adjusting" every time a media viewer / dialog / shade closed in Normal mode).
     // Now: remember what was applied per activity and skip when the bars are already in that state.
-    private static final java.util.WeakHashMap<Activity, Boolean> LAST_MODE = new java.util.WeakHashMap<>();
+    /** v1480: per-activity applied mode + "bars still in flight" deadline after a RUNTIME switch. */
+    private static final class ModeState {
+        boolean immersive;
+        long settleUntil;   // uptimeMillis; 0 = none
+        int origAdjust = -1;   // v1481: the window's softInputMode ADJUST bits as the manifest declared them (-1 = not captured)
+    }
+    private static final java.util.WeakHashMap<Activity, ModeState> LAST_MODE = new java.util.WeakHashMap<>();
+    /**
+     * v1480 PERF: after the user switches mode in the sheet, the bars hide/show asynchronously. The sheet's dismissal gives
+     * the window focus back right away -> onWindowFocusChanged(true) -> applyMode(): barsAlreadyInState() still saw the OLD
+     * bars and ran the whole enter/exit pass a SECOND time (decorFits + show/hide + colours + header padding). For this long
+     * after our own runtime switch a non-forced re-check for the same mode is skipped.
+     */
+    private static final long SETTLE_MS = 400L;
 
     /** Convenience: applies immersive or normal chrome based on a single flag (no-op if already in that state). */
     public static void applyMode(Activity activity, boolean immersive) {
@@ -186,20 +213,74 @@ public final class ImmersiveModeUtils {
      */
     public static void applyMode(Activity activity, boolean immersive, boolean force) {
         if (activity == null || activity.getWindow() == null) return;
-        final Boolean last = LAST_MODE.get(activity);
+        ModeState st = LAST_MODE.get(activity);
         sImmersive = immersive;
-        if (!force && last != null && last == immersive && barsAlreadyInState(activity, immersive)) return;
-        LAST_MODE.put(activity, immersive);
+        if (!force && st != null && st.immersive == immersive) {
+            if (android.os.SystemClock.uptimeMillis() < st.settleUntil) return;   // our own switch is still settling
+            if (barsAlreadyInState(activity, immersive)) return;
+        }
+        final boolean switched = st != null && st.immersive != immersive;
+        if (st == null) { st = new ModeState(); LAST_MODE.put(activity, st); }
+        if (st.origAdjust < 0) {
+            st.origAdjust = activity.getWindow().getAttributes().softInputMode
+                    & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
+        }
+        st.immersive = immersive;
+        st.settleUntil = switched ? android.os.SystemClock.uptimeMillis() + SETTLE_MS : 0L;
         if (immersive) enterImmersive(activity);
         else exitImmersive(activity);
+        applySoftInputForMode(activity, immersive, st.origAdjust);
         // v1478: headers created while in Normal mode skipped their inset listener (see applyTopInsetPadding) -> hook them up now
         if (immersive && !DEFERRED_TOP.isEmpty()) installDeferredTopInset(activity);
+        // v1479: switching TO Normal -> the header's inset listener (always 0 there) would still fire on every keyboard
+        // animation frame: remove it, restore the base padding, and park the bar in DEFERRED_TOP for a later switch back
+        if (!immersive && !LIVE_TOP.isEmpty()) removeLiveTopInset(activity);
         // runtime switch (user picked another mode in the sheet): the header's padding was computed for the
         // OLD regime, so re-dispatch insets once (one pass; not done on first apply, the view isn't attached yet)
-        if (last != null && last != immersive) ViewCompat.requestApplyInsets(activity.getWindow().getDecorView());
+        if (switched) ViewCompat.requestApplyInsets(activity.getWindow().getDecorView());
+    }
+
+    /**
+     * v1481 PERF (R+): in Normal mode (decorFitsSystemWindows(true)) adjustResize makes the SYSTEM resize the whole chat for the
+     * keyboard (a full measure/layout of the screen on every animation frame). ADJUST_NOTHING there lets the same translate-only
+     * keyboard path that full screen mode uses (applyImeBottomPaddingAnimated) take over - the IME insets and their animation
+     * are delivered regardless of the soft-input mode. Full screen mode goes back to the manifest's value. < R keeps the system
+     * resize (no IME insets are delivered without adjustResize there). Only the ADJUST bits change (state bits are kept) and only
+     * when they differ (setSoftInputMode makes the window manager re-layout the window).
+     */
+    private static void applySoftInputForMode(Activity a, boolean immersive, int origAdjust) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return;
+        final Window w = a.getWindow();
+        final int mask = android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
+        final int cur = w.getAttributes().softInputMode;
+        final int want = immersive ? origAdjust
+                : android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        if ((cur & mask) == want) return;
+        w.setSoftInputMode((cur & ~mask) | want);
+    }
+
+    /**
+     * Keyboard height the LAYOUT has to make room for. Full screen: the whole IME inset (the content already extends under the
+     * bars). Normal: the decor is already padded by the navigation bar, and the IME inset is measured from the screen edge,
+     * so the nav-bar part must not be counted twice.
+     */
+    private static int effectiveImeBottom(@NonNull WindowInsetsCompat insets) {
+        final int ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+        if (sImmersive) return ime;
+        final int nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
+        return Math.max(0, ime - nav);
     }
 
     private static boolean barsAlreadyInState(Activity activity, boolean immersive) {
+        // v1480 PERF: R+ reads the framework's cached WindowInsets directly (no WindowInsetsCompat wrapper allocation per
+        // resume / focus gain); older devices keep the compat path.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            final android.view.WindowInsets wi = activity.getWindow().getDecorView().getRootWindowInsets();
+            if (wi == null) return true;   // not attached yet - same reasoning as below
+            final boolean st = wi.isVisible(android.view.WindowInsets.Type.statusBars());
+            final boolean nv = wi.isVisible(android.view.WindowInsets.Type.navigationBars());
+            return immersive ? (!st && !nv) : (st && nv);
+        }
         WindowInsetsCompat root = ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView());
         // v1478 PERF: not attached yet = we are still inside onCreate/first onResume, and the caller only gets here when
         // this very activity already applied this mode (LAST_MODE). The insets controller queues that request until the
@@ -223,6 +304,34 @@ public final class ImmersiveModeUtils {
 
     /** v1478: header bars that skipped the inset listener because the chat opened in Normal mode (inset is always 0 there). */
     private static final java.util.WeakHashMap<View, Boolean> DEFERRED_TOP = new java.util.WeakHashMap<>();
+
+    /** v1479: header bars whose inset listener is installed, with the padding they had before it (base). */
+    private static final class TopBase {
+        final int l, t, r, b;
+        TopBase(int l, int t, int r, int b) { this.l = l; this.t = t; this.r = r; this.b = b; }
+    }
+    private static final java.util.WeakHashMap<View, TopBase> LIVE_TOP = new java.util.WeakHashMap<>();
+
+    private static void removeLiveTopInset(Activity a) {
+        final View decor = a.getWindow().getDecorView();
+        java.util.ArrayList<View> hit = null;
+        for (View v : LIVE_TOP.keySet()) {
+            if (v != null && v.getRootView() == decor) {
+                if (hit == null) hit = new java.util.ArrayList<>(2);
+                hit.add(v);
+            }
+        }
+        if (hit == null) return;
+        for (View v : hit) {
+            final TopBase base = LIVE_TOP.remove(v);
+            ViewCompat.setOnApplyWindowInsetsListener(v, null);
+            if (base != null && (v.getPaddingTop() != base.t || v.getPaddingLeft() != base.l
+                    || v.getPaddingRight() != base.r || v.getPaddingBottom() != base.b)) {
+                v.setPadding(base.l, base.t, base.r, base.b);
+            }
+            DEFERRED_TOP.put(v, Boolean.TRUE);
+        }
+    }
 
     private static void installDeferredTopInset(Activity a) {
         final View decor = a.getWindow().getDecorView();
@@ -248,6 +357,7 @@ public final class ImmersiveModeUtils {
         final int baseTop    = topBar.getPaddingTop();
         final int baseRight  = topBar.getPaddingRight();
         final int baseBottom = topBar.getPaddingBottom();
+        LIVE_TOP.put(topBar, new TopBase(baseLeft, baseTop, baseRight, baseBottom));   // v1479
 
         // v1062 PERF: this listener fires on EVERY inset dispatch (keyboard animation = every frame). setPadding()
         // requests a layout pass even when the value is identical, so only touch it when the status-bar inset
@@ -369,7 +479,11 @@ public final class ImmersiveModeUtils {
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (wall.getVisibility() != View.VISIBLE) return;
             wall.removeCallbacks(sync);
-            wall.post(sync);
+            // v1479: root HEIGHT changed (display-mode switch: bars shown/hidden) -> re-pin right now. ViewRootImpl
+            // re-runs measure/layout for a requestLayout made during layout inside the SAME frame, so the wallpaper
+            // is correct in the first frame instead of one frame (+1 pass) later. Keyboard / other changes keep post().
+            if ((b - t) != (ob - ot) && ob - ot > 0) sync.run();
+            else wall.post(sync);
         });
     }
 
@@ -409,6 +523,11 @@ public final class ImmersiveModeUtils {
                 new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_STOP) {
 
                     private boolean shiftMode;
+                    // v1481: < R in Normal mode (decorFitsSystemWindows(true) + adjustResize) the SYSTEM resizes the window for the
+                    // keyboard and no IME insets are delivered otherwise -> this callback stays out of the way for the whole
+                    // animation. On R+ Normal mode runs ADJUST_NOTHING (applySoftInputForMode) and uses the same fast path as
+                    // full screen, with effectiveImeBottom() so the nav bar is not counted twice.
+                    private boolean skip;
                     private int layoutIme;   // keyboard height the CURRENT layout already reflects (shift mode only)
 
                     @NonNull
@@ -417,12 +536,22 @@ public final class ImmersiveModeUtils {
                             @NonNull WindowInsetsAnimationCompat animation,
                             @NonNull WindowInsetsAnimationCompat.BoundsCompat bounds) {
                         if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) == 0) return bounds;
+                        skip = !sImmersive && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R;
+                        if (skip) {
+                            shiftMode = false;
+                            // mode was switched while the keyboard was up: drop the full-screen padding/shift leftovers once
+                            if (root.getPaddingBottom() != baseBottom) {
+                                root.setPadding(baseLeft, baseTop, baseRight, baseBottom);
+                                if (host != null) host.onShift(0);
+                            }
+                            return bounds;
+                        }
                         shiftMode = host != null && host.canShift();
                         if (!shiftMode) return bounds;
                         final int current = root.getPaddingBottom() - baseBottom;   // what the layout reflects now
                         WindowInsetsCompat now = ViewCompat.getRootWindowInsets(root);
                         final int target = now != null
-                                ? now.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                                ? effectiveImeBottom(now)
                                 : bounds.getUpperBound().bottom;
                         if (target < current) {
                             // closing: lay out the final state once, then animate the content down
@@ -448,8 +577,8 @@ public final class ImmersiveModeUtils {
                                 break;
                             }
                         }
-                        if (!imeRunning) return insets;
-                        final int ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+                        if (!imeRunning || skip) return insets;
+                        final int ime = effectiveImeBottom(insets);
                         if (shiftMode) host.onShift(ime - layoutIme);
                         else setBottom(ime);
                         return insets;
@@ -458,9 +587,10 @@ public final class ImmersiveModeUtils {
                     @Override
                     public void onEnd(@NonNull WindowInsetsAnimationCompat animation) {
                         if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) == 0) return;
+                        if (skip) { skip = false; return; }
                         WindowInsetsCompat current = ViewCompat.getRootWindowInsets(root);
                         if (current != null) {
-                            setBottom(current.getInsets(WindowInsetsCompat.Type.ime()).bottom);
+                            setBottom(effectiveImeBottom(current));
                         }
                         if (shiftMode) {
                             shiftMode = false;

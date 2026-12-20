@@ -64,10 +64,11 @@ public final class ChatHeaderMode {
         }
     }
 
-    /** Keeps the list's clip rect = (0, barHeight, width, height); allocates a Rect only when the list size changes. */
+    /** Keeps the list's clip rect = (0, barHeight, width, height); zero allocation (one reusable Rect). */
     static final class ClipTop implements View.OnLayoutChangeListener {
         private final int top;
         private int lastW = -1, lastH = -1;
+        private final Rect rect = new Rect();   // v1479: View.setClipBounds copies it -> one Rect for the life of the header
 
         ClipTop(int top) { this.top = top; }
 
@@ -75,7 +76,8 @@ public final class ChatHeaderMode {
             final int w = v.getWidth(), h = v.getHeight();
             if (w <= 0 || h <= 0 || (w == lastW && h == lastH)) return;
             lastW = w; lastH = h;
-            v.setClipBounds(new Rect(0, top, w, h));
+            rect.set(0, top, w, h);
+            v.setClipBounds(rect);
         }
 
         @Override

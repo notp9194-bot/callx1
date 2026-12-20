@@ -57,6 +57,8 @@ public final class ChatDisplayModePrefs {
 
     public static void setMode(Context context, String mode) {
         if (context == null || mode == null) return;
+        // v1479: same mode already cached (= already on disk) -> no map copy / disk write
+        if (mode.equals(sMode)) return;
         sMode = mode;
         prefs(context).edit().putString(KEY_MODE, mode).apply();
     }
@@ -73,7 +75,7 @@ public final class ChatDisplayModePrefs {
     }
 
     public static void markAsked(Context context) {
-        if (context == null) return;
+        if (context == null || sAsked == 1) return;   // v1479: already asked -> no disk write
         sAsked = 1;
         prefs(context).edit().putBoolean(KEY_ASKED, true).apply();
     }

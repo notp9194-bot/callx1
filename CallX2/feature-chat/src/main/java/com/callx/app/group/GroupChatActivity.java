@@ -521,9 +521,12 @@ public class GroupChatActivity extends AppCompatActivity
 
     // ── Reply ──────────────────────────────────────────────────────────────
     private Message replyingTo = null;
-    // Embeddable quote thumbnail for the active reply (see showReply / buildOutgoing / firebasePushGroup).
-    private volatile String replyThumbB64;
-    private volatile String replyThumbB64Id;
+    // Embeddable quote thumbnail for the active reply (lazy, see ReplyThumbLoader / showReply / buildOutgoing).
+    private com.callx.app.chat.reply.ReplyThumbLoader replyThumbLoader;
+    private com.callx.app.chat.reply.ReplyThumbLoader replyThumbLoader() {
+        if (replyThumbLoader == null) replyThumbLoader = new com.callx.app.chat.reply.ReplyThumbLoader(this);
+        return replyThumbLoader;
+    }
     // v819: savedInstanceState handed from onCreate to the reply wiring (setupPagingRecyclerView).
     private Bundle stateToRestoreReplyFrom;
 
@@ -3087,9 +3090,8 @@ public class GroupChatActivity extends AppCompatActivity
                 getString(R.string.chat_reply_bar_jump), null);
 
         int primary = com.callx.app.utils.ChatThemeManager.get(this).getPrimaryColor();
-        View accent = root.findViewById(R.id.view_reply_accent);
-        if (accent != null) accent.setBackgroundColor(primary);
-        if (replyBarNameView != null) replyBarNameView.setTextColor(primary);
+        com.callx.app.chat.ui.ReplyPreviewBinder.setAccent(
+                root.findViewById(R.id.view_reply_accent), replyBarNameView, primary);
         return true;
     }
 
@@ -3591,10 +3593,8 @@ public class GroupChatActivity extends AppCompatActivity
             // photo/video never had a thumbnail in the quote. Shared 1:1 mapper fills type + media url.
             com.callx.app.chat.reply.ReplyDataMapper.applyReplyFields(m, replyingTo, currentUid);
             m.replyToSenderName = replyingTo.senderName;   // group keeps the real name (not "You")
-            final String rb = replyThumbB64;
-            if (rb != null && m.replyToId != null && m.replyToId.equals(replyThumbB64Id)) {
-                m.replyToThumbBase64 = rb;
-            }
+            final String rb = replyThumbLoader != null ? replyThumbLoader.get(m.replyToId) : null;
+            if (rb != null) m.replyToThumbBase64 = rb;
         }
         return m;
     }
@@ -3958,18 +3958,26 @@ public class GroupChatActivity extends AppCompatActivity
                         : com.callx.app.chat.ui.ReplyPreviewBinder.colorFor(
                                 m.senderId != null ? m.senderId : who));
         replyBarView.setVisibility(View.VISIBLE);
-        // Precompute the embeddable quote thumbnail off the main thread (image/video, whole message only).
-        replyThumbB64 = null; replyThumbB64Id = null;
-        if (galleryItemIndex < 0 && ("image".equals(m.type) || "video".equals(m.type))) {
-            final Message src = m;
-            final String srcId = (src.id != null && !src.id.isEmpty()) ? src.id : src.messageId;
-            final android.content.Context appCtx = getApplicationContext();
-            com.callx.app.utils.AppBgExecutor.execute(() -> {
-                String b = com.callx.app.chat.ui.ReplyPreviewBinder.buildThumbBase64(appCtx, src);
-                if (replyingTo == src) { replyThumbB64Id = srcId; replyThumbB64 = b; }
-                com.callx.app.conversation.MessagePagingAdapter.prewarmReplyThumb(b);   // v923
+        // v1484: received E2E image/video with nothing decodable yet -> decrypt the envelope's ThumbHash OFF the
+        // main thread and re-bind (same as 1:1; group used to leave a grey tile). Only if this reply is still active.
+        if (galleryItemIndex < 0 && com.callx.app.chat.ui.ReplyPreviewBinder.needsE2eBlurFallback(m, pv)) {
+            final Message eSrc = m;
+            final String eName = who;
+            final int eAccent = replyToMine ? com.callx.app.utils.ChatThemeManager.get(this).getPrimaryColor()
+                    : com.callx.app.chat.ui.ReplyPreviewBinder.colorFor(m.senderId != null ? m.senderId : who);
+            final android.content.Context eCtx = getApplicationContext();
+            com.callx.app.utils.E2eeDecryptExecutor.execute(m.senderId, () -> {
+                if (com.callx.app.chat.ui.ReplyPreviewBinder.fillE2eBlurThumb(eCtx, eSrc, pv)) {
+                    runOnUiThread(() -> {
+                        if (replyingTo != eSrc || isFinishing() || isDestroyed() || replyBarView == null) return;
+                        com.callx.app.chat.ui.ReplyPreviewBinder.bind(this, replyBarView, eName, pv, pv.thumbUrl, eAccent);
+                    });
+                }
             });
         }
+        // Embeddable quote thumbnail (image/video, whole message only): lazy, cancelled on retarget / cancel.
+        if (galleryItemIndex < 0 && ("image".equals(m.type) || "video".equals(m.type))) replyThumbLoader().schedule(m);
+        else if (replyThumbLoader != null) replyThumbLoader.cancel();
         if (!userTriggered) return;
         binding.etMessage.requestFocus();
         // WhatsApp-style: swipe-to-reply opens the keyboard right away (same as 1:1).
@@ -3980,6 +3988,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     private void clearReply() {
         replyingTo = null;
+        if (replyThumbLoader != null) replyThumbLoader.cancel();
         if (replyBarView != null)
             replyBarView.setVisibility(View.GONE);
         // Don't wait for the next keystroke's setMyTyping() call — the
