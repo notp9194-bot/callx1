@@ -4,15 +4,25 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@android:color/white">
+    android:background="@color/channel_bar">
 
-    <!-- Toolbar with channel icon, name, followers, follow button -->
+    <!-- Toolbar with channel icon, name, followers, follow button.
+         v1469: header + follow button now live in ONE match_parent row. Before, the header had width=0dp +
+         layout_weight inside a Toolbar (which ignores weight), so it collapsed to 0 and only the faint action-bar
+         title showed. -->
     <androidx.appcompat.widget.Toolbar
         android:id="@+id/toolbar_channel"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
-        android:background="@android:color/white"
-        app:navigationIconTint="#111111">
+        android:background="@color/channel_bar"
+        app:contentInsetStartWithNavigation="0dp"
+        app:navigationIconTint="@color/channel_text">
+
+      <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
 
         <LinearLayout
             android:id="@+id/layout_channel_header_info"
@@ -46,10 +56,10 @@
                         android:id="@+id/tv_channel_viewer_name"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:textSize="16sp"
+                        android:textSize="17sp"
                         android:textStyle="bold"
-                        android:textColor="#111111"
-                        android:maxWidth="160dp"
+                        android:textColor="@color/channel_text"
+                        android:maxWidth="170dp"
                         android:singleLine="true"
                         android:ellipsize="end"/>
 
@@ -59,7 +69,8 @@
                         android:layout_height="wrap_content"
                         android:text=" ✓"
                         android:textColor="@color/verification_badge"
-                        android:textSize="13sp"
+                        android:textSize="15sp"
+                        android:textStyle="bold"
                         android:visibility="gone"/>
                 </LinearLayout>
 
@@ -68,7 +79,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:textSize="12sp"
-                    android:textColor="#888888"/>
+                    android:textColor="@color/channel_meta"/>
             </LinearLayout>
         </LinearLayout>
 
@@ -77,7 +88,7 @@
             android:id="@+id/btn_follow_toggle"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
-            android:layout_gravity="end"
+            android:layout_gravity="center_vertical"
             android:layout_marginEnd="4dp"
             android:text="Follow"
             android:textSize="13sp"
@@ -85,12 +96,13 @@
             android:backgroundTint="@color/follow_button_primary"
             android:paddingHorizontal="12dp"
             style="@style/Widget.MaterialComponents.Button.UnelevatedButton"/>
+      </LinearLayout>
     </androidx.appcompat.widget.Toolbar>
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="#EEEEEE"/>
+        android:background="@color/channel_divider"/>
 
     <!-- ══════════════════════════════════════════════════
          PINNED POST BANNER — shown when a post is pinned
@@ -178,14 +190,18 @@
     <!-- Channel posts + FAB + empty state -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/channel_bg">
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/rv_channel_posts"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipToPadding="false"
-            android:paddingBottom="80dp"/>
+            android:background="@color/channel_bg"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"/>
 
         <!-- Empty state (non-owner / follower view) -->
         <LinearLayout
@@ -364,7 +380,7 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:background="@android:color/white"
+        android:background="@color/channel_bar"
         android:paddingHorizontal="10dp"
         android:paddingVertical="8dp"
         android:visibility="gone"
@@ -379,7 +395,8 @@
             android:tint="#777777"
             android:contentDescription="Emoji"/>
 
-        <TextView
+        <!-- v1470: inline typing (was a tap-to-open text view). Long/rich posts still go to the full composer via attach. -->
+        <EditText
             android:id="@+id/tv_composer_write_update"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -387,9 +404,14 @@
             android:layout_marginHorizontal="4dp"
             android:paddingHorizontal="14dp"
             android:paddingVertical="10dp"
+            android:minHeight="44dp"
+            android:maxLines="5"
+            android:inputType="textCapSentences|textMultiLine"
+            android:imeOptions="flagNoExtractUi"
             android:background="@drawable/bg_channel_post_card"
-            android:text="Write an update"
-            android:textColor="#888888"
+            android:hint="Write an update"
+            android:textColorHint="@color/channel_meta"
+            android:textColor="@color/channel_text"
             android:textSize="15sp"/>
 
         <ImageButton
@@ -421,5 +443,44 @@
             android:tint="#FFFFFF"
             android:padding="8dp"
             android:contentDescription="Record voice update"/>
+
+        <ImageButton
+            android:id="@+id/btn_composer_send"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="4dp"
+            android:src="@android:drawable/ic_menu_send"
+            android:background="@drawable/bg_channel_avatar_default"
+            android:backgroundTint="#25D366"
+            android:tint="#FFFFFF"
+            android:padding="9dp"
+            android:visibility="gone"
+            android:contentDescription="Send update"/>
     </LinearLayout>
+
+    <!-- ══════════════════════════════════════════════════
+         FOLLOWER BOTTOM BAR (v1469) — followers can't post, so instead of the composer they get a single
+         "Follow" / "Mute" action, like WhatsApp channels. Owner/admin keep the composer bar above.
+         ══════════════════════════════════════════════════ -->
+    <FrameLayout
+        android:id="@+id/layout_channel_follower_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/channel_bar"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp"
+        android:elevation="4dp"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_follower_bar_action"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:text="Follow"
+            android:textAllCaps="false"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            app:cornerRadius="22dp"
+            style="@style/Widget.MaterialComponents.Button.UnelevatedButton"/>
+    </FrameLayout>
 </LinearLayout>

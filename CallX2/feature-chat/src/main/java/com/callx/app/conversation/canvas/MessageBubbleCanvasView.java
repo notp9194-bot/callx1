@@ -295,6 +295,152 @@ public class MessageBubbleCanvasView extends View {
     /** v1465: channel posts only — media slot fills the bubble width instead of the 260dp chat cap. */
     static final float WIDE_MEDIA_MAX_HEIGHT_DP = 420f;
     boolean wideMedia;
+    // ── v1469: channel-only look (neutral bubble, reserved forward-button lane, small muted footer) ──
+    // Everything is per-view flags + 2 static drawables + 1 cached text colour: nothing is allocated in onDraw/onMeasure,
+    // and chat / group bubbles never touch any of it (channelStyle == false).
+    boolean channelStyle;
+    static final float CHANNEL_FOOTER_TEXT_SP = 10.5f;
+    static final int   CHANNEL_FOOTER_ALPHA   = 128;   // 0.50 -- quieter than chat's 0.60 so the post text leads
+    private static final BubbleTailDrawable[] CHANNEL_POOL = new BubbleTailDrawable[2];   // [tail]
+    private static boolean sChannelPoolNight;
+    private static float   sChannelPoolDensity = -1f;
+    private static boolean sChannelColorsNight;
+    private static int     sChannelTextColor, sChannelBubbleColor;
+    private static boolean sChannelColorsReady;
+
+    // v1470: WhatsApp-channel forward pill: "↪ 3" in a small chip UNDER the bubble (left), reactions chip to its right.
+    static final float CH_PILL_H_DP = 26f, CH_PILL_PAD_H_DP = 9f, CH_PILL_ICON_DP = 16f, CH_PILL_GAP_DP = 4f, CH_PILL_TO_REACT_DP = 6f;
+    private long channelFwdCount = 0;
+    private android.graphics.drawable.Drawable channelFwdIcon;
+    private int channelFwdIconColor;
+    private final RectF channelPillRect = new RectF();
+    private String channelFwdCountText = "";
+    private static final Paint sChannelPillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Forward count shown inside the pill (0 = icon only). Width-only change: overlay repaint, never a re-measure. */
+    public void setChannelForwardCount(long count) {
+        if (!channelStyle || count == channelFwdCount) return;
+        channelFwdCount = count;
+        channelFwdCountText = count > 0 ? (count < 1000 ? String.valueOf(count) : (count / 1000) + "K") : "";
+        if (showForwardBtn && isAttachedToWindow()) invalidate();
+    }
+
+    /** Pill geometry (also moves the reactions chip right of it). Cheap: a few float ops, no allocation. */
+    private void placeChannelPill() {
+        final float h = CH_PILL_H_DP * density;
+        float w = CH_PILL_PAD_H_DP * density * 2f + CH_PILL_ICON_DP * density;
+        if (!channelFwdCountText.isEmpty()) w += CH_PILL_GAP_DP * density + footerPaint.measureText(channelFwdCountText);
+        final float left = bubbleRect.left + REACTION_CHIP_MARGIN_START_DP * density;
+        final float top  = bubbleRect.bottom + REACTION_CHIP_GAP_DP * density;
+        channelPillRect.set(left, top, left + w, top + h);
+        forwardBtnRect.set(channelPillRect);
+        final float slop = 6f * density;   // never above the pill: the bubble's own taps stay untouched
+        forwardHitRect.set(left - slop, top, channelPillRect.right + slop, channelPillRect.bottom + slop);
+    }
+
+    private void drawChannelPill(Canvas canvas) {
+        placeChannelPill();
+        sChannelPillPaint.setColor((footerPaint.getColor() & 0x00FFFFFF) | 0x26000000);
+        final float r = channelPillRect.height() / 2f;
+        if (fwdPressed) { canvas.save(); canvas.scale(0.94f, 0.94f, channelPillRect.centerX(), channelPillRect.centerY()); }
+        canvas.drawRoundRect(channelPillRect, r, r, sChannelPillPaint);
+        if (channelFwdIcon == null) {
+            channelFwdIcon = androidx.core.content.ContextCompat.getDrawable(getContext(), com.callx.app.chat.R.drawable.ic_forward_msg);
+            if (channelFwdIcon != null) channelFwdIcon = channelFwdIcon.mutate();
+            channelFwdIconColor = 0;
+        }
+        if (channelFwdIcon != null) {
+            final int tint = (textPaint.getColor() & 0x00FFFFFF) | 0xB3000000;
+            if (tint != channelFwdIconColor) { channelFwdIcon.setTint(tint); channelFwdIconColor = tint; }
+            final float is = CH_PILL_ICON_DP * density;
+            final float il = channelPillRect.left + CH_PILL_PAD_H_DP * density;
+            final float it = channelPillRect.centerY() - is / 2f;
+            channelFwdIcon.setBounds((int) il, (int) it, (int) (il + is), (int) (it + is));
+            channelFwdIcon.draw(canvas);
+            if (!channelFwdCountText.isEmpty()) {
+                final float x = il + is + CH_PILL_GAP_DP * density;
+                final float y = channelPillRect.centerY() - (footerPaint.ascent() + footerPaint.descent()) / 2f;
+                canvas.drawText(channelFwdCountText, x, y, footerPaint);
+            }
+        }
+        if (fwdPressed) canvas.restore();
+    }
+
+    public void setChannelStyle(boolean on) {
+        if (on == channelStyle) return;
+        channelStyle = on;
+        footerPaint.setTextSize(footerTextPx());
+        footerPaint.getFontMetrics(footerFmScratch);
+        requestLayout();
+    }
+
+    /** Footer text size in px: 12sp in chat, 10.5sp in a channel. */
+    private float footerTextPx() { return spToPx(channelStyle ? CHANNEL_FOOTER_TEXT_SP : FOOTER_TEXT_SP); }
+
+    private static void ensureChannelColors(Context ctx) {
+        final boolean night = ChatThemeManager.isDarkMode(ctx);
+        if (sChannelColorsReady && sChannelColorsNight == night) return;
+        sChannelTextColor   = androidx.core.content.ContextCompat.getColor(ctx, com.callx.app.core.R.color.channel_text);
+        sChannelBubbleColor = androidx.core.content.ContextCompat.getColor(ctx, com.callx.app.core.R.color.channel_bubble);
+        sChannelColorsNight = night;
+        sChannelColorsReady = true;
+    }
+
+    /** Post text colour: fixed channel colours in a channel, the user's chat theme everywhere else. */
+    private int themeTextColor(Context ctx, boolean isSent) {
+        if (channelStyle) { ensureChannelColors(ctx); return sChannelTextColor; }
+        return ChatThemeManager.get(ctx).getTextColor(ctx, isSent);
+    }
+
+    private BubbleTailDrawable channelBubbleDrawable(Context ctx, boolean tail, float density) {
+        ensureChannelColors(ctx);
+        if (sChannelPoolNight != sChannelColorsNight || sChannelPoolDensity != density) {
+            java.util.Arrays.fill(CHANNEL_POOL, null);
+            sChannelPoolNight = sChannelColorsNight;
+            sChannelPoolDensity = density;
+        }
+        final int idx = tail ? 1 : 0;
+        BubbleTailDrawable gd = CHANNEL_POOL[idx];
+        if (gd == null) {
+            gd = new BubbleTailDrawable(false, tail);
+            gd.configure(sChannelBubbleColor, CORNER_RADIUS_DP * density, TAIL_W_DP * density, TAIL_H_DP * density, density);
+            CHANNEL_POOL[idx] = gd;
+        }
+        return gd;
+    }
+
+    /** v1466: channel posts — reactions sit in a chip row BELOW the bubble instead of hanging off its corner (which covers the footer). */
+    boolean reactionsBelow;
+    static final float REACTION_CHIP_PAD_H_DP = 8f, REACTION_CHIP_PAD_V_DP = 2f,
+            REACTION_CHIP_GAP_DP = 3f, REACTION_CHIP_MARGIN_START_DP = 6f, REACTION_CHIP_BOTTOM_DP = 2f;
+    private static final Paint sReactionChipPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    public void setReactionsBelow(boolean below) {
+        if (below == reactionsBelow) return;
+        reactionsBelow = below;
+        requestLayout();
+    }
+
+    /** Sets {@link #reactionsRect} from the current bubbleRect (both placements). */
+    private void placeReactionsRect() {
+        if (reactionsTextFM == null) reactionsTextFM = reactionsTextPaint.getFontMetrics();
+        final float textH = reactionsTextFM.descent - reactionsTextFM.ascent;
+        final float textW = reactionsTextPaint.measureText(reactionsText) + reactionAvatarsExtraWidth();
+        if (reactionsBelow) {
+            final float padH = REACTION_CHIP_PAD_H_DP * density, padV = REACTION_CHIP_PAD_V_DP * density;
+            float left = bubbleRect.left + REACTION_CHIP_MARGIN_START_DP * density;
+            float top  = bubbleRect.bottom + REACTION_CHIP_GAP_DP * density;
+            if (channelStyle && showForwardBtn) {   // v1470: same row as the forward pill, to its right, vertically centred on it
+                placeChannelPill();
+                left = channelPillRect.right + CH_PILL_TO_REACT_DP * density;
+                top  = channelPillRect.centerY() - (textH + padV * 2f) / 2f;
+            }
+            reactionsRect.set(left, top, left + textW + padH * 2f, top + textH + padV * 2f);
+        } else {
+            final float right  = bubbleRect.right - REACTIONS_MARGIN_END_DP * density;
+            final float bottom = bubbleRect.bottom + REACTIONS_OVERLAP_DP * density;
+            reactionsRect.set(right - textW, bottom - textH, right, bottom);
+        }
+    }
     private int measuredMediaH;
     public void setWideMedia(boolean wide) {
         if (wide == wideMedia) return;
@@ -3094,6 +3240,11 @@ public class MessageBubbleCanvasView extends View {
 
     private void startForwardAnim() {
         if (fwdAnimStart >= 0 || fwdFirePending) return;   // already running - ignore extra taps
+        if (channelStyle) {   // v1470: plain pill -> haptic + immediate action
+            performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            if (clickListener != null) clickListener.onForwardClick();
+            return;
+        }
         if (ForwardNeonButton.motionReduced(getContext())) {
             // System animations are off: skip the animation, act right away.
             performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
@@ -5120,8 +5271,8 @@ public class MessageBubbleCanvasView extends View {
                 && (text != null ? text : "").equals(messageText)
                 && (timeText != null ? timeText : "").equals(footerTimeText)
                 && (isDeletedStyle
-                    ? ((textPaint.getColor() ^ ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)) & 0x00FFFFFF) == 0
-                    : textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent))) {
+                    ? ((textPaint.getColor() ^ themeTextColor(getContext(), isSent)) & 0x00FFFFFF) == 0
+                    : textPaint.getColor() == themeTextColor(getContext(), isSent))) {
             if (requestLayoutIfSizeChanged()) {
                 textLayout = null;
                 invalidate();
@@ -5150,7 +5301,7 @@ public class MessageBubbleCanvasView extends View {
         this.delivered = isDelivered;
 
         Context ctx = getContext();
-        textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        textPaint.setColor(themeTextColor(ctx, sent));
         fileTextColor = textPaint.getColor();   // v1283
         applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
@@ -5298,7 +5449,7 @@ public class MessageBubbleCanvasView extends View {
         this.delivered = isDelivered;
 
         Context ctx = getContext();
-        textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        textPaint.setColor(themeTextColor(ctx, sent));
         applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
         // v35: dark/light-aware placeholder + hairline border — see
@@ -5708,7 +5859,7 @@ public class MessageBubbleCanvasView extends View {
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
         com.callx.app.debug.BubblePerfStats.ac(colorsCurrent ? com.callx.app.debug.BubblePerfStats.A_COLOR_SKIP : com.callx.app.debug.BubblePerfStats.A_COLOR_APPLY);
         if (!colorsCurrent) {
-        textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        textPaint.setColor(themeTextColor(ctx, sent));
         applyFooterColor();
         // Waveform idle bars derive from the bubble's own text color so they
         // stay readable on both a colored sent bubble and a light received
@@ -6636,7 +6787,7 @@ public class MessageBubbleCanvasView extends View {
                     && boundEpoch == (isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv)
                     && (caption != null ? caption : "").equals(messageText)
                     && (timeText != null ? timeText : "").equals(footerTimeText)
-                    && textPaint.getColor() == ChatThemeManager.get(getContext()).getTextColor(getContext(), isSent)
+                    && textPaint.getColor() == themeTextColor(getContext(), isSent)
                     && sameGroupItems(newItems, newVisible)) {
                 this.groupItems = newItems; // equal content -> adopt the caller's list so the next compare is an identity hit
                 groupLastBindIdentical = true;
@@ -6707,7 +6858,7 @@ public class MessageBubbleCanvasView extends View {
         this.delivered = isDelivered;
 
         Context ctx = getContext();
-        textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        textPaint.setColor(themeTextColor(ctx, sent));
         applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
 
@@ -7273,7 +7424,7 @@ public class MessageBubbleCanvasView extends View {
 
         Context ctx = getContext();
         this.fileTextEpoch = isSent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;   // v1346
-        this.fileTextColor = ChatThemeManager.get(ctx).getTextColor(ctx, sent);
+        this.fileTextColor = themeTextColor(ctx, sent);
         // v1292: the footer paint was never coloured for file rows (default black / left over from the recycled bind).
         textPaint.setColor(fileTextColor);
         applyFooterColor();
@@ -7510,7 +7661,7 @@ public class MessageBubbleCanvasView extends View {
                     && sent == isSent && read == isRead && delivered == isDelivered
                     && pollQuestion.equals(question != null ? question : "")
                     && footerTimeText.equals(timeText != null ? timeText : "")
-                    && textPaint.getColor() == ChatThemeManager.get(c0).getTextColor(c0, isSent)
+                    && textPaint.getColor() == themeTextColor(c0, isSent)
                     && tickPaint.getColor() == ChatThemeManager.getTickColor(isRead)
                     && bubbleDrawable == sharedBubbleDrawable(c0, isSent, false, density)) {
                 final boolean haveC = counts != null && counts.length >= n0;
@@ -7621,7 +7772,7 @@ public class MessageBubbleCanvasView extends View {
         }
 
         Context ctx = getContext();
-        textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        textPaint.setColor(themeTextColor(ctx, sent));
         applyFooterColor();
         tickPaint.setColor(ChatThemeManager.getTickColor(read));
 
@@ -8210,7 +8361,7 @@ public class MessageBubbleCanvasView extends View {
 
     public void refreshThemeColors() {
         Context ctx = getContext();
-        textPaint.setColor(ChatThemeManager.get(ctx).getTextColor(ctx, sent));
+        textPaint.setColor(themeTextColor(ctx, sent));
         if (isFileBubble) {   // v1346: file card draws with fileTextColor (name/meta/action/ring) - was left on the old theme after a refresh
             fileTextColor = textPaint.getColor();
             fileTextEpoch = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent : com.callx.app.utils.BubbleColorStore.sEpochRecv;
@@ -8365,22 +8516,13 @@ public class MessageBubbleCanvasView extends View {
             invalidateOverlay(); // v885: badge is overlay-only; size changes are caught by the w/h guard
             return;
         }
-        if (reactionsTextFM == null) reactionsTextFM = reactionsTextPaint.getFontMetrics();
-        float marginEnd = REACTIONS_MARGIN_END_DP * density;
-        float overlap = REACTIONS_OVERLAP_DP * density;
-        float badgeW = reactionsTextPaint.measureText(reactionsText) + reactionAvatarsExtraWidth();
-        float badgeH = reactionsTextFM.descent - reactionsTextFM.ascent;
-        float right = bubbleRect.right - marginEnd;
-        float bottom = bubbleRect.bottom + overlap;
-        float newLeft = right - badgeW;
-        float top = bottom - badgeH;
-        float pad = 8f * density; // covers text AA bleed + old-vs-new left-edge shift
+        float pad = 8f * density; // covers text AA bleed + old-vs-new edge shift
         // Union with the OLD rect too, so the previous (now-stale) badge
-        // text is fully erased even when the new text is shorter.
-        float left = Math.min(newLeft, reactionsRect.left) - pad;
-        reactionsRect.set(newLeft, top, right, bottom);
-        reactionsDirtyRect.set((int) left, (int) (top - pad),
-                (int) (right + pad), (int) (bottom + pad));
+        // is fully erased even when the new text is shorter.
+        final float oL = reactionsRect.left, oT = reactionsRect.top, oR = reactionsRect.right, oB = reactionsRect.bottom;
+        placeReactionsRect();   // v1466
+        reactionsDirtyRect.set((int) (Math.min(oL, reactionsRect.left) - pad), (int) (Math.min(oT, reactionsRect.top) - pad),
+                (int) (Math.max(oR, reactionsRect.right) + pad), (int) (Math.max(oB, reactionsRect.bottom) + pad));
         invalidate(reactionsDirtyRect);
     }
 
@@ -8834,6 +8976,7 @@ public class MessageBubbleCanvasView extends View {
         // drawn, so a same-state call cannot leave a stale location behind.
         if (this.showForwardBtn == visible) return;
         this.showForwardBtn = visible;
+        if (channelStyle) { requestLayoutIfSizeChanged(); return; }   // v1470: the pill row adds height (signature key |CF)
         // v1375: a view that is not attached yet (pool/new holder being bound) gets its first draw on attach anyway.
         if (!isAttachedToWindow()) return;
         super.invalidate(); // v853: button lives in the overlay layer — keep the cached node valid
@@ -8933,7 +9076,7 @@ public class MessageBubbleCanvasView extends View {
         }
         markBubbleDirty();
         float pad = 16f * density;
-        float footerBandH = spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density;
+        float footerBandH = footerTextPx() + FOOTER_GAP_DP * density;
         float left = bubbleRect.left;
         float top = bubbleRect.bottom - footerBandH - pad;
         float right = bubbleRect.right + pad;
@@ -9163,6 +9306,7 @@ public class MessageBubbleCanvasView extends View {
         // the old "sharper media corner" is now the real tail on the run's first bubble.
         final boolean tail = bubbleTailShown;
         bubbleDrawableTail = tail;
+        if (channelStyle) return channelBubbleDrawable(ctx, tail, density);   // v1469: neutral channel bubble, never the user's chat colour
         int idx = (sent ? 2 : 0) | (tail ? 1 : 0);
         BubbleTailDrawable gd = BUBBLE_DRAWABLE_POOL[idx];
         if (gd == null) {
@@ -9309,10 +9453,10 @@ public class MessageBubbleCanvasView extends View {
         // end once bubbleLeft is shifted right by this same amount.
         int avatarColW = hasGroupSenderAvatar
                 ? Math.round((GROUP_AVATAR_SIZE_DP + GROUP_AVATAR_GAP_DP) * density) : 0;
-        int maxBubbleWidth = Math.round(parentWidth * maxBubbleWidthFraction) - avatarColW;
+        int maxBubbleWidth = Math.round(parentWidth * maxBubbleWidthFraction) - avatarColW;   // channel: 0.97 (forward pill sits BELOW the bubble now)
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
-        int footerHeight = Math.round(spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density);
+        int footerHeight = Math.round(footerTextPx() + FOOTER_GAP_DP * density);
         footerInlineWithText = false; // only the plain-text branch below may flip this on
         captionFooterInline = false;  // only the media / album caption branches may flip this on
         // hasLongText/readMoreRect drive the "Read more/Read less" strip for
@@ -9948,7 +10092,7 @@ public class MessageBubbleCanvasView extends View {
                     + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
-            int footerRowH = Math.round(spToPx(FOOTER_TEXT_SP) + FOOTER_GAP_DP * density);
+            int footerRowH = Math.round(footerTextPx() + FOOTER_GAP_DP * density);
 
             bubbleContentWidth = Math.min(Math.max(cardW - Math.round(padH * 2), replyBoxContentWidth), maxTextWidth);
             bubbleHeight = headH + replyGap + vPad
@@ -10675,22 +10819,16 @@ public class MessageBubbleCanvasView extends View {
         // which just grew wrap_content to fit an overlapping sibling). ──
         int totalHeight = bubbleTop + bubbleHeight;
         if (hasReactions) {
-            float marginEnd = REACTIONS_MARGIN_END_DP * density;
-            float overlap = REACTIONS_OVERLAP_DP * density;
-            // Reuses the same cached reactionsTextFM the onDraw path
-            // populates (see its field javadoc) — text size never changes
-            // after init, so onMeasure can read it lazily here too instead
-            // of allocating its own copy.
-            if (reactionsTextFM == null) reactionsTextFM = reactionsTextPaint.getFontMetrics();
-            Paint.FontMetrics fm = reactionsTextFM;
-            float badgeW = reactionsTextPaint.measureText(reactionsText) + reactionAvatarsExtraWidth();
-            float badgeH = fm.descent - fm.ascent;
-            float right = bubbleRect.right - marginEnd;
-            float bottom = bubbleRect.bottom + overlap;
-            reactionsRect.set(right - badgeW, bottom - badgeH, right, bottom);
-            totalHeight = Math.max(totalHeight, Math.round(bottom));
+            placeReactionsRect();   // v1466: shared with invalidateReactionsRegion(); handles the channel chip row
+            totalHeight = Math.max(totalHeight, Math.round(reactionsRect.bottom
+                    + (reactionsBelow ? REACTION_CHIP_BOTTOM_DP * density : 0f)));
         } else {
             reactionsRect.setEmpty();
+        }
+
+        if (channelStyle && showForwardBtn) {   // v1470: forward-pill row under the bubble (shares the row with reactions)
+            placeChannelPill();
+            totalHeight = Math.max(totalHeight, Math.round(channelPillRect.bottom + REACTION_CHIP_BOTTOM_DP * density));
         }
 
         // ── "Seen by" strip — own row BELOW everything above (bubble and the
@@ -11636,6 +11774,14 @@ public class MessageBubbleCanvasView extends View {
         // PERF ADV: reuse cached FontMetrics — getFontMetrics() allocates a new
         // object on every call, adding GC pressure at 60fps during scroll.
         if (reactionsTextFM == null) reactionsTextFM = reactionsTextPaint.getFontMetrics();
+        if (reactionsBelow) {   // v1466: translucent chip + text, fully below the bubble
+            sReactionChipPaint.setColor((footerPaint.getColor() & 0x00FFFFFF) | 0x26000000);
+            final float r = reactionsRect.height() / 2f;
+            canvas.drawRoundRect(reactionsRect, r, r, sReactionChipPaint);
+            canvas.drawText(reactionsText, reactionsRect.left + REACTION_CHIP_PAD_H_DP * density,
+                    reactionsRect.bottom - REACTION_CHIP_PAD_V_DP * density - reactionsTextFM.descent, reactionsTextPaint);
+            return;
+        }
         float baselineY = reactionsRect.bottom - reactionsTextFM.descent;
         canvas.drawText(reactionsText, reactionsRect.left, baselineY, reactionsTextPaint);
         if (!reactionAvatars.isEmpty()) {
@@ -11788,6 +11934,7 @@ public class MessageBubbleCanvasView extends View {
      * change independently of bubble size).
      */
     private void drawForwardButton(Canvas canvas) {
+        if (channelStyle) { drawChannelPill(canvas); return; }   // v1470
         final float btnSize = FORWARD_BTN_SIZE_DP * density;
         // v1375: rects only depend on bubbleRect / side / density -> recompute only when one of them changed
         // (was: 2 RectF.set + float math on EVERY overlay draw, i.e. every scroll frame the bubble was drawn).
@@ -12051,6 +12198,7 @@ public class MessageBubbleCanvasView extends View {
         // Seen-by strip: presence only (adds a fixed-height row under the
         // bubble). Its circle count/photos never change the measured size.
         sb.append(hasSeenBy ? "|SB1" : "|SB0");
+        if (channelStyle) sb.append(showForwardBtn ? "|CF1" : "|CF0");   // v1470: channel forward-pill row under the bubble
 
         if (isMedia) {
             // mediaAspectRatio must be part of the key: it starts at 0f
@@ -12155,7 +12303,7 @@ public class MessageBubbleCanvasView extends View {
      *  stays readable but never competes with the text (works for light, dark and custom themes). */
     private void applyFooterColor() {
         // v1303: file rows sit next to a 70%-alpha size label -> time at the same 70% so it is not the dimmest thing on the line.
-        final int c = (textPaint.getColor() & 0x00FFFFFF) | ((isFileBubble ? FILE_FOOTER_TIME_ALPHA : FOOTER_TIME_ALPHA) << 24);
+        final int c = (textPaint.getColor() & 0x00FFFFFF) | ((channelStyle ? CHANNEL_FOOTER_ALPHA : isFileBubble ? FILE_FOOTER_TIME_ALPHA : FOOTER_TIME_ALPHA) << 24);
         if (footerPaint.getColor() != c) footerPaint.setColor(c);
     }
 

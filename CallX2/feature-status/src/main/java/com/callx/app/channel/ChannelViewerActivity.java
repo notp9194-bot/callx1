@@ -109,6 +109,8 @@ public class ChannelViewerActivity extends AppCompatActivity
     private TextView             tvOnboardingTitle;
     private MaterialButton       btnOnboardingAddDesc, btnOnboardingShareStatus, btnOnboardingInviteAdmins;
     private View                 composerBar;
+    private View                 followerBar;            // v1469: followers get Follow/Mute here instead of the composer
+    private MaterialButton       btnFollowerBarAction;
     private TextView             tvComposerWriteUpdate;
     private FloatingActionButton fabNewPost;
     private MaterialButton     btnFollowToggle;
@@ -135,6 +137,10 @@ public class ChannelViewerActivity extends AppCompatActivity
         setSupportActionBar(toolbar);
         if (getSupportActionBar() != null) getSupportActionBar().setDisplayHomeAsUpEnabled(true);
         toolbar.setNavigationOnClickListener(v -> finish());
+        // v1469: the custom header (icon + bold name + tick + followers) is the title now; the stock action-bar title
+        // was the faint "CallX" text. Nav icon follows the channel text colour so it is readable in light + dark.
+        if (getSupportActionBar() != null) getSupportActionBar().setDisplayShowTitleEnabled(false);
+        tintToolbarIcon(toolbar.getNavigationIcon());
 
         // ── Header views ─────────────────────────────────────────────────────
         ivChannelIcon     = findViewById(R.id.iv_channel_viewer_icon);
@@ -188,11 +194,42 @@ public class ChannelViewerActivity extends AppCompatActivity
         View btnComposerCamera = findViewById(R.id.btn_composer_camera);
         View btnComposerMic    = findViewById(R.id.btn_composer_mic);
         View btnComposerEmoji  = findViewById(R.id.btn_composer_emoji);
-        if (tvComposerWriteUpdate != null) tvComposerWriteUpdate.setOnClickListener(v -> openPostComposer());
+        // v1470: type right in the bar; mic <-> send swap like the 1:1 chat. Attach/camera/mic still open the full composer.
+        final View btnComposerSend = findViewById(R.id.btn_composer_send);
+        if (tvComposerWriteUpdate != null) {
+            tvComposerWriteUpdate.addTextChangedListener(new android.text.TextWatcher() {
+                private boolean hadText;
+                @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+                @Override public void onTextChanged(CharSequence c, int a, int b, int d) { }
+                @Override public void afterTextChanged(android.text.Editable e) {
+                    final boolean has = e != null && e.toString().trim().length() > 0;
+                    if (has == hadText) return;   // only flip views when the state changes, not per keystroke
+                    hadText = has;
+                    if (btnComposerSend   != null) btnComposerSend.setVisibility(has ? View.VISIBLE : View.GONE);
+                    if (btnComposerMic    != null) btnComposerMic.setVisibility(has ? View.GONE : View.VISIBLE);
+                    if (btnComposerAttach != null) btnComposerAttach.setVisibility(has ? View.GONE : View.VISIBLE);
+                    if (btnComposerCamera != null) btnComposerCamera.setVisibility(has ? View.GONE : View.VISIBLE);
+                }
+            });
+        }
+        if (btnComposerSend != null) btnComposerSend.setOnClickListener(v -> sendInlineUpdate());
         if (btnComposerAttach     != null) btnComposerAttach.setOnClickListener(v -> openPostComposer());
         if (btnComposerCamera     != null) btnComposerCamera.setOnClickListener(v -> openPostComposer());
         if (btnComposerMic        != null) btnComposerMic.setOnClickListener(v -> openPostComposer());
-        if (btnComposerEmoji      != null) btnComposerEmoji.setOnClickListener(v -> openPostComposer());
+        if (btnComposerEmoji      != null) btnComposerEmoji.setOnClickListener(v -> {   // v1470: focus + keyboard (emoji row)
+            if (tvComposerWriteUpdate == null) return;
+            tvComposerWriteUpdate.requestFocus();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(tvComposerWriteUpdate, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        });
+
+        // ── Follower bottom bar (v1469): "Follow" when not following, "Mute"/"Unmute" once following ──
+        followerBar          = findViewById(R.id.layout_channel_follower_bar);
+        btnFollowerBarAction = findViewById(R.id.btn_follower_bar_action);
+        if (btnFollowerBarAction != null) btnFollowerBarAction.setOnClickListener(v -> {
+            if (!isFollowing) toggleFollow(); else showMuteDurationPicker();
+        });
 
         String ownerUid = getIntent().getStringExtra(EXTRA_OWNER_UID);
         postAdapter = new ChannelPostAdapter(this, viewModel.getMyUid(), this);
@@ -237,6 +274,7 @@ public class ChannelViewerActivity extends AppCompatActivity
 
             // Inline composer bar replaces the FAB for owner/admin ("Write an update")
             if (composerBar != null) composerBar.setVisibility(isAdminOrOwner ? View.VISIBLE : View.GONE);
+            updateFollowerBar();
             if (fabNewPost  != null) fabNewPost.setVisibility(View.GONE);
 
             if (tvOnboardingTitle != null)
@@ -530,6 +568,11 @@ public class ChannelViewerActivity extends AppCompatActivity
             }
         }
 
+        // v1469: search / more icons were light grey on white -> same readable colour as the title
+        for (int i = 0; i < menu.size(); i++) tintToolbarIcon(menu.getItem(i).getIcon());
+        Toolbar tb = findViewById(R.id.toolbar_channel);
+        if (tb != null) tintToolbarIcon(tb.getOverflowIcon());
+
         // Hide admin-only items for non-admins
         updateMenuVisibility(menu);
         return true;
@@ -767,7 +810,54 @@ public class ChannelViewerActivity extends AppCompatActivity
                 "Cancel");
     }
 
+    /** v1470: posts the typed text. A message holding a URL becomes a link post (preview fetched first), else a text post. */
+    private void sendInlineUpdate() {
+        if (tvComposerWriteUpdate == null || channelId == null || !isAdminOrOwner) return;
+        final String text = tvComposerWriteUpdate.getText() == null ? "" : tvComposerWriteUpdate.getText().toString().trim();
+        if (text.isEmpty()) return;
+        tvComposerWriteUpdate.setText("");   // clear now: the post shows up through the Room/Firebase observer
+        final int sig = com.callx.app.chat.ui.ComposeLinkPreviewController.indexOfUrlSignal(text, 0, text.length());
+        final String url = sig < 0 ? null : com.callx.app.chat.ui.ComposeLinkPreviewController.findFirstUrl(text, sig);
+        if (url == null) { viewModel.createTextPost(channelId, text, 0L); return; }
+        final String full = url.startsWith("http") ? url : "https://" + url;
+        com.callx.app.utils.LinkPreviewFetcher.fetch(full, new com.callx.app.utils.LinkPreviewFetcher.Callback() {
+            @Override public void onResult(com.callx.app.utils.LinkPreviewFetcher.Result r) {
+                runOnUiThread(() -> viewModel.createLinkPost(channelId, text, full,
+                        r.title != null ? r.title : "", r.description != null ? r.description : "",
+                        r.imageUrl != null ? r.imageUrl : "", 0L));
+            }
+            @Override public void onError(String failedUrl) {
+                runOnUiThread(() -> viewModel.createLinkPost(channelId, text, full, "", "", "", 0L));
+            }
+        });
+    }
+
+    /** v1469: bottom bar for non-admins. Hidden for owner/admin (they have the composer). */
+    private void updateFollowerBar() {
+        if (followerBar == null || btnFollowerBarAction == null) return;
+        if (isAdminOrOwner) { followerBar.setVisibility(View.GONE); return; }
+        followerBar.setVisibility(View.VISIBLE);
+        final android.content.Context c = btnFollowerBarAction.getContext();
+        if (!isFollowing) {
+            btnFollowerBarAction.setText("Follow");
+            com.callx.app.utils.FollowButtonStyler.applyPrimaryTint(btnFollowerBarAction);
+            btnFollowerBarAction.setTextColor(com.callx.app.utils.FollowButtonStyler.textColor(c));
+        } else {
+            btnFollowerBarAction.setText(isMuted ? "Unmute" : "Mute");
+            btnFollowerBarAction.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    androidx.core.content.ContextCompat.getColor(c, com.callx.app.core.R.color.channel_divider)));
+            btnFollowerBarAction.setTextColor(androidx.core.content.ContextCompat.getColor(c, com.callx.app.core.R.color.channel_text));
+        }
+    }
+
+    private void tintToolbarIcon(android.graphics.drawable.Drawable d) {
+        if (d == null) return;
+        androidx.core.graphics.drawable.DrawableCompat.setTint(d.mutate(),
+                androidx.core.content.ContextCompat.getColor(this, com.callx.app.core.R.color.channel_text));
+    }
+
     private void updateFollowButton() {
+        updateFollowerBar();
         if (btnFollowToggle == null) return;
         if (isFollowing) {
             btnFollowToggle.setText("Following");

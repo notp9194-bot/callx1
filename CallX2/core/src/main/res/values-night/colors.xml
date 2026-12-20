@@ -151,4 +151,12 @@
     <color name="sheet_card_lavender">#241B33</color>
     <color name="sheet_row_lilac">#221F30</color>
     <color name="default_surface">@color/surface_bg</color>
+
+    <!-- v1469: channel-only palette (independent of the user chat theme) -->
+    <color name="channel_bg">#0B141A</color>
+    <color name="channel_bubble">#1F2C34</color>
+    <color name="channel_text">#E9EDEF</color>
+    <color name="channel_meta">#8696A0</color>
+    <color name="channel_bar">#1F2C34</color>
+    <color name="channel_divider">#26343D</color>
 </resources>

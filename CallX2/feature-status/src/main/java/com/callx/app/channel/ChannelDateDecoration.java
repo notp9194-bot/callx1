@@ -33,10 +33,12 @@ final class ChannelDateDecoration extends RecyclerView.ItemDecoration {
     private final SimpleDateFormat fmtLong  = new SimpleDateFormat("d MMM yyyy", Locale.getDefault());
     private final HashMap<Long, String> labels = new HashMap<>();
     private int headerH, measuredForWidth;
+    private final int gapPx;   // v1469: same breathing room above/below every post (4dp + 4dp = 8dp between posts)
 
     ChannelDateDecoration(Context ctx, ChannelPostAdapter adapter) {
         this.adapter = adapter;
         this.view = new DateSeparatorCanvasView(ctx);
+        this.gapPx = Math.round(4f * ctx.getResources().getDisplayMetrics().density);
     }
 
     private long dayKey(long ts) { return (ts + tz.getOffset(ts)) / DAY_MS; }
@@ -78,9 +80,12 @@ final class ChannelDateDecoration extends RecyclerView.ItemDecoration {
     public void getItemOffsets(@NonNull Rect out, @NonNull View child, @NonNull RecyclerView parent,
                                @NonNull RecyclerView.State state) {
         int pos = parent.getChildAdapterPosition(child);
-        if (pos == RecyclerView.NO_POSITION || !hasHeader(pos)) return;
+        if (pos == RecyclerView.NO_POSITION) return;
+        out.top = gapPx;
+        out.bottom = gapPx;
+        if (!hasHeader(pos)) return;
         ensureMeasured(parent.getWidth());
-        out.top = headerH;
+        out.top = headerH + gapPx;
     }
 
     @Override

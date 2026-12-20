@@ -249,7 +249,7 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
 
     /** v1461: 0 = old card view, 1 = the shared 1:1 chat bubble view. */
     static final int TYPE_CARD = 0, TYPE_BUBBLE = 1;
-    /** Channel bubbles are wider than a 1:1 bubble (chat uses 0.75). */
+    /** Channel bubbles run almost edge to edge (chat uses 0.75). */
     static final float CHANNEL_BUBBLE_WIDTH = 0.97f;
 
     /** Posts the chat bubble can show: everything except events (RSVP card) and unknown types. */
@@ -277,7 +277,9 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
     public CanvasVH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         if (viewType == TYPE_BUBBLE) {
             MessageBubbleCanvasView b = new MessageBubbleCanvasView(parent.getContext());
-            b.setMaxBubbleWidthFraction(CHANNEL_BUBBLE_WIDTH);
+            b.setChannelStyle(true);   // v1469: neutral bubble + small muted footer (channel only)
+            b.setMaxBubbleWidthFraction(CHANNEL_BUBBLE_WIDTH);   // v1470: near full width like WhatsApp; forward pill sits below the bubble
+            b.setReactionsBelow(true);   // v1466: chip row under the bubble, never over the time
             b.setWideMedia(true);   // v1465: channel-only, chat/group keep the 260dp media cap
             b.setLayoutParams(new RecyclerView.LayoutParams(
                     RecyclerView.LayoutParams.MATCH_PARENT,
@@ -770,6 +772,8 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
             cv.bind(text, time, false, false, false);
         }
         cv.setReactions(reactionText(p));
+        cv.setChannelForwardCount(p.forwardCount);
+        cv.setQuickForwardVisible(!p.isDeleted && p.allowForward);   // v1470: forward pill (↪ count) under the bubble, WhatsApp-style
 
         if (imageUrl != null && !imageUrl.isEmpty()) {
             final boolean toLink = linkThumb;
@@ -799,6 +803,9 @@ public class ChannelPostAdapter extends RecyclerView.Adapter<ChannelPostAdapter.
             }
             @Override public void onBubbleLongClick() {
                 showPostOptions(cv.getContext(), p, adminPost);
+            }
+            @Override public void onForwardClick() {
+                if (listener != null && !p.isDeleted && p.allowForward) listener.onForward(p);
             }
             @Override public void onImageClick() {
                 lastMediaRect = cv.getMediaRectOnScreen();
