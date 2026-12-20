@@ -113,6 +113,15 @@ public final class ChatHeaderActionsView extends View {
         if (a11y != null) a11y.invalidateRoot();
     }
 
+    /** v1475: false in Normal display mode (static header bar) -> icons sit directly on the bar, no grey circles. */
+    private boolean circleBg = true;
+
+    public void setCircleBackground(boolean on) {
+        if (circleBg == on) return;
+        circleBg = on;
+        invalidate();
+    }
+
     /** Re-resolves day/night colours after a uiMode flip (ChatNightModeRefresher). */
     public void refreshColors() {
         applyColors();
@@ -194,7 +203,7 @@ public final class ChatHeaderActionsView extends View {
         final int n = slotCount();
         for (int i = 0; i < n; i++) {
             final float cx = slotLeft(i) + r;
-            canvas.drawCircle(cx, cy, r, bgPaint);
+            if (circleBg) canvas.drawCircle(cx, cy, r, bgPaint);
             if (i == pressedSlot) canvas.drawCircle(cx, cy, r, pressPaint);
             final Bitmap ic = icons[actionAt(i)];
             if (ic != null) canvas.drawBitmap(ic, iconX[i], iconY[i], null);   // position set in updateIconBounds()

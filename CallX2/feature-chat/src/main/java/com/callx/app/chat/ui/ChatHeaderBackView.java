@@ -52,6 +52,15 @@ public final class ChatHeaderBackView extends View {
         applyColors();
     }
 
+    /** v1475: false in Normal display mode (static header bar) -> no grey circle behind the arrow. */
+    private boolean circleBg = true;
+
+    public void setCircleBackground(boolean on) {
+        if (circleBg == on) return;
+        circleBg = on;
+        invalidate();
+    }
+
     /** Re-resolves day/night colours (ChatNightModeRefresher). */
     public void refreshColors() {
         applyColors();
@@ -125,7 +134,7 @@ public final class ChatHeaderBackView extends View {
 
     @Override
     protected void onDraw(@NonNull Canvas canvas) {
-        canvas.drawCircle(cx, cy, radius, bgPaint);
+        if (circleBg) canvas.drawCircle(cx, cy, radius, bgPaint);
         if (isPressed()) canvas.drawCircle(cx, cy, radius, pressPaint);
         final Bitmap a = arrow;
         if (a != null) canvas.drawBitmap(a, arrowX, arrowY, null);

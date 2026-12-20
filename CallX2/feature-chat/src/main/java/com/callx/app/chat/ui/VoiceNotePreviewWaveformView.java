@@ -222,7 +222,7 @@ public class VoiceNotePreviewWaveformView extends View {
             @Override public void onScaleEnd(ScaleGestureDetector detector) {
                 isScaling = false;
             }
-        });
+        }, new android.os.Handler(android.os.Looper.getMainLooper()));  // v1473: AsyncLayoutInflater thread has no Looper
     }
 
     /** Optional — lets callers match theme colors instead of the hardcoded default. */

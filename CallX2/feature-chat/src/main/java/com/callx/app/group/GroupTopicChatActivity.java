@@ -468,9 +468,9 @@ public class GroupTopicChatActivity extends AppCompatActivity {
             TextView tvText, tvSender, tvTime;
             VH(View v) {
                 super(v);
-                tvText   = v.findViewById(R.id.tv_message_text);
+                tvText   = v.findViewById(R.id.tv_message);
                 tvSender = v.findViewById(R.id.tv_sender_name);
-                tvTime   = v.findViewById(R.id.tv_message_time);
+                tvTime   = v.findViewById(R.id.tv_time);
             }
             void bind(Message m) {
                 if (tvText   != null) tvText.setText(m.text);

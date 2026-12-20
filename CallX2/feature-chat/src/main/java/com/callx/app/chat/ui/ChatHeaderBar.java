@@ -30,8 +30,13 @@ import com.callx.app.chat.R;
 public final class ChatHeaderBar extends ViewGroup {
 
     private final int backPx, gapPx, pillHPx, pillPadStartPx, pillPadEndPx, avatarPx, textGapPx, actionsHPx, pillRadiusPx;
-    private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF pillRect = new RectF();
+    private final int staticRowPx, basePadPx, dividerPx;   // v1477: static bar row = 56dp (no pill -> no 52dp+16dp)
+    // v1478 PERF: allocated lazily - a chat open creates ONLY the set its mode needs (pill+rect for the floating
+    // capsule, bar+divider paints for the static bar), never both.
+    private Paint pillPaint;
+    private RectF pillRect;
+    /** Owned by ChatHeaderMode (list clip listener) - lives and dies with the header, so no static map is needed. */
+    ChatHeaderMode.ClipTop listClip;
     private boolean pillValid;
 
     public ChatHeaderBar(@NonNull Context c) { this(c, null); }
@@ -48,7 +53,9 @@ public final class ChatHeaderBar extends ViewGroup {
         textGapPx = Math.round(10f * d);
         actionsHPx = Math.round(44f * d);
         pillRadiusPx = Math.round(28f * d);
-        pillPaint.setColor(ChatHeaderColors.fill(c));
+        staticRowPx = Math.round(56f * d);
+        basePadPx = Math.round(8f * d);
+        dividerPx = 1;   // hairline, always exactly 1px
         // v1065 (advanced): ViewGroup keeps WILL_NOT_DRAW (default) -> no onDraw/background step; dispatchDraw() is
         // still invoked on the skip-draw path and paints the pill. Paddings are only for layout and every child
         // lies inside the bar, so the per-draw clipRect(padding) / per-child clip are pure overhead -> off.
@@ -67,11 +74,58 @@ public final class ChatHeaderBar extends ViewGroup {
         vAvatar = getChildCount() > 1 ? getChildAt(1) : null;
         vText = getChildCount() > 2 ? getChildAt(2) : null;
         vActions = getChildCount() > 3 ? getChildAt(3) : null;
+        applyStaticChildren();   // v1475: children inflate after setStaticBar() may already have been called
     }
 
-    /** Day/night flip: recolour the pill in place. */
+    // ── STATIC header bar (chat "Normal" display mode) ─────────────────────────────────────────────────────
+    // Normal mode = the classic full-width solid header glued to the top (back arrow, avatar, name + status,
+    // call / video / ⋮ icons directly on the bar, hairline divider). Immersive (full-screen) mode = the floating
+    // capsule header (pill + grey circles), unchanged. Same children / ids in both.
+    // v1477 PERF (static only): row is 56dp (was 52dp pill + 16dp padding = 68dp) -> less overdraw, more chat room;
+    // no pill maths in onLayout, no pill colour work on day/night flip; bar colour comes from the 2-slot
+    // ChatHeaderColors cache (no getColor per open / flip); two NON-overlapping rects (bar + hairline), zero allocation.
+    private boolean staticBar;
+    private Paint barPaint, dividerPaint;   // lazy (static mode only)
+
+    public boolean isStaticBar() { return staticBar; }
+
+    /** Height of the static bar in px (below the status bar; Normal mode has no extra top inset). */
+    public int staticHeightPx() { return staticRowPx; }
+
+    /** true = Normal mode (solid full-width bar), false = Immersive mode (floating capsule). No-op when unchanged. */
+    public void setStaticBar(boolean on) {
+        if (staticBar == on) return;
+        staticBar = on;
+        applyStaticChildren();
+        if (on) {
+            if (barPaint == null) { barPaint = new Paint(); dividerPaint = new Paint(); dividerPaint.setColor(0x1F808080); }
+            barPaint.setColor(ChatHeaderColors.bar(getContext()));
+        } else if (pillPaint != null) {
+            pillPaint.setColor(ChatHeaderColors.fill(getContext()));   // flips were skipped while static
+        }
+        if (isLaidOut()) {   // before the first layout the pending first measure already picks the new height up
+            requestLayout();   // height 68dp <-> 56dp
+            invalidate();
+        }
+    }
+
+    private void applyStaticChildren() {
+        if (vBack instanceof ChatHeaderBackView) ((ChatHeaderBackView) vBack).setCircleBackground(!staticBar);
+        if (vActions instanceof ChatHeaderActionsView) ((ChatHeaderActionsView) vActions).setCircleBackground(!staticBar);
+    }
+
+    /** Day/night flip: recolour the bar (static) or the pill (floating) in place. */
     public void refreshColors() {
-        final int c = ChatHeaderColors.fill(getContext());
+        final Context ctx = getContext();
+        if (staticBar) {
+            final int b = ChatHeaderColors.bar(ctx);
+            if (barPaint.getColor() == b) return;
+            barPaint.setColor(b);
+            invalidate();
+            return;
+        }
+        if (pillPaint == null) return;   // not drawn yet: created with the current colour on first draw
+        final int c = ChatHeaderColors.fill(ctx);
         if (pillPaint.getColor() == c) return;   // v1097: same colour -> no repaint
         pillPaint.setColor(c);
         invalidate();
@@ -118,7 +172,9 @@ public final class ChatHeaderBar extends ViewGroup {
             text.measure(MeasureSpec.makeMeasureSpec(textW, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
         }
-        final int h = getPaddingTop() + getPaddingBottom() + pillHPx;
+        final int h = staticBar
+                ? Math.max(0, getPaddingTop() - basePadPx) + staticRowPx   // keeps any status-bar inset, drops the 8dp pill padding
+                : getPaddingTop() + getPaddingBottom() + pillHPx;
         setMeasuredDimension(resolveSize(w, wSpec), resolveSize(h, hSpec));
     }
 
@@ -129,27 +185,30 @@ public final class ChatHeaderBar extends ViewGroup {
         final int w = r - l;
         final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
         final int padL = getPaddingLeft(), padR = getPaddingRight();
-        final int rowTop = getPaddingTop();                       // row is pillHPx tall
+        final int rowH = staticBar ? staticRowPx : pillHPx;
+        final int rowTop = staticBar ? Math.max(0, getPaddingTop() - basePadPx) : getPaddingTop();   // row is rowH tall
         final View back = child(0), avatar = child(1), text = child(2), actions = child(3);
         final int actionsW = shown(actions) ? actions.getMeasuredWidth() : 0;
 
         // LTR coordinates, mirrored by place() when rtl
-        if (shown(back)) place(back, padL, rowTop + (pillHPx - backPx) / 2, w, rtl);
+        if (shown(back)) place(back, padL, rowTop + (rowH - backPx) / 2, w, rtl);
         final int pillL = padL + (shown(back) ? backPx + gapPx : 0);
         final int pillR = w - padR - (shown(actions) ? actionsW + gapPx : 0);
-        if (shown(actions)) place(actions, w - padR - actionsW, rowTop + (pillHPx - actionsHPx) / 2, w, rtl);
+        if (shown(actions)) place(actions, w - padR - actionsW, rowTop + (rowH - actionsHPx) / 2, w, rtl);
 
         int x = pillL + pillPadStartPx;
         if (shown(avatar)) {
-            place(avatar, x, rowTop + (pillHPx - avatarPx) / 2, w, rtl);
+            place(avatar, x, rowTop + (rowH - avatarPx) / 2, w, rtl);
             x += avatarPx + textGapPx;
         }
         if (shown(text)) {
-            place(text, x, rowTop + (pillHPx - text.getMeasuredHeight()) / 2, w, rtl);
+            place(text, x, rowTop + (rowH - text.getMeasuredHeight()) / 2, w, rtl);
         }
+        if (staticBar) return;   // v1477: no pill rect / radius maths in the static bar
         // pill rect (mirrored for RTL)
         final float left = rtl ? w - pillR : pillL;
         final float right = rtl ? w - pillL : pillR;
+        if (pillRect == null) pillRect = new RectF();
         pillRect.set(left, rowTop, right, rowTop + pillHPx);
         pillValid = right > left;
         pillRadius = Math.min(pillRadiusPx, pillRect.height() / 2f);   // GradientDrawable clamps the same way
@@ -166,7 +225,16 @@ public final class ChatHeaderBar extends ViewGroup {
 
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
-        if (pillValid) {
+        if (staticBar) {
+            // v1475: solid bar over the full header area (incl. status-bar padding) + 1px bottom divider; no pill.
+            final int w = getWidth(), h = getHeight();
+            canvas.drawRect(0, 0, w, h - dividerPx, barPaint);
+            canvas.drawRect(0, h - dividerPx, w, h, dividerPaint);
+        } else if (pillValid) {
+            if (pillPaint == null) {
+                pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                pillPaint.setColor(ChatHeaderColors.fill(getContext()));
+            }
             canvas.drawRoundRect(pillRect, pillRadius, pillRadius, pillPaint);
         }
         super.dispatchDraw(canvas);

@@ -192,6 +192,8 @@ public final class ImmersiveModeUtils {
         LAST_MODE.put(activity, immersive);
         if (immersive) enterImmersive(activity);
         else exitImmersive(activity);
+        // v1478: headers created while in Normal mode skipped their inset listener (see applyTopInsetPadding) -> hook them up now
+        if (immersive && !DEFERRED_TOP.isEmpty()) installDeferredTopInset(activity);
         // runtime switch (user picked another mode in the sheet): the header's padding was computed for the
         // OLD regime, so re-dispatch insets once (one pass; not done on first apply, the view isn't attached yet)
         if (last != null && last != immersive) ViewCompat.requestApplyInsets(activity.getWindow().getDecorView());
@@ -199,7 +201,11 @@ public final class ImmersiveModeUtils {
 
     private static boolean barsAlreadyInState(Activity activity, boolean immersive) {
         WindowInsetsCompat root = ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView());
-        if (root == null) return false;   // not attached yet: apply for real
+        // v1478 PERF: not attached yet = we are still inside onCreate/first onResume, and the caller only gets here when
+        // this very activity already applied this mode (LAST_MODE). The insets controller queues that request until the
+        // window attaches, so repeating it (decorFitsSystemWindows + show/hide + bar colours) is pure waste on cold open.
+        // The first onWindowFocusChanged(true) re-checks against the real bar state anyway.
+        if (root == null) return true;
         final boolean status = root.isVisible(WindowInsetsCompat.Type.statusBars());
         final boolean nav = root.isVisible(WindowInsetsCompat.Type.navigationBars());
         return immersive ? (!status && !nav) : (status && nav);
@@ -215,8 +221,29 @@ public final class ImmersiveModeUtils {
     /** Last status-bar inset seen by applyTopInsetPadding (-1 = unknown yet). */
     private static volatile int sStatusBarTop = -1;
 
+    /** v1478: header bars that skipped the inset listener because the chat opened in Normal mode (inset is always 0 there). */
+    private static final java.util.WeakHashMap<View, Boolean> DEFERRED_TOP = new java.util.WeakHashMap<>();
+
+    private static void installDeferredTopInset(Activity a) {
+        final View decor = a.getWindow().getDecorView();
+        java.util.ArrayList<View> hit = null;
+        for (View v : DEFERRED_TOP.keySet()) {
+            if (v != null && v.getRootView() == decor) {
+                if (hit == null) hit = new java.util.ArrayList<>(2);
+                hit.add(v);
+            }
+        }
+        if (hit == null) return;
+        for (View v : hit) { DEFERRED_TOP.remove(v); applyTopInsetPadding(v); }
+    }
+
     public static void applyTopInsetPadding(View topBar) {
         if (topBar == null) return;
+        // v1478 PERF: Normal mode = the system already fits the content below the status bar, the inset this listener
+        // would add is always 0 -> no listener (it fired on every keyboard-animation frame), no requestApplyInsets, no
+        // lambda / holder allocation. Installed later by applyMode() if the user switches to full screen.
+        if (!sImmersive) { DEFERRED_TOP.put(topBar, Boolean.TRUE); return; }
+        DEFERRED_TOP.remove(topBar);
         final int baseLeft   = topBar.getPaddingLeft();
         final int baseTop    = topBar.getPaddingTop();
         final int baseRight  = topBar.getPaddingRight();

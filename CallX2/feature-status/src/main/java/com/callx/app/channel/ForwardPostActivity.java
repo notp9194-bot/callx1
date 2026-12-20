@@ -53,7 +53,8 @@ public class ForwardPostActivity extends AppCompatActivity {
     private final List<ForwardTarget>   filteredTargets = new ArrayList<>();
     private final Set<String>           selectedIds     = new LinkedHashSet<>();
 
-    private TextInputEditText etSearch, etForwardNote;
+    private TextInputEditText etSearch;
+    private android.widget.EditText etForwardNote;
     private com.google.android.material.button.MaterialButton btnSend;
 
     @Override

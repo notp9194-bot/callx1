@@ -6,6 +6,7 @@ import android.text.format.DateUtils;
 import android.view.*;
 import android.widget.*;
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 import com.callx.app.db.entity.ChannelEntity;
 import com.callx.app.status.R;
@@ -67,6 +68,7 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     }
 
     private void rebuild() {
+        final List<Object> oldItems = new ArrayList<>(items);
         items.clear();
         items.add("HEADER");
         items.addAll(followed);
@@ -84,7 +86,32 @@ public class ChannelSectionAdapter extends RecyclerView.Adapter<RecyclerView.Vie
             if (suggestExpanded) items.addAll(filteredSug);
         }
         items.add("FOOTER");
-        notifyDataSetChanged();
+        dispatchDiff(oldItems, new ArrayList<>(items));   // v1475: was notifyDataSetChanged()
+    }
+
+    /** Only changed rows rebind/animate; unchanged channel rows are left untouched. */
+    private void dispatchDiff(final List<Object> a, final List<Object> b) {
+        DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override public int getOldListSize() { return a.size(); }
+            @Override public int getNewListSize() { return b.size(); }
+            @Override public boolean areItemsTheSame(int o, int n) {
+                Object x = a.get(o), y = b.get(n);
+                if (x instanceof ChannelEntity && y instanceof ChannelEntity) {
+                    ChannelEntity cx = (ChannelEntity) x, cy = (ChannelEntity) y;
+                    return cx.id.equals(cy.id) && cx.isFollowed == cy.isFollowed;   // view type must match too
+                }
+                return x.equals(y);
+            }
+            @Override public boolean areContentsTheSame(int o, int n) {
+                Object x = a.get(o), y = b.get(n);
+                if (!(x instanceof ChannelEntity)) return true;
+                ChannelEntity p = (ChannelEntity) x, q = (ChannelEntity) y;
+                return p.verified == q.verified && p.isMuted == q.isMuted && p.unreadCount == q.unreadCount
+                    && p.followers == q.followers && p.lastPostAt == q.lastPostAt
+                    && Objects.equals(p.name, q.name) && Objects.equals(p.iconUrl, q.iconUrl)
+                    && Objects.equals(p.lastPostText, q.lastPostText) && Objects.equals(p.lastPostType, q.lastPostType);
+            }
+        }).dispatchUpdatesTo(this);
     }
 
     @Override public int getItemViewType(int pos) {

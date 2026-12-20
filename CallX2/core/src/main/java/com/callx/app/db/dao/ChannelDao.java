@@ -66,6 +66,10 @@ public interface ChannelDao {
     @Query("SELECT * FROM channels WHERE id = :channelId LIMIT 1")
     ChannelEntity getChannelSync(String channelId);
 
+    /** v1475: one query instead of N getChannelSync() calls during bulk sync. */
+    @Query("SELECT id FROM channels WHERE isFollowed = 1")
+    List<String> getFollowedIdsSync();
+
     /** Check if user follows a specific channel. */
     @Query("SELECT isFollowed FROM channels WHERE id = :channelId LIMIT 1")
     boolean isFollowed(String channelId);

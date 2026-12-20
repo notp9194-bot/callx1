@@ -10,7 +10,9 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 import com.callx.app.db.entity.ChannelEntity;
 import com.callx.app.status.R;
@@ -21,6 +23,8 @@ import com.google.android.material.slider.RangeSlider;
 import com.google.android.material.textfield.TextInputEditText;
 import de.hdodenhof.circleimageview.CircleImageView;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * ExploreChannelsActivity — WhatsApp-level channel discovery screen (v5).
@@ -37,17 +41,28 @@ import java.util.*;
  */
 public class ExploreChannelsActivity extends AppCompatActivity {
 
+    private static final long SEARCH_DEBOUNCE_MS = 250L;
+
     private ChannelViewModel viewModel;
     private ExploreAdapter   adapter;
-    private final List<ChannelEntity> allChannels      = new ArrayList<>();
-    private final List<ChannelEntity> filteredChannels = new ArrayList<>();
+    private final List<ChannelEntity> allChannels   = new ArrayList<>();
+    private final List<ChannelEntity> searchResults = new ArrayList<>();
+    /** Optimistic Follow/Following state until Room re-emits the real value. */
+    private final Map<String, Boolean> followOverride = new HashMap<>();
+
+    // v1475: filtering runs off the main thread; stale results are dropped via generation counter.
+    private final ExecutorService filterExec = Executors.newSingleThreadExecutor();
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private int  filterGen = 0;
+    private long lastListSignature = Long.MIN_VALUE;
+    private Runnable searchRunnable;
 
     // Active filters
     private String  activeCategory  = "All";
     private String  searchQuery     = "";
     private boolean filterVerified  = false;
     private long    minFollowers    = 0;
-    private long    maxFollowers    = 10_000_000L;
+    private long    maxFollowers    = Long.MAX_VALUE;
     private boolean filterLocal     = false;
 
     // UI
@@ -56,7 +71,8 @@ public class ExploreChannelsActivity extends AppCompatActivity {
     private TextView          tvFollowerRange;
     private Chip              chipVerified, chipLocal;
     private View              layoutAdvancedFilters;
-    private ImageButton       btnToggleFilters;
+    private View              emptyState;
+    private View              btnToggleFilters;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,6 +80,10 @@ public class ExploreChannelsActivity extends AppCompatActivity {
         setContentView(R.layout.activity_explore_channels);
 
         viewModel = new ViewModelProvider(this).get(ChannelViewModel.class);
+        searchRunnable = () -> {
+            applyFilters();
+            if (!searchQuery.isEmpty()) viewModel.searchChannels(searchQuery);
+        };
 
         Toolbar toolbar = findViewById(R.id.toolbar_explore);
         setSupportActionBar(toolbar);
@@ -92,41 +112,38 @@ public class ExploreChannelsActivity extends AppCompatActivity {
                 chip.setCheckable(true);
                 chip.setChecked("All".equals(cat));
                 chip.setOnCheckedChangeListener((btn, checked) -> {
-                    if (checked) { activeCategory = cat; filterLocal = "Local".equals(cat); applyFilters(); }
+                    if (checked) { activeCategory = cat; applyFilters(); }
                 });
                 cgCategories.addView(chip);
             }
         }
 
-        // NEW: Verified filter chip
         if (chipVerified != null) {
-            chipVerified.setOnCheckedChangeListener((btn, checked) -> {
-                filterVerified = checked; applyFilters();
-            });
+            chipVerified.setOnCheckedChangeListener((btn, checked) -> { filterVerified = checked; applyFilters(); });
         }
-
-        // NEW: Local / Near Me chip
         if (chipLocal != null) {
-            chipLocal.setOnCheckedChangeListener((btn, checked) -> {
-                filterLocal = checked; applyFilters();
-            });
+            chipLocal.setOnCheckedChangeListener((btn, checked) -> { filterLocal = checked; applyFilters(); });
         }
 
-        // NEW: Follower range slider
+        // Follower range slider: label updates live, list filters only when the finger lifts.
         if (rangeFollowers != null) {
             rangeFollowers.setValueFrom(0f);
             rangeFollowers.setValueTo(1_000_000f);
             rangeFollowers.setValues(0f, 1_000_000f);
             rangeFollowers.addOnChangeListener((slider, value, fromUser) -> {
-                List<Float> vals = slider.getValues();
-                minFollowers = vals.get(0).longValue();
-                maxFollowers = vals.get(1).longValue();
+                readSliderValues(slider);
                 updateFollowerRangeLabel();
-                applyFilters();
+                if (!fromUser) applyFilters();
+            });
+            rangeFollowers.addOnSliderTouchListener(new RangeSlider.OnSliderTouchListener() {
+                @Override public void onStartTrackingTouch(@NonNull RangeSlider slider) {}
+                @Override public void onStopTrackingTouch(@NonNull RangeSlider slider) {
+                    readSliderValues(slider);
+                    applyFilters();
+                }
             });
         }
 
-        // Toggle advanced filter panel
         if (btnToggleFilters != null) {
             btnToggleFilters.setOnClickListener(v -> {
                 if (layoutAdvancedFilters != null) {
@@ -136,41 +153,52 @@ public class ExploreChannelsActivity extends AppCompatActivity {
             });
         }
 
-        // Search
+        // Search (debounced)
         if (etSearch != null) {
+            etSearch.setOnEditorActionListener((tv, actionId, ev) -> {
+                android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager)
+                    getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(tv.getWindowToken(), 0);
+                return true;
+            });
             etSearch.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
                 @Override public void afterTextChanged(Editable s) {}
                 @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
                     searchQuery = s.toString().trim().toLowerCase();
-                    if (searchQuery.isEmpty()) {
-                        applyFilters();
-                    } else {
-                        viewModel.searchChannels(searchQuery);
-                    }
+                    uiHandler.removeCallbacks(searchRunnable);
+                    uiHandler.postDelayed(searchRunnable, SEARCH_DEBOUNCE_MS);
                 }
             });
         }
 
+        View fab = findViewById(R.id.fab_create_channel);
+        if (fab != null) fab.setOnClickListener(v ->
+            startActivity(new Intent(this, CreateChannelActivity.class)));
+        emptyState = findViewById(R.id.layout_explore_empty);
+
         RecyclerView rv = findViewById(R.id.rv_explore_channels);
         rv.setLayoutManager(new LinearLayoutManager(this));
+        rv.setHasFixedSize(true);
+        rv.setItemViewCacheSize(12);
         adapter = new ExploreAdapter();
         rv.setAdapter(adapter);
 
-        // Observe suggested channels
-        viewModel.suggestedChannels.observe(this, channels -> {
+        viewModel.refreshExplore();   // throttled (5 min) inside the ViewModel
+        viewModel.exploreChannels.observe(this, channels -> {
+            long sig = signatureOf(channels);
+            if (sig == lastListSignature) return;      // table touched, nothing Explore shows changed
+            lastListSignature = sig;
             allChannels.clear();
             if (channels != null) allChannels.addAll(channels);
+            followOverride.clear();                    // Room now holds the real follow state
             applyFilters();
         });
 
-        // Observe search results
         viewModel.channelSearchResults.observe(this, channels -> {
-            if (!searchQuery.isEmpty()) {
-                filteredChannels.clear();
-                if (channels != null) filteredChannels.addAll(channels);
-                adapter.setData(filteredChannels);
-            }
+            searchResults.clear();
+            if (channels != null) searchResults.addAll(channels);
+            if (!searchQuery.isEmpty()) applyFilters();
         });
 
         viewModel.toastMessage.observe(this, msg -> {
@@ -178,28 +206,67 @@ public class ExploreChannelsActivity extends AppCompatActivity {
         });
     }
 
-    private void applyFilters() {
-        filteredChannels.clear();
-        for (ChannelEntity ch : allChannels) {
-            // Category filter
-            if (!"All".equals(activeCategory) && !activeCategory.equals(ch.category)) continue;
-            // Search filter (redundant when search is active but kept for category+search combo)
-            if (!searchQuery.isEmpty() && ch.name != null && !ch.name.toLowerCase().contains(searchQuery)) continue;
-            // Verified filter (NEW)
-            if (filterVerified && !ch.isVerified) continue;
-            // Follower range filter (NEW)
-            if (ch.followers < minFollowers || ch.followers > maxFollowers) continue;
-            // Local/Near Me filter (NEW) — channels tagged with category "Local"
-            if (filterLocal && !"Local".equalsIgnoreCase(ch.category)) continue;
-            filteredChannels.add(ch);
+    @Override protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
+        filterExec.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void readSliderValues(RangeSlider slider) {
+        List<Float> vals = slider.getValues();
+        minFollowers = vals.get(0).longValue();
+        float hi = vals.get(1);
+        maxFollowers = hi >= slider.getValueTo() ? Long.MAX_VALUE : (long) hi;
+    }
+
+    /** Cheap hash of only what a row displays, so unrelated table writes don't re-filter / rebind. */
+    private static long signatureOf(List<ChannelEntity> list) {
+        if (list == null) return 0L;
+        long h = 1125899906842597L;
+        for (ChannelEntity c : list) {
+            h = 31 * h + (c.id != null ? c.id.hashCode() : 0);
+            h = 31 * h + (c.name != null ? c.name.hashCode() : 0);
+            h = 31 * h + (c.description != null ? c.description.hashCode() : 0);
+            h = 31 * h + (c.iconUrl != null ? c.iconUrl.hashCode() : 0);
+            h = 31 * h + (c.category != null ? c.category.hashCode() : 0);
+            h = 31 * h + c.followers;
+            h = 31 * h + ((c.isFollowed ? 1 : 0) | (c.verified || c.isVerified ? 2 : 0) | (c.isPrivate ? 4 : 0));
         }
-        adapter.setData(filteredChannels);
+        return h;
+    }
+
+    private void applyFilters() {
+        final boolean useSearchRows = !searchQuery.isEmpty() && !searchResults.isEmpty();
+        final List<ChannelEntity> base = new ArrayList<>(useSearchRows ? searchResults : allChannels);
+        final String  cat = activeCategory, q = searchQuery;
+        final boolean ver = filterVerified, loc = filterLocal;
+        final long    mn  = minFollowers,   mx = maxFollowers;
+        final int     gen = ++filterGen;
+        try {
+            filterExec.execute(() -> {
+                List<ChannelEntity> out = new ArrayList<>(base.size());
+                for (ChannelEntity ch : base) {
+                    if (ch.isPrivate) continue;   // invite-only: never listed in Explore
+                    if (!"All".equals(cat) && !cat.equals(ch.category)) continue;
+                    if (!q.isEmpty() && (ch.name == null || !ch.name.toLowerCase().contains(q))) continue;
+                    if (ver && !(ch.verified || ch.isVerified)) continue;
+                    if (ch.followers < mn || ch.followers > mx) continue;
+                    if (loc && !"Local".equalsIgnoreCase(ch.category)) continue;
+                    out.add(ch);
+                }
+                runOnUiThread(() -> {
+                    if (gen != filterGen || isFinishing() || isDestroyed()) return;
+                    adapter.submitList(out);
+                    if (emptyState != null) emptyState.setVisibility(out.isEmpty() ? View.VISIBLE : View.GONE);
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { /* activity destroyed */ }
     }
 
     private void updateFollowerRangeLabel() {
         if (tvFollowerRange == null) return;
         tvFollowerRange.setText("Followers: " + formatCompact(minFollowers)
-            + " – " + formatCompact(maxFollowers));
+            + " – " + (maxFollowers == Long.MAX_VALUE ? "1M+" : formatCompact(maxFollowers)));
     }
 
     private String formatCompact(long n) {
@@ -208,12 +275,24 @@ public class ExploreChannelsActivity extends AppCompatActivity {
         return String.valueOf(n);
     }
 
-    // ── ExploreAdapter ────────────────────────────────────────────────────
+    // ── ExploreAdapter (ListAdapter + DiffUtil: only changed rows rebind) ──
 
-    class ExploreAdapter extends RecyclerView.Adapter<ExploreAdapter.VH> {
-        private final List<ChannelEntity> data = new ArrayList<>();
+    private static final DiffUtil.ItemCallback<ChannelEntity> DIFF = new DiffUtil.ItemCallback<ChannelEntity>() {
+        @Override public boolean areItemsTheSame(@NonNull ChannelEntity a, @NonNull ChannelEntity b) {
+            return a.id.equals(b.id);
+        }
+        @Override public boolean areContentsTheSame(@NonNull ChannelEntity a, @NonNull ChannelEntity b) {
+            return a.followers == b.followers && a.isFollowed == b.isFollowed
+                && (a.verified || a.isVerified) == (b.verified || b.isVerified)
+                && Objects.equals(a.name, b.name) && Objects.equals(a.description, b.description)
+                && Objects.equals(a.iconUrl, b.iconUrl) && Objects.equals(a.category, b.category);
+        }
+    };
 
-        void setData(List<ChannelEntity> d) { data.clear(); data.addAll(d); notifyDataSetChanged(); }
+    class ExploreAdapter extends ListAdapter<ChannelEntity, ExploreAdapter.VH> {
+        ExploreAdapter() { super(DIFF); setHasStableIds(true); }
+
+        @Override public long getItemId(int position) { return getItem(position).id.hashCode(); }
 
         @NonNull @Override
         public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -222,26 +301,28 @@ public class ExploreChannelsActivity extends AppCompatActivity {
         }
 
         @Override public void onBindViewHolder(@NonNull VH h, int pos) {
-            ChannelEntity ch = data.get(pos);
+            ChannelEntity ch = getItem(pos);
             if (h.tvName     != null) h.tvName.setText(ch.name != null ? ch.name : "");
             if (h.tvDesc     != null) h.tvDesc.setText(ch.description != null ? ch.description : "");
             if (h.tvFollowers!= null) h.tvFollowers.setText(formatCompact(ch.followers) + " followers");
             if (h.tvCategory != null) h.tvCategory.setText(ch.category != null ? ch.category : "");
-            // Verified badge (NEW)
-            if (h.ivVerified != null) h.ivVerified.setVisibility(ch.isVerified ? View.VISIBLE : View.GONE);
+            if (h.ivVerified != null) h.ivVerified.setVisibility((ch.verified || ch.isVerified) ? View.VISIBLE : View.GONE);
             if (h.ivIcon != null && ch.iconUrl != null && !ch.iconUrl.isEmpty())
-                // FIX (avatar pipeline parity): was a plain Glide.load with
-                // no override() at all — see ChannelAvatarBinder class doc.
                 com.callx.app.cache.ChannelAvatarBinder.bind(h.ivIcon.getContext(), h.ivIcon, ch.iconUrl,
                         com.callx.app.cache.ChannelAvatarBinder.TIER_EXPLORE_ROW, R.drawable.bg_channel_avatar_default);
 
             if (h.btnFollow != null) {
-                h.btnFollow.setText(ch.isFollowing ? "Following" : "Follow");
+                Boolean ov = followOverride.get(ch.id);
+                boolean following = ov != null ? ov : ch.isFollowed;
+                h.btnFollow.setText(following ? "Following" : "Follow");
                 h.btnFollow.setOnClickListener(v -> {
-                    if (ch.isFollowing) viewModel.unfollowChannel(ch);
-                    else                viewModel.followChannel(ch);
-                    ch.isFollowing = !ch.isFollowing;
-                    notifyItemChanged(pos);
+                    Boolean cur = followOverride.get(ch.id);
+                    boolean nowFollowing = cur != null ? cur : ch.isFollowed;
+                    if (nowFollowing) viewModel.unfollowChannel(ch);
+                    else              viewModel.followChannel(ch);
+                    followOverride.put(ch.id, !nowFollowing);   // optimistic; cleared when Room re-emits
+                    int p = h.getBindingAdapterPosition();
+                    if (p != RecyclerView.NO_POSITION) notifyItemChanged(p);
                 });
             }
 
@@ -252,8 +333,6 @@ public class ExploreChannelsActivity extends AppCompatActivity {
                 startActivity(i);
             });
         }
-
-        @Override public int getItemCount() { return data.size(); }
 
         @Override public void onViewRecycled(@NonNull VH h) {
             super.onViewRecycled(h);

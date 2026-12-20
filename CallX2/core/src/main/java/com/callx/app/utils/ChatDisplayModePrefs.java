@@ -27,13 +27,24 @@ public final class ChatDisplayModePrefs {
     private static final String KEY_MODE    = "chat_display_mode";
     private static final String KEY_ASKED   = "chat_display_mode_asked";
 
+    // v1478 PERF: applyChatDisplayMode() runs on create + resume + every focus gain; each call used to do
+    // getApplicationContext().getSharedPreferences(..).getString(..). Process-wide cache, written through by setMode/markAsked
+    // (this class is the only writer of these keys).
+    private static volatile String sMode;          // null = not read yet
+    private static volatile int sAsked = -1;       // -1 = not read yet, 0 = no, 1 = yes
+
     public static final String MODE_IMMERSIVE = "immersive";
     public static final String MODE_NORMAL    = "normal";
 
     /** Default mode is IMMERSIVE — matches the app's original always-full-screen chat behavior. */
     public static String getMode(Context context) {
         if (context == null) return MODE_IMMERSIVE;
-        return prefs(context).getString(KEY_MODE, MODE_IMMERSIVE);
+        String m = sMode;
+        if (m == null) {
+            m = prefs(context).getString(KEY_MODE, MODE_IMMERSIVE);
+            sMode = m;
+        }
+        return m;
     }
 
     public static boolean isNormalMode(Context context) {
@@ -46,17 +57,24 @@ public final class ChatDisplayModePrefs {
 
     public static void setMode(Context context, String mode) {
         if (context == null || mode == null) return;
+        sMode = mode;
         prefs(context).edit().putString(KEY_MODE, mode).apply();
     }
 
     /** True once the user has been shown (and answered) the first-visit chooser. */
     public static boolean hasBeenAsked(Context context) {
         if (context == null) return true; // fail-safe: never re-prompt if context missing
-        return prefs(context).getBoolean(KEY_ASKED, false);
+        int a = sAsked;
+        if (a < 0) {
+            a = prefs(context).getBoolean(KEY_ASKED, false) ? 1 : 0;
+            sAsked = a;
+        }
+        return a == 1;
     }
 
     public static void markAsked(Context context) {
         if (context == null) return;
+        sAsked = 1;
         prefs(context).edit().putBoolean(KEY_ASKED, true).apply();
     }
 

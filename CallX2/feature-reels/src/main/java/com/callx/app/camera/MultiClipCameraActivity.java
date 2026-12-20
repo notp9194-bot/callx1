@@ -48,7 +48,8 @@ public class MultiClipCameraActivity extends AppCompatActivity {
     private static final int MAX_CLIPS = 10;
 
     private PreviewView previewView;
-    private ImageButton btnRecord, btnFlip, btnFlash, btnDelete, btnDone, btnClose;
+    private ImageButton btnRecord, btnFlip, btnFlash, btnDelete, btnClose;
+    private TextView btnDone;
     private TextView    tvTotalTimer, tvClipCount, tvSpeedLabel;
     private ProgressBar progressTotal;
     private RecyclerView rvClipStrip;

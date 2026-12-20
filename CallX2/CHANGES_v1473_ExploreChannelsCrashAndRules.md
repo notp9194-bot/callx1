@@ -1,0 +1,9 @@
+# v1473
+- FIX crash ExploreChannelsActivity.onCreate ClassCastException: layout had SeekBar/MaterialButton, code cast to RangeSlider/ImageButton. Layout now uses RangeSlider; btn_toggle_filters typed as View; filter panel moved above list; FAB + empty state wired.
+- FIX same bug class (findViewById type mismatch) in: XDMAdapter (reply preview), ChannelScheduledPostsActivity, ReelLiveActivity, MultiClipCameraActivity, ChannelPollResultsActivity, ForwardPostActivity, GroupTopicChatActivity.
+- FIX Firebase rules (firebase_rules_FINAL_v825.json — DEPLOY IT): youtube/* subtree added (was denied), reelCollabs receiver query allowed + indexed, reelNotifQueue indexOn timestamp (likes/comments/...), crash_reports accepts logged-out crashes.
+- FIX R8: keepnames for classes CallxApp preloads via Class.forName (preload was silently failing in release).
+- FIX VoiceNotePreviewWaveformView: ScaleGestureDetector given main Handler (crash on AsyncLayoutInflater thread). Rules: channels/app_config/specialRequests list reads.
+- Explore polish: shows top 200 channels (was 10), refreshes on open, Verified filter + Following state now work (entity alias flags were never populated), private channels hidden, search combines with filters, IME search hides keyboard, Local chip independent of category chips.
+- Rules (channels): indexOn +category/createdAt, create/update validation (name/description/category), verified/isVerified settable only by admins. Also saved as firebase_rules_FINAL_v826.json.
+- v1475 perf: Explore = ListAdapter+DiffUtil, stable ids, 250ms search debounce, slider filters on release, filtering off main thread, list-signature skip for unrelated table writes, setHasFixedSize/itemViewCache. ChannelSectionAdapter rebuild = DiffUtil (no notifyDataSetChanged). Sync: batched upsert (1 followed-ids query + 1 insert), explore refresh throttled 5 min. (Room index on followers already existed.)

@@ -141,7 +141,7 @@ public class ChannelScheduledPostsActivity extends AppCompatActivity {
 
         class VH extends RecyclerView.ViewHolder {
             TextView  tvContent, tvType, tvScheduledAt, tvTimeRemaining;
-            ImageButton btnPublishNow, btnDelete;
+            View btnPublishNow, btnDelete;
             VH(View v) {
                 super(v);
                 tvContent       = v.findViewById(R.id.tv_scheduled_content);

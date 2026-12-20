@@ -82,6 +82,7 @@ public class XDMAdapter extends RecyclerView.Adapter<XDMAdapter.MsgVH> {
     class MsgVH extends RecyclerView.ViewHolder {
         TextView tvText, tvTime, tvReadReceipt, tvReplyPreview, tvForwarded;
         ImageView ivMedia;
+        View replyBar;
         LinearLayout llReactions;
 
         MsgVH(View v) {
@@ -89,6 +90,7 @@ public class XDMAdapter extends RecyclerView.Adapter<XDMAdapter.MsgVH> {
             tvText        = v.findViewById(R.id.tv_dm_text);
             tvTime        = v.findViewById(R.id.tv_dm_time);
             tvReadReceipt = v.findViewById(R.id.tv_dm_read_receipt);
+            replyBar      = v.findViewById(R.id.ll_dm_reply_preview);
             tvReplyPreview= v.findViewById(R.id.tv_dm_reply_preview);
             tvForwarded   = v.findViewById(R.id.tv_dm_forwarded);
             ivMedia       = v.findViewById(R.id.iv_dm_media);
@@ -97,12 +99,12 @@ public class XDMAdapter extends RecyclerView.Adapter<XDMAdapter.MsgVH> {
 
         void bind(XDMMessage m) {
             // Reply preview
-            if (tvReplyPreview != null) {
+            if (replyBar != null) {
                 if (m.replyToText != null && !m.replyToText.isEmpty()) {
-                    tvReplyPreview.setVisibility(View.VISIBLE);
-                    tvReplyPreview.setText("↩ " + m.replyToText);
+                    replyBar.setVisibility(View.VISIBLE);
+                    if (tvReplyPreview != null) tvReplyPreview.setText("↩ " + m.replyToText);
                 } else {
-                    tvReplyPreview.setVisibility(View.GONE);
+                    replyBar.setVisibility(View.GONE);
                 }
             }
 

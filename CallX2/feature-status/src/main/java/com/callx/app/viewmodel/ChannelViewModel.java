@@ -62,6 +62,8 @@ public class ChannelViewModel extends AndroidViewModel {
 
     public final LiveData<List<ChannelEntity>> followedChannels;
     public final LiveData<List<ChannelEntity>> suggestedChannels;
+    /** v1474: full Explore list (top 200 by followers, includes followed so Follow/Following state is right). */
+    public final LiveData<List<ChannelEntity>> exploreChannels;
 
     private final MutableLiveData<String>  _toastMessage  = new MutableLiveData<>();
     public  final LiveData<String>          toastMessage   = _toastMessage;
@@ -126,6 +128,7 @@ public class ChannelViewModel extends AndroidViewModel {
 
         followedChannels = repo.getFollowedChannels();
         suggestedChannels = repo.getSuggestedChannels(10);
+        exploreChannels   = repo.getAllChannels(200);
     }
 
     // ── Identity helpers ──────────────────────────────────────────────────
@@ -169,6 +172,20 @@ public class ChannelViewModel extends AndroidViewModel {
         repo.syncSuggestedChannels();
         repo.syncTrendingChannels();
         repo.syncMutedChannels(myUid);
+    }
+
+    /** v1474: called when Explore opens so it never shows an empty/stale list. */
+    private static volatile long lastExploreSyncAt = 0L;
+    private static final long EXPLORE_SYNC_TTL_MS = 5 * 60 * 1000L;
+
+    /** v1475: throttled — at most one network round (3 queries) per 5 min across the whole process. */
+    public void refreshExplore() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (lastExploreSyncAt != 0L && now - lastExploreSyncAt < EXPLORE_SYNC_TTL_MS) return;
+        lastExploreSyncAt = now;
+        repo.syncSuggestedChannels();
+        repo.syncTrendingChannels();
+        if (myUid != null) repo.syncFollowedChannels(myUid);
     }
 
     public void startSyncingPosts(String channelId) {

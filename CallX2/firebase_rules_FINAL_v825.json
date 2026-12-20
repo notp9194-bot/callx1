@@ -1,7 +1,11 @@
 {
   "rules": {
     "unreadCounted": {
-      "$groupId": { ".indexOn": ["at"] }
+      "$groupId": {
+        ".indexOn": [
+          "at"
+        ]
+      }
     },
     "readState": {
       "$chatId": {
@@ -1195,8 +1199,8 @@
     "crash_reports": {
       ".read": "auth != null && root.child('admins').child(auth.uid).exists()",
       "$reportId": {
-        ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
-        ".validate": "newData.hasChildren(['trace','timestamp','packageName'])"
+        ".write": "!data.exists() && ((auth != null && newData.child('uid').val() === auth.uid) || newData.child('uid').val() === '')",
+        ".validate": "newData.hasChildren(['trace','timestamp','packageName']) && newData.child('trace').isString() && newData.child('trace').val().length <= 16000"
       }
     },
     "appConfig": {
@@ -1949,6 +1953,7 @@
     },
     "specialRequests": {
       "$ownerUid": {
+        ".read": "auth != null && auth.uid === $ownerUid",
         "$requesterUid": {
           ".read": "auth != null && (auth.uid === $ownerUid || auth.uid === $requesterUid)",
           ".write": "auth != null && (auth.uid === $ownerUid || auth.uid === $requesterUid)",
@@ -2341,7 +2346,10 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         "$itemId": {
-          ".write": "auth != null"
+          ".write": "auth != null",
+          ".indexOn": [
+            "timestamp"
+          ]
         }
       }
     },
@@ -2447,6 +2455,11 @@
       }
     },
     "reelCollabs": {
+      ".read": "auth != null && ((query.orderByChild === 'receiverUid' && query.equalTo === auth.uid) || (query.orderByChild === 'senderUid' && query.equalTo === auth.uid))",
+      ".indexOn": [
+        "receiverUid",
+        "senderUid"
+      ],
       "$key": {
         ".read": "auth != null",
         ".write": "auth != null"
@@ -2603,17 +2616,27 @@
       }
     },
     "channels": {
+      ".read": "auth != null",
       "$channelId": {
         ".read": "auth != null",
         ".write": "auth != null && ((!data.exists() && newData.child('ownerUid').val() === auth.uid) || root.child('channelAdmins').child($channelId).child(auth.uid).exists())",
         "followers": {
           ".write": "auth != null",
           ".validate": "newData.isNumber() && newData.val() >= 0 && (root.child('channelAdmins').child($channelId).child(auth.uid).exists() || (data.exists() ? (newData.val() >= data.val() - 1 && newData.val() <= data.val() + 1) : newData.val() <= 1))"
+        },
+        ".validate": "(data.exists() || newData.hasChildren(['name','ownerUid'])) && (!newData.child('name').exists() || (newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 100)) && (!newData.child('description').exists() || (newData.child('description').isString() && newData.child('description').val().length <= 1000)) && (!newData.child('category').exists() || (newData.child('category').isString() && newData.child('category').val().length <= 40))",
+        "verified": {
+          ".validate": "newData.isBoolean() && (newData.val() === false || root.child('admins').child(auth.uid).exists() || (data.exists() && data.val() === true))"
+        },
+        "isVerified": {
+          ".validate": "newData.isBoolean() && (newData.val() === false || root.child('admins').child(auth.uid).exists() || (data.exists() && data.val() === true))"
         }
       },
       ".indexOn": [
         "followers",
-        "weeklyGrowth"
+        "weeklyGrowth",
+        "category",
+        "createdAt"
       ]
     },
     "channelPosts": {
@@ -3290,6 +3313,241 @@
           ".validate": "false"
         }
       }
+    },
+    "youtube": {
+      "videos": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        },
+        ".indexOn": [
+          "uploadedAt",
+          "category",
+          "viewCount",
+          "title"
+        ]
+      },
+      "shorts": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        },
+        ".indexOn": [
+          "uploadedAt",
+          "category",
+          "viewCount"
+        ]
+      },
+      "global_feed": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        },
+        ".indexOn": [
+          "uploadedAt",
+          "category",
+          "viewCount",
+          "title"
+        ]
+      },
+      "trending": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        },
+        ".indexOn": [
+          "viewCount"
+        ]
+      },
+      "category_feeds": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "channels": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "video_likes": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "video_dislikes": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "video_views": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "comments": {
+        ".read": "auth != null",
+        "$videoId": {
+          ".indexOn": [
+            "timestamp"
+          ],
+          "$id": {
+            ".write": "auth != null"
+          }
+        }
+      },
+      "comment_replies": {
+        ".read": "auth != null",
+        "$videoId": {
+          "$commentId": {
+            ".indexOn": [
+              "timestamp"
+            ],
+            "$id": {
+              ".write": "auth != null"
+            }
+          }
+        }
+      },
+      "comment_likes": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "subscribers": {
+        ".read": "auth != null",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "reports": {
+        "$videoId": {
+          "$uid": {
+            ".read": "auth != null && root.child('admins').child(auth.uid).exists()",
+            ".write": "auth != null && auth.uid === $uid"
+          }
+        }
+      },
+      "feedback": {
+        ".read": "auth != null && root.child('admins').child(auth.uid).exists()",
+        "$id": {
+          ".write": "auth != null"
+        }
+      },
+      "user_videos": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null"
+        }
+      },
+      "user_shorts": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null"
+        }
+      },
+      "user_feeds": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "subscriptions": {
+        "$uid": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "playlists": {
+        "$uid": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.uid === $uid",
+          ".indexOn": [
+            "createdAt"
+          ]
+        }
+      },
+      "playlist_videos": {
+        "$uid": {
+          ".read": "auth != null",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "saved_playlists": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "downloads": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid",
+          ".indexOn": [
+            "savedAt"
+          ]
+        }
+      },
+      "liked_videos": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "not_interested": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "search_history": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "user_data": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "watch_history": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid",
+          ".indexOn": [
+            "timestamp"
+          ]
+        }
+      },
+      "watch_later": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && auth.uid === $uid"
+        }
+      },
+      "notifications": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".indexOn": [
+            "timestamp",
+            "notified"
+          ],
+          "$notifId": {
+            ".write": "auth != null"
+          }
+        }
+      }
+    },
+    "app_config": {
+      ".read": "auth != null",
+      ".write": false
     }
   }
 }

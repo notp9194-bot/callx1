@@ -29,7 +29,8 @@ public class ReelLiveActivity extends AppCompatActivity {
 
     private PreviewView preview; private TextView tvViewers,tvDuration,tvStatus;
     private RecyclerView rvComments; private EditText etComment;
-    private ImageButton btnFlip,btnMute,btnEnd,btnSend;
+    private ImageButton btnFlip,btnMute,btnSend;
+    private View btnEnd;
     private View layoutPerm,layoutControls; private ProgressBar progressGo;
     private CommentAdapter adp; private final List<Cmt> comments=new ArrayList<>();
     private String myUid,myName; private boolean isLive=false,muted=false,front=true;

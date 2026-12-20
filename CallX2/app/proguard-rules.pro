@@ -151,3 +151,33 @@
 # tapping a reel card in chat silently did nothing.
 -keep class com.callx.app.profile.ReelPeekPreviewController { public <init>(...); public *; }
 -keep interface com.callx.app.profile.ReelPeekPreviewController$Callback { *; }
+
+# ── v1472: Firebase RTDB models that live OUTSIDE com.callx.app.models ──────────────────
+# DataSnapshot.getValue(X.class) builds X by reflection (no-arg constructor + field/getter NAMES). R8 was
+# stripping the constructor / renaming the fields of these, giving
+# "DatabaseException: Class q3.j does not define a no-argument constructor" in release builds.
+-keep class com.callx.app.library.WatchHistoryItem { *; }
+-keep class com.callx.app.linkeddevice.PairingSession { *; }
+-keep class com.callx.app.linkeddevice.LinkedDevice { *; }
+-keep class com.callx.app.admin.model.** { *; }
+-keep class com.callx.app.music.SoundDetailActivity$ReelThumbItem { *; }
+-keep class com.callx.app.social.ReelRemixModel { *; }
+-keep class com.callx.app.broadcast.BroadcastMessage { *; }
+-keep class com.callx.app.broadcast.BroadcastList { *; }
+# Safety net for any other class read via getValue(): never strip a public no-arg constructor in app code.
+-keepclassmembers class com.callx.app.** { public <init>(); }
+
+# ── v1473: CallxApp preloads these by name (Class.forName). R8 renamed them -> ClassNotFoundException
+# ("chat/chats class preload skipped") so the cold-start preload was a silent no-op. Keep the NAMES only.
+-keepnames class com.callx.app.conversation.MessagePagingAdapter
+-keepnames class com.callx.app.conversation.canvas.**
+-keepnames class com.callx.app.chat.performance.FastFlingRecyclerView
+-keepnames class com.callx.app.chat.ui.**
+-keepnames class com.callx.app.adapters.ViewPagerAdapter
+-keepnames class com.callx.app.chatlist.**
+-keepnames class com.callx.app.databinding.ActivityMainBinding
+-keepnames class com.callx.app.activities.MainActivity
+-keepnames class com.callx.app.conversation.ChatActivity
+
+# v1473: channel screens (own module) — keep Activity names stable for stack traces / intents
+-keepnames class com.callx.app.channel.**

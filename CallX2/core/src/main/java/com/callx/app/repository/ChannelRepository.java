@@ -147,23 +147,25 @@ public class ChannelRepository {
             });
     }
 
+    /** v1475: batch upsert — 1 followed-ids query + 1 insert (was N getChannelSync + N insert). */
+    private void upsertChannelsFromSnapshot(DataSnapshot snap) {
+        executor.execute(() -> {
+            java.util.Set<String> followedIds = new java.util.HashSet<>(dao.getFollowedIdsSync());
+            List<ChannelEntity> toInsert = new ArrayList<>();
+            for (DataSnapshot ds : snap.getChildren()) {
+                Channel ch = ds.getValue(Channel.class);
+                if (ch == null) continue;
+                ch.id = ds.getKey();
+                toInsert.add(modelToEntity(ch, followedIds.contains(ch.id)));
+            }
+            if (!toInsert.isEmpty()) dao.insertChannels(toInsert);
+        });
+    }
+
     public void syncSuggestedChannels() {
         FirebaseUtils.getChannelsRef().orderByChild("followers").limitToLast(50)
             .addListenerForSingleValueEvent(new ValueEventListener() {
-                @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                    executor.execute(() -> {
-                        List<ChannelEntity> toInsert = new ArrayList<>();
-                        for (DataSnapshot ds : snap.getChildren()) {
-                            Channel ch = ds.getValue(Channel.class);
-                            if (ch == null) continue;
-                            ch.id = ds.getKey();
-                            ChannelEntity existing = dao.getChannelSync(ch.id);
-                            boolean isFollowed = existing != null && existing.isFollowed;
-                            toInsert.add(modelToEntity(ch, isFollowed));
-                        }
-                        if (!toInsert.isEmpty()) dao.insertChannels(toInsert);
-                    });
-                }
+                @Override public void onDataChange(@NonNull DataSnapshot snap) { upsertChannelsFromSnapshot(snap); }
                 @Override public void onCancelled(@NonNull DatabaseError e) {}
             });
     }
@@ -171,18 +173,7 @@ public class ChannelRepository {
     public void syncTrendingChannels() {
         FirebaseUtils.getChannelsRef().orderByChild("weeklyGrowth").limitToLast(30)
             .addListenerForSingleValueEvent(new ValueEventListener() {
-                @Override public void onDataChange(@NonNull DataSnapshot snap) {
-                    executor.execute(() -> {
-                        for (DataSnapshot ds : snap.getChildren()) {
-                            Channel ch = ds.getValue(Channel.class);
-                            if (ch == null) continue;
-                            ch.id = ds.getKey();
-                            ChannelEntity existing = dao.getChannelSync(ch.id);
-                            boolean isFollowed = existing != null && existing.isFollowed;
-                            dao.insertChannel(modelToEntity(ch, isFollowed));
-                        }
-                    });
-                }
+                @Override public void onDataChange(@NonNull DataSnapshot snap) { upsertChannelsFromSnapshot(snap); }
                 @Override public void onCancelled(@NonNull DatabaseError e) {}
             });
     }
@@ -883,6 +874,8 @@ public class ChannelRepository {
         e.lastPostMediaUrl = ch.lastPostMediaUrl;
         e.lastPostType   = ch.lastPostType;
         e.isFollowed     = isFollowed;
+        e.isFollowing    = isFollowed;   // v1474: alias used by Explore
+        e.isVerified     = ch.verified;  // v1474: Explore verified badge/filter
         e.syncedAt       = System.currentTimeMillis();
         return e;
     }

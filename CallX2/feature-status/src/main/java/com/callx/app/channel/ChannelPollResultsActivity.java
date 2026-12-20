@@ -254,7 +254,7 @@ public class ChannelPollResultsActivity extends AppCompatActivity {
 
         static class VH extends RecyclerView.ViewHolder {
             TextView tvOption, tvPercent, tvVotes, tvVoters;
-            LinearProgressIndicator progressBar;
+            android.widget.ProgressBar progressBar;
             ImageView ivMyVote;
             VH(View v) {
                 super(v);
