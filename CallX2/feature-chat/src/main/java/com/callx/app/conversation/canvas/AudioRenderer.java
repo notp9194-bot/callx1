@@ -477,6 +477,7 @@ final class AudioRenderer {
 
     /** Static part of the voice row: the mic disc. Drawn into the cached node (never in the live per-tick row). */
     void drawMicStatic(Canvas canvas) {
+        if (host.audioMusic) return;   // v1488: the mic disc belongs to voice notes only (song bubbles use the headphone tile)
         final android.graphics.RectF r = host.audioMicRect;
         if (r.isEmpty()) return;
         final int bg = host.audioBtnBgPaint.getColor(), ic = host.audioBtnIconPaint.getColor();

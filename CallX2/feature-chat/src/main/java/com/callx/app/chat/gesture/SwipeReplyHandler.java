@@ -80,8 +80,10 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
     // ── Feature flags ──────────────────────────────────────────────────────
     public static boolean ENABLE_SWIPE_REPLY = true;
     public static boolean ENABLE_HAPTICS     = true;
-    /** true: reply bar / keyboard start after the row finished springing back (smoother, ~120ms later). */
-    public static boolean DEFER_REPLY_UNTIL_RECOVER = true;
+    /** true: reply bar / keyboard start after the row finished springing back (~120ms later).
+     *  v1485: default false - the list now rises with the capsule (InputStackListSync), so the bar can appear in the
+     *  release frame's next tick, exactly like WhatsApp, with no jank. */
+    public static boolean DEFER_REPLY_UNTIL_RECOVER = false;
     /** Debug builds only: logcat tag SwipePerf, one line per swipe. */
     public static boolean ENABLE_SWIPE_PERF_LOG = true;
     /**
@@ -177,6 +179,17 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
 
     // Deferred reply dispatch
     private FireTask pendingFire;
+
+    // v1485: one reusable runnable (reads the live drag state when it runs).
+    private static final long PREFETCH_DELAY_MS = 80L;
+    private final Runnable prefetchRun = new Runnable() {
+        @Override public void run() {
+            final com.callx.app.models.Message m = dragMsg;
+            if (!armed || !dragHeavy || m == null) return;
+            try { com.callx.app.chat.ui.ReplyPreviewBinder.prefetchThumb(ctx, m); }
+            catch (Throwable ignored) { }
+        }
+    };
 
     // Debug perf counters
     private final boolean debuggable;
@@ -375,12 +388,14 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
             boolean nowArmed = absDx >= triggerPx;
             if (nowArmed != armed) fireThresholdHaptic(item, nowArmed);   // tick once per crossing
             if (nowArmed && !armed) {
-                // Arm-time prefetch: decode the reply-bar thumbnail now, while the finger is still
-                // down, so it is already in Glide's memory cache when the reply bar shows.
+                // Arm-time prefetch (v1485: ~80ms after arming, cancelled when the finger drags back under the
+                // trigger) - a brief cross-over no longer pays a Glide decode that competes with the drag frames.
                 if (dragHeavy && dragMsg != null) {
-                    try { com.callx.app.chat.ui.ReplyPreviewBinder.prefetchThumb(ctx, dragMsg); }
-                    catch (Throwable ignored) {}
+                    rv.removeCallbacks(prefetchRun);
+                    rv.postDelayed(prefetchRun, PREFETCH_DELAY_MS);
                 }
+            } else if (!nowArmed && armed) {
+                rv.removeCallbacks(prefetchRun);
             }
             armed = nowArmed;                                // dragging back under = disarmed
         } else if (dragging && vh == dragVh) {
@@ -733,16 +748,23 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
             return triggerPx + (visAbs - triggerPx) / 0.25f;
         }
 
-        private void startRecover(@NonNull final RecyclerView.ViewHolder vh, final float fromRaw) {
-            final float dir = fromRaw >= 0f ? 1f : -1f;
-            final float fromVis = dir * visualAbs(Math.abs(fromRaw));
-            if (Math.abs(fromVis) < 0.5f) { clearView(rv, vh); return; }
-            final SpringAnimation a = new SpringAnimation(new FloatValueHolder(fromVis));
+        // v1485: ONE spring + holder reused for every swipe (was SpringAnimation + FloatValueHolder + SpringForce per swipe).
+        private SpringAnimation recoverAnim;
+        private final FloatValueHolder recoverHolder = new FloatValueHolder();
+        private RecyclerView.ViewHolder recoverVh;
+        private float recoverDir;
+
+        private SpringAnimation recoverSpring() {
+            if (recoverAnim != null) return recoverAnim;
+            final SpringAnimation a = new SpringAnimation(recoverHolder);
             a.setSpring(new SpringForce(0f)
                     .setDampingRatio(SPRING_DAMPING)
                     .setStiffness(SPRING_STIFFNESS));
             a.setMinimumVisibleChange(0.5f);   // px
             a.addUpdateListener((anim, value, velocity) -> {
+                final RecyclerView.ViewHolder vh = recoverVh;
+                if (vh == null) return;
+                final float dir = recoverDir;
                 if (value * dir > 0f) {
                     processFrame(null, rv, vh, dir * rawFromVisual(Math.abs(value)), false);
                 } else {
@@ -751,10 +773,27 @@ public class SwipeReplyHandler extends ItemTouchHelper.Callback {
                 }
             });
             a.addEndListener((anim, canceled, value, velocity) -> {
-                if (recover == a) recover = null;
+                if (recover == anim) recover = null;
+                final RecyclerView.ViewHolder vh = recoverVh;
+                recoverVh = null;
+                if (vh == null) return;
                 vh.itemView.setTranslationX(0f);
                 clearView(rv, vh);                           // scale off, fire reply, hide chip
             });
+            recoverAnim = a;
+            return a;
+        }
+
+        private void startRecover(@NonNull final RecyclerView.ViewHolder vh, final float fromRaw) {
+            final float dir = fromRaw >= 0f ? 1f : -1f;
+            final float fromVis = dir * visualAbs(Math.abs(fromRaw));
+            if (Math.abs(fromVis) < 0.5f) { clearView(rv, vh); return; }
+            final SpringAnimation a = recoverSpring();
+            if (a.isRunning()) a.skipToEnd();                // previous row snaps home first (its end listener runs now)
+            recoverVh = vh;
+            recoverDir = dir;
+            recoverHolder.setValue(fromVis);
+            a.setStartValue(fromVis);
             recover = a;
             a.start();
         }

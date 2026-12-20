@@ -1,0 +1,255 @@
+package com.callx.app.utils;
+
+import android.media.MediaDataSource;
+import android.util.LruCache;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.BitSet;
+
+/**
+ * v1493: plays a PLAIN (non-E2E) song while it downloads, through HTTP Range, and tees the very same bytes into a temp
+ * file. One download serves both the player and the cache (was: MediaPlayer streamed the URL, then a second full
+ * download ran next to it). A stream that stops early leaves a resumable partial (see {@link SongTee}).
+ *
+ * {@link #init()} MUST be called off the main thread; it throws when the server does not honour Range so the caller
+ * can fall back to the classic path.
+ */
+@RequiresApi(23)
+public final class PlainStreamingAudioSource extends MediaDataSource {
+
+    static final int CHUNK = 256 * 1024;
+    static final int READ_AHEAD_CHUNKS = 3;   // ~0.75 MB per request
+    /** v1494: window of a BACKGROUND resume - one round trip per ~4 MB. */
+    static final int RESUME_CHUNKS = 16;
+    /** v1494: first request covers this many chunks (MediaPlayer asks for the 2nd right away -> one round trip less). */
+    static final int INITIAL_CHUNKS = 2;
+
+    private final E2eStreamingAudioSource.RangeFetcher fetcher;
+    private final LruCache<Integer, byte[]> chunks = new LruCache<>(24);   // 24 x 256 KB = 6 MB
+    private volatile long plainSize = -1;
+    private volatile int chunkCount = 0;
+    private volatile boolean closed;
+    private volatile boolean prefetching;
+
+    private volatile File teeFile;
+    private volatile Runnable teeDone;
+    private volatile BitSet teeSeed;
+    private volatile E2eStreamingAudioSource.TeeResume teeIncomplete;
+    private volatile SongTee tee;
+    private final Object teeLock = new Object();
+
+    public PlainStreamingAudioSource(@NonNull String url) {
+        this(new E2eStreamingAudioSource.HttpRangeFetcher(url));
+    }
+
+    public PlainStreamingAudioSource(@NonNull E2eStreamingAudioSource.RangeFetcher fetcher) {
+        this.fetcher = fetcher;
+    }
+
+    public synchronized void enableTee(@NonNull File tmp, @NonNull Runnable onComplete) {
+        teeFile = tmp;
+        teeDone = onComplete;
+    }
+
+    public synchronized void enableTee(@NonNull File tmp, @NonNull Runnable onComplete,
+                                       @NonNull E2eStreamingAudioSource.TeeResume onIncomplete) {
+        enableTee(tmp, onComplete);
+        teeIncomplete = onIncomplete;
+    }
+
+    public synchronized void seedTee(@Nullable BitSet seen) { teeSeed = seen; }
+
+    public synchronized void dropTeeCallbacks() { teeIncomplete = null; }
+
+    /** v1494: receives the finished cache file once the tee was adopted. */
+    public interface LocalFileSink { void onLocal(@NonNull File f); }
+
+    private volatile File localFile;
+
+    /** v1494: the song is now fully in the cache - seeks / replays of chunks no longer in memory read it instead of the network. */
+    public void setLocalFile(@Nullable File f) { localFile = f; }
+
+    public boolean isClosed() { return closed; }
+
+    @Nullable private byte[] readBack(int idx) {
+        final SongTee t = tee;
+        final byte[] c = t == null ? null : t.read(idx);
+        if (c != null) return c;
+        final File lf = localFile;
+        return lf == null || plainSize < 0 ? null : SongTee.readChunk(lf, idx, CHUNK, chunkCount, plainSize);
+    }
+
+    /** v1494: no lock on the source - creating the tee is a one-time, tiny critical section; writes only enqueue. */
+    @Nullable private SongTee ensureTee() {
+        SongTee t = tee;
+        if (t != null) return t;
+        final File f = teeFile;
+        if (f == null || closed) return null;
+        synchronized (teeLock) {
+            if (tee == null) {
+                if (plainSize < 0 || chunkCount <= 0) return null;
+                tee = new SongTee(f, plainSize, CHUNK, chunkCount, teeSeed, teeDone);
+            }
+            return tee;
+        }
+    }
+
+    private void teeWrite(int idx, byte[] data) {
+        if (teeFile == null || closed) return;
+        final SongTee t = ensureTee();
+        if (t != null) t.write(idx, data);
+    }
+
+    private boolean teeHas(int idx) { final SongTee t = tee; return t != null && t.has(idx); }
+
+    public synchronized void init() throws IOException { init(false); }
+
+    /** v1494: {@code sizeOnly} (background resume) probes with a 1-byte range - the first chunk is not needed there. */
+    private void init(boolean sizeOnly) throws IOException {
+        if (plainSize >= 0) return;
+        final long[] total = {-1};
+        final byte[] head = fetcher.fetch(0, sizeOnly ? 0 : (long) INITIAL_CHUNKS * CHUNK - 1, total);
+        if (head == null || head.length == 0) throw new IOException("empty first range");
+        if (total[0] <= 0) throw new E2eStreamingAudioSource.FatalStreamException("unknown resource size (no Range support)");
+        plainSize = total[0];
+        chunkCount = (int) ((plainSize + CHUNK - 1) / CHUNK);
+        ensureTee();   // v1494: lets readAt() reuse chunks of a partial that is already on disk
+        if (sizeOnly) return;
+        storeChunks(head, 0);
+        if (chunks.get(0) == null) { plainSize = -1; throw new IOException("first chunk missing"); }
+    }
+
+    private int expectedLen(int idx) {
+        return (int) (idx < chunkCount - 1 ? CHUNK : plainSize - (long) (chunkCount - 1) * CHUNK);
+    }
+
+    /** Splits consecutive full chunks out of {@code data} (first = chunk {@code firstIdx}); a partial tail is ignored. */
+    private void storeChunks(byte[] data, int firstIdx) {
+        int off = 0;
+        int idx = firstIdx;
+        while (off < data.length && idx < chunkCount) {
+            final int expect = expectedLen(idx);
+            if (data.length - off < expect) break;
+            final byte[] c;
+            if (off == 0 && data.length == expect) c = data;   // v1494: single exact chunk - no copy
+            else { c = new byte[expect]; System.arraycopy(data, off, c, 0, expect); }
+            chunks.put(idx, c);
+            teeWrite(idx, c);
+            off += expect;
+            idx++;
+        }
+    }
+
+    private void load(int idx) throws IOException { load(idx, READ_AHEAD_CHUNKS); }
+
+    private void load(int idx, int count) throws IOException {
+        final int last = Math.min(chunkCount - 1, idx + count - 1);
+        final long start = (long) idx * CHUNK;
+        final long end = Math.min(plainSize - 1, (long) (last + 1) * CHUNK - 1);
+        final byte[] data = fetcher.fetch(start, end, new long[1]);
+        if (data == null) throw new IOException("empty range");
+        if (closed) throw new IOException("closed");
+        storeChunks(data, idx);
+    }
+
+    /** Background completion: fetches only the chunks the tee does not have yet, in big windows. Call after {@link #seedTee}/{@link #enableTee}. */
+    public void completeTee() throws IOException {
+        synchronized (this) { init(true); }
+        ensureTee();
+        int i = 0;
+        while (i < chunkCount && !closed) {
+            if (teeHas(i)) { i++; continue; }
+            int n = 1;
+            while (n < RESUME_CHUNKS && i + n < chunkCount && !teeHas(i + n)) n++;
+            load(i, n);
+            if (!teeHas(i)) throw new IOException("chunk " + i + " not delivered");
+            i++;
+        }
+    }
+
+    @Override public synchronized long getSize() throws IOException {
+        if (plainSize < 0) init();
+        return plainSize;
+    }
+
+    @Override public int readAt(long position, byte[] buffer, int offset, int size) throws IOException {
+        if (closed) throw new IOException("closed");
+        if (plainSize < 0) init();
+        if (position < 0 || position >= plainSize) return -1;
+        if (size <= 0) return 0;
+        int done = 0;
+        long pos = position;
+        int lastIdx = -1;
+        while (done < size && pos < plainSize) {
+            final int idx = (int) (pos / CHUNK);
+            lastIdx = idx;
+            byte[] c = chunks.get(idx);
+            if (c == null) { c = readBack(idx); if (c != null) chunks.put(idx, c); }   // v1494: already on disk / in the finished cache file
+            if (c == null) { load(idx); c = chunks.get(idx); }
+            if (c == null) throw new IOException("chunk " + idx + " unavailable");
+            final int inChunk = (int) (pos - (long) idx * CHUNK);
+            final int n = Math.min(size - done, c.length - inChunk);
+            if (n <= 0) break;
+            System.arraycopy(c, inChunk, buffer, offset + done, n);
+            done += n;
+            pos += n;
+        }
+        if (lastIdx >= 0) maybePrefetch(lastIdx);
+        return done == 0 ? -1 : done;
+    }
+
+    /** v1494: chunks from {@code from} on that are already on disk go into the memory cache (max 4); returns the first one that still needs the network. */
+    private int warmFromDisk(int from) {
+        int i = from;
+        for (int k = 0; i < chunkCount; k++, i++) {
+            if (chunks.get(i) != null) continue;
+            final byte[] c = readBack(i);
+            if (c == null) return i;            // first chunk that really needs the network
+            if (k >= 4) return chunkCount;   // warmed enough for now; the next prefetch tick continues from disk
+            chunks.put(i, c);
+        }
+        return i;
+    }
+
+    private void maybePrefetch(final int lastIdx) {
+        final int ahead = lastIdx + 2;
+        if (prefetching || closed || lastIdx + 1 >= chunkCount) return;
+        if (ahead < chunkCount && chunks.get(ahead) != null) return;
+        int next = lastIdx + 1;
+        while (next < chunkCount && chunks.get(next) != null) next++;
+        if (next >= chunkCount) return;
+        final int from = next;
+        prefetching = true;
+        AppBgExecutor.execute(() -> {
+            try { if (!closed) { final int f = warmFromDisk(from); if (f < chunkCount) load(f); } }
+            catch (Exception ignored) { /* the reader retries on its own miss and reports the real error */ }
+            finally { prefetching = false; }
+        });
+    }
+
+    @Override public synchronized void close() {
+        closed = true;
+        chunks.evictAll();
+        final File f = teeFile;
+        if (f == null) return;
+        final SongTee t = tee;
+        if (t != null && t.isFinished()) return;   // complete, or dropped after a write error
+        final E2eStreamingAudioSource.TeeResume r = teeIncomplete;
+        teeIncomplete = null;
+        if (t == null) {
+            if (r != null) { try { r.onIncomplete(f, new BitSet()); } catch (Throwable ignored) { } }
+            else f.delete();
+            return;
+        }
+        // v1494: async - waits (on the writer thread, not here) for queued writes, keeps file + bitmap
+        t.suspendAsync(seen -> {
+            if (r != null) { try { r.onIncomplete(f, seen); } catch (Throwable ignored) { } }
+            else { f.delete(); SongTee.mapFileFor(f).delete(); }
+        });
+    }
+}

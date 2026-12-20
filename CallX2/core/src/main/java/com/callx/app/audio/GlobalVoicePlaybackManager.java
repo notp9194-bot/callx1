@@ -65,6 +65,10 @@ public final class GlobalVoicePlaybackManager {
     private String displayName;
     private String avatarUrl;
     private boolean outgoing;
+    private boolean music;     // v1490: song (strip shows headphone badge + title instead of the voice mic)
+    private long messageTs;    // v1490: timestamp of the playing message -> strip tap builds the Room cursor without a lookup
+    private String title;      // v1490: song title (null for voice notes)
+    private boolean group;   // v1489: playing from a GROUP chat -> chatId is the groupId, strip tap opens GroupChatActivity
 
     // PERF: mirrors activePlayer.isPlaying() so hot paths (mini player
     // re-renders on every onResume/tab-switch, plus any future per-frame
@@ -222,6 +226,10 @@ public final class GlobalVoicePlaybackManager {
     public String getDisplayName()      { return displayName; }
     public String getAvatarUrl()        { return avatarUrl; }
     public boolean isOutgoing()         { return outgoing; }
+    public boolean isGroup()            { return group; }
+    public boolean isMusic()            { return music; }
+    public long getCurrentMessageTs()   { return messageTs; }
+    public String getTitle()            { return title; }
 
     // ── Called by MessagePagingAdapter whenever ITS OWN MediaPlayer for a
     //    voice-note bubble starts/pauses/stops. See call sites in
@@ -230,6 +238,19 @@ public final class GlobalVoicePlaybackManager {
     /** A brand-new (or restarted) voice note began playing — takes over as the active one. */
     public void notifyStarted(MediaPlayer player, String messageId, String chatId, String partnerUid,
                                String displayName, String avatarUrl, boolean outgoing) {
+        notifyStarted(player, messageId, chatId, partnerUid, displayName, avatarUrl, outgoing, false);
+    }
+
+    /** v1489: {@code group}=true -> {@code chatId} must be the groupId (partnerUid is null in groups). */
+    public void notifyStarted(MediaPlayer player, String messageId, String chatId, String partnerUid,
+                               String displayName, String avatarUrl, boolean outgoing, boolean group) {
+        notifyStarted(player, messageId, chatId, partnerUid, displayName, avatarUrl, outgoing, group, false, 0L, null);
+    }
+
+    /** v1490: also records song flag / title / message timestamp for the mini-player strip. */
+    public void notifyStarted(MediaPlayer player, String messageId, String chatId, String partnerUid,
+                               String displayName, String avatarUrl, boolean outgoing, boolean group,
+                               boolean music, long messageTs, String title) {
         // v1347: a DIFFERENT player was still active (song of a closed chat) -> silence it; before, only the reference was
         // replaced and the old clip kept sounding underneath the new one.
         final MediaPlayer old = this.activePlayer;
@@ -241,6 +262,10 @@ public final class GlobalVoicePlaybackManager {
         this.displayName = displayName;
         this.avatarUrl = avatarUrl;
         this.outgoing = outgoing;
+        this.group = group;
+        this.music = music;
+        this.messageTs = messageTs;
+        this.title = title;
         this.cachedPlaying = true;
         this.pausedByFocusLoss = false; this.ducked = false;   // v1270
         dispatchOnMain(() -> {
@@ -276,6 +301,8 @@ public final class GlobalVoicePlaybackManager {
         this.partnerUid = null;
         this.displayName = null;
         this.avatarUrl = null;
+        this.group = false;
+        this.music = false; this.messageTs = 0L; this.title = null;
         this.cachedPlaying = false;
         abandonFocus();   // v1270
         dispatchOnMain(() -> {
@@ -324,6 +351,8 @@ public final class GlobalVoicePlaybackManager {
         this.partnerUid = null;
         this.displayName = null;
         this.avatarUrl = null;
+        this.group = false;
+        this.music = false; this.messageTs = 0L; this.title = null;
         this.cachedPlaying = false;
         abandonFocus();   // v1270
         if (mid != null) {

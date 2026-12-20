@@ -66,6 +66,50 @@ public class ReplyBarLayout extends FrameLayout {
     private final int heightPx, accentPx, textStartPx, textEndPlainPx, textEndThumbPx, gapPx, closePx, closeMarginPx;
     private boolean exiting;
 
+    // v1485 PERF: local layout boundary. The card's size never depends on its content (height fixed, width = parent), so a
+    // content change (setText / icon / thumb / Glide drawable) used to requestLayout() up through the capsule to the WHOLE chat
+    // window (RecyclerView included) for nothing. While the card is shown and laid out, such requests are swallowed and
+    // re-measured/laid out locally on the next animation frame (before that frame's draw -> no stale frame).
+    private boolean selfBoundary;
+    private boolean localPending;
+    private boolean localPass;
+    private final Runnable localRelayout = new Runnable() {
+        @Override public void run() {
+            localPending = false;
+            if (!selfBoundary || !isAttachedToWindow() || getVisibility() != VISIBLE) return;
+            final int w = getWidth();
+            if (w <= 0) return;
+            localPass = true;
+            try {
+                forceLayout();   // measure()/layout() skip when specs + bounds are unchanged unless forced
+                measure(exact(w), exact(heightPx));
+                layout(getLeft(), getTop(), getRight(), getBottom());
+            } finally {
+                localPass = false;
+            }
+        }
+    };
+
+    @Override
+    public void requestLayout() {
+        if (selfBoundary && !localPass) {
+            if (!localPending) { localPending = true; postOnAnimation(localRelayout); }
+            return;
+        }
+        super.requestLayout();
+    }
+
+    /**
+     * v1485: show for a (re)targeted reply. Retarget while already shown = nothing to do (no alpha/translation/visibility
+     * writes); retarget while the exit animation runs cancels it.
+     */
+    public void showForReply() {
+        if (getVisibility() == VISIBLE && !exiting) return;
+        setAlpha(1f);
+        setTranslationY(0f);
+        setVisibility(VISIBLE);
+    }
+
     // PERF (same idea as the recording bar's cached LayoutRecordingBarBinding): child views are
     // resolved ONCE in onFinishInflate, so bind() and onLayout() never call findViewById again.
     private TextView  tvName;
@@ -115,6 +159,7 @@ public class ReplyBarLayout extends FrameLayout {
 
     @Override
     public void setVisibility(int visibility) {
+        if (visibility != VISIBLE || getVisibility() != VISIBLE) selfBoundary = false;   // real layout pass needed (GONE <-> VISIBLE)
         if (visibility == GONE && getVisibility() == VISIBLE && !exiting && isLaidOut()) {
             exiting = true;
             animate().cancel();
@@ -138,6 +183,7 @@ public class ReplyBarLayout extends FrameLayout {
     private void finishHide() {
         if (!exiting) return;
         exiting = false;
+        selfBoundary = false;
         super.setVisibility(GONE);   // -> container re-measures, capsule shrinks
         setAlpha(1f);
         setTranslationY(0f);
@@ -147,6 +193,7 @@ public class ReplyBarLayout extends FrameLayout {
     protected void onVisibilityChanged(@NonNull View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
         if (changedView != this) return;
+        selfBoundary = false;
         if (visibility == VISIBLE) {
             animate().cancel();
             setAlpha(0f);
@@ -161,6 +208,9 @@ public class ReplyBarLayout extends FrameLayout {
 
     @Override
     protected void onDetachedFromWindow() {
+        selfBoundary = false;
+        removeCallbacks(localRelayout);
+        localPending = false;
         animate().cancel();
         if (exiting) {
             exiting = false;
@@ -222,6 +272,7 @@ public class ReplyBarLayout extends FrameLayout {
                     closeMarginPx + closePx, w, rtl);
         }
         updateCloseTouchDelegate();
+        selfBoundary = getVisibility() == VISIBLE;   // from now on content changes re-layout locally
     }
 
     /** Lays a child out in start-based coordinates (mirrors for RTL). */

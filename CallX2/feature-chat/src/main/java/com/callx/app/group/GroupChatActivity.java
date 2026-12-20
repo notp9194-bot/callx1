@@ -627,6 +627,12 @@ public class GroupChatActivity extends AppCompatActivity
         setContentView(binding.getRoot());
         // v817: capsule grows upward (reply row / extra lines) with the same reveal as 1:1 chat.
         com.callx.app.chat.ui.CapsuleRevealAnimator.attach(binding.cvInputCapsule);
+        // v1485: list bottom padding follows the input stack height (reply bar / multi-line / media strip) and rises
+        // with the capsule reveal - group never had this, so the bar slid over the newest bubbles.
+        if (binding.llFloatingBottomStack != null) {
+            com.callx.app.chat.ui.InputStackListSync.attach(binding.llFloatingBottomStack, binding.rvMessages,
+                    () -> isUserAtBottom && !isUserTouchOnMessages);
+        }
         stateToRestoreReplyFrom = savedInstanceState;   // v819: consumed once swipe/reply wiring exists
         // PERF: same overdraw fix as 1:1 ChatActivity — this screen reuses
         // activity_chat.xml, whose root already has an opaque background,
@@ -1690,6 +1696,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     private void setupPagingRecyclerView() {
         pagingAdapter = new MessagePagingAdapter(currentUid, true /* isGroup */);
+        pagingAdapter.setVoiceGroupId(groupId);   // v1489: mini-player strip -> back to this group
         // WhatsApp-style group-sender avatar (see MessageBubbleCanvasView's
         // GROUP_AVATAR_* fields): wire the SAME live memberPhotos map
         // setupGroupMembersAndPresence()'s listeners already keep updated —
@@ -2130,8 +2137,62 @@ public class GroupChatActivity extends AppCompatActivity
     // ─────────────────────────────────────────────────────────────────────
 
     /** DB ready hone ke baad Room Paging start karo + buffered events flush karo. */
+    // v1489: "jump_msg_id" (mini-player strip tap) -> open the group AT that bubble (same path as a reply-quote tap).
+    private String pendingJumpMsgId;
+    private long pendingJumpTs;   // v1490: > 0 -> the first pager attach is centred on this message
+
+    private void takeJumpExtra(Intent it) {
+        if (it == null) return;
+        final String id = it.getStringExtra("jump_msg_id");
+        if (id == null || id.isEmpty()) return;
+        pendingJumpTs = it.getLongExtra("jump_ts", 0L);
+        it.removeExtra("jump_msg_id");
+        it.removeExtra("jump_ts");
+        pendingJumpMsgId = id;
+    }
+
+    private void scheduleJumpWhenLoaded() {
+        if (pendingJumpMsgId == null || pagingAdapter == null || binding == null) return;
+        if (pagingAdapter.getItemCount() > 0) { runPendingJump(); return; }
+        final kotlin.jvm.functions.Function0<kotlin.Unit>[] h = new kotlin.jvm.functions.Function0[1];
+        h[0] = () -> {
+            if (pagingAdapter.getItemCount() > 0) {
+                pagingAdapter.removeOnPagesUpdatedListener(h[0]);
+                if (binding != null) runPendingJump();   // v1491: synchronous, same pass as the diff
+            }
+            return kotlin.Unit.INSTANCE;
+        };
+        pagingAdapter.addOnPagesUpdatedListener(h[0]);
+    }
+
+    private void runPendingJump() {
+        final String id = pendingJumpMsgId;
+        if (id == null || isFinishing() || isDestroyed() || binding == null || pagingAdapter == null) return;
+        pendingJumpMsgId = null;
+        pendingJumpTs = 0L;
+        isUserAtBottom = false;
+        final int pos = pagingAdapter.positionOfMessage(id);   // v1491: indexed, no peek() scan / 200-600ms retries
+        if (pos >= 0) {
+            com.callx.app.chat.ui.MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
+            com.callx.app.chat.ui.MessageHighlightAnimator.scrollCentered(binding.rvMessages, pos);
+            com.callx.app.chat.ui.MessageHighlightAnimator.flashWhenLaidOut(binding.rvMessages, pos);
+        } else {
+            scrollToMessageId(id);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        final String gid = intent.getStringExtra("groupId");
+        if (gid == null || gid.equals(groupId)) { takeJumpExtra(intent); scheduleJumpWhenLoaded(); }
+    }
+
     private void onGroupDbReady() {
         if (isFinishing() || isDestroyed()) return;
+        takeJumpExtra(getIntent());
+        scheduleJumpWhenLoaded();
 
         // Keep both the in-memory and process-death snapshots current even
         // when this open receives no Firebase replay (pure offline reopen).
@@ -2295,6 +2356,8 @@ public class GroupChatActivity extends AppCompatActivity
      * list is structurally identical to the first Room generation.
      */
     private void seedInstantRenderFromCache() {
+        takeJumpExtra(getIntent());
+        if (pendingJumpMsgId != null && pendingJumpTs > 0L) return;   // v1490: seeding would flash the bottom, then jump
         if (groupId == null || pagingAdapter == null
                 || !LastMessagesCache.getInstance().has(groupId)) return;
         List<Message> cached = LastMessagesCache.getInstance().get(groupId);
@@ -2304,15 +2367,27 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     private void attachFreshBottomAnchoredPager() {
+        takeJumpExtra(getIntent());
+        if (pendingJumpMsgId != null && pendingJumpTs > 0L) {
+            // v1490: opened from the mini-player strip -> first generation is centred on the playing bubble (no 2nd load)
+            isUserAtBottom = false;
+            openWindowPending = true;   // v1491: small window around the bubble (same as 1:1)
+            attachPagerWithKey(new MessageCursor(pendingJumpTs, pendingJumpMsgId));
+            return;
+        }
         attachPagerWithKey(null);
     }
 
     /** Creates a keyset Pager, optionally centered on an exact message cursor. */
+    private boolean openWindowPending;   // v1491: first generation of a strip jump
+    private static final int JUMP_WINDOW_BEFORE = 15, JUMP_WINDOW_AFTER = 30;
+
     private void attachPagerWithKey(@Nullable MessageCursor initialKey) {
         if (isFinishing() || isDestroyed() || binding == null || pagingMediator == null) return;
         if (currentPagingLiveSource != null) pagingMediator.removeSource(currentPagingLiveSource);
         Pager<MessageCursor, MessageEntity> pager = new Pager<>(
-                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false, INITIAL_LOAD, MAX_PAGED_ITEMS),
+                new PagingConfig(PAGE_SIZE, PREFETCH_DIST, false,
+                        openWindowPending ? JUMP_WINDOW_BEFORE + JUMP_WINDOW_AFTER : INITIAL_LOAD, MAX_PAGED_ITEMS),
                 initialKey,
                 () -> {
                     com.callx.app.db.paging.MessageKeysetPagingSource source =
@@ -2325,6 +2400,10 @@ public class GroupChatActivity extends AppCompatActivity
                         source.seedLastKnownBeforeCount(previous.getLastKnownBeforeCount());
                     }
                     source.setRefreshAtLatest(isUserAtBottom);
+                    if (openWindowPending) {   // v1491: must follow the seeding above
+                        openWindowPending = false;
+                        source.setOpenWindow(JUMP_WINDOW_BEFORE, JUMP_WINDOW_AFTER);
+                    }
                     currentKeysetSource = source;
                     return source;
                 }
@@ -3957,7 +4036,11 @@ public class GroupChatActivity extends AppCompatActivity
                 replyToMine ? com.callx.app.utils.ChatThemeManager.get(this).getPrimaryColor()
                         : com.callx.app.chat.ui.ReplyPreviewBinder.colorFor(
                                 m.senderId != null ? m.senderId : who));
-        replyBarView.setVisibility(View.VISIBLE);
+        if (replyBarView instanceof com.callx.app.chat.ui.ReplyBarLayout) {
+            ((com.callx.app.chat.ui.ReplyBarLayout) replyBarView).showForReply();   // v1485: retarget while shown = no-op
+        } else {
+            replyBarView.setVisibility(View.VISIBLE);
+        }
         // v1484: received E2E image/video with nothing decodable yet -> decrypt the envelope's ThumbHash OFF the
         // main thread and re-bind (same as 1:1; group used to leave a grey tile). Only if this reply is still active.
         if (galleryItemIndex < 0 && com.callx.app.chat.ui.ReplyPreviewBinder.needsE2eBlurFallback(m, pv)) {

@@ -4344,7 +4344,10 @@ public class MessageBubbleCanvasView extends View {
                 final int vPad = Math.round(V_PADDING_DP * density);
                 if (audioPlaying) {
                     // live row lives in drawDynamicOverlayLayer(); only the footer anchor is recorded here
-                    audioRenderer.drawMicStatic(c);   // v1267: mic disc stays in the cached node -> no per-tick draw
+                    // v1267: voice-note mic disc stays in the cached node -> no per-tick draw.
+                    // v1488 FIX: SONG bubbles have no mic disc (their orange headphone tile is drawn live) - drawing it here
+                    // left a gold mic circle behind the tile whenever the card node was re-recorded while a song played.
+                    if (!audioMusic) audioRenderer.drawMicStatic(c);
                     drawFooter(c, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
                 } else {
                     audioRenderer.draw(c, hPad, vPad);

@@ -110,10 +110,16 @@ public final class ReplyPreviewBinder {
     private static final Cached[] DESC_CACHE = new Cached[DESC_SLOTS];
     private static int descNext = 0;
 
+    private static int mix(int acc, @Nullable Object o) { return acc * 31 + (o == null ? 0 : o.hashCode()); }
+
+    // v1485: no Objects.hash varargs array per call (describe() is hit on arm / release / base64 build).
     private static int fingerprint(@NonNull Message m) {
-        return java.util.Objects.hash(m.type, m.deleted, m.text, m.fileName, m.duration, m.mediaUrl, m.thumbnailUrl,
-                m.imageUrl, m.mediaLocalPath, m.mediaKeyEnc, m.blurHash, m.contactName, m.pollQuestion, m.wave,
-                m.mediaItems == null ? -1 : m.mediaItems.size());
+        int h = 17;
+        h = mix(h, m.type); h = mix(h, m.deleted); h = mix(h, m.text); h = mix(h, m.fileName);
+        h = mix(h, m.duration); h = mix(h, m.mediaUrl); h = mix(h, m.thumbnailUrl); h = mix(h, m.imageUrl);
+        h = mix(h, m.mediaLocalPath); h = mix(h, m.mediaKeyEnc); h = mix(h, m.blurHash);
+        h = mix(h, m.contactName); h = mix(h, m.pollQuestion); h = mix(h, m.wave);
+        return h * 31 + (m.mediaItems == null ? -1 : m.mediaItems.size());
     }
 
     /** Stable colour for a sender (same person -> same colour, every time). */

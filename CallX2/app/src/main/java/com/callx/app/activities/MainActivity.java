@@ -41,6 +41,7 @@ import com.callx.app.profile.UserReelsActivity;
   import android.view.View;
   import android.widget.TextView;
   import android.widget.ImageButton;
+  import android.widget.ImageView;
   import com.bumptech.glide.Glide;
   import de.hdodenhof.circleimageview.CircleImageView;
   import com.callx.app.feed.XActivity;
@@ -136,6 +137,8 @@ public class MainActivity extends AppCompatActivity
     // call (which fires on every toggle/start/stop AND every onResume).
     private View miniPlayerBanner;
     private ImageButton miniPlayerBtnPlay;
+    private ImageView miniPlayerIvBadge;       // v1490
+    private int miniPlayerBadgeMusic = -1;     // v1490: -1 unknown, 0 mic, 1 music note
     private TextView miniPlayerTvName;
     private CircleImageView miniPlayerIvAvatar;
     // PERF: last avatar URL actually loaded into the mini player — skips
@@ -1021,6 +1024,7 @@ public class MainActivity extends AppCompatActivity
         miniPlayerBtnPlay = banner.findViewById(R.id.btn_mini_player_play);
         miniPlayerTvName = banner.findViewById(R.id.tv_mini_player_name);
         miniPlayerIvAvatar = banner.findViewById(R.id.iv_mini_player_avatar);
+        miniPlayerIvBadge = banner.findViewById(R.id.iv_mini_player_badge);
         miniPlayerBtnPlay.setBackground(com.callx.app.ui.DefaultDrawables.borderless(banner.getContext()));
         final View miniClose = banner.findViewById(R.id.btn_mini_player_close);
         if (miniClose != null) miniClose.setBackground(com.callx.app.ui.DefaultDrawables.borderless(banner.getContext()));
@@ -1034,15 +1038,32 @@ public class MainActivity extends AppCompatActivity
         // Tap anywhere else on the strip → reopen the chat this clip came
         // from, same as tapping the return-to-call banner reopens CallActivity.
         banner.setOnClickListener(v -> {
-            String partnerUid = GlobalVoicePlaybackManager.getInstance().getCurrentPartnerUid();
-            if (partnerUid == null || partnerUid.isEmpty()) return;
-            Intent i = new Intent(this, ChatActivity.class);
-            i.putExtra("partnerUid", partnerUid);
-            if (!GlobalVoicePlaybackManager.getInstance().isOutgoing()) {
-                String name = GlobalVoicePlaybackManager.getInstance().getDisplayName();
-                String avatar = GlobalVoicePlaybackManager.getInstance().getAvatarUrl();
-                if (name != null) i.putExtra("partnerName", name);
-                if (avatar != null) i.putExtra("partnerPhoto", avatar);
+            final GlobalVoicePlaybackManager gm = GlobalVoicePlaybackManager.getInstance();
+            final String mid = gm.getCurrentMessageId();
+            final Intent i;
+            if (gm.isGroup()) {
+                // v1489: a clip played inside a GROUP used to do nothing here (partnerUid is null in groups).
+                final String gid = gm.getCurrentChatId();
+                if (gid == null || gid.isEmpty()) return;
+                i = new Intent(this, com.callx.app.group.GroupChatActivity.class);
+                i.putExtra("groupId", gid);
+            } else {
+                final String partnerUid = gm.getCurrentPartnerUid();
+                if (partnerUid == null || partnerUid.isEmpty()) return;
+                i = new Intent(this, ChatActivity.class);
+                i.putExtra("partnerUid", partnerUid);
+                if (!gm.isOutgoing()) {
+                    String name = gm.getDisplayName();
+                    String avatar = gm.getAvatarUrl();
+                    if (name != null) i.putExtra("partnerName", name);
+                    if (avatar != null) i.putExtra("partnerPhoto", avatar);
+                }
+            }
+            // v1489 WhatsApp-style: open the chat AT the playing bubble (scroll + flash), not just the chat.
+            if (mid != null && !mid.isEmpty()) {
+                i.putExtra("jump_msg_id", mid);
+                final long ts = gm.getCurrentMessageTs();
+                if (ts > 0L) i.putExtra("jump_ts", ts);   // v1490: first pager attach is already anchored here (no Room lookup, no 2nd load)
             }
             startActivity(i);
             overridePendingTransition(0, 0);
@@ -1147,8 +1168,15 @@ public class MainActivity extends AppCompatActivity
             miniPlayerBtnPlay.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(this, playingNow ? R.drawable.ic_pause : R.drawable.ic_play));
         }
 
+        // v1490: a SONG shows the music-note badge and its title (was: voice mic + "Voice message" / sender for songs too)
+        final boolean musicNow = mgr.isMusic();
+        if (miniPlayerIvBadge != null && miniPlayerBadgeMusic != (musicNow ? 1 : 0)) {
+            miniPlayerBadgeMusic = musicNow ? 1 : 0;
+            miniPlayerIvBadge.setImageDrawable(com.callx.app.ui.DefaultDrawables.res(this, musicNow ? R.drawable.ic_music_note : R.drawable.ic_mic));
+        }
         String name = mgr.getDisplayName();
-        final String shownName = name != null && !name.isEmpty() ? name : "Voice message";
+        if (musicNow) { final String t = mgr.getTitle(); if (t != null && !t.isEmpty()) name = t; }
+        final String shownName = name != null && !name.isEmpty() ? name : (musicNow ? "Song" : "Voice message");
         if (!shownName.equals(miniPlayerShownName)) { miniPlayerShownName = shownName; miniPlayerTvName.setText(shownName); }   // v1357: skip identical setText (relayout of the label)
 
         // PERF: only touch Glide when the avatar actually changed — a

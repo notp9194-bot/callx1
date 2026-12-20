@@ -571,7 +571,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private volatile boolean lockPendingStart = false;
 
     // ── Reply state ────────────────────────────────────────────────────────
-    private Message replyingTo = null;
+    // v1485: ReplyController (-> ReplyStateManager) is the ONE source of truth for the active reply; this fallback only
+    // exists before setupSwipeToReply() created the controller.
+    private Message replyFallback = null;
+    private Message replyingTo() {
+        return replyController != null ? replyController.getReplyingTo() : replyFallback;
+    }
     // Set right before startReply() when the reply was triggered by a
     // swipe-up gesture on a SPECIFIC image/video inside a multi_media
     // gallery (MediaViewerActivity) — lets the reply-bar preview show that
@@ -1353,9 +1358,62 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         });
     }
 
+    // v1489: "jump_msg_id" (mini-player strip tap): open the chat AT that bubble. Resolved once the first rows are in the adapter,
+    // then the SAME path as tapping a reply quote (indexed hit, else Room cursor -> windowed pager around the message + flash).
+    private String pendingJumpMsgId;
+    private long pendingJumpTs;   // v1490: > 0 -> the FIRST pager attach is anchored on this message (no bottom flash, no 2nd load)
+
+    private void takeJumpExtra(@Nullable Intent it) {
+        if (it == null) return;
+        final String id = it.getStringExtra("jump_msg_id");
+        if (id == null || id.isEmpty()) return;
+        pendingJumpTs = it.getLongExtra("jump_ts", 0L);
+        it.removeExtra("jump_msg_id");
+        it.removeExtra("jump_ts");
+        pendingJumpMsgId = id;
+    }
+
+    private void scheduleJumpWhenLoaded() {
+        if (pendingJumpMsgId == null || pagingAdapter == null || binding == null) return;
+        if (pagingAdapter.getItemCount() > 0) { runPendingJump(); return; }   // v1491: synchronous (no extra frame)
+        final kotlin.jvm.functions.Function0<kotlin.Unit>[] h = new kotlin.jvm.functions.Function0[1];
+        h[0] = () -> {
+            if (pagingAdapter.getItemCount() > 0) {
+                pagingAdapter.removeOnPagesUpdatedListener(h[0]);
+                if (binding != null) runPendingJump();   // v1491: same pass as the diff -> first drawn frame is already on the target
+            }
+            return kotlin.Unit.INSTANCE;
+        };
+        pagingAdapter.addOnPagesUpdatedListener(h[0]);
+    }
+
+    private void runPendingJump() {
+        final String id = pendingJumpMsgId;
+        if (id == null || isFinishing() || isDestroyed() || binding == null || pagingAdapter == null) return;
+        final long ts = pendingJumpTs;
+        pendingJumpMsgId = null;
+        pendingJumpTs = 0L;
+        scrollToEndPending = false;   // the initial "stick to newest" must not undo the jump
+        userTouchedList = true;
+        isUserAtBottom = false;
+        final int inWindowPos = ts > 0L ? pagingAdapter.positionOfMessage(id) : -1;
+        if (inWindowPos >= 0) {
+            // v1491: anchored first attach -> position is known; centred scroll in this very pass + flash (no navigate/IO/post chain)
+            MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
+            MessageHighlightAnimator.scrollCentered(binding.rvMessages, inWindowPos);
+            MessageHighlightAnimator.flashWhenLaidOut(binding.rvMessages, inWindowPos);
+        } else if (ts <= 0L) {
+            navigateToOriginalMsg(id, null);
+        } else {
+            jumpToMessageViaAnchor(id, ts, id);              // v1490: cursor known from the strip -> no Room getMessageById hop
+        }
+    }
+
     private void onDbReady() {
         mark("db ready (onDbReady)");
         if (isFinishing() || isDestroyed()) return;
+        takeJumpExtra(getIntent());
+        scheduleJumpWhenLoaded();
 
         // Flush the Firebase replay before attaching the first Pager. This
         // prevents "Pager first render -> Room write -> Pager refresh" during
@@ -1463,6 +1521,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        final String npu = intent.getStringExtra("partnerUid");
+        if (npu == null || npu.equals(partnerUid)) { takeJumpExtra(intent); scheduleJumpWhenLoaded(); }
         if (intent.getBooleanExtra("show_unblock_joy", false)) {
             binding.getRoot().postDelayed(() -> getBlockController().checkAndShowUnblockJoy(), 600);
         }
@@ -2046,7 +2106,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // currently visible on screen. So the empty-submit here was both
         // redundant AND the root cause of the blank-screen bug — removed.
         // v819: keep the active reply across rotation / process death (tiny snapshot only).
-        com.callx.app.chat.reply.ReplySnapshot.save(outState, replyingTo);
+        com.callx.app.chat.reply.ReplySnapshot.save(outState, replyingTo());
         try {
             super.onSaveInstanceState(outState);
         } catch (Exception e) {
@@ -2265,8 +2325,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // fallback (see its own doc comment), so search gets that for free.
     @Override public void navigateToMessage(String messageId)  { navigateToOriginalMsg(messageId, null); }
     @Override public String getCurrentReplyTargetId() {
-        if (replyingTo == null) return null;
-        return replyingTo.messageId != null ? replyingTo.messageId : replyingTo.id;
+        final Message rt = replyingTo();
+        if (rt == null) return null;
+        return rt.messageId != null ? rt.messageId : rt.id;
     }
 
     @Override
@@ -2285,8 +2346,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         m.senderName = currentName;
         m.timestamp  = System.currentTimeMillis();
         m.status     = "sent";
-        if (replyingTo != null) {
-            ReplyDataMapper.applyReplyFields(m, replyingTo, currentUid);
+        final Message activeReply = replyingTo();
+        if (activeReply != null) {
+            ReplyDataMapper.applyReplyFields(m, activeReply, currentUid);
             // Self-contained quote thumbnail (precomputed off-main at swipe time) — the only way an
             // E2E photo/video quote can render, since its mediaUrl is ciphertext.
             final String rb = replyThumbLoader != null ? replyThumbLoader.get(m.replyToId) : null;
@@ -2386,7 +2448,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     @Override
     public void clearReply() {
-        replyingTo = null;
+        replyFallback = null;
         if (replyThumbLoader != null) replyThumbLoader.cancel();
         if (replyController != null) replyController.cancel();
         // Don't wait for the next keystroke — replyingTo just became null,
@@ -2415,7 +2477,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     @Override
     public void activateReplyDirect(Message m) {
-        replyingTo = m;
+        if (replyController != null) { if (replyController.getReplyingTo() != m) replyController.adopt(m); }
+        else replyFallback = m;
         if (!ensureReplyBarViews()) return;
 
         // Item-specific gallery reply: if the swipe-up happened on a specific
@@ -2438,9 +2501,13 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         : com.callx.app.chat.ui.ReplyPreviewBinder.colorFor(
                                 m.senderId != null ? m.senderId : senderName));
 
-        replyBarView.setAlpha(1f);
-        replyBarView.setTranslationY(0f);
-        replyBarView.setVisibility(View.VISIBLE);
+        if (replyBarView instanceof com.callx.app.chat.ui.ReplyBarLayout) {
+            ((com.callx.app.chat.ui.ReplyBarLayout) replyBarView).showForReply();   // retarget while shown = no-op
+        } else {
+            replyBarView.setAlpha(1f);
+            replyBarView.setTranslationY(0f);
+            replyBarView.setVisibility(View.VISIBLE);
+        }
         // Received E2E media with nothing decodable yet: decrypt the envelope's ThumbHash OFF the main
         // thread, then re-bind the bar with it (only if this reply is still the active one).
         if (itemIndex < 0 && com.callx.app.chat.ui.ReplyPreviewBinder.needsE2eBlurFallback(m, pv)) {
@@ -2453,7 +2520,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             com.callx.app.utils.E2eeDecryptExecutor.execute(m.senderId, () -> {
                 if (com.callx.app.chat.ui.ReplyPreviewBinder.fillE2eBlurThumb(eCtx, eSrc, pv)) {
                     runOnUiThread(() -> {
-                        if (replyingTo != eSrc || isFinishing() || isDestroyed()) return;
+                        if (replyingTo() != eSrc || isFinishing() || isDestroyed()) return;
                         com.callx.app.chat.ui.ReplyPreviewBinder.bind(this, replyBarView, eName, pv, pv.thumbUrl, eAccent);
                     });
                 }
@@ -3587,6 +3654,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     binding.rvMessages.scrollToPosition(pagingAdapter.getItemCount() - 1);
                 }
             }
+            // v1491: strip jump is resolved BEFORE the slide/reveal is armed -> the first drawn frame is already on the bubble.
+            if (pendingJumpMsgId != null && pendingJumpTs > 0L && pagingAdapter.getItemCount() > 0) runPendingJump();
             if (!pagesReadyForReveal[0] && pagingAdapter.getItemCount() > 0) {
                 pagesReadyForReveal[0] = true;
                 startPostponedContentTransition();
@@ -3801,6 +3870,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (pagingMediator != null) return;
         if (pagingAdapter != null && pagingAdapter.getItemCount() > 0) return;
         if (chatId == null || pagingAdapter == null) return;
+        takeJumpExtra(getIntent());
+        if (pendingJumpMsgId != null && pendingJumpTs > 0L) return;   // v1490: seeding would flash the bottom, then jump
         if (!LastMessagesCache.getInstance().has(chatId)) return; // nothing to seed — cold open, no shortcut
         java.util.List<Message> cached = LastMessagesCache.getInstance().get(chatId);
         if (cached.isEmpty()) return;
@@ -3835,6 +3906,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      * in-memory count-cache from the previous fix, which is now removed.
      */
     private void attachFreshBottomAnchoredPager() {
+        takeJumpExtra(getIntent());
+        if (pendingJumpMsgId != null && pendingJumpTs > 0L) {
+            // v1490: opened from the mini-player strip -> the very first generation is the window AROUND the playing bubble.
+            openWindowed = true;
+            openWindowPending = true;
+            openWindowAfterRows = JUMP_WINDOW_AFTER;
+            scrollToEndPending = false;
+            userTouchedList = true;
+            isUserAtBottom = false;
+            attachPagerWithKey(new com.callx.app.db.paging.MessageCursor(pendingJumpTs, pendingJumpMsgId));
+            return;
+        }
         final long boundary = unreadBoundaryTs();
         long unread = unreadHintExtra();
         if (unread < 0L) unread = openRowsAfterBoundary;
@@ -5094,6 +5177,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     private boolean openWindowPending;
     private int openWindowUnread;
     private int pagingInitialLoad() {
+        // v1491: strip/anchor jump -> only the small window around the bubble (never the unread-sized 400-row load)
+        if (openWindowPending && openWindowAfterRows == JUMP_WINDOW_AFTER) return OPEN_WINDOW_BEFORE + JUMP_WINDOW_AFTER;
         long hint = unreadHintExtra();
         if (hint < 0L) hint = openRowsAfterBoundary; // notification / deep link: counted from Room in onDbReady()
         if (hint <= 0L) return PAGING_INITIAL_LOAD;
@@ -5643,7 +5728,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     }
 
     private void jumpToReplyTarget() {
-        Message target = replyingTo;
+        Message target = replyingTo();
         if (target == null) return;
         String id = target.messageId != null ? target.messageId : target.id;
         if (id == null || id.isEmpty()) return;
@@ -8209,6 +8294,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     }
 
 
+    /** v1485: stack height BEFORE the layout change being applied (0 = first layout -> no rise animation). */
+    private int lastStackOldH = 0;
+
     private void anchorScrollIndicatorsToInputStack() {
         final View stack = binding.llFloatingBottomStack;
         final View fab   = binding.fabBackToLatest;
@@ -8244,7 +8332,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             }
             final int wantPad = Math.max(baseLiftPx, stackH + dp(6));
             if (rv != null && rv.getPaddingBottom() != wantPad) {
+                final int oldPad = rv.getPaddingBottom();
                 rv.setPadding(rv.getPaddingLeft(), rv.getPaddingTop(), rv.getPaddingRight(), wantPad);
+                // v1485: grow = list rises WITH the capsule's reveal spring (was: list jumped, capsule followed ~250ms later)
+                if (isUserAtBottom && wantPad > oldPad && !isUserTouchOnMessages && lastStackOldH > 0) {
+                    com.callx.app.chat.ui.InputStackListSync.rise(binding.rvMessages, wantPad - oldPad);
+                }
                 if (isUserAtBottom) scheduleTailSnap(0);   // v1417: keep the newest row clear of the resized stack
             }
             // Strips whose XML bottom margin is the old fixed 76dp/126dp: lift only by the EXTRA height
@@ -8264,7 +8357,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
         stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             // Only the HEIGHT matters; ignore pure position shifts (keyboard open/close).
-            if ((b - t) != (ob - ot)) apply.run();
+            if ((b - t) != (ob - ot)) { lastStackOldH = ob - ot; apply.run(); }
         });
         // Initial pass (the stack may already be laid out when this runs).
         stack.post(apply);

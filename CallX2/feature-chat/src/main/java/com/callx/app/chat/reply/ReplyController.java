@@ -53,6 +53,17 @@ public class ReplyController {
         if (callback != null) callback.onReplyActivated(message);
     }
 
+    /**
+     * v1485: adopt a reply that was activated WITHOUT going through {@link #onSwipeReply} (direct activation paths),
+     * so this controller stays the single source of truth for the active reply. No callback (the caller is already
+     * showing it).
+     */
+    public void adopt(Message message) {
+        if (message == null) return;
+        state = State.ACTIVE;
+        stateManager.setActive(message);
+    }
+
     /** User cancelled reply (X button on reply bar) or it was sent. */
     public void cancel() {
         state = State.IDLE;

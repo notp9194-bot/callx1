@@ -2,4 +2,6 @@
 <resources>
     <!-- v1483: tag key for the "icon already applied" check on tv_reply_bar_text (type icon is now a compound drawable). -->
     <item name="reply_bar_icon_key" type="id"/>
+    <!-- v1485: holds the list "rise" spring on rv_messages (see InputStackListSync). -->
+    <item name="rv_rise_spring" type="id"/>
 </resources>

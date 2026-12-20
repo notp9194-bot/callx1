@@ -36,6 +36,16 @@ public class MediaCache {
     private static final Handler sMain =
             new Handler(Looper.getMainLooper());
 
+    // v1493: songs get their own single low-priority download thread (a big song never holds the 3 shared threads that
+    // images / voice notes need), and pin()/adopt() run on a light single thread instead of queueing behind downloads.
+    private static final java.util.concurrent.ThreadFactory BG_FACTORY = r -> new Thread(() -> {
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); } catch (Throwable ignored) { }
+        r.run();
+    }, "mc-bg");
+    // v1494: 2 threads - one can sit in a long background RESUME of a big song while the other still serves new song downloads.
+    private static final ExecutorService sMusicPool = Executors.newFixedThreadPool(2, BG_FACTORY);
+    private static final ExecutorService sLight = Executors.newSingleThreadExecutor(BG_FACTORY);
+
     // v7 PERF: one physical download per cache identity. Viewer, bubble,
     // preload and manual-download paths can all request the same URL in the
     // same frame; they now join one operation instead of competing for the
@@ -108,6 +118,12 @@ public class MediaCache {
     private static void enqueueDownload(Context ctx, String cacheKeyUrl, String fetchUrl,
                                         byte[] decryptKey, byte[] expectedDigest,
                                         DownloadWaiter waiter) {
+        enqueueDownload(ctx, cacheKeyUrl, fetchUrl, decryptKey, expectedDigest, waiter, false);
+    }
+
+    private static void enqueueDownload(Context ctx, String cacheKeyUrl, String fetchUrl,
+                                        byte[] decryptKey, byte[] expectedDigest,
+                                        DownloadWaiter waiter, boolean music) {
         final String identity = downloadIdentity(cacheKeyUrl, decryptKey, expectedDigest);
         boolean start = false;
         synchronized (sDownloadLock) {
@@ -121,7 +137,7 @@ public class MediaCache {
         }
         if (!start) return;
 
-        sPool.execute(() -> {
+        (music ? sMusicPool : sPool).execute(() -> {
             File result = null;
             try {
                 result = downloadWithProgress(ctx, cacheKeyUrl, fetchUrl, decryptKey,
@@ -510,6 +526,87 @@ public class MediaCache {
                     if (cb != null) cb.onError(reason);
                 });
             }
+        });
+    }
+
+    /** v1493: background song download (any key / none) on the dedicated low-priority song thread. */
+    public static void getMusic(Context ctx, String url, byte[] decryptKey, Callback cb) {
+        if (ctx == null || url == null || url.isEmpty()) {
+            if (cb != null) cb.onError("Invalid URL");
+            return;
+        }
+        final File cached = cacheFileFor(ctx, url);
+        if (cached != null && cached.exists() && cached.length() > 0) {
+            if (cb != null) sMain.post(() -> cb.onReady(cached));
+            return;
+        }
+        enqueueDownload(ctx, url, url, decryptKey, null, new DownloadWaiter() {
+            @Override public boolean wantsProgress() { return false; }
+            @Override public void onProgress(int percent) {}
+            @Override public void onPartial(android.graphics.Bitmap partial) {}
+            @Override public void onReady(File result) { sMain.post(() -> { if (cb != null) cb.onReady(result); }); }
+            @Override public void onError(String reason) { sMain.post(() -> { if (cb != null) cb.onError(reason); }); }
+        }, true);
+    }
+
+    /** v1494: deletes a song tee temp file together with its bitmap sidecar. */
+    public static void deleteSongTee(File tmp) {
+        if (tmp == null) return;
+        tmp.delete();
+        SongTee.mapFileFor(tmp).delete();
+    }
+
+    /** v1494: long-running song work (background resume of a partial song) - never on the shared 4-thread AppBgExecutor. */
+    public static void runSong(Runnable task) {
+        if (task == null) return;
+        try { sMusicPool.execute(task); } catch (Throwable ignored) { }
+    }
+
+    /**
+     * v1494: removes orphaned song tee files ({@code songtee_*.tmp} + their {@code .map} bitmaps in the app cache root)
+     * that were not touched for 24 h - left behind by an app kill or a failed resume. A file that is still being written
+     * has a fresh timestamp and is never touched. At most once per 6 h per process; runs on the light thread.
+     */
+    private static volatile long sLastSweepAt = 0L;
+    private static void sweepSongTmp(Context ctx) {
+        final long nowMs = android.os.SystemClock.elapsedRealtime();
+        if (sLastSweepAt != 0L && nowMs - sLastSweepAt < 6L * 3600_000L) return;
+        sLastSweepAt = nowMs;
+        final Context app = ctx.getApplicationContext();
+        sLight.execute(() -> {
+            try {
+                final File root = app.getCacheDir();
+                final File[] list = root == null ? null : root.listFiles((d, n) -> n.startsWith("songtee_"));
+                if (list == null) return;
+                final long cutoff = System.currentTimeMillis() - 24L * 3600_000L;
+                for (File f : list) if (f.lastModified() < cutoff) f.delete();
+            } catch (Throwable ignored) { }
+        });
+    }
+
+    /**
+     * v1493: hands a COMPLETE plaintext temp file to the cache by rename (same filesystem) instead of copying every byte
+     * again; falls back to {@link #put} when the rename is refused. {@code onDone} runs on the light thread either way.
+     */
+    public static void adopt(Context ctx, String url, File src, Runnable onDone) {
+        if (ctx == null || url == null || url.isEmpty() || src == null || !src.exists()) {
+            if (onDone != null) onDone.run();
+            return;
+        }
+        final Context app = ctx.getApplicationContext();
+        sLight.execute(() -> {
+            boolean moved = false;
+            try {
+                if (!src.exists()) { if (onDone != null) onDone.run(); return; }   // another pass already adopted it - never delete its result
+                evictIfNeeded(app);
+                final File out = cacheFileFor(app, url);
+                if (out != null && src.length() > 0) {
+                    if (out.exists()) out.delete();
+                    moved = src.renameTo(out);
+                }
+            } catch (Throwable ignored) { }
+            if (moved) { if (onDone != null) { try { onDone.run(); } catch (Throwable ignored) { } } }
+            else put(app, url, android.net.Uri.fromFile(src), onDone);   // copy fallback; onDone runs after it
         });
     }
 
@@ -986,19 +1083,72 @@ public class MediaCache {
         }
     }
 
+    // v1492: songs the user played are "pinned": eviction removes every unpinned file (oldest first) before it ever
+    // touches a pinned one, and a play refreshes the file's timestamp (real LRU, was write-time FIFO).
+    private static final java.util.Set<String> sPins = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());   // newKeySet() needs API 24
+    private static volatile boolean sPinsLoaded;
+    private static final int MAX_PINS = 400;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> sPinTouchedAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void loadPins(Context ctx) {
+        if (sPinsLoaded) return;
+        synchronized (sPins) {
+            if (sPinsLoaded) return;
+            try {
+                java.util.Set<String> s = ctx.getApplicationContext()
+                        .getSharedPreferences("media_cache_pins", Context.MODE_PRIVATE).getStringSet("n", null);
+                if (s != null) sPins.addAll(s);
+            } catch (Throwable ignored) { }
+            sPinsLoaded = true;
+        }
+    }
+
+    /** Off-thread, idempotent, cheap. Call when a song is played or fully cached. */
+    public static void pin(Context ctx, String url) {
+        if (ctx == null || url == null || url.isEmpty()) return;
+        final long now = android.os.SystemClock.elapsedRealtime();
+        final Long last = sPinTouchedAt.get(url);
+        if (last != null && now - last < 300_000L) return;   // touched in the last 5 min: nothing to do
+        if (sPinTouchedAt.size() > 300) sPinTouchedAt.clear();
+        sPinTouchedAt.put(url, now);
+        final Context app = ctx.getApplicationContext();
+        sLight.execute(() -> {
+            try {
+                File f = lookupFileFor(app, url);
+                if (f == null || f.length() <= 0) return;
+                f.setLastModified(System.currentTimeMillis());
+                loadPins(app);
+                if (sPins.size() < MAX_PINS && sPins.add(f.getName())) {
+                    app.getSharedPreferences("media_cache_pins", Context.MODE_PRIVATE).edit()
+                            .putStringSet("n", new java.util.HashSet<>(sPins)).apply();
+                }
+            } catch (Throwable ignored) { }
+        });
+    }
+
     // v1255 PERF: evictIfNeeded() used to list + stat the whole cache dir before EVERY download (voice note, song,
     // image...). Now at most once per 20 s; the 200 MB cap is soft anyway.
     private static volatile long sLastEvictCheckAt = 0L;
     private static void evictIfNeeded(Context ctx) {
+        sweepSongTmp(ctx);   // v1494: own 6 h throttle
         final long nowMs = android.os.SystemClock.elapsedRealtime();
         if (nowMs - sLastEvictCheckAt < 20_000L) return;
         sLastEvictCheckAt = nowMs;
-        if (getCacheSizeBytes(ctx) < MAX_CACHE) return;
         File dir = cacheDir(ctx);
         if (dir == null) return;
-        File[] files = dir.listFiles();
+        File[] files = dir.listFiles();   // v1493: ONE listing for the size check and the eviction (was two)
         if (files == null) return;
-        java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        long total = 0;
+        for (File f : files) total += f.length();
+        if (total < MAX_CACHE) return;
+        loadPins(ctx);
+        java.util.Arrays.sort(files, (a, b) -> {
+            final boolean pa = sPins.contains(a.getName()), pb = sPins.contains(b.getName());
+            if (pa != pb) return pa ? 1 : -1;   // v1492: pinned songs go last
+            return Long.compare(a.lastModified(), b.lastModified());
+        });
         long freed = 0;
         long target = MAX_CACHE / 4;
         for (File f : files) {

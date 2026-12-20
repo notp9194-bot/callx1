@@ -37,6 +37,7 @@
             app:civ_border_width="0dp"/>
 
         <ImageView
+            android:id="@+id/iv_mini_player_badge"
             android:layout_width="16dp"
             android:layout_height="16dp"
             android:layout_gravity="bottom|end"

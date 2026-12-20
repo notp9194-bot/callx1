@@ -60,6 +60,21 @@ public class MessageHighlightAnimator {
     }
 
     /**
+     * v1491: strip/jump landing like WhatsApp - the target bubble sits in the upper third (not glued to the top edge).
+     * Synchronous: only records the pending scroll position, applied by the very next layout pass.
+     */
+    public static void scrollCentered(@NonNull RecyclerView rv, int position) {
+        if (position < 0 || rv.getLayoutManager() == null) return;
+        if (rv.getLayoutManager() instanceof LinearLayoutManager) {
+            int h = rv.getHeight();
+            if (h <= 0) h = rv.getResources().getDisplayMetrics().heightPixels / 2;   // not laid out yet (cold open)
+            ((LinearLayoutManager) rv.getLayoutManager()).scrollToPositionWithOffset(position, h / 3);
+        } else {
+            rv.scrollToPosition(position);
+        }
+    }
+
+    /**
      * Flashes the jumped-to row so it's unmistakable which message the user
      * landed on. Targets ll_bubble (the actual message bubble container)
      * when present so the pulse hugs the bubble shape instead of the whole
