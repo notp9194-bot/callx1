@@ -2,11 +2,11 @@ package com.callx.app.conversation.canvas;
 
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
-import android.graphics.CornerPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 
 import androidx.annotation.NonNull;
@@ -69,23 +69,22 @@ final class BubbleTailDrawable extends Drawable {
 
     private void buildTail(float tw, float th, float overlap) {
         // Built in received orientation (tail LEFT of the body, origin = body top-left);
-        // for sent every x is mirrored by k = -1 directly (no Matrix object needed).
+        // for sent every x is mirrored by k = -1 and the arc angles are mirrored too.
         final float k = sent ? -1f : 1f;
-        final Path raw = new Path();
-        raw.moveTo(-tw * k, 0f);                   // tip
-        raw.lineTo(overlap * k, 0f);               // along the top edge, into the body
-        raw.lineTo(overlap * k, th);
-        raw.lineTo(0f, th);                        // down the body's side edge
-        // v1325: straight slanted edge back to the tip (WhatsApp-style filled triangle). The v1323 curve hugged
-        // the body edge and rendered as a thin curved horn.
-        raw.lineTo(-tw * k, 0f);
-        raw.close();
-        // Bake a slightly rounded tip once (a path effect at draw time would be CPU work per frame).
-        final Paint bake = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bake.setStyle(Paint.Style.FILL);
-        bake.setPathEffect(new CornerPathEffect(overlap * 1.8f));   // v1326: ~1.8dp tip (overlap == 1dp)
+        // v1505: true 1dp-radius circular tip (overlap == 1dp), baked once into the path.
+        final float r = 1f * overlap;
+        final float slantDeg = (float) Math.toDegrees(Math.atan2(th, tw));   // tip angle
+        final float inset = r / (float) Math.tan(Math.toRadians(slantDeg / 2f));
+        final float cx = (-tw + inset) * k;        // circle touching both tip edges
+        final float startDeg = sent ? 90f - slantDeg : 90f + slantDeg;
+        final float sweepDeg = (180f - slantDeg) * k;
         tailPath.reset();
-        bake.getFillPath(raw, tailPath);
+        tailPath.moveTo(overlap * k, 0f);          // top edge, inside the body
+        tailPath.lineTo(overlap * k, th);
+        tailPath.lineTo(0f, th);                   // down the body's side edge
+        // arcTo draws the straight slanted edge up to the arc, then the rounded tip.
+        tailPath.arcTo(new RectF(cx - r, 0f, cx + r, 2f * r), startDeg, sweepDeg);
+        tailPath.close();                          // back along the top edge
 
         // Fuse the squared corner into the tail path once (r is fixed per density).
         final Path square = new Path();

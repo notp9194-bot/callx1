@@ -91,6 +91,7 @@ final class AudioRenderer {
     private final Paint loopPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private int loopColor = 0;   // v1349 PERF: setColor only when the effective colour changed
+    private final Paint loopBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);   // v1503: disc behind the icon (on / pressed)
 
     // Hard-coded (like PlayGlyph) = no PathParser / string parse on first bind. Absolute form of the two subpaths of ic_preview_loop.xml.
     private static android.graphics.Path buildLoopPath() {
@@ -106,13 +107,21 @@ final class AudioRenderer {
 
     private void drawLoopIcon(Canvas canvas) {
         final android.graphics.RectF r = host.audioLoopRect;
-        // on = the bubble's accent (same colour as the played waveform / seek fill); off = dimmed text colour
-        final int c = host.audioLoop ? (host.audioWaveformPlayedPaint.getColor() | 0xFF000000)
-                : ((host.audioDurPaint.getColor() & 0x00FFFFFF) | (110 << 24));
+        final boolean on = host.audioLoop;
+        final int accent = host.audioWaveformPlayedPaint.getColor() | 0xFF000000;
+        // v1503: on = the bubble's accent + a soft accent disc (clearly "active"); off = text colour at ~60% (was ~43%)
+        final int c = on ? accent : ((host.audioDurPaint.getColor() & 0x00FFFFFF) | (153 << 24));
+        if (on || host.audioLoopPressed) {
+            loopBgPaint.setColor(on ? accent : (host.audioDurPaint.getColor() | 0xFF000000));
+            loopBgPaint.setAlpha(on ? (host.audioLoopPressed ? 90 : 46) : 40);
+            canvas.drawCircle(r.centerX(), r.centerY(), r.width() * 0.62f, loopBgPaint);
+        }
         if (c != loopColor) { loopColor = c; loopPaint.setColor(c); }
-        final float s = r.width() / 24f;
+        // v1503: the artwork spans 16 x 17 units of its 24-unit box (x 4..20, y 2.5..19.5, centre 12 / 11): scale by THAT, so
+        // audioLoopRect's width is the real glyph width (was 16dp box -> ~11dp drawn).
+        final float s = r.width() / 16f;
         final int save = canvas.save();
-        canvas.translate(r.left, r.centerY() - 12f * s);
+        canvas.translate(r.centerX() - 12f * s, r.centerY() - 11f * s);
         canvas.scale(s, s);
         canvas.drawPath(LOOP_PATH, loopPaint);
         canvas.restoreToCount(save);
@@ -370,7 +379,8 @@ final class AudioRenderer {
         tp.setAlpha(190);
         final float ty = host.audioLineBaseY;   // v1262 PERF: precomputed at layout
         final boolean showSize = host.audioNeedsDownload && host.audioSizeLabel != null;
-        final boolean narrow = host.audioDlPct >= 0 || host.audioPlaying || showSize;   // slot on the right is in use
+        final boolean loopShown = host.audioDlPct < 0 && !host.audioLoopRect.isEmpty();   // v1503: loop icon exists in every state
+        final boolean narrow = host.audioDlPct >= 0 || host.audioPlaying || showSize || loopShown;   // slot on the right is in use
         final String title = narrow ? host.audioTitleDrawNarrow : host.audioTitleDraw;
         if (!title.isEmpty()) canvas.drawText(title, host.audioBtnRect.left, ty, tp);
         final float slotR = host.audioSpeedRect.right;
@@ -379,11 +389,11 @@ final class AudioRenderer {
             canvas.drawText(pctText(host.audioDlPct), slotR, ty, host.audioDurPaint);   // tapped song still downloading
         } else if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) {
             drawSpeedPill(canvas);
-            drawLoopIcon(canvas);   // v1349
         } else if (showSize) {
             host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
             canvas.drawText(host.audioSizeLabel, slotR, ty, host.audioDurPaint);
         }
+        if (loopShown) drawLoopIcon(canvas);   // v1349/v1503: idle, paused and playing
     }
 
     // ── v1267 VOICE NOTE: static mic disc (baked once per size+colours -> ONE drawBitmap, no vector inflate, no Path per draw) ──
@@ -604,6 +614,7 @@ final class AudioRenderer {
             host.audioDurPaint.setTextAlign(Paint.Align.LEFT);
             canvas.drawText(label, host.audioWaveformRect.left, host.audioLineBaseY, host.audioDurPaint);   // v1262 PERF: baseline precomputed
         }
-        if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) { drawSpeedPill(canvas); drawLoopIcon(canvas); }   // v1354: voice loop icon
+        if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) drawSpeedPill(canvas);
+        if (host.audioDlPct < 0 && !host.audioLoopRect.isEmpty()) drawLoopIcon(canvas);   // v1354/v1503: voice loop icon in every state
     }
 }

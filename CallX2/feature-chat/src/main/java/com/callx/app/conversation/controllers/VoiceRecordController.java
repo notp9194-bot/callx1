@@ -368,7 +368,7 @@ public final class VoiceRecordController {
                     rb.waveformPreview.setProgress(progress0to1);
                 }
                 @Override public void onPlaybackFinished() {
-                    rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play);
+                    rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play_preview);
                     rb.waveformPreview.setProgress(0f);
                     previewPlayer.seekTo(0f);
                 }
@@ -666,7 +666,7 @@ public final class VoiceRecordController {
         rb.tvPreviewTimer.setText(formatTimer(snapMs));
         rb.waveformPreview.setTotalDurationMs((int) snapMs);
         rb.waveformPreview.setDraggable(false);   // enabled once the preview player is prepared
-        rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play);
+        rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play_preview);
         previewPlayer.setLoopEnabled(false);
         setLoopButtonUi(rb, false);
         rb.llRecordTopLive.setVisibility(View.GONE);
@@ -735,7 +735,7 @@ public final class VoiceRecordController {
         if (!previewPlayer.isPrepared()) return;
         if (previewPlayer.isPlaying()) {
             previewPlayer.pause();
-            rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play);
+            rb.btnPreviewPlaypause.setImageResource(R.drawable.ic_play_preview);
         } else {
             // Restart from the beginning once playback has run to the end.
             if (rb.waveformPreview.getProgress() >= 0.999f) previewPlayer.seekTo(0f);

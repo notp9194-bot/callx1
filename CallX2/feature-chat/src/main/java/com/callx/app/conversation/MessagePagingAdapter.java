@@ -3583,6 +3583,15 @@ public class MessagePagingAdapter
     // Feature 4: Voice speed. v1238: sticky across clips (last chosen speed is kept, WhatsApp-style).
     private float currentPlaybackSpeed = 1.0f;
     private String loopMid = null;   // v1349: message id of the song currently set to loop (per clip; null = none)
+    private java.lang.ref.WeakReference<VH> loopHolder;   // v1503: holder that last showed the loop icon (to clear it when the loop moves)
+
+    /** v1503: the loop icon is now visible while idle, so when loopMid moves to another clip the old bubble must drop it too. */
+    private void clearLoopIconOf(@Nullable String oldMid) {
+        final java.lang.ref.WeakReference<VH> r = loopHolder;
+        final VH o = r != null ? r.get() : null;
+        if (o == null || oldMid == null || o.canvasView == null || o.boundMessage == null) return;
+        if (oldMid.equals(midOf(o.boundMessage))) o.canvasView.setAudioLoop(false);
+    }
 
     private static String speedLabelFor(float s) {
         return (s == 0.5f) ? "0.5\u00D7" : (s == 1.0f) ? "1\u00D7" : (s == 1.5f) ? "1.5\u00D7" : "2\u00D7";
@@ -8372,7 +8381,9 @@ public class MessagePagingAdapter
                 if (mid == null) return;
                 com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_LOOP_TOGGLE);
                 final boolean on = !java.util.Objects.equals(loopMid, mid);
+                if (on && loopMid != null) clearLoopIconOf(loopMid);   // v1503: loop moves to this clip
                 loopMid = on ? mid : null;
+                loopHolder = new java.lang.ref.WeakReference<>(h);
                 if (isPlayingHolder(h)) { try { player.setLooping(on); } catch (Exception ignored) {} }
                 if (h.canvasView != null) h.canvasView.setAudioLoop(on);
             }
@@ -10185,6 +10196,8 @@ public class MessagePagingAdapter
             // (reaction / tick / payload rebind), put icon + speed pill + progress back instead of showing idle
             // while the sound keeps going.
             final String bindMid = midOf(m);
+            cv.setAudioLoop(bindMid != null && bindMid.equals(loopMid));   // v1503: the loop icon is visible idle too -> a (re)bound bubble shows its real state
+            if (bindMid != null && bindMid.equals(loopMid)) loopHolder = new java.lang.ref.WeakReference<>(h);
             if (player == null && bindMid != null) {   // v1347: chat re-opened while this song still plays in the app-wide player -> take it over
                 final GlobalVoicePlaybackManager gm0 = GlobalVoicePlaybackManager.getInstance();
                 if (gm0.hasActiveMessage() && gm0.isActiveMessage(bindMid)) adoptGlobalPlayer(h, m, h.getAdapterPosition());
@@ -13875,7 +13888,7 @@ public class MessagePagingAdapter
                 final VH pv = (playingVH != null && java.util.Objects.equals(playingMid, __voiceMid)) ? playingVH : null;   // v1347
                 if (pv != null && pv.btnAudioSpeed != null) pv.btnAudioSpeed.setText(speedLbl);
                 if (pv != null && pv.canvasView != null) { pv.canvasView.setVoiceSpeedLabel(speedLbl); pv.canvasView.setAudioSpeedLabel(speedLbl); }
-                if (loopMid != null && !loopMid.equals(__voiceMid)) loopMid = null;   // v1349: a different clip started -> loop was per clip
+                if (loopMid != null && !loopMid.equals(__voiceMid)) { clearLoopIconOf(loopMid); loopMid = null; }   // v1349/v1503: a different clip started -> loop was per clip (old bubble drops its icon)
                 final boolean __loop = java.util.Objects.equals(loopMid, __voiceMid);   // v1349 (also covers kept/prepared-ahead players: prep body always runs)
                 try { mp.setLooping(__loop); } catch (Exception ignored) {}
                 if (pv != null && pv.canvasView != null) pv.canvasView.setAudioLoop(__loop);

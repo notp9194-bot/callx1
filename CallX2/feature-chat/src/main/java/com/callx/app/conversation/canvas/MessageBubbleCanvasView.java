@@ -2845,6 +2845,8 @@ public class MessageBubbleCanvasView extends View {
     boolean audioLoop = false;                         // v1349: song loop on (icon drawn only while playing)
     final RectF audioLoopRect = new RectF();          // v1349: loop icon, left of the speed pill (song row only)
     final RectF audioLoopHitRect = new RectF();      // forgiving tap target around the pill
+    boolean audioLoopPressed = false;                  // v1503: finger is down on the loop button (pressed disc)
+    private boolean audioLoopTouch = false;            // v1503: the current gesture STARTED inside audioLoopHitRect
     String audioElapsedText = ""; // "m:ss" while playing; empty when idle (mirrors legacy tv_audio_dur, which never shows a total duration upfront)
     final Paint audioBtnBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Paint audioBtnIconPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -5913,7 +5915,6 @@ public class MessageBubbleCanvasView extends View {
         }
         if (!playing) this.audioBuffering = false;   // v1257
         if (this.audioPlaying == playing) return;
-        if (!playing) this.audioLoop = false;        // v1349: re-synced by the adapter on the next start / rebind
         this.audioPlaying = playing;
         overlayDirty = true;
         if (trySwapCardFast()) return;   // v894: flip re-records only the audio card child node
@@ -6101,12 +6102,27 @@ public class MessageBubbleCanvasView extends View {
     public void setAudioLoop(boolean on) {
         if (on == audioLoop) return;
         audioLoop = on;
-        if (isAudio && audioPlaying && !audioLoopRect.isEmpty()) {
-            // v1349 PERF: repaint only the 16dp icon (+AA pad), not the whole row
-            final float pad = 2f * density;
+        invalidateLoopArea();
+    }
+
+    /** v1503: pressed disc on the loop button while the finger is down. */
+    private void setLoopPressed(boolean p) {
+        if (audioLoopPressed == p) return;
+        audioLoopPressed = p;
+        invalidateLoopArea();
+    }
+
+    /** v1503: the loop icon now exists in idle / paused rows too (they live in the cached node -> normal row invalidate);
+     *  while playing only the icon + its disc is repainted (live overlay row). */
+    private void invalidateLoopArea() {
+        if (!isAudio || audioLoopRect.isEmpty()) return;
+        if (audioPlaying) {
+            final float pad = 8f * density;   // disc is larger than the glyph
             audioDirtyRect.set((int) (audioLoopRect.left - pad), (int) (audioLoopRect.top - pad),
                     (int) Math.ceil(audioLoopRect.right + pad), (int) Math.ceil(audioLoopRect.bottom + pad));
             tickInvalidate(audioDirtyRect);
+        } else {
+            invalidateAudioRow();
         }
     }
 
@@ -6146,7 +6162,6 @@ public class MessageBubbleCanvasView extends View {
         final boolean audioStateWasSet = audioPlaying || audioProgress != 0f || !audioElapsedText.isEmpty() || audioDlPct >= 0;
         this.audioDlPct = -1;
         this.audioBuffering = false;   // v1257
-        this.audioLoop = false;        // v1349
         this.audioPlaying = false;
         this.audioProgress = 0f;
         this.audioElapsedText = "";
@@ -10548,14 +10563,19 @@ public class MessageBubbleCanvasView extends View {
                     + expiryReserveWidth();
             final float slotRight = right - footerBlockW - 6f * density;
             audioSpeedRect.set(slotRight - pillW, titleCy - pillH / 2f, slotRight, titleCy + pillH / 2f);
-            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
-                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
-            // v1349: loop icon (16dp) just left of the pill, same title line -> row/bubble height unchanged
-            audioLoopRect.set(audioSpeedRect.left - 4f * density - 16f * density, titleCy - 8f * density,
-                    audioSpeedRect.left - 4f * density, titleCy + 8f * density);
-            // v1349: 40dp-wide tap target, ends exactly where the speed pill's hit rect begins (no overlap)
-            audioLoopHitRect.set(audioLoopRect.right - 2f * density - 40f * density, titleCy - 16f * density,
-                    audioLoopRect.right - 2f * density, titleCy + 16f * density);
+            audioSpeedHitRect.set(audioSpeedRect.left - 2f * density, audioSpeedRect.top - 4f * density,
+                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);   // v1503: left margin 6 -> 2dp (the loop button owns that strip)
+            // v1503: loop glyph 18dp (was 16dp box = ~11dp visible: the artwork fills 16 of 24 units - the draw now scales by the artwork).
+            // Row / bubble height unchanged.
+            final float loopW = 18f * density, loopH = loopW * 17f / 16f;
+            final float loopR = audioSpeedRect.left - 3f * density;
+            audioLoopRect.set(loopR - loopW, titleCy - loopH / 2f, loopR, titleCy + loopH / 2f);
+            // v1503: tap target 44dp wide, ends exactly where the speed pill's hit rect begins (no overlap). Top reaches 6dp into the
+            // seekbar hit (the loop wins that strip on DOWN, see onTouchEvent), bottom stops at the bubble edge -> ~28dp tall.
+            final float loopHitR = audioSpeedRect.left - 2f * density;
+            audioLoopHitRect.set(Math.max(loopHitR - 44f * density, audioWaveformRect.left),
+                    Math.max(titleCy - 20f * density, audioWaveformRect.bottom - 6f * density),
+                    loopHitR, Math.min(titleCy + 20f * density, bubbleRect.bottom));
             audioFooterBaseY = titleCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
             final TextPaint tpL = audioTitlePaint();
             audioLineBaseY = audioSpeedRect.centerY() - (tpL.ascent() + tpL.descent()) / 2f;   // v1262 PERF: was per draw
@@ -10614,15 +10634,20 @@ public class MessageBubbleCanvasView extends View {
                     + expiryReserveWidth();
             final float slotRight = right - footerBlockW - 6f * density;
             audioSpeedRect.set(slotRight - pillW, lineCy - pillH / 2f, slotRight, lineCy + pillH / 2f);
-            audioSpeedHitRect.set(audioSpeedRect.left - 6f * density, audioSpeedRect.top - 4f * density,
-                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);
-            // v1354: voice notes get the SAME loop icon, on the bottom line just left of the speed pill (line height unchanged)
-            audioLoopRect.set(audioSpeedRect.left - 4f * density - 14f * density, lineCy - 7f * density,
-                    audioSpeedRect.left - 4f * density, lineCy + 7f * density);
-            audioLoopHitRect.set(audioLoopRect.right - 2f * density - 40f * density, lineCy - 10f * density,
-                    audioLoopRect.right - 2f * density, lineCy + 12f * density);
-            // v1355: not enough room (long footer / expiry badge) next to the elapsed label -> hide the icon instead of overlapping it
-            if (audioLoopRect.left < audioWaveformRect.left + 36f * density) { audioLoopRect.setEmpty(); audioLoopHitRect.setEmpty(); }
+            audioSpeedHitRect.set(audioSpeedRect.left - 2f * density, audioSpeedRect.top - 4f * density,
+                    audioSpeedRect.right + 4f * density, audioSpeedRect.bottom + 6f * density);   // v1503: left margin 6 -> 2dp
+            // v1354/v1503: voice notes get the SAME loop icon (16dp glyph, was 14dp box), bottom line just left of the speed pill
+            final float loopW = 16f * density, loopH = loopW * 17f / 16f;
+            final float loopR = audioSpeedRect.left - 3f * density;
+            audioLoopRect.set(loopR - loopW, lineCy - loopH / 2f, loopR, lineCy + loopH / 2f);
+            // v1503: 44dp wide; the line is only 14dp tall, so the target also reaches 6dp up into the waveform's bottom edge
+            // (the loop wins that strip on DOWN) and down to the bubble edge -> ~27dp tall.
+            final float loopHitR = audioSpeedRect.left - 2f * density;
+            audioLoopHitRect.set(Math.max(loopHitR - 44f * density, audioWaveformRect.left),
+                    audioWaveformRect.bottom - 6f * density,
+                    loopHitR, Math.min(lineCy + 20f * density, bubbleRect.bottom));
+            // v1355/v1503: hide only when even the elapsed label ("m:ss") has no room left (was: 36dp reserve -> vanished in many bubbles)
+            if (audioLoopRect.left < audioWaveformRect.left + 28f * density) { audioLoopRect.setEmpty(); audioLoopHitRect.setEmpty(); }
             audioFooterBaseY = lineCy - (footerPaint.ascent() + footerPaint.descent()) / 2f;
             audioLineBaseY = lineCy - (audioDurPaint.ascent() + audioDurPaint.descent()) / 2f;   // v1262 PERF: was per draw
         }
@@ -13028,7 +13053,7 @@ public class MessageBubbleCanvasView extends View {
             info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
                     com.callx.app.chat.R.id.btn_quick_forward, "Forward"));
         }
-        if (isAudio && audioPlaying) {   // v1352: TalkBack loop toggle (icon is canvas-drawn, not a View)
+        if (isAudio && !audioLoopRect.isEmpty() && audioDlPct < 0) {   // v1352/v1503: TalkBack loop toggle (icon is canvas-drawn, not a View; idle too)
             info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
                     A11Y_ACTION_LOOP, audioLoop ? "Loop off" : "Loop on"));
         }
@@ -13043,7 +13068,7 @@ public class MessageBubbleCanvasView extends View {
             if (clickListener != null) clickListener.onForwardClick();
             return true;
         }
-        if (action == A11Y_ACTION_LOOP && isAudio && audioPlaying) {
+        if (action == A11Y_ACTION_LOOP && isAudio && !audioLoopRect.isEmpty() && audioDlPct < 0) {
             if (clickListener != null) clickListener.onAudioLoopClick();
             return true;
         }
@@ -13143,6 +13168,30 @@ public class MessageBubbleCanvasView extends View {
         }
         if (isAudio) {
             int action = event.getActionMasked();
+            // v1503: LOOP button. The gesture must START inside the target (a drag that merely ends there no longer toggles it), it is
+            // checked before the seekbar / waveform scrub (their hit areas overlap its top strip), shows a pressed disc, and works
+            // idle / paused / playing alike.
+            if (!audioLoopHitRect.isEmpty() && audioDlPct < 0) {
+                final float lx = event.getX(), ly = event.getY();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    audioLoopTouch = audioLoopHitRect.contains(lx, ly);
+                    if (audioLoopTouch) { cancelPendingLongPress(event); setLoopPressed(true); return true; }
+                } else if (audioLoopTouch) {
+                    final boolean inside = audioLoopHitRect.contains(lx, ly);
+                    if (action == MotionEvent.ACTION_MOVE) {
+                        if (!inside) { audioLoopTouch = false; setLoopPressed(false); }
+                        return true;
+                    }
+                    audioLoopTouch = false;
+                    setLoopPressed(false);
+                    if (action == MotionEvent.ACTION_UP && inside) {
+                        cancelPendingLongPress(event);
+                        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                        if (clickListener != null) clickListener.onAudioLoopClick();
+                    }
+                    return true;
+                }
+            } else if (audioLoopTouch) { audioLoopTouch = false; setLoopPressed(false); }
             // v1271 PERF (#1): prepare the clip the moment the finger lands on the play zone (not consumed) - the player is
             // already prepared by the time ACTION_UP delivers the tap.
             // v1277: the adapter now delays that prepare ~50 ms; a drag past touch slop / CANCEL / UP cancels it, so a
@@ -13194,12 +13243,6 @@ public class MessageBubbleCanvasView extends View {
                         return true;
                     }
                 }
-            }
-            if (audioPlaying && action == MotionEvent.ACTION_UP && audioLoopHitRect.contains(event.getX(), event.getY())) {
-                cancelPendingLongPress(event);   // v1349/v1354: loop toggle (song + voice rows)
-                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);   // v1349
-                if (clickListener != null) clickListener.onAudioLoopClick();
-                return true;
             }
             if (audioPlaying && action == MotionEvent.ACTION_UP && audioSpeedHitRect.contains(event.getX(), event.getY())) {
                 cancelPendingLongPress(event);   // v1238: speed pill (checked first: its hit rect overlaps the row's right edge)
