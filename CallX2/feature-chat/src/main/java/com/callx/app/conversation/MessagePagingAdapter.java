@@ -847,6 +847,15 @@ public class MessagePagingAdapter
             }
             if (sRecentA == null || ts >= sRecentA.ts) { sRecentB = sRecentA; sRecentA = new RecentAudio(url, ts, music); }
             else if (sRecentB == null || ts >= sRecentB.ts) sRecentB = new RecentAudio(url, ts, music);
+            else return;
+        }
+        if (music) warmSongHead(ctx, url, true);   // v1499: newest received songs -> first 512 KB ready before the tap (Wi-Fi only)
+    }
+
+    /** v1500: true when {@code url} is one of the newest two received audio urls (the ones most likely to be tapped next). Any thread. */
+    private static boolean isRecentAudioUrl(@NonNull String url) {
+        synchronized (RECENT_AUDIO_LOCK) {
+            return (sRecentA != null && url.equals(sRecentA.url)) || (sRecentB != null && url.equals(sRecentB.url));
         }
     }
 
@@ -1008,6 +1017,206 @@ public class MessagePagingAdapter
     private static com.callx.app.conversation.canvas.MessageBubbleCanvasView fileViewFor(FileDownload d, String url) {
         final VH h = d.holder;
         return h != null && h.boundMessage != null && url.equals(h.boundMessage.mediaUrl) ? h.canvasView : null;
+    }
+
+    // v1499 PERF: url -> MediaCache.generation() at which a disk check (touch-down / bind head warm / an earlier tap) found the song NOT
+    // cached. A tap on such a song skips the AUDIO_TAP_EXEC disk-check + main-post hop and starts the stream at once. Dropped when
+    // the song gets cached (onMusicCachedMain) and ignored once the cache generation moved on.
+    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> NOT_CACHED_GEN = new java.util.concurrent.ConcurrentHashMap<>();
+    /** v1502: main thread only. url -> newest holder that bound this un-cached song (weak, so a recycled holder never leaks). */
+    private static final java.util.HashMap<String, java.lang.ref.WeakReference<VH>> SONG_GLYPH_HOLDER = new java.util.HashMap<>();
+
+    private static boolean knownNotCached(@NonNull String url) {
+        final Integer g = NOT_CACHED_GEN.get(url);
+        return g != null && g == com.callx.app.utils.MediaCache.generation();
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> HEAD_WARM_AT = new java.util.concurrent.ConcurrentHashMap<>();   // v1502
+
+    /** v1499 PERF: any thread. Disk-checks the song once and, if it is not local, prefetches its first 512 KB into memory
+     *  (SongNet head) so the stream's first request needs no network round trip. {@code requireUnmetered}: bind-time warm only
+     *  on Wi-Fi; a touch-down warm is a tap in the making and runs on any network. */
+    private static void warmSongHead(@NonNull Context ctx, @NonNull final String url, final boolean requireUnmetered) {
+        final Context app = ctx.getApplicationContext();
+        // v1502: Wi-Fi check is the 3 s memo (was a ConnectivityManager binder call per task) and one warm per url per 60 s -
+        // bind now calls this for EVERY visible un-cached song, so a rebind / scroll must cost a map lookup only.
+        if (requireUnmetered && !musicUnmetered(app)) return;
+        final long nowW = android.os.SystemClock.elapsedRealtime();
+        final Long atW = HEAD_WARM_AT.get(url);
+        if (atW != null && nowW - atW < 60_000L) return;
+        if (HEAD_WARM_AT.size() > 300) HEAD_WARM_AT.clear();
+        HEAD_WARM_AT.put(url, nowW);
+        com.callx.app.utils.SongExecutor.execute(() -> {
+            try {
+                com.callx.app.utils.SongNet.ensureInit(app);   // v1502: persisted tail-learning flag
+                final int gen = com.callx.app.utils.MediaCache.generation();
+                if (getCachedFileFast(app, url) != null) return;
+                NOT_CACHED_GEN.put(url, gen);
+                com.callx.app.utils.SongNet.prefetchHead(url);
+            } catch (Throwable ignored) { /* best effort */ }
+        });
+    }
+
+    // ── v1502 PERF: pre-open + pre-prepare the stream of an un-cached song on touch-down ───────────────────────────────────────
+    // Before: touch-down only prefetched the first 512 KB; src.init(), the player and prepareAsync() all started AFTER the tap.
+    // Now: when the finger is still a tap after ~50 ms, the stream source is opened (its first Range request is answered from
+    // the prefetched head), the player is built and prepareAsync() runs. The tap just CLAIMS it (claimPreStream): prepared ->
+    // start() only; still preparing -> its listeners are swapped on main (the prepared event is delivered on main, so no race).
+    // Ownership: ONE slot (main thread). It is created WITHOUT a tee, so an unused one that expires / is dropped closes without
+    // queuing any resume (no silent download). The tee is attached at claim time (adoptTeeLate). Expires after PRESTREAM_TTL_MS.
+    private static final long PRESTREAM_TTL_MS = 20_000L;
+    private static final class PreStream {
+        final String url;
+        @Nullable final com.callx.app.utils.E2eStreamingAudioSource es;
+        @Nullable final com.callx.app.utils.PlainStreamingAudioSource ps;
+        final MediaPlayer mp;
+        volatile boolean ready;    // set on main by the pre-listener
+        volatile boolean failed;
+        PreStream(String u, @Nullable com.callx.app.utils.E2eStreamingAudioSource e,
+                  @Nullable com.callx.app.utils.PlainStreamingAudioSource p, MediaPlayer m) { url = u; es = e; ps = p; mp = m; }
+        boolean closed() { return es != null ? es.isClosed() : ps.isClosed(); }
+        void close() { try { if (es != null) es.close(); else ps.close(); } catch (Throwable ignored) { } }
+    }
+    @Nullable private PreStream preStream;          // main thread
+    @Nullable private String preStreamBuilding;     // main thread: url whose stream is being opened on the song pool
+    private final Runnable preStreamExpire = new Runnable() { @Override public void run() { dropPreStream(); } };
+
+    /** Main thread. Releases an unused pre-opened stream (no tee -> nothing is queued, nothing is kept). */
+    private void dropPreStream() {
+        final PreStream p = preStream;
+        preStream = null;
+        preStreamBuilding = null;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(preStreamExpire);
+        if (p != null) { p.close(); releasePlayerAsync(p.mp); }
+    }
+
+    /** Main thread, touch-down on a not-yet-local received song. */
+    private void preInitSongStream(@NonNull final Message dm, @NonNull final String url) {
+        if (attachedRecyclerView == null) return;
+        final String uid = currentUid;
+        if (uid == null || uid.equals(dm.senderId)) return;                         // own songs never stream
+        if (!"audio".equals(dm.type) || !isMusicMsg(dm)) return;
+        if (url.startsWith("content://") || url.startsWith("file://")) return;
+        if (player != null && url.equals(currentClipPath)) return;                  // this song is already loaded (tap = pause/resume)
+        final PreStream cur = preStream;
+        if (cur != null && url.equals(cur.url) && !cur.failed && !cur.closed()) return;
+        if (url.equals(preStreamBuilding)) return;
+        final Context app = attachedRecyclerView.getContext().getApplicationContext();
+        final String mid = dm.messageId != null ? dm.messageId : dm.id;
+        final String keyEnc = dm.mediaKeyEnc;
+        final String sender = dm.senderId;
+        preStreamBuilding = url;
+        if (keyEnc == null) {                                                        // plaintext song
+            com.callx.app.utils.SongExecutor.execute(() -> buildPreStream(app, url, null));
+            return;
+        }
+        final byte[] memoKey = mid != null ? AUDIO_KEY_MEMO.get(mid) : null;
+        if (memoKey != null) {                                                       // E2E song, key already warm
+            com.callx.app.utils.SongExecutor.execute(() -> buildPreStream(app, url, memoKey));
+            return;
+        }
+        if (sender == null) { preStreamBuilding = null; return; }
+        try {                                                                        // E2E song, key still to decrypt (same call the tap makes)
+            com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+                byte[] k = null;
+                try { k = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(app, keyEnc, sender, mid); } catch (Throwable ignored) { }
+                if (k != null && mid != null) AUDIO_KEY_MEMO.put(mid, k);
+                final byte[] key = k;
+                if (key == null) { MEDIA_KEY_MAIN_HANDLER.post(() -> { if (url.equals(preStreamBuilding)) preStreamBuilding = null; }); return; }
+                com.callx.app.utils.SongExecutor.execute(() -> buildPreStream(app, url, key));
+            });
+        } catch (Throwable t) { preStreamBuilding = null; }
+    }
+
+    /** Song pool. Opens the stream, builds + binds the player, publishes it on main, starts prepareAsync(). */
+    private void buildPreStream(@NonNull final Context app, @NonNull final String url, @Nullable final byte[] key) {
+        com.callx.app.utils.E2eStreamingAudioSource es = null;
+        com.callx.app.utils.PlainStreamingAudioSource ps = null;
+        MediaPlayer mp = null;
+        try {
+            com.callx.app.utils.SongNet.ensureInit(app);
+            final int gen = com.callx.app.utils.MediaCache.generation();
+            if (getCachedFileFast(app, url) != null) { clearPreStreamBuilding(url); return; }   // became local meanwhile
+            NOT_CACHED_GEN.put(url, gen);
+            final android.media.MediaDataSource ds;
+            if (key != null) { es = new com.callx.app.utils.E2eStreamingAudioSource(url, key); es.init(); ds = es; }
+            else { ps = new com.callx.app.utils.PlainStreamingAudioSource(url); ps.init(); ds = ps; }
+            mp = prebuildStreamPlayer(ds);
+            if (mp == null) throw new java.io.IOException("player not built");
+            final PreStream p = new PreStream(url, es, ps, mp);
+            mp.setOnPreparedListener(x -> p.ready = true);                 // delivered on the main looper (see prebuildStreamPlayer)
+            mp.setOnErrorListener((x, what, extra) -> { p.failed = true; return true; });
+            MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                if (!url.equals(preStreamBuilding) || attachedRecyclerView == null) { p.close(); releasePlayerAsync(p.mp); return; }
+                dropPreStream();                                            // an older, different pre-opened stream
+                preStream = p;
+                MEDIA_KEY_MAIN_HANDLER.postDelayed(preStreamExpire, PRESTREAM_TTL_MS);
+            });
+            mp.prepareAsync();                                             // after the publish post was queued
+        } catch (Throwable t) {
+            android.util.Log.w("AudioPlay", "pre-open stream failed: " + t.getMessage());
+            if (mp != null) { try { mp.release(); } catch (Throwable ignored) { } }
+            try { if (es != null) es.close(); else if (ps != null) ps.close(); } catch (Throwable ignored) { }
+            clearPreStreamBuilding(url);
+        }
+    }
+
+    private static void clearPreStreamBuilding(@NonNull final String url) {
+        MEDIA_KEY_MAIN_HANDLER.post(() -> {
+            final java.lang.ref.WeakReference<MessagePagingAdapter> ref = sActiveAdapter;
+            final MessagePagingAdapter ad = ref != null ? ref.get() : null;
+            if (ad != null && url.equals(ad.preStreamBuilding)) ad.preStreamBuilding = null;
+        });
+    }
+
+    /**
+     * Main thread, at the start of a tapped stream. When this url's stream was pre-opened on touch-down it is used (tee attached
+     * now, player already preparing / prepared). Returns false -> the caller builds a fresh stream as before.
+     */
+    private boolean claimPreStream(@NonNull final VH h, @NonNull final String url, final int position, final int loadToken,
+                                   @Nullable final byte[] audioKey, @NonNull final Context tctx) {
+        final PreStream ps0 = preStream;
+        if (ps0 == null || !url.equals(ps0.url)) return false;
+        preStream = null;
+        preStreamBuilding = null;
+        MEDIA_KEY_MAIN_HANDLER.removeCallbacks(preStreamExpire);
+        if (ps0.failed || ps0.closed() || (audioKey != null) != (ps0.es != null)) {
+            ps0.close(); releasePlayerAsync(ps0.mp);
+            return false;
+        }
+        final android.media.MediaDataSource ds = ps0.es != null ? ps0.es : ps0.ps;
+        final com.callx.app.utils.ResumableSongSource rs = ps0.es != null ? ps0.es : ps0.ps;
+        com.callx.app.utils.SongExecutor.execute(() -> {   // tee file work stays off the main thread
+            final Context app = tctx.getApplicationContext();
+            try {
+                if (songTeeAllowed(url)) {
+                    final java.io.File tee = songTeeFile(app, url);
+                    if (ps0.es != null) {
+                        ps0.es.adoptTeeLate(tee, songTeeDone(app, url, tee, ps0.es::setLocalFile), songTeeResume(app, url, audioKey));
+                        songTeeLive(url, ps0.es::isClosed);
+                    } else {
+                        ps0.ps.adoptTeeLate(tee, songTeeDone(app, url, tee, ps0.ps::setLocalFile), songTeeResume(app, url, null));
+                        songTeeLive(url, ps0.ps::isClosed);
+                    }
+                }
+            } catch (Throwable ignored) { /* tee is optional */ }
+            MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                if (!audioLoadStillWanted(h, loadToken, position)) { ps0.close(); releasePlayerAsync(ps0.mp); abortAudioLoad(h, loadToken, position); return; }
+                if (ps0.failed) { ps0.close(); releasePlayerAsync(ps0.mp); fetchMusicViaCache(h, url, position, loadToken, audioKey, tctx); return; }
+                pendingStreamPlayer = ps0.mp;
+                pendingStreamPrep = ps0.ready ? 2 : 1;   // read on main, right before the listeners are swapped -> no lost prepared event
+                playAudioFromPath(h, url, position, ds, () -> recoverBrokenSong(h, url, position, audioKey, tctx, rs));
+            });
+        });
+        return true;
+    }
+
+    /** v1499 PERF: builds the MediaPlayer and binds the stream to it on the song thread, so the tap only attaches listeners and prepares. */
+    @Nullable
+    private static MediaPlayer prebuildStreamPlayer(@NonNull android.media.MediaDataSource ds) {
+        MediaPlayer mp = null;
+        try { mp = new MediaPlayer(); mp.setDataSource(ds); return mp; }
+        catch (Throwable t) { if (mp != null) { try { mp.release(); } catch (Throwable ignored) { } } return null; }
     }
 
     /** v867: main-thread-safe variant — memo only, never touches disk. */
@@ -4728,6 +4937,7 @@ public class MessagePagingAdapter
         attachedRecyclerView = null;
         GlobalVoicePlaybackManager.getInstance().removeListener(globalPlaybackListener);
         cancelTouchPrepare();   // v1277
+        dropPreStream();   // v1502
 
         // v1347: live / paused clip -> app-wide player (shared with onChatScreenDestroyed)
         handOffPlayback();
@@ -8050,7 +8260,9 @@ public class MessagePagingAdapter
                 final String du = dm.mediaUrl != null ? dm.mediaUrl : dm.text;
                 // v1277: ~50 ms later, and only if the finger is still a tap (cancelled by onAudioPlayCancel on MOVE past slop /
                 // CANCEL / UP) - a scroll that merely starts on a song bubble no longer drops the ready clip or builds a player.
-                if (du != null && !du.isEmpty()) scheduleTouchPrepare(du, dm.timestamp, isMusicMsg(dm));
+                // v1500 PERF: one of the newest received songs (the likely tap): start the head prefetch NOW, not after the 50 ms scroll debounce
+                if (du != null && !du.isEmpty() && isMusicMsg(dm) && isRecentAudioUrl(du)) warmSongHead(h.itemView.getContext(), du, false);
+                if (du != null && !du.isEmpty()) scheduleTouchPrepare(du, dm.timestamp, isMusicMsg(dm), dm);
             }
 
             @Override
@@ -10015,10 +10227,25 @@ public class MessagePagingAdapter
                     audioNeedsDownload = true;
                     com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_NEEDS_DL);
                     audioSizeLabel = compactAudioSize(m.fileSize != null ? m.fileSize : 0L);
+                    final String dlLabel = audioSizeLabel;
                     if (audioNeedsDiskVerify(aUrl)) {
                         com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_DISK_VERIFY);
                         FILE_CHECK_EXEC.execute(() -> {
-                            if (getCachedFileFast(ctx, aUrl) == null) return;
+                            final int chkGen = com.callx.app.utils.MediaCache.generation();
+                            if (getCachedFileFast(ctx, aUrl) == null) {
+                                // v1501: a song was bound with the play glyph while its disk check was pending -> not local after all: show download now
+                                NOT_CACHED_GEN.put(aUrl, chkGen);
+                                if (audioIsMusic) BubbleBitmapPipeline.postMain(() -> {
+                                    // v1502: the row may have been rebound to ANOTHER holder while the check ran (change animation / recycle):
+                                    // flip the newest holder that shows this url, not only the one that started the check.
+                                    final java.lang.ref.WeakReference<VH> lrV1502 = SONG_GLYPH_HOLDER.get(aUrl);
+                                    final VH thV1502 = lrV1502 != null && lrV1502.get() != null ? lrV1502.get() : h;
+                                    final Message bmV1501 = thV1502.boundMessage;
+                                    final String buV1501 = bmV1501 != null ? (bmV1501.mediaUrl != null ? bmV1501.mediaUrl : bmV1501.text) : null;
+                                    if (thV1502.canvasView != null && aUrl.equals(buV1501) && !audioWarmDone(aUrl)) thV1502.canvasView.setAudioDownloadState(true, dlLabel);
+                                });
+                                return;
+                            }
                             markAudioWarm(aUrl);
                             BubbleBitmapPipeline.postMain(() -> {
                                 if (h.canvasBindToken == myToken) {
@@ -10034,7 +10261,18 @@ public class MessagePagingAdapter
                     else if (small && audioIsMusic) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_ADL_SKIP_SONG);
                 }
             }
-            cv.setAudioDownloadState(audioNeedsDownload, audioSizeLabel);
+            // v1501 UI: a received SONG whose cache state is not known yet (fresh process / cache generation bump) used to flash the
+            // download glyph until the disk check flipped it to play. Default to play; the disk check above flips to download if the
+            // file is really missing (tap works in both states: cached -> local file, else stream). Voice notes keep the old behaviour.
+            final boolean optimisticPlay = audioNeedsDownload && audioIsMusic && !knownNotCached(aUrl);
+            cv.setAudioDownloadState(audioNeedsDownload && !optimisticPlay, audioSizeLabel);
+            if (audioNeedsDownload && audioIsMusic && !sent && aUrl != null && !aUrl.isEmpty()) {
+                // v1502: remember the newest holder of this url (see the flip above) and prefetch the first 512 KB of EVERY visible
+                // un-cached received song (Wi-Fi only, once per 60 s per url) - was: only the newest 2.
+                if (SONG_GLYPH_HOLDER.size() > 200) SONG_GLYPH_HOLDER.clear();
+                SONG_GLYPH_HOLDER.put(aUrl, new java.lang.ref.WeakReference<>(h));
+                warmSongHead(ctx, aUrl, true);
+            }
             // v1270 PERF: a received, already-local voice note is a candidate for "the clip the user taps next" (memo lookup only)
             if (!sent && !audioNeedsDownload && aUrl != null && !aUrl.isEmpty() && m.timestamp != null)
                 noteNextClipCandidate(aUrl, m.timestamp, audioIsMusic);   // v1271: songs too (voice note wins when both exist)
@@ -12569,6 +12807,7 @@ public class MessagePagingAdapter
         dropKeptPlayer();
         nextCandPath = null; nextCandTs = -1L; nextCandMusic = false;
         cancelTouchPrepare();
+        dropPreStream();   // v1502
     }
 
     private void handOffPlayback() {
@@ -12745,8 +12984,14 @@ public class MessagePagingAdapter
         // v1257 UI: not instantly playable -> spinner ring on the song glyph until MediaPlayer is prepared
         if (h.canvasView != null && audioMsg != null && isMusicMsg(audioMsg)) h.canvasView.setAudioBuffering(true);
         final String uid = currentUid;
+        if (knownNotCached(url)) {   // v1499 PERF: touch-down / bind already disk-checked it -> no AUDIO_TAP_EXEC + main-post hop
+            fetchAudioThenPlay(h, url, position, loadToken, audioMsg, uid, tctx);
+            return;
+        }
         AUDIO_TAP_EXEC.execute(() -> {
+            final int notCachedGen = com.callx.app.utils.MediaCache.generation();
             final java.io.File cached = getCachedFileFast(tctx, url);
+            if (cached == null) NOT_CACHED_GEN.put(url, notCachedGen);
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
                 if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
                 if (cached != null) { touchMusicPin(tctx, url, audioMsg); playAudioFromPath(h, cached.getAbsolutePath(), position); return; }
@@ -12893,7 +13138,9 @@ public class MessagePagingAdapter
     /** v1255: Range-streams + decrypts an E2E song so playback starts after ~the first 0.8 MB instead of the whole file. */
     private void startEncryptedMusicStream(@NonNull VH h, String url, int position, int loadToken,
                                            @NonNull byte[] audioKey, @NonNull Context tctx) {
-        com.callx.app.utils.AppBgExecutor.execute(() -> {
+        if (claimPreStream(h, url, position, loadToken, audioKey, tctx)) return;   // v1502: opened + preparing since touch-down
+        com.callx.app.utils.SongExecutor.execute(() -> {   // v1498 PERF: dedicated song pool - never queues behind chat-open image work
+            com.callx.app.utils.SongNet.ensureInit(tctx);   // v1502: persisted tail-learning flag before the first Range request
             final com.callx.app.utils.E2eStreamingAudioSource src =
                     new com.callx.app.utils.E2eStreamingAudioSource(url, audioKey);
             // v1257/v1493: decrypted chunks are tee'd into a temp file as they are played. Complete -> renamed into MediaCache;
@@ -12920,8 +13167,10 @@ public class MessagePagingAdapter
                 });
                 return;
             }
+            final MediaPlayer preBuilt = prebuildStreamPlayer(src);   // v1499 PERF: player + setDataSource done here, off the tap path
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
-                if (!audioLoadStillWanted(h, loadToken, position)) { src.close(); abortAudioLoad(h, loadToken, position); return; }
+                if (!audioLoadStillWanted(h, loadToken, position)) { src.close(); if (preBuilt != null) releasePlayerAsync(preBuilt); abortAudioLoad(h, loadToken, position); return; }
+                pendingStreamPlayer = preBuilt;
                 playAudioFromPath(h, url, position, src, () -> {
                     // v1496: mid-stream failure (network drop, tampered chunk): finish the song from the partial (only the
                     // MISSING chunks), then play the local file. Full verified download only when a resume cannot work.
@@ -12953,6 +13202,19 @@ public class MessagePagingAdapter
             return;
         }
         if (h.canvasView != null) h.canvasView.setAudioBuffering(true);
+        // v1498: live % of the resume (chunks already in the tee) in the bubble, instead of only a spinner
+        final java.util.concurrent.atomic.AtomicBoolean recDone = new java.util.concurrent.atomic.AtomicBoolean();
+        final Runnable recPoll = new Runnable() {
+            @Override public void run() {
+                if (recDone.get()) return;
+                if (h.canvasView != null && audioLoadStillWanted(h, t, position)) {
+                    final int pct = src.progressPercent();
+                    if (pct >= 0) h.canvasView.setAudioDownloadProgress(pct);
+                }
+                MEDIA_KEY_MAIN_HANDLER.postDelayed(this, 400L);
+            }
+        };
+        MEDIA_KEY_MAIN_HANDLER.postDelayed(recPoll, 400L);
         final Context app = tctx.getApplicationContext();
         com.callx.app.utils.MediaCache.runSong(() -> {
             java.io.File cached = null;
@@ -12991,7 +13253,10 @@ public class MessagePagingAdapter
             final java.io.File result = cached;
             final boolean wasFatal = fatal;
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                recDone.set(true);
+                MEDIA_KEY_MAIN_HANDLER.removeCallbacks(recPoll);
                 if (result != null) {
+                    if (h.canvasView != null) h.canvasView.setAudioDownloadProgress(-1);
                     onMusicCachedMain(app, url, result);
                     if (!audioLoadStillWanted(h, t, position)) { abortAudioLoad(h, t, position); return; }
                     playAudioFromPath(h, result.getAbsolutePath(), position);
@@ -13111,7 +13376,9 @@ public class MessagePagingAdapter
 
     /** v1493: plaintext song = Range-stream + tee (one download for player AND cache). No Range support -> old URL stream + background copy. */
     private void startPlainMusicStream(@NonNull VH h, String url, int position, int loadToken, @NonNull Context tctx) {
-        com.callx.app.utils.AppBgExecutor.execute(() -> {
+        if (claimPreStream(h, url, position, loadToken, null, tctx)) return;   // v1502: opened + preparing since touch-down
+        com.callx.app.utils.SongExecutor.execute(() -> {   // v1498 PERF: dedicated song pool - never queues behind chat-open image work
+            com.callx.app.utils.SongNet.ensureInit(tctx);   // v1502: persisted tail-learning flag before the first Range request
             final Context app = tctx.getApplicationContext();
             final com.callx.app.utils.PlainStreamingAudioSource src = new com.callx.app.utils.PlainStreamingAudioSource(url);
             try {
@@ -13135,8 +13402,10 @@ public class MessagePagingAdapter
                 });
                 return;
             }
+            final MediaPlayer preBuilt = prebuildStreamPlayer(src);   // v1499 PERF: player + setDataSource done here, off the tap path
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
-                if (!audioLoadStillWanted(h, loadToken, position)) { src.close(); abortAudioLoad(h, loadToken, position); return; }
+                if (!audioLoadStillWanted(h, loadToken, position)) { src.close(); if (preBuilt != null) releasePlayerAsync(preBuilt); abortAudioLoad(h, loadToken, position); return; }
+                pendingStreamPlayer = preBuilt;
                 playAudioFromPath(h, url, position, src, () -> {
                     // v1496: stream broke mid-way: finish the song from the partial (only the MISSING chunks), then play the local file
                     recoverBrokenSong(h, url, position, null, tctx, src);
@@ -13147,6 +13416,7 @@ public class MessagePagingAdapter
 
     /** v1492: a song is now fully local -> memo + warm flag, pin it (survives eviction), and drop the download glyph if its bubble is on screen. Main thread. */
     private void onMusicCachedMain(@NonNull Context ctx, @NonNull String url, @NonNull java.io.File file) {
+        NOT_CACHED_GEN.remove(url);   // v1499
         CACHED_FILE_CHECK.put(url, file);
         markAudioWarm(url);
         com.callx.app.utils.MediaCache.pin(ctx, url);
@@ -13228,23 +13498,23 @@ public class MessagePagingAdapter
 
     // v1277 PERF (#1): touch-down prepare is debounced - a finger that turns into a scroll cancels it before any player is built.
     private static final long TOUCH_PREP_DELAY_MS = 50L;
-    private String touchPrepUrl; private Long touchPrepTs; private boolean touchPrepMusic;
+    private String touchPrepUrl; private Long touchPrepTs; private boolean touchPrepMusic; private Message touchPrepMsg;   // v1502: msg
     private final Runnable touchPrepRunnable = new Runnable() {
         @Override public void run() {
             final String u = touchPrepUrl;
             touchPrepUrl = null;
-            if (u != null) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TOUCH_RUN); prepareClipOnTouch(u, touchPrepTs, touchPrepMusic); }
+            if (u != null) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TOUCH_RUN); prepareClipOnTouch(u, touchPrepTs, touchPrepMusic); touchPrepMsg = null; }
         }
     };
-    private void scheduleTouchPrepare(@NonNull String url, @Nullable Long ts, boolean music) {
-        touchPrepUrl = url; touchPrepTs = ts; touchPrepMusic = music;
+    private void scheduleTouchPrepare(@NonNull String url, @Nullable Long ts, boolean music, @Nullable Message msg) {
+        touchPrepUrl = url; touchPrepTs = ts; touchPrepMusic = music; touchPrepMsg = msg;
         com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TOUCH_SCHED);
         MEDIA_KEY_MAIN_HANDLER.removeCallbacks(touchPrepRunnable);
         MEDIA_KEY_MAIN_HANDLER.postDelayed(touchPrepRunnable, TOUCH_PREP_DELAY_MS);
     }
     private void cancelTouchPrepare() {
         if (touchPrepUrl != null) com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TOUCH_CANCEL);
-        touchPrepUrl = null;
+        touchPrepUrl = null; touchPrepMsg = null;
         MEDIA_KEY_MAIN_HANDLER.removeCallbacks(touchPrepRunnable);
     }
 
@@ -13252,7 +13522,16 @@ public class MessagePagingAdapter
     private void prepareClipOnTouch(@NonNull String url, @Nullable Long ts, boolean music) {
         if (attachedRecyclerView == null) return;
         final java.io.File f = getCachedFileMemoOnly(url);
-        if (f == null) return;
+        if (f == null) {
+            // v1499 PERF: not local (yet) -> disk-check off-thread, then prefetch the first 512 KB; the tap's first Range
+            // request is answered from memory (or joins this fetch). Voice notes are fully cached by their own path.
+            if (music) {
+                warmSongHead(attachedRecyclerView.getContext(), url, false);
+                final Message tm = touchPrepMsg;
+                if (tm != null) preInitSongStream(tm, url);   // v1502 PERF: stream init + player prepare start NOW, the tap only claims them
+            }
+            return;
+        }
         final String path = f.getAbsolutePath();
         if (player != null && path.equals(currentClipPath)) return;   // already loaded (paused / playing)
         if (path.equals(keptPath)) return;   // v1275
@@ -13488,9 +13767,18 @@ public class MessagePagingAdapter
 
     /** @param ds when non-null (v1255) the player reads decrypted bytes from this streaming source instead of {@code path};
      *  @param onStreamFailed runs on main if that stream errors out (fallback to the full download). */
+    /** v1499: set (main thread) right before a stream's playAudioFromPath(); consumed + cleared at the top of it. */
+    @Nullable private MediaPlayer pendingStreamPlayer;
+    private int pendingStreamPrep;   // v1502: prepare state of pendingStreamPlayer (0 not started / 1 in flight / 2 prepared)
+
     private void playAudioFromPath(@NonNull VH h, String path, int position,
                                    @Nullable final android.media.MediaDataSource ds,
                                    @Nullable final Runnable onStreamFailed) {
+        final MediaPlayer preBuilt = ds != null ? pendingStreamPlayer : null;   // v1499
+        if (ds == null && pendingStreamPlayer != null) releasePlayerAsync(pendingStreamPlayer);
+        pendingStreamPlayer = null;
+        final int preStreamState = preBuilt != null ? pendingStreamPrep : 0;   // v1502: 2 = already prepared, 1 = prepare in flight
+        pendingStreamPrep = 0;
         try {
             // Feature: "downloading…" badge state — clear it here (single
             // choke point for every call site: cache-hit, E2E decrypt
@@ -13520,6 +13808,12 @@ public class MessagePagingAdapter
                     else if (nc.dead || !nc.ready) dropNextClip();   // v1280: dead, or still building with no player yet -> release instead of wasting a codec
                 }
             }
+            // v1502 PERF: a stream that was opened + prepared since touch-down: prepared -> only start() is left; still preparing -> adopt it
+            boolean preStreamHit = false;
+            if (preparedAhead == null && inFlight == null && preBuilt != null) {
+                if (preStreamState == 2) { preparedAhead = preBuilt; preStreamHit = true; lastConsumedClip = null; }
+                else if (preStreamState == 1) { inFlight = preBuilt; lastConsumedClip = null; }
+            }
             // v1275 (#3): replay of the clip that just finished -> parked player, already at 0
             int preDurTmp = 0;
             boolean keptHit = false;
@@ -13528,7 +13822,7 @@ public class MessagePagingAdapter
                 preparedAhead = keptPlayer; preDurTmp = keptDurationMs;
                 keptPlayer = null; keptPath = null; keptDurationMs = 0;
                 MEDIA_KEY_MAIN_HANDLER.removeCallbacks(keptExpireRunnable);
-            } else if (preparedAhead != null) {
+            } else if (preparedAhead != null && !preStreamHit) {
                 final NextClip nc0 = lastConsumedClip; preDurTmp = nc0 != null ? nc0.durationMs : 0;
             }
             final int preDur = preDurTmp;
@@ -13538,7 +13832,7 @@ public class MessagePagingAdapter
             else if (keptHit) { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_KEPT); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_KEPT_USED); }
             else { com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP_PREPARED); com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_PREP_USED); }
             final boolean adoptedInFlight = preparedAhead == null && inFlight != null;
-            player = preparedAhead != null ? preparedAhead : (adoptedInFlight ? inFlight : takePlayer());   // v1255: pre-built spare when available
+            player = preparedAhead != null ? preparedAhead : (adoptedInFlight ? inFlight : (preBuilt != null ? preBuilt : takePlayer()));   // v1255: pre-built spare when available; v1499: stream player already bound to its source
             currentClipPath = path;   // v1270
             { final Message __tm = getItem(position); if (__tm != null) lastTapKind = isMusicMsg(__tm) ? 1 : 2; }   // v1277 (#4)
             playerPrepared = false;   // v1269
@@ -13718,7 +14012,7 @@ public class MessagePagingAdapter
             AUDIO_TAP_EXEC.execute(() -> {   // v1275 (#1): own tap thread, not the shared AppBgExecutor pool
                 try {
                     if (ds != null) {
-                        newPlayer.setDataSource(ds);   // v1255: on-demand chunk-decrypting stream
+                        if (newPlayer != preBuilt) newPlayer.setDataSource(ds);   // v1255: on-demand chunk-decrypting stream (v1499: already bound when pre-built)
                     } else if (path.startsWith("http")) {
                         newPlayer.setDataSource(path);
                     } else if (path.startsWith("content://") || path.startsWith("file://")) {
@@ -13751,6 +14045,7 @@ public class MessagePagingAdapter
             });
         } catch (Exception e) {
             android.util.Log.e("AudioPlay", "playAudioFromPath error: " + e.getMessage() + " path: " + path);
+            if (preBuilt != null) { try { preBuilt.release(); } catch (Exception ignored) {} }   // v1499
             isPlayerPlaying = false;
             if (player != null) { try { player.release(); } catch (Exception ignored) {} player = null; }
         }

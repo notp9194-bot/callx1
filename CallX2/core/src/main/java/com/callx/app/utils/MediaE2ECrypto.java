@@ -336,7 +336,37 @@ public final class MediaE2ECrypto {
     /** Decrypts ONE data chunk (ciphertext incl. tag) by its index. Throws on authentication failure. */
     public static byte[] decryptChunk(byte[] key, byte[] nonce, int chunkIndex, byte[] ct)
             throws GeneralSecurityException {
-        return gcmCrypt(Cipher.DECRYPT_MODE, key, chunkIv(nonce, chunkIndex), chunkAad(chunkIndex, false), ct);
+        return decryptChunk(key, nonce, chunkIndex, ct, 0, ct.length);
+    }
+
+    /** v1502 PERF: per-thread decrypt context. A 4 MB streaming window decrypts 64 chunks - before, EVERY chunk paid
+     *  Cipher.getInstance (provider lookup) + a new SecretKeySpec. Decrypt-mode GCM may be re-init'ed with the same key and a new
+     *  IV (the IV-reuse guard only exists for encryption), and every chunk here has its own IV (nonce + index). */
+    private static final class DecCtx {
+        Cipher cipher;
+        byte[] key;          // private copy: a caller wiping/reusing its array can never leave us with a stale SecretKeySpec
+        SecretKeySpec spec;
+    }
+    private static final ThreadLocal<DecCtx> DEC_CTX = new ThreadLocal<>();
+
+    /** v1502 PERF: same as above but reads the ciphertext straight out of {@code buf[off, off+len)} - no per-frame copy. */
+    public static byte[] decryptChunk(byte[] key, byte[] nonce, int chunkIndex, byte[] buf, int off, int len)
+            throws GeneralSecurityException {
+        DecCtx d = DEC_CTX.get();
+        if (d == null) { d = new DecCtx(); DEC_CTX.set(d); }
+        try {
+            if (d.cipher == null) d.cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            if (d.spec == null || d.key == null || !Arrays.equals(d.key, key)) {
+                d.key = key.clone();
+                d.spec = new SecretKeySpec(d.key, "AES");
+            }
+            d.cipher.init(Cipher.DECRYPT_MODE, d.spec, new GCMParameterSpec(GCM_TAG_LEN_BITS, chunkIv(nonce, chunkIndex)));
+            d.cipher.updateAAD(chunkAad(chunkIndex, false));
+            return d.cipher.doFinal(buf, off, len);
+        } catch (GeneralSecurityException | RuntimeException e) {
+            d.cipher = null;   // a failed (e.g. tampered) chunk never leaves a half-used Cipher behind
+            throw e;
+        }
     }
 
     /** Convenience: encrypts {@code src} into a freshly-created {@code dst}

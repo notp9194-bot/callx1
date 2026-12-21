@@ -64,6 +64,9 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
     private volatile int cleanStreak;
     private volatile boolean underrun;                 // set by readAt() when it had to wait for the network
     private volatile boolean recovering;               // v1496: see beginRecovery()
+    private final long openedAt = android.os.SystemClock.elapsedRealtime();   // v1500
+    private static final int TAIL_CHUNKS = 6;   // v1500: chunks covered by SongNet.TAIL_BYTES
+    private volatile int lastReadIdx = -1;             // v1498: chunk of the previous read - a jump is a SEEK, not an underrun
 
     // v1257 PERF: "tee" - every decrypted chunk is also written (positionally) into a temp file. v1493: via SongTee; a stream
     // that stops early KEEPS its partial file + chunk bitmap (TeeResume) so only the missing chunks are fetched later.
@@ -99,6 +102,17 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
 
     /** Resume: chunks already present in {@code tmp} (trusted only while the file still has its final size). */
     public synchronized void seedTee(@Nullable BitSet seen) { teeSeed = seen; }
+
+    /** v1502: tee switched on AFTER init() (a stream that was pre-opened on touch-down, before the user committed with a tap).
+     *  The first chunks already sit in memory, so they are written into the tee now - no re-fetch of them later. */
+    public synchronized void adoptTeeLate(@NonNull File tmp, @NonNull Runnable onComplete, @NonNull TeeResume onIncomplete) {
+        enableTee(tmp, onComplete, onIncomplete);
+        if (ensureTee() == null) return;
+        for (int i = 0; i < chunkCount && i < 16; i++) {
+            final byte[] c = chunks.get(i);
+            if (c != null) teeWrite(i, c);
+        }
+    }
 
     @Override public synchronized void dropTeeCallbacks() { teeIncomplete = null; }
 
@@ -160,19 +174,44 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
 
     private boolean teeHas(int idx) { final SongTee t = tee; return t != null && t.has(idx); }
 
-    /** Background completion: fetches only the chunks the tee does not have yet, in big windows. */
+    /** Background completion: fetches only the chunks the tee does not have yet, in big windows.
+     *  v1498: two windows at a time (two parallel Range requests) - much faster on Wi-Fi. */
     @Override public void completeTee() throws IOException {
         synchronized (this) { init(true); }
         ensureTee();
         int i = 0;
         while (i < chunkCount && !closed) {
-            if (teeHas(i)) { i++; continue; }
-            int n = 1;
-            while (n < RESUME_CHUNKS && i + n < chunkCount && !teeHas(i + n)) n++;
-            load(i, n);
-            if (!teeHas(i)) throw new IOException("chunk " + i + " not delivered");
-            i++;
+            while (i < chunkCount && teeHas(i)) i++;
+            if (i >= chunkCount) break;
+            final int a = i;
+            final int na = missingRun(a);
+            int j = a + na;
+            while (j < chunkCount && teeHas(j)) j++;
+            if (j < chunkCount) {
+                final int b = j;
+                final int nb = missingRun(b);
+                SongExecutor.runPair(() -> load(a, na), () -> load(b, nb));
+                if (!teeHas(b)) throw new IOException("chunk " + b + " not delivered");
+            } else {
+                load(a, na);
+            }
+            if (!teeHas(a)) throw new IOException("chunk " + a + " not delivered");
         }
+    }
+
+    /** Length (max RESUME_CHUNKS) of the run of missing chunks that starts at {@code i}. */
+    private int missingRun(int i) {
+        int n = 1;
+        while (n < RESUME_CHUNKS && i + n < chunkCount && !teeHas(i + n)) n++;
+        return n;
+    }
+
+    /** v1498: % of chunks already in the tee; -1 when unknown. */
+    @Override public int progressPercent() {
+        final SongTee t = tee;
+        final int n = chunkCount;
+        if (t == null || n <= 0) return -1;
+        return Math.min(100, (int) (t.queuedCount() * 100L / n));
     }
 
     public E2eStreamingAudioSource(@NonNull final String url, @NonNull byte[] key) {
@@ -225,12 +264,15 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
         int done = 0;
         long pos = position;
         int lastIdx = -1;
+        int prev = lastReadIdx;
         while (done < size && pos < plainSize) {
             final int idx = (int) (pos / CHUNK);
             lastIdx = idx;
+            final boolean seek = prev >= 0 && (idx < prev || idx > prev + 1);   // v1498
+            prev = idx;
             byte[] c = chunks.get(idx);
             if (c == null) { c = readBack(idx); if (c != null) chunks.put(idx, c); }   // v1494: already on disk
-            if (c == null) { noteUnderrun(); load(idx); c = chunks.get(idx); }   // v1496: the reader waited for the network
+            if (c == null) { if (!seek) noteUnderrun(); else if (idx >= chunkCount - TAIL_CHUNKS && android.os.SystemClock.elapsedRealtime() - openedAt < 3_000L) SongNet.noteTailRead(); load(idx); c = chunks.get(idx); }   // v1496: the reader waited for the network; v1498: a seek keeps the grown window
             if (c == null) throw new IOException("chunk " + idx + " unavailable");
             final int inChunk = (int) (pos - (long) idx * CHUNK);
             final int n = Math.min(size - done, c.length - inChunk);
@@ -239,7 +281,7 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
             done += n;
             pos += n;
         }
-        if (lastIdx >= 0) maybePrefetch(lastIdx);
+        if (lastIdx >= 0) { lastReadIdx = lastIdx; maybePrefetch(lastIdx); }
         return done == 0 ? -1 : done;
     }
 
@@ -288,7 +330,7 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
         if (next >= chunkCount) return;
         final int from = next;
         prefetching = true;
-        AppBgExecutor.execute(() -> {
+        SongExecutor.execute(() -> {   // v1498: dedicated song pool, not the shared 4-thread one
             try { if (!closed) { final int f = warmFromDisk(from); if (f < chunkCount) prefetchLoad(f); } }
             catch (Exception ignored) { /* the reader retries on its own miss and reports the real error */ }
             finally { prefetching = false; }
@@ -346,10 +388,8 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
                 throw new FatalStreamException("implausible chunk length " + len);
             }
             if (p + 4 + len > data.length) break;
-            final byte[] ct = new byte[len];
-            System.arraycopy(data, p + 4, ct, 0, len);
             try {
-                final byte[] plain = MediaE2ECrypto.decryptChunk(key, nonce, idx, ct);
+                final byte[] plain = MediaE2ECrypto.decryptChunk(key, nonce, idx, data, p + 4, len);   // v1502: no ciphertext copy, cached Cipher
                 chunks.put(idx, plain);
                 if (teeFile != null) teeWrite(idx, plain);
             } catch (GeneralSecurityException e) {
@@ -384,47 +424,9 @@ public final class E2eStreamingAudioSource extends MediaDataSource implements Re
             throw last;
         }
 
+        /** v1498 PERF: shared pooled OkHttp client (HTTP/2, reuses the connection pre-opened on touch-down) - see SongNet. */
         private byte[] fetchOnce(long start, long endInclusive, long[] totalOut) throws IOException {
-            HttpURLConnection conn = null;
-            boolean ok = false;
-            try {
-                conn = (HttpURLConnection) new URL(url).openConnection();
-                conn.setConnectTimeout(15_000);
-                conn.setReadTimeout(30_000);
-                conn.setInstanceFollowRedirects(true);
-                conn.setRequestProperty("Range", "bytes=" + start + "-" + endInclusive);
-                conn.setRequestProperty("Accept-Encoding", "identity");   // ranges of a gzip body would be meaningless
-                conn.connect();
-                final int code = conn.getResponseCode();
-                if (code != HttpURLConnection.HTTP_PARTIAL) {
-                    final String m = "HTTP " + code + " (Range not honoured)";
-                    if (code >= 500 || code == 429) throw new IOException(m);   // transient
-                    throw new FatalStreamException(m);
-                }
-                final String cr = conn.getHeaderField("Content-Range");   // "bytes a-b/total"
-                if (cr != null) {
-                    final int slash = cr.lastIndexOf('/');
-                    if (slash > 0) {
-                        try { totalOut[0] = Long.parseLong(cr.substring(slash + 1).trim()); } catch (NumberFormatException ignored) {}
-                    }
-                }
-                // v1494: read straight into ONE exact-size array (was ByteArrayOutputStream -> toByteArray -> copy)
-                final int expect = (int) Math.min(Integer.MAX_VALUE - 8, endInclusive - start + 1);
-                final int clen = conn.getContentLength();   // -1 when unknown
-                final int cap = clen > 0 ? Math.min(clen, expect) : expect;
-                final byte[] buf = new byte[Math.max(cap, 1)];
-                int got = 0;
-                try (InputStream in = conn.getInputStream()) {
-                    int n;
-                    while (got < buf.length && (n = in.read(buf, got, buf.length - got)) != -1) got += n;
-                }
-                ok = true;
-                return got == buf.length ? buf : Arrays.copyOf(buf, got);
-            } finally {
-                // v1257 PERF: a fully-read response is NOT disconnected -> the keep-alive socket (and its TLS session)
-                // is reused by the next Range request instead of paying a fresh handshake every ~0.8 MB.
-                if (conn != null && !ok) conn.disconnect();
-            }
+            return SongNet.fetchRange(url, start, endInclusive, totalOut);
         }
     }
 }

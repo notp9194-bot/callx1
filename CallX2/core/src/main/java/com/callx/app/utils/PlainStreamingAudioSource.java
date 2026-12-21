@@ -41,6 +41,9 @@ public final class PlainStreamingAudioSource extends MediaDataSource implements 
     private volatile int cleanStreak;
     private volatile boolean underrun;                 // set by readAt() when it had to wait for the network
     private volatile boolean recovering;               // v1496: see beginRecovery()
+    private final long openedAt = android.os.SystemClock.elapsedRealtime();   // v1500
+    private static final int TAIL_CHUNKS = 2;   // v1500: chunks covered by SongNet.TAIL_BYTES
+    private volatile int lastReadIdx = -1;             // v1498: chunk of the previous read - a jump is a SEEK, not an underrun
 
     private volatile File teeFile;
     private volatile Runnable teeDone;
@@ -69,6 +72,17 @@ public final class PlainStreamingAudioSource extends MediaDataSource implements 
     }
 
     public synchronized void seedTee(@Nullable BitSet seen) { teeSeed = seen; }
+
+    /** v1502: tee switched on AFTER init() (stream pre-opened on touch-down). Chunks already in memory go into the tee now. */
+    public synchronized void adoptTeeLate(@NonNull File tmp, @NonNull Runnable onComplete,
+                                          @NonNull E2eStreamingAudioSource.TeeResume onIncomplete) {
+        enableTee(tmp, onComplete, onIncomplete);
+        if (ensureTee() == null) return;
+        for (int i = 0; i < chunkCount && i < 16; i++) {
+            final byte[] c = chunks.get(i);
+            if (c != null) teeWrite(i, c);
+        }
+    }
 
     @Override public synchronized void dropTeeCallbacks() { teeIncomplete = null; }
 
@@ -188,19 +202,44 @@ public final class PlainStreamingAudioSource extends MediaDataSource implements 
         storeChunks(data, idx);
     }
 
-    /** Background completion: fetches only the chunks the tee does not have yet, in big windows. Call after {@link #seedTee}/{@link #enableTee}. */
+    /** Background completion: fetches only the chunks the tee does not have yet, in big windows. Call after {@link #seedTee}/{@link #enableTee}.
+     *  v1498: two windows at a time (two parallel Range requests) - much faster on Wi-Fi. */
     @Override public void completeTee() throws IOException {
         synchronized (this) { init(true); }
         ensureTee();
         int i = 0;
         while (i < chunkCount && !closed) {
-            if (teeHas(i)) { i++; continue; }
-            int n = 1;
-            while (n < RESUME_CHUNKS && i + n < chunkCount && !teeHas(i + n)) n++;
-            load(i, n);
-            if (!teeHas(i)) throw new IOException("chunk " + i + " not delivered");
-            i++;
+            while (i < chunkCount && teeHas(i)) i++;
+            if (i >= chunkCount) break;
+            final int a = i;
+            final int na = missingRun(a);
+            int j = a + na;
+            while (j < chunkCount && teeHas(j)) j++;
+            if (j < chunkCount) {
+                final int b = j;
+                final int nb = missingRun(b);
+                SongExecutor.runPair(() -> load(a, na), () -> load(b, nb));
+                if (!teeHas(b)) throw new IOException("chunk " + b + " not delivered");
+            } else {
+                load(a, na);
+            }
+            if (!teeHas(a)) throw new IOException("chunk " + a + " not delivered");
         }
+    }
+
+    /** Length (max RESUME_CHUNKS) of the run of missing chunks that starts at {@code i}. */
+    private int missingRun(int i) {
+        int n = 1;
+        while (n < RESUME_CHUNKS && i + n < chunkCount && !teeHas(i + n)) n++;
+        return n;
+    }
+
+    /** v1498: % of chunks already in the tee; -1 when unknown. */
+    @Override public int progressPercent() {
+        final SongTee t = tee;
+        final int n = chunkCount;
+        if (t == null || n <= 0) return -1;
+        return Math.min(100, (int) (t.queuedCount() * 100L / n));
     }
 
     @Override public synchronized long getSize() throws IOException {
@@ -216,12 +255,15 @@ public final class PlainStreamingAudioSource extends MediaDataSource implements 
         int done = 0;
         long pos = position;
         int lastIdx = -1;
+        int prev = lastReadIdx;
         while (done < size && pos < plainSize) {
             final int idx = (int) (pos / CHUNK);
             lastIdx = idx;
+            final boolean seek = prev >= 0 && (idx < prev || idx > prev + 1);   // v1498
+            prev = idx;
             byte[] c = chunks.get(idx);
             if (c == null) { c = readBack(idx); if (c != null) chunks.put(idx, c); }   // v1494: already on disk / in the finished cache file
-            if (c == null) { noteUnderrun(); load(idx); c = chunks.get(idx); }   // v1496: the reader waited for the network
+            if (c == null) { if (!seek) noteUnderrun(); else if (idx >= chunkCount - TAIL_CHUNKS && android.os.SystemClock.elapsedRealtime() - openedAt < 3_000L) SongNet.noteTailRead(); load(idx); c = chunks.get(idx); }   // v1496: the reader waited for the network; v1498: a seek keeps the grown window
             if (c == null) throw new IOException("chunk " + idx + " unavailable");
             final int inChunk = (int) (pos - (long) idx * CHUNK);
             final int n = Math.min(size - done, c.length - inChunk);
@@ -230,7 +272,7 @@ public final class PlainStreamingAudioSource extends MediaDataSource implements 
             done += n;
             pos += n;
         }
-        if (lastIdx >= 0) maybePrefetch(lastIdx);
+        if (lastIdx >= 0) { lastReadIdx = lastIdx; maybePrefetch(lastIdx); }
         return done == 0 ? -1 : done;
     }
 
@@ -269,7 +311,7 @@ public final class PlainStreamingAudioSource extends MediaDataSource implements 
         if (next >= chunkCount) return;
         final int from = next;
         prefetching = true;
-        AppBgExecutor.execute(() -> {
+        SongExecutor.execute(() -> {   // v1498: dedicated song pool, not the shared 4-thread one
             try { if (!closed) { final int f = warmFromDisk(from); if (f < chunkCount) prefetchLoad(f); } }
             catch (Exception ignored) { /* the reader retries on its own miss and reports the real error */ }
             finally { prefetching = false; }

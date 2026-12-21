@@ -92,6 +92,9 @@ final class SongTee {
     /** True when chunk {@code idx} is accepted (queued or on disk) - the caller need not fetch it again. */
     synchronized boolean has(int idx) { return queued.get(idx); }
 
+    /** v1498: chunks accepted so far (for the recovery % shown in the bubble). */
+    synchronized int queuedCount() { return queued.cardinality(); }
+
     synchronized boolean isFinished() { return finished; }
 
     /** Non-blocking for the disk: queues {@code data} (the array must not be modified afterwards). */

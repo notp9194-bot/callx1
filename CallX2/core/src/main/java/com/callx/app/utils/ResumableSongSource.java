@@ -27,4 +27,7 @@ public interface ResumableSongSource {
 
     /** After this, close() KEEPS an unfinished partial + bitmap and queues no resume (the caller decides what happens next). */
     void keepPartialOnClose();
+
+    /** v1498: % of the song's chunks already in the tee (0..100), -1 when unknown (no tee / size not known yet). Any thread. */
+    int progressPercent();
 }
