@@ -64,6 +64,11 @@ final class SongTee {
     private RandomAccessFile raf;
     private int sincePersist;
 
+    // v1496: ONE read handle for every read() (was: open + close per chunk). Guarded by readLock; closed with the tee.
+    private final Object readLock = new Object();
+    private RandomAccessFile reader;
+    private boolean readerClosed;
+
     SongTee(@NonNull File file, long plainSize, int chunkSize, int chunkCount,
             @Nullable BitSet seed, @Nullable Runnable onComplete) {
         this.file = file;
@@ -115,22 +120,94 @@ final class SongTee {
         synchronized (this) {
             if (finished || !written.get(idx)) return null;
         }
-        return readChunk(file, idx, chunkSize, chunkCount, plainSize);
+        synchronized (readLock) {
+            if (readerClosed) return null;
+            synchronized (this) { if (finished) return null; }   // closed meanwhile: never reopen a handle that nobody would close
+            try {
+                if (reader == null) {
+                    final RandomAccessFile r = new RandomAccessFile(file, "r");
+                    if (r.length() != plainSize) { try { r.close(); } catch (IOException ignored) { } return null; }
+                    reader = r;
+                }
+                return readFrom(reader, idx, chunkSize, chunkCount, plainSize);
+            } catch (IOException e) {
+                closeReaderLocked();
+                return null;
+            }
+        }
     }
 
-    /** v1494: reads chunk {@code idx} of a complete or partial plaintext file (null when missing / unreadable). */
+    private void closeReader() {
+        synchronized (readLock) { readerClosed = true; closeReaderLocked(); }
+    }
+
+    private void closeReaderLocked() {
+        try { if (reader != null) reader.close(); } catch (IOException ignored) { }
+        reader = null;
+    }
+
+    static int chunkLen(int idx, int chunkSize, int chunkCount, long plainSize) {
+        return (int) (idx < chunkCount - 1 ? chunkSize : plainSize - (long) (chunkCount - 1) * chunkSize);
+    }
+
+    @Nullable private static byte[] readFrom(@NonNull RandomAccessFile r, int idx, int chunkSize, int chunkCount, long plainSize) throws IOException {
+        if (idx < 0 || idx >= chunkCount) return null;
+        final int len = chunkLen(idx, chunkSize, chunkCount, plainSize);
+        if (len <= 0) return null;
+        r.seek((long) idx * chunkSize);
+        final byte[] b = new byte[len];
+        r.readFully(b);
+        return b;
+    }
+
+    /** v1494: reads chunk {@code idx} of a complete or partial plaintext file (null when missing / unreadable). Opens the file per call - prefer {@link LocalReader}. */
     @Nullable static byte[] readChunk(@NonNull File f, int idx, int chunkSize, int chunkCount, long plainSize) {
         if (idx < 0 || idx >= chunkCount) return null;
-        final int len = (int) (idx < chunkCount - 1 ? chunkSize : plainSize - (long) (chunkCount - 1) * chunkSize);
-        if (len <= 0) return null;
         try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
             if (r.length() != plainSize) return null;
-            r.seek((long) idx * chunkSize);
-            final byte[] b = new byte[len];
-            r.readFully(b);
-            return b;
+            return readFrom(r, idx, chunkSize, chunkCount, plainSize);
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    /**
+     * v1496: one open handle over a COMPLETE plaintext file (the finished cache file). A seek back / a prefetch warm-up
+     * reads many chunks - they all share this handle instead of paying open()+close() each. Thread safe.
+     */
+    static final class LocalReader {
+        private final File f;
+        private final int chunkSize;
+        private final int chunkCount;
+        private final long plainSize;
+        private RandomAccessFile raf;
+        private boolean closed;
+        private boolean bad;
+
+        LocalReader(@NonNull File f, int chunkSize, int chunkCount, long plainSize) {
+            this.f = f; this.chunkSize = chunkSize; this.chunkCount = chunkCount; this.plainSize = plainSize;
+        }
+
+        @Nullable synchronized byte[] read(int idx) {
+            if (closed || bad) return null;
+            try {
+                if (raf == null) {
+                    raf = new RandomAccessFile(f, "r");
+                    if (raf.length() != plainSize) { bad = true; closeRaf(); return null; }
+                }
+                return readFrom(raf, idx, chunkSize, chunkCount, plainSize);
+            } catch (IOException e) {
+                bad = true;
+                closeRaf();
+                return null;
+            }
+        }
+
+        synchronized void close() { closed = true; closeRaf(); }
+
+        private void closeRaf() {
+            try { if (raf != null) raf.close(); } catch (IOException ignored) { }
+            raf = null;
         }
     }
 
@@ -157,6 +234,7 @@ final class SongTee {
             }
             if (complete) {
                 closeQuietly();
+                closeReader();   // v1496: before onComplete renames the file
                 mapFile.delete();
                 if (onComplete != null) { try { onComplete.run(); } catch (Throwable ignored) { } }
             } else if (++sincePersist >= PERSIST_EVERY) {
@@ -186,6 +264,7 @@ final class SongTee {
                     copy = (BitSet) written.clone();
                 }
                 closeQuietly();
+                closeReader();
                 persistMap();
                 try { sink.accept(copy); } catch (Throwable ignored) { }
             });
@@ -201,6 +280,7 @@ final class SongTee {
     private void failOnWriter() {
         synchronized (this) { stopping = true; finished = true; notifyAll(); }
         closeQuietly();
+        closeReader();
         file.delete();
         mapFile.delete();
     }

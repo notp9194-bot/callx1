@@ -20,7 +20,7 @@ import java.util.BitSet;
  * can fall back to the classic path.
  */
 @RequiresApi(23)
-public final class PlainStreamingAudioSource extends MediaDataSource {
+public final class PlainStreamingAudioSource extends MediaDataSource implements ResumableSongSource {
 
     static final int CHUNK = 256 * 1024;
     static final int READ_AHEAD_CHUNKS = 3;   // ~0.75 MB per request
@@ -28,6 +28,8 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
     static final int RESUME_CHUNKS = 16;
     /** v1494: first request covers this many chunks (MediaPlayer asks for the 2nd right away -> one round trip less). */
     static final int INITIAL_CHUNKS = 2;
+    /** v1496: adaptive read-ahead - after 2 clean windows (no reader underrun) the next window doubles, up to ~4 MB; an underrun drops it back. */
+    static final int MAX_WINDOW_CHUNKS = 16;
 
     private final E2eStreamingAudioSource.RangeFetcher fetcher;
     private final LruCache<Integer, byte[]> chunks = new LruCache<>(24);   // 24 x 256 KB = 6 MB
@@ -35,6 +37,10 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
     private volatile int chunkCount = 0;
     private volatile boolean closed;
     private volatile boolean prefetching;
+    private volatile int window = READ_AHEAD_CHUNKS;   // v1496: current prefetch window (chunks)
+    private volatile int cleanStreak;
+    private volatile boolean underrun;                 // set by readAt() when it had to wait for the network
+    private volatile boolean recovering;               // v1496: see beginRecovery()
 
     private volatile File teeFile;
     private volatile Runnable teeDone;
@@ -64,15 +70,40 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
 
     public synchronized void seedTee(@Nullable BitSet seen) { teeSeed = seen; }
 
-    public synchronized void dropTeeCallbacks() { teeIncomplete = null; }
+    @Override public synchronized void dropTeeCallbacks() { teeIncomplete = null; }
 
     /** v1494: receives the finished cache file once the tee was adopted. */
     public interface LocalFileSink { void onLocal(@NonNull File f); }
 
-    private volatile File localFile;
+    private volatile SongTee.LocalReader localReader;
 
-    /** v1494: the song is now fully in the cache - seeks / replays of chunks no longer in memory read it instead of the network. */
-    public void setLocalFile(@Nullable File f) { localFile = f; }
+    /** v1494: the song is now fully in the cache - seeks / replays of chunks no longer in memory read it instead of the network.
+     *  v1496: through ONE open handle (was: open + close per chunk). */
+    public void setLocalFile(@Nullable File f) {
+        final SongTee.LocalReader old = localReader;
+        if (f == null || plainSize < 0 || chunkCount <= 0 || closed) {
+            localReader = null;
+            if (old != null) old.close();
+            return;
+        }
+        final SongTee.LocalReader nr = new SongTee.LocalReader(f, CHUNK, chunkCount, plainSize);
+        localReader = nr;
+        if (old != null) old.close();
+        if (closed) { localReader = null; nr.close(); }   // closed while we were creating it
+    }
+
+    // ── v1496: recovery of a stream that broke mid-way (see ResumableSongSource) ────────────────────────────────
+    @Override public synchronized boolean beginRecovery() {
+        if (closed || teeFile == null) return false;
+        recovering = true;
+        teeIncomplete = (f, seen) -> { };   // keep the partial + bitmap, queue no parallel resume
+        chunks.evictAll();                  // the player is gone - give the memory back
+        return true;
+    }
+
+    @Override public void finishRecovery() { recovering = false; close(); }
+
+    @Override public synchronized void keepPartialOnClose() { teeIncomplete = (f, seen) -> { }; }
 
     public boolean isClosed() { return closed; }
 
@@ -80,8 +111,8 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
         final SongTee t = tee;
         final byte[] c = t == null ? null : t.read(idx);
         if (c != null) return c;
-        final File lf = localFile;
-        return lf == null || plainSize < 0 ? null : SongTee.readChunk(lf, idx, CHUNK, chunkCount, plainSize);
+        final SongTee.LocalReader lr = localReader;
+        return lr == null ? null : lr.read(idx);
     }
 
     /** v1494: no lock on the source - creating the tee is a one-time, tiny critical section; writes only enqueue. */
@@ -158,7 +189,7 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
     }
 
     /** Background completion: fetches only the chunks the tee does not have yet, in big windows. Call after {@link #seedTee}/{@link #enableTee}. */
-    public void completeTee() throws IOException {
+    @Override public void completeTee() throws IOException {
         synchronized (this) { init(true); }
         ensureTee();
         int i = 0;
@@ -190,7 +221,7 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
             lastIdx = idx;
             byte[] c = chunks.get(idx);
             if (c == null) { c = readBack(idx); if (c != null) chunks.put(idx, c); }   // v1494: already on disk / in the finished cache file
-            if (c == null) { load(idx); c = chunks.get(idx); }
+            if (c == null) { noteUnderrun(); load(idx); c = chunks.get(idx); }   // v1496: the reader waited for the network
             if (c == null) throw new IOException("chunk " + idx + " unavailable");
             final int inChunk = (int) (pos - (long) idx * CHUNK);
             final int n = Math.min(size - done, c.length - inChunk);
@@ -216,8 +247,21 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
         return i;
     }
 
+    private void noteUnderrun() { underrun = true; window = READ_AHEAD_CHUNKS; cleanStreak = 0; }
+
+    /** v1496: prefetch with the current window; two windows in a row without an underrun double it (max 4 MB). */
+    private void prefetchLoad(int from) throws IOException {
+        final int w = window;
+        underrun = false;
+        load(from, w);
+        if (!underrun && !closed && ++cleanStreak >= 2 && w < MAX_WINDOW_CHUNKS) {
+            window = Math.min(MAX_WINDOW_CHUNKS, w * 2);
+            cleanStreak = 0;
+        }
+    }
+
     private void maybePrefetch(final int lastIdx) {
-        final int ahead = lastIdx + 2;
+        final int ahead = lastIdx + Math.max(2, window / 4);   // v1496: lead grows with the window
         if (prefetching || closed || lastIdx + 1 >= chunkCount) return;
         if (ahead < chunkCount && chunks.get(ahead) != null) return;
         int next = lastIdx + 1;
@@ -226,15 +270,19 @@ public final class PlainStreamingAudioSource extends MediaDataSource {
         final int from = next;
         prefetching = true;
         AppBgExecutor.execute(() -> {
-            try { if (!closed) { final int f = warmFromDisk(from); if (f < chunkCount) load(f); } }
+            try { if (!closed) { final int f = warmFromDisk(from); if (f < chunkCount) prefetchLoad(f); } }
             catch (Exception ignored) { /* the reader retries on its own miss and reports the real error */ }
             finally { prefetching = false; }
         });
     }
 
     @Override public synchronized void close() {
+        if (recovering) return;   // v1496: recovery owns the lifetime - finishRecovery() closes for real
         closed = true;
         chunks.evictAll();
+        final SongTee.LocalReader lr = localReader;
+        localReader = null;
+        if (lr != null) lr.close();
         final File f = teeFile;
         if (f == null) return;
         final SongTee t = tee;

@@ -12640,6 +12640,23 @@ public class MessagePagingAdapter
     }
 
     private long perfTapNs;   // v1278: BubblePerfStats tap start (0 when not collecting)
+    private long songTapAtMs;   // v1496: SystemClock.elapsedRealtime() of the last song tap that started a load (0 = none pending)
+
+    /** v1496: tap -> first sound of a SONG, split by source. Always logged (tag SongTTFS); counted in BubblePerfStats when collecting. */
+    private void recordSongTtfs(@Nullable android.media.MediaDataSource ds, boolean preparedAhead) {
+        final long at = songTapAtMs;
+        if (at <= 0L) return;
+        songTapAtMs = 0L;
+        final long ms = android.os.SystemClock.elapsedRealtime() - at;
+        if (ms < 0L || ms > 60_000L) return;
+        final int id;
+        final String kind;
+        if (ds instanceof com.callx.app.utils.PlainStreamingAudioSource) { id = com.callx.app.debug.BubblePerfStats.A_SONG_TTFS_PLAIN; kind = "plain-stream"; }
+        else if (ds instanceof com.callx.app.utils.E2eStreamingAudioSource) { id = com.callx.app.debug.BubblePerfStats.A_SONG_TTFS_E2E; kind = "e2e-stream"; }
+        else { id = com.callx.app.debug.BubblePerfStats.A_SONG_TTFS_LOCAL; kind = preparedAhead ? "local-prepared" : "local"; }
+        android.util.Log.d("SongTTFS", kind + " " + ms + " ms");
+        com.callx.app.debug.BubblePerfStats.ac(id, ms * 1_000_000L);
+    }
     private void toggleAudio(@NonNull VH h, String url, int position) {
         android.os.Trace.beginSection("AudioTap#toggle");   // v1277 (#5)
         com.callx.app.debug.BubblePerfStats.ac(com.callx.app.debug.BubblePerfStats.A_TAP);
@@ -12704,6 +12721,7 @@ public class MessagePagingAdapter
         playingPos = position;
         playingMid = tapMid;
         final int loadToken = ++audioLoadToken;
+        songTapAtMs = (tapMsg != null && isMusicMsg(tapMsg)) ? android.os.SystemClock.elapsedRealtime() : 0L;   // v1496: tap -> first sound
         setPlayPauseIcon(h, true);
 
         // v1247: own local-first voice note (no URL yet) - play the local file directly, no cache/network/E2E lookup.
@@ -12892,7 +12910,9 @@ public class MessagePagingAdapter
                 src.init();   // 1 Range request: header + first chunks; throws when streaming is impossible
             } catch (Exception e) {
                 android.util.Log.w("AudioPlay", "stream init failed, full download: " + e.getMessage());
-                src.dropTeeCallbacks();   // v1493: the fallback below does the full download itself
+                // v1496: only a FATAL failure (Range ignored / not a stream) makes a partial useless; a network blip keeps it (+ bitmap)
+                if (e instanceof com.callx.app.utils.E2eStreamingAudioSource.FatalStreamException) src.dropTeeCallbacks();   // v1493: the fallback below does the full download itself
+                else src.keepPartialOnClose();
                 src.close();
                 MEDIA_KEY_MAIN_HANDLER.post(() -> {
                     if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
@@ -12903,14 +12923,87 @@ public class MessagePagingAdapter
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
                 if (!audioLoadStillWanted(h, loadToken, position)) { src.close(); abortAudioLoad(h, loadToken, position); return; }
                 playAudioFromPath(h, url, position, src, () -> {
-                    // mid-stream failure (network drop, tampered chunk): retry once through the full verified download
-                    src.dropTeeCallbacks();   // v1493: no parallel resume next to the fallback
-                    final int t = ++audioLoadToken;
-                    if (audioLoadStillWanted(h, t, position)) fetchMusicViaCache(h, url, position, t, audioKey, tctx);
-                    else abortAudioLoad(h, t, position);
+                    // v1496: mid-stream failure (network drop, tampered chunk): finish the song from the partial (only the
+                    // MISSING chunks), then play the local file. Full verified download only when a resume cannot work.
+                    recoverBrokenSong(h, url, position, audioKey, tctx, src);
                 });
                 // v1257: no cacheMusicInBackground() here any more - the tee above fills the cache from the very bytes
                 // being played (it used to download the whole song a SECOND time, competing with the stream).
+            });
+        });
+    }
+
+    // ── v1496: rescue of a stream that broke mid-way ──────────────────────────────────────────────────────────────
+    /** url -> latch released when the tee of that song was adopted into the cache (see songTeeDone). */
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CountDownLatch> SONG_RECOVER_DONE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The player's stream failed. Before: the partial was deleted and the song came again from byte 0. Now the source keeps its
+     * tee, fetches ONLY the chunks that are missing (big windows), and the finished cache file is played. Main thread.
+     * Fatal (Range gone / tampered chunk) or no tee at all -> the old verified full download; a dead network keeps the partial
+     * + bitmap so the next tap continues from them.
+     */
+    private void recoverBrokenSong(@NonNull VH h, @NonNull String url, int position, @Nullable byte[] key,
+                                   @NonNull Context tctx, @NonNull com.callx.app.utils.ResumableSongSource src) {
+        final int t = ++audioLoadToken;
+        if (!audioLoadStillWanted(h, t, position)) { abortAudioLoad(h, t, position); return; }   // the source's close() queues the normal resume
+        if (!src.beginRecovery()) {   // no tee on this stream: nothing to resume
+            fetchMusicViaCache(h, url, position, t, key, tctx);
+            return;
+        }
+        if (h.canvasView != null) h.canvasView.setAudioBuffering(true);
+        final Context app = tctx.getApplicationContext();
+        com.callx.app.utils.MediaCache.runSong(() -> {
+            java.io.File cached = null;
+            boolean fatal = false;
+            final java.util.concurrent.CountDownLatch adopted = new java.util.concurrent.CountDownLatch(1);
+            SONG_RECOVER_DONE.put(url, adopted);
+            try {
+                for (int attempt = 0; attempt < 2 && cached == null && !fatal; attempt++) {
+                    if (attempt > 0) Thread.sleep(1200L);   // a fetch already retried twice (200/600 ms); give the network a moment
+                    try {
+                        src.completeTee();
+                    } catch (com.callx.app.utils.E2eStreamingAudioSource.FatalStreamException fe) {
+                        android.util.Log.w("AudioPlay", "song recovery impossible: " + fe.getMessage());
+                        fatal = true;
+                        break;
+                    } catch (java.io.IOException ioe) {
+                        android.util.Log.w("AudioPlay", "song recovery attempt " + attempt + " failed: " + ioe.getMessage());
+                        continue;
+                    }
+                    cached = com.callx.app.utils.MediaCache.getCached(app, url);   // the tee may have been adopted already
+                    if (cached == null) {
+                        // every chunk is queued: wait for the writer to flush it and for the rename into the cache
+                        adopted.await(8, java.util.concurrent.TimeUnit.SECONDS);
+                        cached = com.callx.app.utils.MediaCache.getCached(app, url);
+                    }
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable th) {
+                android.util.Log.w("AudioPlay", "song recovery error: " + th.getMessage());
+            } finally {
+                SONG_RECOVER_DONE.remove(url, adopted);
+                if (fatal) src.dropTeeCallbacks();   // a useless partial must not be kept; otherwise close() keeps it + its bitmap
+                src.finishRecovery();
+            }
+            final java.io.File result = cached;
+            final boolean wasFatal = fatal;
+            MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                if (result != null) {
+                    onMusicCachedMain(app, url, result);
+                    if (!audioLoadStillWanted(h, t, position)) { abortAudioLoad(h, t, position); return; }
+                    playAudioFromPath(h, result.getAbsolutePath(), position);
+                } else if (!audioLoadStillWanted(h, t, position)) {
+                    abortAudioLoad(h, t, position);
+                } else if (wasFatal) {
+                    fetchMusicViaCache(h, url, position, t, key, tctx);   // verified full download, with its own % and error handling
+                } else {
+                    // network is gone: the partial + bitmap stay on disk, the next tap continues from them
+                    if (h.canvasView != null) { h.canvasView.setAudioBuffering(false); h.canvasView.setAudioDownloadProgress(-1); }
+                    abortAudioLoad(h, t, position);
+                }
             });
         });
     }
@@ -12920,7 +13013,7 @@ public class MessagePagingAdapter
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
 
     private static java.io.File songTeeFile(@NonNull Context app, @NonNull String url) {
-        return new java.io.File(app.getCacheDir(), "songtee_" + Integer.toHexString(url.hashCode()) + ".tmp");
+        return new java.io.File(com.callx.app.utils.MediaCache.songTeeDir(app), "songtee_" + Integer.toHexString(url.hashCode()) + ".tmp");   // v1497: filesDir
     }
 
     // v1494: which url has a live (not yet closed) stream that owns the tee file. A second writer on the same tmp would
@@ -12963,6 +13056,8 @@ public class MessagePagingAdapter
                 if (sink != null) { try { sink.onLocal(cachedNow); } catch (Throwable ignored) { } }
                 MEDIA_KEY_MAIN_HANDLER.post(() -> onMusicCachedMain(app, url, cachedNow));
             }
+            final java.util.concurrent.CountDownLatch rl = SONG_RECOVER_DONE.get(url);   // v1496: a song rescue is waiting for this
+            if (rl != null) rl.countDown();
         });
     }
 
@@ -12973,13 +13068,11 @@ public class MessagePagingAdapter
         return (tmp, seen) -> com.callx.app.utils.MediaCache.runSong(() -> resumeSongTee(app, url, key, tmp, seen));
     }
 
-    /** v1494: a partial bigger than this is NOT resumed on a metered network (the next tap resumes it from the saved bitmap). */
-    private static final long RESUME_METERED_MAX_BYTES = 20L * 1024 * 1024;
+    // v1497: no size / network limit on a resume - the user tapped this song, so (like WhatsApp) it is finished on ANY network.
 
     private void resumeSongTee(@NonNull Context app, @NonNull String url, @Nullable byte[] key,
                                @NonNull java.io.File tmp, @NonNull java.util.BitSet seen) {
         if (audioWarmDone(url)) { com.callx.app.utils.MediaCache.deleteSongTee(tmp); return; }
-        if (tmp.length() > RESUME_METERED_MAX_BYTES && !musicUnmetered(app)) return;   // partial + bitmap stay on disk
         if (songStreamLive(url)) return;       // v1494: a live stream owns the tee; its own close() queues the resume later
         if (!SONG_RESUMING.add(url)) return;   // one resume per song at a time
         try {
@@ -13032,7 +13125,8 @@ public class MessagePagingAdapter
                 src.init();   // 1 Range request; throws when the server ignores Range
             } catch (Exception e) {
                 android.util.Log.w("AudioPlay", "plain stream init failed, URL stream: " + e.getMessage());
-                src.dropTeeCallbacks();
+                if (e instanceof com.callx.app.utils.E2eStreamingAudioSource.FatalStreamException) src.dropTeeCallbacks();   // v1496: a transient failure keeps the partial
+                else src.keepPartialOnClose();
                 src.close();
                 MEDIA_KEY_MAIN_HANDLER.post(() -> {
                     if (!audioLoadStillWanted(h, loadToken, position)) { abortAudioLoad(h, loadToken, position); return; }
@@ -13044,11 +13138,8 @@ public class MessagePagingAdapter
             MEDIA_KEY_MAIN_HANDLER.post(() -> {
                 if (!audioLoadStillWanted(h, loadToken, position)) { src.close(); abortAudioLoad(h, loadToken, position); return; }
                 playAudioFromPath(h, url, position, src, () -> {
-                    // stream broke mid-way: classic full download, then play the local file
-                    src.dropTeeCallbacks();
-                    final int t = ++audioLoadToken;
-                    if (audioLoadStillWanted(h, t, position)) fetchMusicViaCache(h, url, position, t, null, tctx);
-                    else abortAudioLoad(h, t, position);
+                    // v1496: stream broke mid-way: finish the song from the partial (only the MISSING chunks), then play the local file
+                    recoverBrokenSong(h, url, position, null, tctx, src);
                 });
             });
         });
@@ -13495,6 +13586,7 @@ public class MessagePagingAdapter
                 try { mp.setLooping(__loop); } catch (Exception ignored) {}
                 if (pv != null && pv.canvasView != null) pv.canvasView.setAudioLoop(__loop);
                 mp.start();   // v1271: start first - audio focus (binder) moved after it, see the post below
+                if (__isMusic) recordSongTtfs(ds, preReady != null);   // v1496
                 com.callx.app.debug.BubblePerfStats.acT(com.callx.app.debug.BubblePerfStats.A_TAP_TO_SOUND, perfTapNs);   // v1278: tap -> start() latency
                 isPlayerPlaying = true;
                 if (player == mp) playerPrepared = true;   // v1269
@@ -13602,9 +13694,9 @@ public class MessagePagingAdapter
                     // v1255: streamed song failed -> drop this player, keep the pause glyph, retry via full download
                     seekHandler.removeCallbacks(seekUpdater); cancelSeekTick();
                     isPlayerPlaying = false;
-                    releasePlayerAsync(mp);
                     player = null;
-                    onStreamFailed.run();
+                    onStreamFailed.run();   // v1496: BEFORE the release - releasing the player closes the source, a rescue must take it over first
+                    releasePlayerAsync(mp);
                     return true;
                 }
                 isPlayerPlaying = false;

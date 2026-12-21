@@ -29,7 +29,8 @@ public class MediaCache {
 
     private static final String TAG       = "MediaCache";
     private static final String DIR_NAME  = "callx_media_cache";
-    private static final long   MAX_CACHE = 200L * 1024 * 1024; // 200 MB limit
+    private static final long   MAX_CACHE = 200L * 1024 * 1024; // 200 MB soft limit: evicts UNPINNED files only
+    private static final long   HARD_CAP  = 2048L * 1024 * 1024; // v1497: pinned (played) songs are touched only beyond 2 GB
 
     private static final ExecutorService sPool =
             Executors.newFixedThreadPool(3);
@@ -549,6 +550,15 @@ public class MediaCache {
         }, true);
     }
 
+    /** v1497: where partial songs (tee file + bitmap) live - filesDir, so the OS does not wipe them with the cache. Never null. */
+    public static File songTeeDir(Context ctx) {
+        try {
+            final File d = new File(ctx.getApplicationContext().getFilesDir(), "callx_song_tee");
+            if (d.isDirectory() || d.mkdirs()) return d;
+        } catch (Throwable ignored) { }
+        return ctx.getApplicationContext().getCacheDir();
+    }
+
     /** v1494: deletes a song tee temp file together with its bitmap sidecar. */
     public static void deleteSongTee(File tmp) {
         if (tmp == null) return;
@@ -575,11 +585,14 @@ public class MediaCache {
         final Context app = ctx.getApplicationContext();
         sLight.execute(() -> {
             try {
+                final long now = System.currentTimeMillis();
+                // v1497: partials live in filesDir and survive 14 days untouched (was 24 h in cacheDir)
+                final File[] list = songTeeDir(app).listFiles((d, n) -> n.startsWith("songtee_"));
+                if (list != null) for (File f : list) if (f.lastModified() < now - 14L * 24 * 3600_000L) f.delete();
+                // legacy v1493-v1495 partials in the cache root are no longer used by anyone
                 final File root = app.getCacheDir();
-                final File[] list = root == null ? null : root.listFiles((d, n) -> n.startsWith("songtee_"));
-                if (list == null) return;
-                final long cutoff = System.currentTimeMillis() - 24L * 3600_000L;
-                for (File f : list) if (f.lastModified() < cutoff) f.delete();
+                final File[] old = root == null ? null : root.listFiles((d, n) -> n.startsWith("songtee_"));
+                if (old != null) for (File f : old) if (f.lastModified() < now - 24L * 3600_000L) f.delete();
             } catch (Throwable ignored) { }
         });
     }
@@ -1042,7 +1055,13 @@ public class MediaCache {
 
     private static File cacheDir(Context ctx) {
         try {
-            File dir = new File(ctx.getCacheDir(), DIR_NAME);
+            // v1497: lives in filesDir (Android never wipes it under storage pressure, unlike getCacheDir()) - WhatsApp-style:
+            // a downloaded song stays until the user clears it. One-time migration = rename (same filesystem, no copy).
+            File dir = new File(ctx.getFilesDir(), DIR_NAME);
+            if (!dir.exists()) {
+                final File old = new File(ctx.getCacheDir(), DIR_NAME);
+                if (old.isDirectory()) { try { old.renameTo(dir); } catch (Throwable ignored) { } }
+            }
             if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory()) {
                 Log.e(TAG, "Failed to create cache directory!");
                 return null;
@@ -1131,6 +1150,13 @@ public class MediaCache {
     // v1255 PERF: evictIfNeeded() used to list + stat the whole cache dir before EVERY download (voice note, song,
     // image...). Now at most once per 20 s; the 200 MB cap is soft anyway.
     private static volatile long sLastEvictCheckAt = 0L;
+
+    /** v1496: one stat per file, taken before the sort (the comparator never touches the disk). */
+    private static final class EvictEntry {
+        final File file; final long len; final long mtime; final boolean pinned;
+        EvictEntry(File file, long len, long mtime, boolean pinned) { this.file = file; this.len = len; this.mtime = mtime; this.pinned = pinned; }
+    }
+
     private static void evictIfNeeded(Context ctx) {
         sweepSongTmp(ctx);   // v1494: own 6 h throttle
         final long nowMs = android.os.SystemClock.elapsedRealtime();
@@ -1140,22 +1166,38 @@ public class MediaCache {
         if (dir == null) return;
         File[] files = dir.listFiles();   // v1493: ONE listing for the size check and the eviction (was two)
         if (files == null) return;
+        // v1496: every file is stat'ed ONCE (was: length() in the size loop, then lastModified() twice per COMPARISON in the sort)
+        final long[] lens = new long[files.length];
         long total = 0;
-        for (File f : files) total += f.length();
+        for (int i = 0; i < files.length; i++) { lens[i] = files[i].length(); total += lens[i]; }
         if (total < MAX_CACHE) return;
         loadPins(ctx);
-        java.util.Arrays.sort(files, (a, b) -> {
-            final boolean pa = sPins.contains(a.getName()), pb = sPins.contains(b.getName());
-            if (pa != pb) return pa ? 1 : -1;   // v1492: pinned songs go last
-            return Long.compare(a.lastModified(), b.lastModified());
+        final EvictEntry[] es = new EvictEntry[files.length];
+        for (int i = 0; i < files.length; i++) {
+            es[i] = new EvictEntry(files[i], lens[i], files[i].lastModified(), sPins.contains(files[i].getName()));
+        }
+        java.util.Arrays.sort(es, (x, y) -> {
+            if (x.pinned != y.pinned) return x.pinned ? 1 : -1;   // v1492: pinned songs go last
+            return Long.compare(x.mtime, y.mtime);
         });
         long freed = 0;
         long target = MAX_CACHE / 4;
-        for (File f : files) {
-            freed += f.length();
-            f.delete();
+        for (EvictEntry e : es) {   // v1497: unpinned first (oldest first); a pinned song is never dropped by the soft limit
+            if (e.pinned) break;
+            freed += e.len;
+            e.file.delete();
             if (freed >= target) break;
         }
+        long remaining = total - freed;
+        if (remaining > HARD_CAP) {   // only a really huge library loses played songs, oldest first
+            for (EvictEntry e : es) {
+                if (!e.pinned) continue;
+                remaining -= e.len; freed += e.len;
+                e.file.delete();
+                if (remaining <= HARD_CAP / 10 * 8) break;
+            }
+        }
+        if (freed <= 0) return;   // nothing removable (all pinned): keep memos valid
         sGeneration.incrementAndGet(); // v426: see generation()
         Log.d(TAG, "Evicted " + freed / 1024 + " KB from media cache");
     }

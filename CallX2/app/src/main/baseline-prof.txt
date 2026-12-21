@@ -3266,3 +3266,17 @@ HSPLcom/callx/app/utils/MediaCache;->adopt(Landroid/content/Context;Ljava/lang/S
 HSPLcom/callx/app/utils/MediaCache;->getMusic(Landroid/content/Context;Ljava/lang/String;[BLcom/callx/app/utils/MediaCache$Callback;)V
 HSPLcom/callx/app/utils/MediaCache;->pin(Landroid/content/Context;Ljava/lang/String;)V
 HSPLcom/callx/app/utils/MediaCache;->deleteSongTee(Ljava/io/File;)V
+Lcom/callx/app/utils/ResumableSongSource;
+Lcom/callx/app/utils/SongTee$LocalReader;
+HSPLcom/callx/app/utils/SongTee$LocalReader;-><init>(Ljava/io/File;IIJ)V
+HSPLcom/callx/app/utils/SongTee$LocalReader;->read(I)[B
+HSPLcom/callx/app/utils/SongTee$LocalReader;->close()V
+HSPLcom/callx/app/utils/PlainStreamingAudioSource;->prefetchLoad(I)V
+HSPLcom/callx/app/utils/PlainStreamingAudioSource;->noteUnderrun()V
+HSPLcom/callx/app/utils/PlainStreamingAudioSource;->beginRecovery()Z
+HSPLcom/callx/app/utils/PlainStreamingAudioSource;->completeTee()V
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->prefetchLoad(I)V
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->noteUnderrun()V
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->beginRecovery()Z
+HSPLcom/callx/app/utils/E2eStreamingAudioSource;->completeTee()V
+HSPLcom/callx/app/utils/MediaCache;->songTeeDir(Landroid/content/Context;)Ljava/io/File;
