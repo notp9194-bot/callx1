@@ -42,7 +42,7 @@
     <color name="chat_input_bar_bg">#1F2C34</color>
     <!-- Input-bar readability tokens (dark): hint ~4.3:1 on the pill (was text_muted #555555 2.3:1),
          stroke visible against the pill (divider #1F1F1F vanished). -->
-    <color name="chat_input_hint">#8E8E93</color>
+    <color name="chat_input_hint">#9A9AA0</color>
     <color name="chat_input_stroke">#3A3A3C</color>
     <!-- Skeleton/shimmer loading placeholders — dark counterpart of
          values/colors.xml's skeleton_base/skeleton_highlight, visible
@@ -159,4 +159,6 @@
     <color name="channel_meta">#8696A0</color>
     <color name="channel_bar">#1F2C34</color>
     <color name="channel_divider">#26343D</color>
+    <color name="chat_char_count">#8E8E93</color>
+    <color name="chat_header_status">#9AA3AE</color>
 </resources>

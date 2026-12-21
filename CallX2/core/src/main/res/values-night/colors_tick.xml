@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tick_read">#D4AF37</color>
+    <color name="tick_sent">#8FAF9F</color>
+</resources>

@@ -3256,7 +3256,7 @@ public class GroupChatActivity extends AppCompatActivity
                 if (uiMode != cachedCountUiMode) {
                     cachedCountUiMode = uiMode;
                     cachedCountErrorColor = androidx.core.content.ContextCompat.getColor(GroupChatActivity.this, R.color.error_red);
-                    cachedCountMutedColor = androidx.core.content.ContextCompat.getColor(GroupChatActivity.this, R.color.text_muted);
+                    cachedCountMutedColor = androidx.core.content.ContextCompat.getColor(GroupChatActivity.this, R.color.chat_char_count);
                 }
                 final int color = remaining < 0 ? cachedCountErrorColor : cachedCountMutedColor;
                 if (lastCharCountColor == null || lastCharCountColor != color) {

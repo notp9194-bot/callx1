@@ -140,7 +140,7 @@ public class ChatListLastMessageView extends View {
 
     private float computeTickReservedWidth() {
         if (tickState == TICK_NONE) return 0f;
-        float span = (tickState == TICK_SENT) ? tickSizePx : tickSizePx * 1.35f;
+        float span = (tickState == TICK_SENT) ? tickSizePx : tickSizePx * 1.4f;
         return span + tickGapPx;
     }
 
@@ -193,7 +193,7 @@ public class ChatListLastMessageView extends View {
         float y    = baselineY - size * 0.4f;
         drawSingleTick(canvas, x, y, size);
         if (tickState == TICK_DELIVERED || tickState == TICK_READ) {
-            drawSingleTick(canvas, x + size * 0.35f, y, size);
+            drawSingleTick(canvas, x + size * 0.4f, y, size);
         }
     }
 

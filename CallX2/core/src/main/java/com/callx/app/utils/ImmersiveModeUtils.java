@@ -253,8 +253,9 @@ public final class ImmersiveModeUtils {
         final Window w = a.getWindow();
         final int mask = android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
         final int cur = w.getAttributes().softInputMode;
-        final int want = immersive ? origAdjust
-                : android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        // v1507 BUG FIX: Normal mode used ADJUST_NOTHING (v1481) and the input bar stayed under the keyboard.
+        // Both modes now keep the manifest value; in Normal mode the system does one resize for the keyboard.
+        final int want = origAdjust;
         if ((cur & mask) == want) return;
         w.setSoftInputMode((cur & ~mask) | want);
     }
@@ -452,6 +453,11 @@ public final class ImmersiveModeUtils {
         final int restH = root.getHeight() - root.getPaddingTop() - base;
         if (restH <= 0) return false;
         if (lp.height == restH) return true;                 // correctly pinned: translate-only path is safe
+        // v1507: in Normal mode the keyboard shrinks the root itself; keep the keyboard-closed pin (no wallpaper zoom).
+        if (!sImmersive && lp.height > restH) {
+            final WindowInsetsCompat now = ViewCompat.getRootWindowInsets(root);
+            if (now != null && now.isVisible(WindowInsetsCompat.Type.ime())) return false;
+        }
         // Not pinned yet / stale (rotation, nav-bar change): (re)pin, but only while the layout really is the
         // keyboard-closed one, so a pin never changes the wallpaper mid keyboard animation.
         if (root.getPaddingBottom() == base) {
@@ -536,7 +542,7 @@ public final class ImmersiveModeUtils {
                             @NonNull WindowInsetsAnimationCompat animation,
                             @NonNull WindowInsetsAnimationCompat.BoundsCompat bounds) {
                         if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) == 0) return bounds;
-                        skip = !sImmersive && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R;
+                        skip = !sImmersive;   // v1507: Normal mode = system adjustResize on every API level
                         if (skip) {
                             shiftMode = false;
                             // mode was switched while the keyboard was up: drop the full-screen padding/shift leftovers once

@@ -5879,7 +5879,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 if (uiMode != cachedCountUiMode) {
                     cachedCountUiMode = uiMode;
                     cachedCountErrorColor = ContextCompat.getColor(ChatActivity.this, R.color.error_red);
-                    cachedCountMutedColor = ContextCompat.getColor(ChatActivity.this, R.color.text_muted);
+                    cachedCountMutedColor = ContextCompat.getColor(ChatActivity.this, R.color.chat_char_count);
                 }
                 int countColor = remaining < 0 ? cachedCountErrorColor : cachedCountMutedColor;
                 if (lastCharCountColor == null || lastCharCountColor != countColor) {

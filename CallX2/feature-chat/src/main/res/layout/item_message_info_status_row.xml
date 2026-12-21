@@ -15,7 +15,7 @@
         android:layout_width="18dp"
         android:layout_height="18dp"
         android:layout_marginEnd="14dp"
-        android:src="@drawable/ic_double_tick_blue"/>
+        android:src="@drawable/ic_chat_tick_read"/>
 
     <TextView
         android:id="@+id/tv_status_label"

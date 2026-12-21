@@ -428,7 +428,7 @@ final class MediaGroupRenderer {
             float textBaselineY = host.mediaPillRect.bottom - (host.mediaPillRect.height()
                     - (host.mediaPillTextPaint.descent() - host.mediaPillTextPaint.ascent())) / 2f
                     - host.mediaPillTextPaint.descent();
-            float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0;
+            float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SLOT_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0;
             float timeX = host.mediaPillRect.right - pillPadH - tickReserve - host.pillTimeWidth();
             canvas.drawText(host.footerTimeText, timeX, textBaselineY, host.mediaPillTextPaint);
             if (host.hasExpiry) {
@@ -436,7 +436,9 @@ final class MediaGroupRenderer {
             }
             if (host.sent) {
                 // Any cell still uploading / failed → pending clock instead of a sent tick.
+                host.setTickOnDarkSurface(true);
                 host.drawTick(canvas, host.mediaPillRect.right - pillPadH - MessageBubbleCanvasView.TICK_SIZE_DP * host.density, textBaselineY, host.hasPendingGroupUpload(), true);
+                host.setTickOnDarkSurface(false);
             }
         }
     }

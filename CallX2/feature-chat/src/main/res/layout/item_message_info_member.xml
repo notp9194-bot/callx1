@@ -34,7 +34,7 @@
         android:layout_width="16dp"
         android:layout_height="16dp"
         android:layout_marginEnd="6dp"
-        android:src="@drawable/ic_double_tick_blue"
+        android:src="@drawable/ic_chat_tick_read"
         android:visibility="gone"/>
 
     <TextView

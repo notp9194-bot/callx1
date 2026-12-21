@@ -218,7 +218,7 @@ public class GroupReadByActivity extends AppCompatActivity {
             rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_EMPTY, "No one yet", null, null, null));
         } else {
             readUids.sort((a, b) -> Long.compare(readBy.getOrDefault(b, 0L), readBy.getOrDefault(a, 0L)));
-            for (String uid : readUids) rows.add(memberRow(uid, readBy.get(uid), R.drawable.ic_double_tick_blue));
+            for (String uid : readUids) rows.add(memberRow(uid, readBy.get(uid), R.drawable.ic_chat_tick_read));
         }
 
         // ── Delivered section ─────────────────────────────────────────────
@@ -231,7 +231,7 @@ public class GroupReadByActivity extends AppCompatActivity {
         if (deliveredUids.isEmpty()) {
             rows.add(new SectionAdapter.Row(SectionAdapter.TYPE_EMPTY, "—", null, null, null));
         } else {
-            for (String uid : deliveredUids) rows.add(memberRow(uid, deliveredBy.get(uid), R.drawable.ic_double_tick));
+            for (String uid : deliveredUids) rows.add(memberRow(uid, deliveredBy.get(uid), R.drawable.ic_chat_tick_delivered));
         }
 
         // ── Pending section ────────────────────────────────────────────────

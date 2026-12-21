@@ -395,7 +395,7 @@ public final class ChatListTextPrecompute {
             float tickSizePx = TICK_SIZE_DP * density;
             float tickGapPx  = TICK_GAP_DP * density;
             boolean wide = "read".equals(u.lastMessageStatus) || "delivered".equals(u.lastMessageStatus);
-            float span = wide ? tickSizePx * 1.35f : tickSizePx;
+            float span = wide ? tickSizePx * 1.4f : tickSizePx;
             tickReservedPx = (int) (span + tickGapPx);
         }
         float iconsF = (u.localPinned ? (PIN_SIZE_DP + PIN_GAP_DP) * density : 0f);

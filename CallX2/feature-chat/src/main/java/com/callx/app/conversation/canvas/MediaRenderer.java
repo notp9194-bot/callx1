@@ -426,7 +426,7 @@ final class MediaRenderer {
                 anchor.bottom + MessageBubbleCanvasView.MEDIA_FOOTER_STRIP_DP * d);
         final float pad = 4f * d;
         final float cy = f.centerY();
-        final float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * d : 0f;
+        final float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SLOT_DP + MessageBubbleCanvasView.TICK_GAP_DP) * d : 0f;
         final float rightX = f.right - pad;
         host.footerPaint.getFontMetrics(host.footerFmScratch);
         final float base = cy - (host.footerFmScratch.ascent + host.footerFmScratch.descent) / 2f;
@@ -611,7 +611,7 @@ final class MediaRenderer {
         }
 
         // 2. right side: time + ticks (what used to be the pill on the photo)
-        final float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * d : 0f;
+        final float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SLOT_DP + MessageBubbleCanvasView.TICK_GAP_DP) * d : 0f;
         final float timeW = host.footerTimeTextWidth() + tickReserve + host.expiryReserveWidth();
         final float rightX = s.right - pad;
         final float timeLeft = rightX - timeW;

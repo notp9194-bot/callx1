@@ -69,7 +69,7 @@ public final class MessageInfoRowBuilder {
             rows.add(MessageInfoRow.status(
                     data.incomingStatus != null ? capitalize(data.incomingStatus) : "Sent",
                     "",
-                    R.drawable.ic_single_tick,
+                    R.drawable.ic_chat_tick_single,
                     false));
             return rows;
         }
@@ -78,11 +78,11 @@ public final class MessageInfoRowBuilder {
             // 1:1 outgoing — two rows: Seen, Delivered (WhatsApp order: newest first).
             rows.add(MessageInfoRow.status("Seen",
                     data.readAt != null ? formatTime(date, data.readAt) : "Not seen yet",
-                    R.drawable.ic_double_tick_blue,
+                    R.drawable.ic_chat_tick_read,
                     data.readAt == null));
             rows.add(MessageInfoRow.status("Delivered",
                     data.deliveredAt != null ? formatTime(date, data.deliveredAt) : "Not delivered yet",
-                    R.drawable.ic_double_tick,
+                    R.drawable.ic_chat_tick_delivered,
                     data.deliveredAt == null));
             return rows;
         }
@@ -93,7 +93,7 @@ public final class MessageInfoRowBuilder {
             rows.add(MessageInfoRow.empty("No one yet"));
         } else {
             for (MessageInfoData.MemberReceipt r : data.readBy) {
-                rows.add(memberRow(ctx, date, r, R.drawable.ic_double_tick_blue, true, cache));
+                rows.add(memberRow(ctx, date, r, R.drawable.ic_chat_tick_read, true, cache));
             }
         }
 
@@ -102,7 +102,7 @@ public final class MessageInfoRowBuilder {
             rows.add(MessageInfoRow.empty("—"));
         } else {
             for (MessageInfoData.MemberReceipt r : data.deliveredOnly) {
-                rows.add(memberRow(ctx, date, r, R.drawable.ic_double_tick, true, cache));
+                rows.add(memberRow(ctx, date, r, R.drawable.ic_chat_tick_delivered, true, cache));
             }
         }
 

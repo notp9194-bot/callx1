@@ -360,7 +360,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         colorTextMuted     = com.callx.app.ui.NeonTheme.ON ? ctx.getColor(com.callx.app.core.R.color.neon_text2) : ctx.getResources().getColor(R.color.text_muted);
         colorTextPrimary   = com.callx.app.ui.NeonTheme.ON ? ctx.getColor(com.callx.app.core.R.color.neon_text) : ctx.getResources().getColor(R.color.text_primary);
         colorTextSecondary = com.callx.app.ui.NeonTheme.ON ? ctx.getColor(com.callx.app.core.R.color.neon_text2) : ctx.getResources().getColor(R.color.text_secondary);
-        colorTickReadBlue  = ctx.getResources().getColor(R.color.tick_read_blue);
+        colorTickReadBlue  = com.callx.app.ui.NeonTheme.ON ? 0xFFD4AF37 : ctx.getColor(com.callx.app.core.R.color.tick_read);
         colorStatusTyping  = ctx.getResources().getColor(R.color.status_typing);
         colorsResolved = true;
     }

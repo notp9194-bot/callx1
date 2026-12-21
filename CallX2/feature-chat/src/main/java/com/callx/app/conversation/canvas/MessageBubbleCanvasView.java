@@ -289,6 +289,9 @@ public class MessageBubbleCanvasView extends View {
     static final int   FOOTER_TIME_ALPHA = 153; // 0.60 * 255 — WhatsApp-like muted time
     static final float TICK_GAP_DP       = 3f;
     static final float TICK_SIZE_DP      = 14f;
+    static final float TICK_OVERLAP_STEP = 0.4f;   // second check offset, fraction of size
+    static final float TICK_SLOT_DP      = TICK_SIZE_DP * (1f + TICK_OVERLAP_STEP); // double-tick width
+    private boolean tickOnDarkSurface;               // set while drawing on a dark media pill
     static final float MAX_BUBBLE_WIDTH_FRACTION = 0.75f;
     /** v1460: per-view bubble width (channels use a wider bubble). Set once at view creation, before the first bind. */
     float maxBubbleWidthFraction = MAX_BUBBLE_WIDTH_FRACTION;
@@ -5238,7 +5241,7 @@ public class MessageBubbleCanvasView extends View {
             if (!footerLiveValid) return false;
             final float tick = TICK_SIZE_DP * d;
             float right = footerLiveRightX + 4f * d;
-            float left = footerLiveRightX - footerTimeTextWidth() - (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * d : 0f)
+            float left = footerLiveRightX - footerTimeTextWidth() - (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * d : 0f)
                     - expiryReserveWidth() - 64f * d; // slack: an expiry label that just shrank / vanished
             left = Math.max(left, Math.min(0f, bubbleRect.left));
             float top = Math.min(footerLiveBaseY + footerFmScratch.ascent, footerLiveBaseY - 0.9f * tick) - 4f * d;
@@ -9649,7 +9652,7 @@ public class MessageBubbleCanvasView extends View {
 
             if (mediaHasCaption) {
                 float captionFooterReserve = footerTimeTextWidth()
-                        + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                        + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                         + FOOTER_GAP_DP * density
                         + expiryReserveWidth();
                 // PERF: media captions are plain runs of text measured at the
@@ -10107,7 +10110,7 @@ public class MessageBubbleCanvasView extends View {
 
             // Footer (timestamp) reserved width/height — depends on time/expiry text, never cached on the holder.
             footerReserveWidth = footerTimeTextWidth()
-                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
             int footerRowH = Math.round(footerTextPx() + FOOTER_GAP_DP * density);
@@ -10134,7 +10137,7 @@ public class MessageBubbleCanvasView extends View {
 
             if (groupHasCaption) {
                 float captionFooterReserve = footerTimeTextWidth()
-                        + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                        + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                         + FOOTER_GAP_DP * density
                         + expiryReserveWidth();
                 // PERF: same shared background-precomputed cache the plain-
@@ -10250,7 +10253,7 @@ public class MessageBubbleCanvasView extends View {
             final float contentH = sFileCardH;
             fileCardHeight  = contentH;
             footerReserveWidth = footerTimeTextWidth()
-                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
             bubbleContentWidth = Math.min(Math.max(cardW, replyBoxContentWidth), maxTextWidth);
@@ -10263,7 +10266,7 @@ public class MessageBubbleCanvasView extends View {
             // no caption, so bubbleHeight is just the row itself plus the
             // normal text-bubble footer below it. ──
             footerReserveWidth = footerTimeTextWidth()
-                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
             int audioRowWidth = Math.round((audioMusic ? AUDIO_MUSIC_CONTENT_WIDTH_DP : AUDIO_CONTENT_WIDTH_DP) * density);
@@ -10285,7 +10288,7 @@ public class MessageBubbleCanvasView extends View {
         } else {
             // ── Plain text bubble ──
             footerReserveWidth = footerTimeTextWidth()
-                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
                     + expiryReserveWidth();
 
@@ -10559,7 +10562,7 @@ public class MessageBubbleCanvasView extends View {
             final float titleCy = rowTop + 0.83f * rowH;                 // title + time/tick share this centre line
             // right end of the title line = time + tick (+ expiry); pill / size / % sit just left of it
             final float footerBlockW = footerTimeTextWidth()
-                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + expiryReserveWidth();
             final float slotRight = right - footerBlockW - 6f * density;
             audioSpeedRect.set(slotRight - pillW, titleCy - pillH / 2f, slotRight, titleCy + pillH / 2f);
@@ -10630,7 +10633,7 @@ public class MessageBubbleCanvasView extends View {
             final float lineCy = rowTop + wfH + lineGap + lineH / 2f;
             final float pillW = 34f * density, pillH = 15f * density;
             final float footerBlockW = footerTimeTextWidth()
-                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + expiryReserveWidth();
             final float slotRight = right - footerBlockW - 6f * density;
             audioSpeedRect.set(slotRight - pillW, lineCy - pillH / 2f, slotRight, lineCy + pillH / 2f);
@@ -10714,7 +10717,7 @@ public class MessageBubbleCanvasView extends View {
             float pillPadV = MEDIA_PILL_PADDING_V_DP * density;
             float pillMargin = MEDIA_PILL_MARGIN_DP * density;
             float pillTextW = pillTimeWidth()
-                    + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                    + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + expiryReserveWidth();
             float pillH = spToPx(FOOTER_TEXT_SP) + pillPadV * 2;
             mediaPillRect.set(
@@ -12196,7 +12199,7 @@ public class MessageBubbleCanvasView extends View {
 
     private long computeSizeSignature() {
         float footerReserve = footerTimeTextWidth()
-                + (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0)
+                + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                 + FOOTER_GAP_DP * density
                 + expiryReserveWidth();
 
@@ -12360,7 +12363,7 @@ public class MessageBubbleCanvasView extends View {
         footerLiveRightX = footerRightX;
         // Tap rect of the "edited" tag — same value the old drawFooter() computed.
         float timeX = footerRightX - footerTimeTextWidth()
-                - (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0);
+                - (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0);
         footerTextRect.set(timeX, footerBaselineY + footerFmScratch.ascent,
                 timeX + footerTimeTextWidth(), footerBaselineY + footerFmScratch.descent);
     }
@@ -12381,7 +12384,7 @@ public class MessageBubbleCanvasView extends View {
     void drawFooterLive(Canvas canvas) {
         final float footerBaselineY = footerLiveBaseY, footerRightX = footerLiveRightX;
         float timeX = footerRightX - footerTimeTextWidth()
-                - (sent ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0);
+                - (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0);
         final boolean bareSticker = isMedia && isStickerBubble;
         if (bareSticker) {
             // no bubble behind a sticker -> translucent glass pill keeps time + ticks readable on any wallpaper
@@ -12417,7 +12420,7 @@ public class MessageBubbleCanvasView extends View {
      */
     void drawCardFooterLive(Canvas canvas, float rightX, float bottomY, boolean pill) {
         if (footerTimeText == null || footerTimeText.isEmpty()) return;
-        final float tickReserve = (sent && !isDeletedStyle) ? (TICK_SIZE_DP + TICK_GAP_DP) * density : 0f;
+        final float tickReserve = (sent && !isDeletedStyle) ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0f;
         final float timeW = pillTimeWidth();
         final float padH = 6f * density, padV = 2f * density;
         pillMetricsEnsure();
@@ -12887,8 +12890,9 @@ public class MessageBubbleCanvasView extends View {
             final float size = TICK_SIZE_DP * app.getResources().getDisplayMetrics().density;
             final boolean custom = com.callx.app.utils.BubbleColorStore.isCustom(true);
             for (int v = TICK_VARIANT_SINGLE; v <= TICK_VARIANT_PENDING; v++) {
-                getTickBitmap(size, v, false);
-                if (custom) getTickBitmap(size, v, true);
+                getTickBitmap(size, v, false, false);
+                getTickBitmap(size, v, false, true);
+                if (custom) getTickBitmap(size, v, true, false);
             }
             // sent-side accent memo (reply bar + sender) — pure functions of the colour, safe off-thread
             com.callx.app.utils.BubbleColorStore.accent(true, SENT_REPLY_BAR);
@@ -12896,16 +12900,16 @@ public class MessageBubbleCanvasView extends View {
         } catch (Throwable ignored) { /* best-effort warm-up */ }
     }
 
-    private static Bitmap getTickBitmap(float size, int variant, boolean onBubble) {
+    private static Bitmap getTickBitmap(float size, int variant, boolean onBubble, boolean onLight) {
         final int sizeKey = Math.round(size * 10f);
         final int ver = com.callx.app.utils.BubbleColorStore.sVersionSent;   // v931: ticks follow the SENT side only
-        final int slot = variant + (onBubble ? 8 : 0);
+        final int slot = variant + (onBubble ? 8 : 0) + (onLight ? 4 : 0);
         final TickSet t = sTickSet;
         if (t.sizeKey == sizeKey && t.ver == ver) {
             final Bitmap b = t.bmps[slot];
             if (b != null && !b.isRecycled()) return b;
         }
-        final Bitmap bmp = getTickBitmapSlow(size, variant, onBubble);
+        final Bitmap bmp = getTickBitmapSlow(size, variant, onBubble, onLight);
         synchronized (TICK_BITMAP_CACHE) {
             final TickSet cur = sTickSet;
             final Bitmap[] arr = (cur.sizeKey == sizeKey && cur.ver == ver) ? cur.bmps.clone() : new Bitmap[16];
@@ -12915,27 +12919,28 @@ public class MessageBubbleCanvasView extends View {
         return bmp;
     }
 
-    private static synchronized Bitmap getTickBitmapSlow(float size, int variant, boolean onBubble) {
+    private static synchronized Bitmap getTickBitmapSlow(float size, int variant, boolean onBubble, boolean onLight) {
         if (com.callx.app.utils.BubbleColorStore.sVersionSent != sTickCacheVersion) {
             TICK_BITMAP_CACHE.clear();   // not recycled: a frame in flight may still blit an old one
             sTickCacheVersion = com.callx.app.utils.BubbleColorStore.sVersionSent;
         }
         int sizeKey = Math.round(size * 10f); // 0.1px precision — plenty for a 12dp glyph
-        int key = (variant + (onBubble ? 8 : 0)) * 1_000_000 + sizeKey;
+        int key = (variant + (onBubble ? 8 : 0) + (onLight ? 4 : 0)) * 1_000_000 + sizeKey;
         Bitmap cached = TICK_BITMAP_CACHE.get(key);
         if (cached != null && !cached.isRecycled()) return cached;
 
         final long _tp = com.callx.app.debug.BubblePerfStats.t();
         boolean isDouble = variant == TICK_VARIANT_DOUBLE_GRAY || variant == TICK_VARIANT_DOUBLE_GOLD;
         final boolean gold = variant == TICK_VARIANT_DOUBLE_GOLD;
-        int color = gold ? 0xFFD4AF37 : 0xFF8FAF9F;
+        int color = gold ? (onLight ? 0xFF8A6D1F : 0xFFD4AF37)
+                         : (onLight ? 0xFF5F7D6E : 0xFF8FAF9F);
         if (onBubble) color = com.callx.app.utils.BubbleColorStore.tickColor(gold, color);
         // Matches tickPaint's own density*1.2f stroke width, expressed
         // relative to `size` (= TICK_SIZE_DP * density) so the cache key
         // only needs one axis (size) instead of tracking density separately.
         float strokeWidth = size * 0.12f;
         float pad = strokeWidth; // headroom for the round stroke caps
-        float glyphWidth = isDouble ? size * 1.35f : size;
+        float glyphWidth = isDouble ? size * (1f + TICK_OVERLAP_STEP) : size;
         int w = Math.max(1, (int) Math.ceil(glyphWidth + pad * 2));
         int h = Math.max(1, (int) Math.ceil(size + pad * 2));
 
@@ -12955,7 +12960,7 @@ public class MessageBubbleCanvasView extends View {
             c.drawLine(ccx, ccy, ccx + cr * 0.45f, ccy, p);
         } else {
             drawSingleTickGlyph(c, pad, pad, size, p);
-            if (isDouble) drawSingleTickGlyph(c, pad + size * 0.35f, pad, size, p);
+            if (isDouble) drawSingleTickGlyph(c, pad + size * TICK_OVERLAP_STEP, pad, size, p);
         }
 
         TICK_BITMAP_CACHE.put(key, bmp);
@@ -12967,6 +12972,8 @@ public class MessageBubbleCanvasView extends View {
         canvas.drawLine(x, y + size * 0.5f, x + size * 0.35f, y + size * 0.8f, paint);
         canvas.drawLine(x + size * 0.35f, y + size * 0.8f, x + size, y + size * 0.1f, paint);
     }
+
+    void setTickOnDarkSurface(boolean dark) { tickOnDarkSurface = dark; }
 
     void drawTick(Canvas canvas, float x, float baselineY) {
         drawTick(canvas, x, baselineY, false);
@@ -12993,7 +13000,14 @@ public class MessageBubbleCanvasView extends View {
                 : (read ? TICK_VARIANT_DOUBLE_GOLD : TICK_VARIANT_DOUBLE_GRAY);
         // v928: only the footer tick that sits ON the bubble (alignToText) follows the custom colour.
         final boolean onBubble = alignToText && sent && com.callx.app.utils.BubbleColorStore.isCustom(true);
-        Bitmap bmp = getTickBitmap(size, variant, onBubble);
+        // Darker ticks only where the tick really sits on a light default sent bubble.
+        final int bg = sBubblePoolSentColor;
+        final boolean onLight = alignToText && sent && !tickOnDarkSurface
+                && !com.callx.app.utils.BubbleColorStore.isCustom(true)
+                && (0.299f * ((bg >> 16) & 0xFF) + 0.587f * ((bg >> 8) & 0xFF) + 0.114f * (bg & 0xFF)) > 153f;
+        Bitmap bmp = getTickBitmap(size, variant, onBubble, onLight);
+        // x is the single-tick position; a double grows to the LEFT so the right edge never overflows.
+        if (!pending && isDouble) x -= size * TICK_OVERLAP_STEP;
         float pad = size * 0.12f; // must match getTickBitmap()'s own pad
         canvas.drawBitmap(bmp, x - pad, y - pad, null);
     }

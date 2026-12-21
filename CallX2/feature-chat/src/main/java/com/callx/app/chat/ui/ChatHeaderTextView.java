@@ -89,7 +89,7 @@ public final class ChatHeaderTextView extends View {
 
         statusPaint.setTextSize(sp(c, STATUS_SP));
         statusPaint.setTypeface(Typeface.DEFAULT);
-        statusPaint.setColor(ContextCompat.getColor(c, R.color.text_secondary));
+        statusPaint.setColor(ContextCompat.getColor(c, R.color.chat_header_status));
 
         // v1064 PERF: font metrics are native calls; identical for every header of the process while the text sizes
         // (density x font scale) are unchanged, so compute once and share (immutable holder -> safe publication).
@@ -178,7 +178,7 @@ public final class ChatHeaderTextView extends View {
     public void refreshColors() {
         final Context c = getContext();
         final int p = ContextCompat.getColor(c, R.color.text_primary);
-        final int s = ContextCompat.getColor(c, R.color.text_secondary);
+        final int s = ContextCompat.getColor(c, R.color.chat_header_status);
         boolean changed = false;
         if (namePaint.getColor() != p) { namePaint.setColor(p); changed = true; }
         if (statusPaint.getColor() != s) { statusPaint.setColor(s); changed = true; }

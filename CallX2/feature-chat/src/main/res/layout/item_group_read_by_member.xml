@@ -42,7 +42,7 @@
         android:id="@+id/iv_tick"
         android:layout_width="18dp"
         android:layout_height="18dp"
-        android:src="@drawable/ic_double_tick_blue"
+        android:src="@drawable/ic_chat_tick_read"
         android:visibility="gone"/>
 
 </LinearLayout>

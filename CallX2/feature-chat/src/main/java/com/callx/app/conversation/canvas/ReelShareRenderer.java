@@ -247,7 +247,7 @@ final class ReelShareRenderer {
             pillBaseCachedH = ph;
         }
         final float textBaselineY = pillBaseCachedY;
-        float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SIZE_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0;
+        float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SLOT_DP + MessageBubbleCanvasView.TICK_GAP_DP) * host.density : 0;
         if (pillTimeCached == null || !pillTimeCached.equals(host.footerTimeText)) {
             pillTimeCached = host.footerTimeText;
             pillTimeW = host.pillTimeWidth();

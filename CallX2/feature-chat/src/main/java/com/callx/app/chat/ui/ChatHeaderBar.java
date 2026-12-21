@@ -98,7 +98,7 @@ public final class ChatHeaderBar extends ViewGroup {
         staticBar = on;
         applyStaticChildren();
         if (on) {
-            if (barPaint == null) { barPaint = new Paint(); dividerPaint = new Paint(); dividerPaint.setColor(0x1F808080); }
+            if (barPaint == null) { barPaint = new Paint(); dividerPaint = new Paint(); dividerPaint.setColor(0x33808080); }
             barPaint.setColor(ChatHeaderColors.bar(getContext()));
         } else if (pillPaint != null) {
             pillPaint.setColor(ChatHeaderColors.fill(getContext()));   // flips were skipped while static
