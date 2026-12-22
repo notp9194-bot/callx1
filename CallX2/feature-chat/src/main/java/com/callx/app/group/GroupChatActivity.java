@@ -139,6 +139,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     // ── Paging 3 (FIX #7) ─────────────────────────────────────────────────
     private MessagePagingAdapter pagingAdapter;
+    private com.callx.app.conversation.StickyDateChip stickyDateChip;   // v1524
     private AdaptiveChatScrollPolicy messageScrollPolicy;
     private int lastAdaptivePrefetchCount = -1;
     private int lastAdaptiveCacheSize = -1;
@@ -1061,6 +1062,8 @@ public class GroupChatActivity extends AppCompatActivity
     @Override
     protected void onResume() {
         super.onResume();
+        com.callx.app.conversation.MediaAlbumDialog.onHostResume();
+        if (stickyDateChip != null) stickyDateChip.refreshIfDayChanged();
         com.callx.app.utils.BubbleColorStore.syncUiMode(getResources().getConfiguration().uiMode);   // v930
         applyBubbleColorChangeIfAny();
         applyWallpaper();   // v1072: returning from the wallpaper preview screen (tag compare: free when unchanged)
@@ -1458,29 +1461,15 @@ public class GroupChatActivity extends AppCompatActivity
         updateOfflineBanner(!online);
         updateSendButtonState(online);   // v17
 
-        netCallback = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network n) {
-                runOnUiThread(() -> {
-                    updateOfflineBanner(false);
-                    updateSendButtonState(true);   // v17
-                    if (pagingAdapter != null) pagingAdapter.refreshUploadGates();
-                    retryPendingMessages();         // v17
-                });
-            }
-            @Override public void onLost(Network n) {
-                runOnUiThread(() -> {
-                    updateOfflineBanner(true);
-                    updateSendButtonState(false);   // v17
-                    if (pagingAdapter != null) pagingAdapter.refreshUploadGates();
-                });
-            }
-        };
-        try {
-            NetworkRequest req = new NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .build();
-            connMgr.registerNetworkCallback(req, netCallback);
-        } catch (Exception ignored) {}
+        // v1527: default network + real changes only
+        netCallback = com.callx.app.conversation.ChatNetworkWatcher.register(connMgr, online, nowOnline -> {
+            if (isDestroyed() || binding == null) return;
+            updateOfflineBanner(!nowOnline);
+            updateSendButtonState(nowOnline);   // v17
+            if (pagingAdapter != null) pagingAdapter.refreshUploadGates();
+            if (nowOnline) retryPendingMessages();   // v17
+        });
+        if (online) binding.getRoot().post(() -> { if (!isDestroyed()) retryPendingMessages(); });
     }
 
     private boolean isOnline() {
@@ -1957,6 +1946,10 @@ public class GroupChatActivity extends AppCompatActivity
                     .setOnUserFlingListener(boostedVelocityY -> isBoostedUserFlingActive = true);
         }
 
+        if (binding.tvStickyDateHeader != null) {
+            stickyDateChip = new com.callx.app.conversation.StickyDateChip(
+                    binding.rvMessages, binding.tvStickyDateHeader, pagingAdapter);
+        }
         binding.rvMessages.addOnScrollListener(new RecyclerView.OnScrollListener() {
             // PERF ADV #4: velocity tracking for MessagePagingAdapter's
             // link-preview thumbnail prefetch — mirrors ChatActivity's own
@@ -1964,6 +1957,7 @@ public class GroupChatActivity extends AppCompatActivity
             private long lastLinkPreviewPrefetchTimeMs = 0L;
 
             @Override public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
+                if (stickyDateChip != null) stickyDateChip.onScrolled(dy);
                 LinearLayoutManager lm = (LinearLayoutManager) rv.getLayoutManager();
                 if (lm == null) return;
                 int lastVis = lm.findLastVisibleItemPosition();
@@ -1994,6 +1988,7 @@ public class GroupChatActivity extends AppCompatActivity
             }
 
             @Override public void onScrollStateChanged(@NonNull RecyclerView rv, int newState) {
+                if (stickyDateChip != null) stickyDateChip.onScrollStateChanged(newState);
                 int flingVelocity = 0;
                 if (rv instanceof com.callx.app.chat.performance.FastFlingRecyclerView) {
                     flingVelocity = Math.abs(
@@ -2031,7 +2026,8 @@ public class GroupChatActivity extends AppCompatActivity
                 if (pos < 0) pos = lm.findLastVisibleItemPosition();
                 if (pos < 0 || pos >= pagingAdapter.getItemCount()) return;
                 com.callx.app.models.Message m = pagingAdapter.peek(pos);
-                if (m == null) return;
+                if (m != null && "date_separator".equals(m.type) && pos > 0) m = pagingAdapter.peek(pos - 1);
+                if (m == null || "date_separator".equals(m.type)) return;
                 String mid = m.messageId != null ? m.messageId : m.id;
                 watchingController.publishViewingMessage(mid);
             }
@@ -2352,8 +2348,8 @@ public class GroupChatActivity extends AppCompatActivity
 
     /**
      * Paints the process-local/disk snapshot before the Room Pager exists.
-     * Group paging has no synthetic date-separator transform, so the cached
-     * list is structurally identical to the first Room generation.
+     * Date separators are added here too, so the cached list is structurally identical
+     * to the first Room generation.
      */
     private void seedInstantRenderFromCache() {
         takeJumpExtra(getIntent());
@@ -2362,7 +2358,8 @@ public class GroupChatActivity extends AppCompatActivity
                 || !LastMessagesCache.getInstance().has(groupId)) return;
         List<Message> cached = LastMessagesCache.getInstance().get(groupId);
         if (!cached.isEmpty()) {
-            pagingAdapter.submitData(getLifecycle(), PagingData.from(cached));
+            pagingAdapter.submitData(getLifecycle(),
+                    PagingData.from(com.callx.app.conversation.DaySeparators.insert(cached)));
         }
     }
 
@@ -2410,8 +2407,8 @@ public class GroupChatActivity extends AppCompatActivity
         );
         currentPagingLiveSource = androidx.lifecycle.Transformations.map(
                 PagingLiveData.getLiveData(pager),
-                pagingData -> PagingDataTransforms.map(
-                        pagingData, ioExecutor, GroupChatActivity::entityToModel)
+                pagingData -> com.callx.app.conversation.DaySeparators.insert(
+                        PagingDataTransforms.map(pagingData, ioExecutor, GroupChatActivity::entityToModel))
         );
         pagingMediator.addSource(currentPagingLiveSource, pagingMediator::setValue);
     }
@@ -7353,6 +7350,9 @@ public class GroupChatActivity extends AppCompatActivity
     @Override
     public void onRequestPermissionsResult(int req, @NonNull String[] perms, @NonNull int[] res) {
         super.onRequestPermissionsResult(req, perms, res);
+        if (req == REQ_AUDIO && res.length > 0 && res[0] != PackageManager.PERMISSION_GRANTED) {
+            com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(this, perms[0], "Microphone");
+        }
         // Original press gesture is gone by the time the permission dialog
         // resolves — closest equivalent is to start recording straight away
         // (user taps mic again for the full hold gesture next time).

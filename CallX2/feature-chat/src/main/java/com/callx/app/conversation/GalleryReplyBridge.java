@@ -24,6 +24,8 @@ public final class GalleryReplyBridge {
 
     private GalleryReplyBridge() {}
 
+    static synchronized boolean hasPending() { return pendingChatId != null; }
+
     /** Called by MediaViewerActivity right before finish() on swipe-up. */
     public static synchronized void requestReply(String chatId, String messageId) {
         requestReply(chatId, messageId, -1);

@@ -2462,6 +2462,9 @@ public class MessageBubbleCanvasView extends View {
     float replyThumbAlpha = 1f;
     @Nullable android.animation.ValueAnimator replyFadeAnim;
     float bigReactionScale = 1f;
+    /** v1523: while the pop runs the emoji is drawn over the cached bubble, so frames never re-record it. */
+    private boolean bigReactionLive = false;
+    private boolean bigReactionSlot = false;   // last recording had a reply thumbnail to anchor the emoji on
     @Nullable android.animation.ValueAnimator bigReactionPopAnim;
     final android.graphics.Path replyPlayPath = new android.graphics.Path();
     private float geomL = -1f, geomT = -1f, geomS = -1f, geomR = -1f;
@@ -2848,6 +2851,8 @@ public class MessageBubbleCanvasView extends View {
     boolean audioLoop = false;                         // v1349: song loop on (icon drawn only while playing)
     final RectF audioLoopRect = new RectF();          // v1349: loop icon, left of the speed pill (song row only)
     final RectF audioLoopHitRect = new RectF();      // forgiving tap target around the pill
+    /** v1518: loop button is drawn and tappable only while playing, paused part-way, or with loop already on. */
+    boolean loopVisible() { return audioPlaying || audioProgress > 0f || audioLoop; }
     boolean audioLoopPressed = false;                  // v1503: finger is down on the loop button (pressed disc)
     private boolean audioLoopTouch = false;            // v1503: the current gesture STARTED inside audioLoopHitRect
     String audioElapsedText = ""; // "m:ss" while playing; empty when idle (mirrors legacy tv_audio_dur, which never shows a total duration upfront)
@@ -3870,7 +3875,7 @@ public class MessageBubbleCanvasView extends View {
     private boolean sharedDecorStable() {
         if (hasReply) {
             if (replySenderLayout == null || replyTextLayout == null) return false;
-            if (replyThumbAlpha < 1f || bigReactionScale != 1f) return false;
+            if (replyThumbAlpha < 1f || bigReactionLive) return false;
             if (replyThumb != null && replyThumb.isRecycled()) return false;
         }
         if (hasLinkPreview) {
@@ -8275,18 +8280,32 @@ public class MessageBubbleCanvasView extends View {
             a.setInterpolator(POP_INTERPOLATOR);
             a.addUpdateListener(an -> {
                 bigReactionScale = (float) an.getAnimatedValue();
-                invalidateBigReactionBadgeRegion();
+                invalidateForPop();
             });
             a.addListener(new android.animation.AnimatorListenerAdapter() {
-                @Override public void onAnimationEnd(android.animation.Animator an) { bigReactionScale = 1f; }
-                @Override public void onAnimationCancel(android.animation.Animator an) { bigReactionScale = 1f; }
+                @Override public void onAnimationEnd(android.animation.Animator an) { endReactionPop(); }
+                @Override public void onAnimationCancel(android.animation.Animator an) { endReactionPop(); }
             });
             bigReactionPopAnim = a;
         } else if (bigReactionPopAnim.isRunning()) {
             bigReactionPopAnim.cancel();
         }
         bigReactionScale = 0f;
+        bigReactionLive = true;
+        invalidate();   // one recording without the emoji
         bigReactionPopAnim.start();
+    }
+
+    /** Redraw only: replays the cached bubble and draws the emoji on top (bypasses the dirtying invalidate()). */
+    private void invalidateForPop() {
+        super.invalidate();
+    }
+
+    private void endReactionPop() {
+        bigReactionScale = 1f;
+        if (!bigReactionLive) return;
+        bigReactionLive = false;
+        invalidate();   // record once with the emoji back inside the cached bubble
     }
 
     /** Call when a message has no reply — clears any previous reply-strip state so a recycled view doesn't show stale data. */
@@ -11434,6 +11453,7 @@ public class MessageBubbleCanvasView extends View {
     /** All bubble drawing logic, called from onDraw. Extracted so we can draw
      *  into either a Picture-recording canvas or the real canvas. */
     private void drawBubbleContent(Canvas canvas) {
+        bigReactionSlot = false;
         footerLiveValid = false; // v853: re-armed by drawFooter() only if this bind really has a footer row
         footerExpiryBaseY = Float.NaN; // v1303: re-armed by FileBubbleRenderer only
         fileExpLiveStr = null;         // v1304: re-measure after a re-record (font scale / size change)
@@ -11573,6 +11593,12 @@ public class MessageBubbleCanvasView extends View {
     }
 
     private void drawDynamicOverlayLayer(Canvas canvas) {
+        if (bigReactionLive && bigReactionSlot && bigReactionEmoji != null && bigReactionScale > 0.01f) {
+            final int save = canvas.save();
+            canvas.scale(bigReactionScale, bigReactionScale, replyThumbDstRect.left, replyThumbDstRect.bottom);
+            drawBigReactionBadge(canvas);
+            canvas.restoreToCount(save);
+        }
         if (LIVE_OVERLAY_SPLIT && isAudio && audioPlaying && SUPPORTS_RENDER_NODE && !sharedRecording
                 && canvas.isHardwareAccelerated() && getWidth() > 0 && getHeight() > 0) {
             drawAudioLiveSplit(canvas);
@@ -12621,7 +12647,8 @@ public class MessageBubbleCanvasView extends View {
             if (replyVideo && replyExpiredLabel == null) drawReplyPlayChip(canvas);
             if (replyExpiredLabel != null && replyThumb != null) drawReplyExpiredLabel(canvas);
 
-            if (bigReactionBadge && bigReactionEmoji != null && bigReactionEmojiPaint != null) {
+            bigReactionSlot = true;
+            if (!bigReactionLive && bigReactionBadge && bigReactionEmoji != null && bigReactionEmojiPaint != null) {
                 drawBigReactionBadge(canvas);
             }
         }
@@ -12670,7 +12697,7 @@ public class MessageBubbleCanvasView extends View {
         float cx = replyThumbDstRect.left;
         float cy = replyThumbDstRect.bottom;
         // Circle background removed per user request — only the emoji itself is drawn now.
-        bigReactionEmojiPaint.setTextSize(Math.max(1f, badgeR * 1.15f * bigReactionScale));
+        bigReactionEmojiPaint.setTextSize(Math.max(1f, badgeR * 1.15f));
         // PERF: was bigReactionEmojiPaint.getFontMetrics() — fresh alloc
         // every draw for every bubble carrying a big reaction badge.
         bigReactionEmojiPaint.getFontMetrics(bigReactionFmScratch);
@@ -13061,7 +13088,7 @@ public class MessageBubbleCanvasView extends View {
             info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
                     com.callx.app.chat.R.id.btn_quick_forward, "Forward"));
         }
-        if (isAudio && !audioLoopRect.isEmpty() && audioDlPct < 0) {   // v1352/v1503: TalkBack loop toggle (icon is canvas-drawn, not a View; idle too)
+        if (isAudio && loopVisible() && !audioLoopRect.isEmpty() && audioDlPct < 0) {   // v1352/v1503: TalkBack loop toggle (icon is canvas-drawn, not a View; idle too)
             info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
                     A11Y_ACTION_LOOP, audioLoop ? "Loop off" : "Loop on"));
         }
@@ -13076,7 +13103,7 @@ public class MessageBubbleCanvasView extends View {
             if (clickListener != null) clickListener.onForwardClick();
             return true;
         }
-        if (action == A11Y_ACTION_LOOP && isAudio && !audioLoopRect.isEmpty() && audioDlPct < 0) {
+        if (action == A11Y_ACTION_LOOP && isAudio && loopVisible() && !audioLoopRect.isEmpty() && audioDlPct < 0) {
             if (clickListener != null) clickListener.onAudioLoopClick();
             return true;
         }
@@ -13179,7 +13206,7 @@ public class MessageBubbleCanvasView extends View {
             // v1503: LOOP button. The gesture must START inside the target (a drag that merely ends there no longer toggles it), it is
             // checked before the seekbar / waveform scrub (their hit areas overlap its top strip), shows a pressed disc, and works
             // idle / paused / playing alike.
-            if (!audioLoopHitRect.isEmpty() && audioDlPct < 0) {
+            if ((loopVisible() || audioLoopTouch) && !audioLoopHitRect.isEmpty() && audioDlPct < 0) {
                 final float lx = event.getX(), ly = event.getY();
                 if (action == MotionEvent.ACTION_DOWN) {
                     audioLoopTouch = audioLoopHitRect.contains(lx, ly);

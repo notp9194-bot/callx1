@@ -47,7 +47,8 @@ public final class VideoNoteController implements DefaultLifecycleObserver {
                                     Toast.LENGTH_SHORT).show();
                         }
                         overlay.show();
-                    } else {
+                    } else if (!com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(
+                            act, Manifest.permission.CAMERA, "Camera")) {
                         Toast.makeText(act, "Camera permission chahiye", Toast.LENGTH_SHORT).show();
                     }
                 });

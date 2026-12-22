@@ -376,8 +376,14 @@ public class GroupCallActivity extends AppCompatActivity {
             }
             if (ok) fetchTurnAndInit();
             else {
-                Toast.makeText(this, "Mic/Camera permission required",
-                    Toast.LENGTH_LONG).show();
+                // v1522: blocked permission -> offer Settings, close the call screen when the dialog closes
+                for (int i = 0; i < results.length; i++) {
+                    if (results[i] != PackageManager.PERMISSION_GRANTED
+                            && com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(this, p[i],
+                                Manifest.permission.CAMERA.equals(p[i]) ? "Camera" : "Microphone",
+                                this::finish)) return;
+                }
+                Toast.makeText(this, "Mic/Camera permission required", Toast.LENGTH_LONG).show();
                 finish();
             }
         }

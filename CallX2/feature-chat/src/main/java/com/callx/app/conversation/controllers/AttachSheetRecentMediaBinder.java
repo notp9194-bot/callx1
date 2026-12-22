@@ -1249,15 +1249,18 @@ public final class AttachSheetRecentMediaBinder {
         // new folder (see loadFirstPageHolder). Any selection made in the old
         // folder is intentionally left as-is — WhatsApp/Telegram both keep a
         // cross-folder selection alive the same way.
+        // v1520: one place to refresh after access changes (button, auto prompt, or back from Settings)
+        final Runnable onAccessChanged = () -> {
+            hasAccess[0] = hasMediaAccess(activity);
+            refreshPartialBanner.run();
+            folderDirty.set(true);
+            RecentMediaCache.invalidate();
+            if (hasAccess[0] && loadFirstPageHolder[0] != null) loadFirstPageHolder[0].run();
+        };
         if (allowBtn != null) {
             allowBtn.setOnClickListener(x -> requestMediaAccess(activity, () -> {
-                hasAccess[0] = hasMediaAccess(activity);
-                refreshPartialBanner.run();
-                folderDirty.set(true);
-                RecentMediaCache.invalidate();
-                if (hasAccess[0]) {
-                    if (loadFirstPageHolder[0] != null) loadFirstPageHolder[0].run();
-                } else {
+                onAccessChanged.run();
+                if (!hasAccess[0]) {
                     Toast.makeText(activity, R.string.attach_permission_denied, Toast.LENGTH_LONG).show();
                     // "Don't ask again" (or denied twice): the system dialog won't
                     // show any more — send them to the app's Settings page instead.
@@ -1265,6 +1268,15 @@ public final class AttachSheetRecentMediaBinder {
                 }
             }));
         }
+        // v1520: user allowed it in Settings and came back while the sheet is open (checked only while access is missing)
+        final android.view.ViewTreeObserver.OnWindowFocusChangeListener focusCheck = focused -> {
+            if (focused && !hasAccess[0] && hasMediaAccess(activity)) onAccessChanged.run();
+        };
+        sheetRoot.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { v.getViewTreeObserver().addOnWindowFocusChangeListener(focusCheck); }
+            @Override public void onViewDetachedFromWindow(View v) { v.getViewTreeObserver().removeOnWindowFocusChangeListener(focusCheck); }
+        });
+        if (sheetRoot.isAttachedToWindow()) sheetRoot.getViewTreeObserver().addOnWindowFocusChangeListener(focusCheck);
         if (partialBanner != null) {
             refreshPartialBanner.run();
             partialBanner.setOnClickListener(x -> requestMediaAccess(activity, () -> {
@@ -1385,6 +1397,13 @@ public final class AttachSheetRecentMediaBinder {
             if (folderCache.get() == null) folderCache.set(RecentMediaCache.folders(cfg.mediaTypes)); // warmed after prebind
             refreshPartialBanner.run();
             loadFirstPageHolder[0].run();
+            // v1520: ask once, after the open animation. Later opens keep the "Allow access" button only.
+            if (!hasAccess[0]) afterOpenSettle.accept(() -> {
+                final android.content.SharedPreferences attachPrefs = activity.getSharedPreferences("attach_perm", android.content.Context.MODE_PRIVATE);
+                if (hasAccess[0] || attachPrefs.getBoolean("media_asked", false) || !grid.isAttachedToWindow()) return;
+                attachPrefs.edit().putBoolean("media_asked", true).apply();
+                requestMediaAccess(activity, onAccessChanged);
+            });
         }, lateStage);
     }
 

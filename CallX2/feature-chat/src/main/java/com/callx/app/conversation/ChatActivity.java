@@ -1676,6 +1676,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     protected void onResume() {
         mark("onResume begin");
         super.onResume();
+        com.callx.app.conversation.MediaAlbumDialog.onHostResume();
         final boolean fromViewer = pauseWorkDeferred;   // viewer closed: pause work was skipped, so skip its mirror too
         pauseWorkDeferred = false;
         if (!fromViewer) registerDateChangeReceiver();
@@ -1970,12 +1971,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         final boolean first = dateRowsTodayKey == Long.MIN_VALUE;
         dateRowsTodayKey = today;
         if (first && !force) return; // initial resume: nothing was rendered under an older day
-        stickyDateLastPosition = RecyclerView.NO_POSITION;
-        stickyDateLastDayBucket = Long.MIN_VALUE;
-        stickyDateLastLabel = null;
         if (binding != null && pagingAdapter != null) {
             pagingAdapter.refreshVisibleDateRows(binding.rvMessages);
-            updateStickyDateHeaderLabel();
+            if (stickyDateChip != null) stickyDateChip.reset();
         }
     }
 
@@ -2654,33 +2652,22 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         updateOfflineBanner(!online);
         messageSender.updateSendButtonState(online);
 
-        netCallback = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network n) {
-                runOnUiThread(() -> {
-                    updateOfflineBanner(false);
-                    messageSender.updateSendButtonState(true);
-                    if (pagingAdapter != null) pagingAdapter.refreshUploadGates();
-                    messageSender.retryPendingMessages();
-                    // Feature 13: flush any offline view-once deletes.
-                    if (viewOnceController != null) viewOnceController.flushPendingDeletes();
-                    // The active Firebase child listener is the single live
-                    // sync path for this chat. Do not launch a second pull
-                    // whenever Android reports network recovery.
-                });
-            }
-            @Override public void onLost(Network n) {
-                runOnUiThread(() -> {
-                    updateOfflineBanner(true);
-                    messageSender.updateSendButtonState(false);
-                    if (pagingAdapter != null) pagingAdapter.refreshUploadGates();
-                });
-            }
-        };
-        try {
-            NetworkRequest req = new NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
-            connMgr.registerNetworkCallback(req, netCallback);
-        } catch (Exception ignored) {}
+        // v1527: default network + real changes only
+        netCallback = ChatNetworkWatcher.register(connMgr, online, nowOnline -> {
+            if (isDestroyed() || binding == null) return;
+            updateOfflineBanner(!nowOnline);
+            messageSender.updateSendButtonState(nowOnline);
+            if (pagingAdapter != null) pagingAdapter.refreshUploadGates();
+            if (nowOnline) flushAfterOnline();
+        });
+        if (online) binding.getRoot().post(this::flushAfterOnline);   // once per open, as before
+    }
+
+    private void flushAfterOnline() {
+        if (isDestroyed()) return;
+        messageSender.retryPendingMessages();
+        // Feature 13: flush any offline view-once deletes. The Firebase child listener stays the only live sync path.
+        if (viewOnceController != null) viewOnceController.flushPendingDeletes();
     }
 
     // PERF: tv_offline_banner is behind a ViewStub in activity_chat.xml
@@ -7779,80 +7766,19 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // scrolling a big chat, and fades away shortly after scrolling stops
     // — same behaviour as Telegram/WhatsApp's floating date chip.
     // ═════════════════════════════════════════════════════════════════
-    private static final long STICKY_DATE_HIDE_DELAY_MS = 1200L;
-    private Runnable hideStickyDateHeaderRunnable;
-
-    // PERF (ultra-opt pass): three things made the naive version do real
-    // work on *every single pixel* of a fling, which is the worst possible
-    // place to allocate:
-    //  1. findFirstVisibleItemPosition() + peek() ran on every onScrolled,
-    //     even though the top item usually stays the same across dozens of
-    //     consecutive scroll deltas within one frame batch.
-    //  2. formatPagingDateLabel() allocates 3 Calendars + a SimpleDateFormat
-    //     per call — fine for a one-off separator build, disastrous when
-    //     re-run per pixel.
-    //  3. The chip's show/label logic couldn't tell "same day, different
-    //     message" from "different day", so it recomputed the formatted
-    //     string even when the visible day hadn't actually changed.
-    // Fix: cache by *position* (skip peek entirely when the top item hasn't
-    // changed) and by *day-bucket* (skip formatting entirely when the top
-    // item is still within the same calendar day as last time). Both caches
-    // are invalidated on the next Paging3 page-updated signal, so a prepend
-    // that shifts indices can never leave a stale label on screen.
-    private int stickyDateLastPosition = RecyclerView.NO_POSITION;
-    private long stickyDateLastDayBucket = Long.MIN_VALUE;
-    private String stickyDateLastLabel = null;
-    // v377 PERF: throttle for the hide-timer reset below — see
-    // handleStickyDateScrolled()'s doc for why this exists.
-    private long stickyDateLastHideResetAt = 0L;
-    private static final long STICKY_DATE_HIDE_RESET_THROTTLE_MS = 400L;
+    private StickyDateChip stickyDateChip;   // v1524: logic shared with group chat
 
     private void setupStickyDateHeader() {
         if (binding.tvStickyDateHeader == null || pagingAdapter == null) return;
-        hideStickyDateHeaderRunnable = this::hideStickyDateHeader;
-
-        // Any time Paging3 applies a new generation of data, positions may
-        // have shifted (older-page prepend). Invalidate both caches so the
-        // next scroll tick recomputes from scratch instead of trusting a
-        // now-possibly-wrong position/day pairing.
-        pagingAdapter.addOnPagesUpdatedListener(() -> {
-            stickyDateLastPosition = RecyclerView.NO_POSITION;
-            stickyDateLastDayBucket = Long.MIN_VALUE;
-            return kotlin.Unit.INSTANCE;
-        });
-        // PERF (scroll-listener consolidation): onScrolled/onScrollStateChanged
-        // bodies moved into handleStickyDateScrolled()/
-        // handleStickyDateStateChanged(), invoked from the single unified
-        // listener — see attachUnifiedMessagesScrollListener()'s doc.
+        stickyDateChip = new StickyDateChip(binding.rvMessages, binding.tvStickyDateHeader, pagingAdapter);
     }
 
     private void handleStickyDateScrolled(int dy) {
-        if (binding.tvStickyDateHeader == null || pagingAdapter == null) return;
-        if (dy == 0) return; // horizontal-only scroll (shouldn't happen here) — ignore
-        updateStickyDateHeaderLabel();
-        showStickyDateHeader();
-        // v377 PERF: onScrolled fires on every single frame during a fling
-        // (up to 60-120x/sec) — removeCallbacks()+postDelayed() is a Handler
-        // message-queue scan + insert each time, pure overhead when the
-        // 1200ms hide delay only ever needs frame-ISH precision, not
-        // frame-EXACT. Throttled to reset at most once per
-        // STICKY_DATE_HIDE_RESET_THROTTLE_MS: the chip still hides
-        // ~1200-1600ms after the true last scroll event (imperceptible vs.
-        // the old exact 1200ms), for roughly 1/25th the Handler churn
-        // during a sustained fling.
-        long now = android.os.SystemClock.uptimeMillis();
-        if (now - stickyDateLastHideResetAt < STICKY_DATE_HIDE_RESET_THROTTLE_MS) return;
-        stickyDateLastHideResetAt = now;
-        binding.rvMessages.removeCallbacks(hideStickyDateHeaderRunnable);
-        binding.rvMessages.postDelayed(hideStickyDateHeaderRunnable, STICKY_DATE_HIDE_DELAY_MS);
+        if (stickyDateChip != null) stickyDateChip.onScrolled(dy);
     }
 
     private void handleStickyDateStateChanged(int newState) {
-        if (binding.tvStickyDateHeader == null || pagingAdapter == null) return;
-        if (newState == RecyclerView.SCROLL_STATE_IDLE) {
-            binding.rvMessages.removeCallbacks(hideStickyDateHeaderRunnable);
-            binding.rvMessages.postDelayed(hideStickyDateHeaderRunnable, STICKY_DATE_HIDE_DELAY_MS);
-        }
+        if (stickyDateChip != null) stickyDateChip.onScrollStateChanged(newState);
     }
 
     private com.callx.app.chat.performance.ChatJankMonitor jankMonitor;
@@ -8106,76 +8032,6 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      *  - genuinely new day -> pay for one Calendar/SimpleDateFormat pass,
      *    cache the result for subsequent same-day ticks.
      */
-    private void updateStickyDateHeaderLabel() {
-        if (binding == null || binding.tvStickyDateHeader == null || pagingAdapter == null) return;
-        RecyclerView.LayoutManager rawLm = binding.rvMessages.getLayoutManager();
-        if (!(rawLm instanceof LinearLayoutManager)) return;
-        int firstVisible = ((LinearLayoutManager) rawLm).findFirstVisibleItemPosition();
-        if (firstVisible == RecyclerView.NO_POSITION) return;
-        if (firstVisible == stickyDateLastPosition) return;
-        PagingDateLabels.refresh(); // throttled; only runs when the top item actually changed // top item hasn't moved — nothing to recompute
-        stickyDateLastPosition = firstVisible;
-
-        Message m = pagingAdapter.peek(firstVisible);
-        if (m == null) return;
-
-        String label;
-        if ("date_separator".equals(m.type)) {
-            // Already-formatted label sitting right on the row — cheapest
-            // possible case, but still refresh the day-bucket cache so a
-            // following non-separator row in the same day short-circuits too.
-            label = PagingDateLabels.displayLabel(m);
-            if (label == null || label.isEmpty()) return;
-            stickyDateLastDayBucket = Long.MIN_VALUE; // separator text isn't bucket-keyed; force recompute on next plain message
-            stickyDateLastLabel = label;
-        } else if (m.timestamp != null) {
-            long bucket = stickyDateDayBucketOf(m.timestamp);
-            if (bucket == stickyDateLastDayBucket && stickyDateLastLabel != null) {
-                label = stickyDateLastLabel; // same day as last computed label — skip formatting entirely
-            } else {
-                label = formatPagingDateLabel(m.timestamp);
-                stickyDateLastDayBucket = bucket;
-                stickyDateLastLabel = label;
-            }
-        } else {
-            return;
-        }
-        if (label == null || label.isEmpty()) return;
-
-        CharSequence current = binding.tvStickyDateHeader.getText();
-        if (!label.contentEquals(current)) {
-            binding.tvStickyDateHeader.setText(label);
-        }
-    }
-
-    /** Start-of-day millis for `timestamp`, using a single reused Calendar (UI-thread only) instead of allocating one per call. */
-    private long stickyDateDayBucketOf(long timestamp) {
-        return PagingDateLabels.dayKey(timestamp);
-    }
-
-    private void showStickyDateHeader() {
-        if (binding == null || binding.tvStickyDateHeader == null) return;
-        View chip = binding.tvStickyDateHeader;
-        if (chip.getVisibility() == View.VISIBLE && chip.getAlpha() >= 0.99f) return;
-        chip.animate().cancel();
-        chip.setVisibility(View.VISIBLE);
-        chip.animate().alpha(1f).setDuration(150L).start();
-    }
-
-    private void hideStickyDateHeader() {
-        if (binding == null || binding.tvStickyDateHeader == null) return;
-        View chip = binding.tvStickyDateHeader;
-        if (chip.getVisibility() != View.VISIBLE) return;
-        chip.animate().cancel();
-        chip.animate().alpha(0f).setDuration(250L)
-                .withEndAction(() -> {
-                    if (binding != null && binding.tvStickyDateHeader != null) {
-                        binding.tvStickyDateHeader.setVisibility(View.GONE);
-                    }
-                })
-                .start();
-    }
-
     private void setupFabBackToLatest() {
         if (binding.fabBackToLatest == null) return;
 
@@ -8333,9 +8189,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             final int wantPad = Math.max(baseLiftPx, stackH + dp(6));
             if (rv != null && rv.getPaddingBottom() != wantPad) {
                 final int oldPad = rv.getPaddingBottom();
+                if (!isUserAtBottom && lastStackOldH > 0) com.callx.app.chat.ui.InputStackListSync.keepRows(binding.rvMessages);
                 rv.setPadding(rv.getPaddingLeft(), rv.getPaddingTop(), rv.getPaddingRight(), wantPad);
                 // v1485: grow = list rises WITH the capsule's reveal spring (was: list jumped, capsule followed ~250ms later)
-                if (isUserAtBottom && wantPad > oldPad && !isUserTouchOnMessages && lastStackOldH > 0) {
+                if (isUserAtBottom && !isUserTouchOnMessages && lastStackOldH > 0) {   // v1525: grow and shrink
                     com.callx.app.chat.ui.InputStackListSync.rise(binding.rvMessages, wantPad - oldPad);
                 }
                 if (isUserAtBottom) scheduleTailSnap(0);   // v1417: keep the newest row clear of the resized stack
@@ -8730,6 +8587,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     public void onRequestPermissionsResult(int requestCode,
             @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if ((requestCode == ChatMediaController.REQ_CAMERA || requestCode == ChatMediaController.REQ_AUDIO)
+                && grantResults.length > 0 && grantResults[0] != PackageManager.PERMISSION_GRANTED) {
+            com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(this, permissions[0],
+                    requestCode == ChatMediaController.REQ_CAMERA ? "Camera" : "Microphone");
+        }
         if (requestCode == ChatMediaController.REQ_CAMERA
                 && grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {

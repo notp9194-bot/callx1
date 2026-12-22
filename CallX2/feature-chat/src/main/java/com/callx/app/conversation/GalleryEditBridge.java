@@ -35,6 +35,8 @@ public final class GalleryEditBridge {
 
     private GalleryEditBridge() {}
 
+    static synchronized boolean hasPending() { return pendingChatId != null; }
+
     /** Called by MediaViewerActivity right before finish(), once MediaEditActivity returns RESULT_OK. */
     public static synchronized void requestSend(String chatId, String uri, String caption, boolean isHD) {
         if (chatId == null || uri == null) return;

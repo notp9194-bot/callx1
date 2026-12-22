@@ -1,5 +1,6 @@
 package com.callx.app.conversation.controllers;
 
+import com.callx.app.utils.PermissionSettingsDialog;
 import android.Manifest;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -203,10 +204,14 @@ public class ChatCameraActivity extends AppCompatActivity {
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         if (requestCode == 770) {
             if (granted) startCamera();
-            else { Toast.makeText(this, "Camera permission zaroori hai", Toast.LENGTH_SHORT).show(); finish(); }
+            else if (!PermissionSettingsDialog.showIfBlocked(this, Manifest.permission.CAMERA, "Camera", this::finish)) {
+                Toast.makeText(this, "Camera permission zaroori hai", Toast.LENGTH_SHORT).show(); finish();
+            }
         } else if (requestCode == REQ_AUDIO_FOR_VIDEO) {
             if (granted) startRecording();
-            else Toast.makeText(this, "Video ke liye mic permission chahiye", Toast.LENGTH_SHORT).show();
+            else if (!PermissionSettingsDialog.showIfBlocked(this, Manifest.permission.RECORD_AUDIO, "Microphone")) {
+                Toast.makeText(this, "Video ke liye mic permission chahiye", Toast.LENGTH_SHORT).show();
+            }
         }
     }
 

@@ -152,7 +152,8 @@ public class ContactSharePickerActivity extends AppCompatActivity {
         if (req == REQ_PERM && grants.length > 0
                 && grants[0] == PackageManager.PERMISSION_GRANTED) {
             loadContacts();
-        } else {
+        } else if (!com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(
+                this, Manifest.permission.READ_CONTACTS, "Contacts", this::finish)) {
             Toast.makeText(this, "Contacts permission nahi mila", Toast.LENGTH_LONG).show();
             finish();
         }

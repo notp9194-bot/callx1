@@ -372,7 +372,17 @@ public class CallActivity extends AppCompatActivity {
             boolean ok = true;
             for (int r : results) if (r != PackageManager.PERMISSION_GRANTED) { ok = false; break; }
             if (ok) fetchTurnThenInitWebRTC();
-            else { Toast.makeText(this, "Mic/Camera permission required", Toast.LENGTH_LONG).show(); finish(); }
+            else {
+                // v1522: blocked permission -> offer Settings, close the call screen when the dialog closes
+                for (int i = 0; i < results.length; i++) {
+                    if (results[i] != PackageManager.PERMISSION_GRANTED
+                            && com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(this, perms[i],
+                                Manifest.permission.CAMERA.equals(perms[i]) ? "Camera" : "Microphone",
+                                this::finish)) return;
+                }
+                Toast.makeText(this, "Mic/Camera permission required", Toast.LENGTH_LONG).show();
+                finish();
+            }
         }
     }
 

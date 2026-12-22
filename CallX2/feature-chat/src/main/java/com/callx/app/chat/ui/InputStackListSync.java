@@ -31,7 +31,7 @@ public final class InputStackListSync {
 
     /** Slide the list up by {@code deltaPx} (padding already grew by that much) in step with the capsule reveal. */
     public static void rise(@NonNull RecyclerView rv, int deltaPx) {
-        if (deltaPx <= 0 || !rv.isLaidOut()) return;
+        if (deltaPx == 0 || !rv.isLaidOut()) return;   // v1525: negative = stack shrank, list slides down
         // The IME shift also drives rv.translationY (absolute value): never fight it - keyboard open/animating = old instant path.
         SpringAnimation sp = (SpringAnimation) rv.getTag(R.id.rv_rise_spring);
         final boolean running = sp != null && sp.isRunning();
@@ -50,6 +50,25 @@ public final class InputStackListSync {
         rv.setTranslationY(start);          // visually exactly where the rows were before the padding grew
         sp.setStartValue(start);
         sp.start();
+    }
+
+    /** v1525: reading older messages - rows stay exactly where they are when the bottom padding changes. */
+    public static void keepRows(@NonNull final RecyclerView rv) {
+        if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE || rv.getChildCount() == 0) return;
+        final View anchor = rv.getChildAt(0);
+        final int position = rv.getChildAdapterPosition(anchor);
+        final int top = anchor.getTop();
+        if (position == RecyclerView.NO_POSITION) return;
+        rv.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                rv.removeOnLayoutChangeListener(this);
+                final RecyclerView.ViewHolder h = rv.findViewHolderForAdapterPosition(position);
+                if (h != null) {
+                    final int moved = h.itemView.getTop() - top;
+                    if (moved != 0) rv.scrollBy(0, moved);
+                }
+            }
+        });
     }
 
     /** Newest row must end ABOVE the input stack (same rule as ChatActivity.snapTailClearOfInputStack). */
@@ -80,9 +99,11 @@ public final class InputStackListSync {
             final int want = Math.max(base, h + gap);
             final int old = rv.getPaddingBottom();
             if (want == old) return;
+            final boolean bottom = atBottom.get();
+            if (!bottom && oldH > 0) keepRows(rv);
             rv.setPadding(rv.getPaddingLeft(), rv.getPaddingTop(), rv.getPaddingRight(), want);
-            if (!atBottom.get()) return;
-            if (want > old && oldH > 0) rise(rv, want - old);
+            if (!bottom) return;
+            if (oldH > 0) rise(rv, want - old);
             rv.post(() -> snapTail(rv));
         });
     }

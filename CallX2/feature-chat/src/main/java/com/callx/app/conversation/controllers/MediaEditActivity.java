@@ -1,5 +1,6 @@
 package com.callx.app.conversation.controllers;
 
+import com.callx.app.utils.PermissionSettingsDialog;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -515,7 +516,8 @@ public class MediaEditActivity extends AppCompatActivity {
                 new ActivityResultContracts.RequestPermission(), granted -> {
             if (granted) {
                 startVoiceCaptureRecording();
-            } else {
+            } else if (!PermissionSettingsDialog.showIfBlocked(
+                    this, android.Manifest.permission.RECORD_AUDIO, "Microphone")) {
                 Toast.makeText(this, "Mic permission needed to record a voice caption",
                         Toast.LENGTH_SHORT).show();
             }

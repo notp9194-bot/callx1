@@ -27,6 +27,8 @@ public final class GalleryItemActionBridge {
 
     private GalleryItemActionBridge() {}
 
+    static synchronized boolean hasPending() { return pendingChatId != null; }
+
     public static synchronized void request(String chatId, String messageId, int itemIndex,
                                               String action, String caption) {
         if (chatId == null || messageId == null || action == null) return;

@@ -62,7 +62,9 @@ public class PdfConvertActivity extends PdfBaseActivity {
             });
     private final ActivityResultLauncher<String> camPerm =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-                if (granted) shoot(); else toast(R.string.pdf_camera_denied);
+                if (granted) shoot();
+                else if (!com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(
+                        this, Manifest.permission.CAMERA, "Camera")) toast(R.string.pdf_camera_denied);
             });
 
     @Override

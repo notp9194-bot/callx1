@@ -50,9 +50,10 @@ public final class OutboxBannerController {
         if (active > 0 && !offline) handler.postDelayed(sendingRunnable, SENDING_DELAY_MS);
     }
 
+    private TextView banner;   // v1527: kept after the first inflate (no view-tree search on every render)
+
     private void render() {
         boolean show = offline || (showSending && active > 0);
-        TextView banner = root.findViewById(R.id.tv_offline_banner);
         if (!show) {
             // Don't force-inflate just to hide it — if it was never shown yet, it's already gone.
             if (banner != null) banner.setVisibility(View.GONE);

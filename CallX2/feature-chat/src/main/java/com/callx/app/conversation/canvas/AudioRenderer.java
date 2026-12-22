@@ -93,16 +93,21 @@ final class AudioRenderer {
     private int loopColor = 0;   // v1349 PERF: setColor only when the effective colour changed
     private final Paint loopBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);   // v1503: disc behind the icon (on / pressed)
 
-    // Hard-coded (like PlayGlyph) = no PathParser / string parse on first bind. Absolute form of the two subpaths of ic_preview_loop.xml.
+    // v1519: thin rounded line icon (stroke 1.35 of the 24-unit box, was a 2-unit filled shape). Still one static Path.
     private static android.graphics.Path buildLoopPath() {
         final android.graphics.Path p = new android.graphics.Path();
-        p.moveTo(7f, 7f); p.lineTo(15f, 7f); p.lineTo(15f, 9.5f); p.lineTo(19f, 6f); p.lineTo(15f, 2.5f); p.lineTo(15f, 5f);
-        p.lineTo(7f, 5f); p.cubicTo(5.34f, 5f, 4f, 6.34f, 4f, 8f); p.lineTo(4f, 12f); p.lineTo(6f, 12f); p.lineTo(6f, 9f);
-        p.cubicTo(6f, 7.9f, 6.9f, 7f, 8f, 7f); p.close();
-        p.moveTo(17f, 15f); p.lineTo(9f, 15f); p.lineTo(9f, 12.5f); p.lineTo(5f, 16f); p.lineTo(9f, 19.5f); p.lineTo(9f, 17f);
-        p.lineTo(17f, 17f); p.cubicTo(18.66f, 17f, 20f, 15.66f, 20f, 14f); p.lineTo(20f, 10f); p.lineTo(18f, 10f); p.lineTo(18f, 14f);
-        p.cubicTo(18f, 15.1f, 17.1f, 16f, 16f, 16f); p.close();
+        p.moveTo(5f, 11f); p.lineTo(5f, 9.5f); p.cubicTo(5f, 7.57f, 6.57f, 6f, 8.5f, 6f); p.lineTo(19f, 6f);
+        p.moveTo(16f, 3f); p.lineTo(19f, 6f); p.lineTo(16f, 9f);
+        p.moveTo(19f, 11f); p.lineTo(19f, 12.5f); p.cubicTo(19f, 14.43f, 17.43f, 16f, 15.5f, 16f); p.lineTo(5f, 16f);
+        p.moveTo(8f, 13f); p.lineTo(5f, 16f); p.lineTo(8f, 19f);
         return p;
+    }
+
+    {
+        loopPaint.setStyle(Paint.Style.STROKE);
+        loopPaint.setStrokeWidth(1.35f);   // artwork units: the canvas is scaled in drawLoopIcon
+        loopPaint.setStrokeCap(Paint.Cap.ROUND);
+        loopPaint.setStrokeJoin(Paint.Join.ROUND);
     }
 
     private void drawLoopIcon(Canvas canvas) {
@@ -393,7 +398,7 @@ final class AudioRenderer {
             host.audioDurPaint.setTextAlign(Paint.Align.RIGHT);
             canvas.drawText(host.audioSizeLabel, slotR, ty, host.audioDurPaint);
         }
-        if (loopShown) drawLoopIcon(canvas);   // v1349/v1503: idle, paused and playing
+        if (loopShown && host.loopVisible()) drawLoopIcon(canvas);   // v1518: only once this clip is played (slot stays reserved)
     }
 
     // ── v1267 VOICE NOTE: static mic disc (baked once per size+colours -> ONE drawBitmap, no vector inflate, no Path per draw) ──
@@ -615,6 +620,6 @@ final class AudioRenderer {
             canvas.drawText(label, host.audioWaveformRect.left, host.audioLineBaseY, host.audioDurPaint);   // v1262 PERF: baseline precomputed
         }
         if (host.audioPlaying && !host.audioSpeedRect.isEmpty()) drawSpeedPill(canvas);
-        if (host.audioDlPct < 0 && !host.audioLoopRect.isEmpty()) drawLoopIcon(canvas);   // v1354/v1503: voice loop icon in every state
+        if (host.audioDlPct < 0 && !host.audioLoopRect.isEmpty() && host.loopVisible()) drawLoopIcon(canvas);   // v1518: only once played
     }
 }

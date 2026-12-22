@@ -174,7 +174,8 @@ public class LocationSharePickerActivity extends AppCompatActivity {
         if (req == REQ_PERM && grants.length > 0
                 && grants[0] == PackageManager.PERMISSION_GRANTED) {
             fetchLocation();
-        } else {
+        } else if (!com.callx.app.utils.PermissionSettingsDialog.showIfBlocked(
+                this, Manifest.permission.ACCESS_FINE_LOCATION, "Location", this::finish)) {
             Toast.makeText(this, "Location permission nahi mila", Toast.LENGTH_LONG).show();
             finish();
         }

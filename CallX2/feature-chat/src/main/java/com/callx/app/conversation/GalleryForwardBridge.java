@@ -28,6 +28,8 @@ public final class GalleryForwardBridge {
 
     private GalleryForwardBridge() {}
 
+    static synchronized boolean hasPending() { return pendingChatId != null; }
+
     public static synchronized void requestForward(String chatId, String messageId, List<Integer> selectedIndices) {
         if (chatId == null || messageId == null) return;
         pendingChatId    = chatId;

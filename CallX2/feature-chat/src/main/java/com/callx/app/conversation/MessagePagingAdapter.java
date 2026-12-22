@@ -1547,7 +1547,7 @@ public class MessagePagingAdapter
     }
 
     @Nullable
-    private static java.io.File sentCellFile(android.content.Context ctx, java.util.Map<String, Object> item,
+    static java.io.File sentCellFile(android.content.Context ctx, java.util.Map<String, Object> item,
                                              @Nullable String cellUrl) {
         if (cellUrl != null && !cellUrl.isEmpty()) {
             final Long miss = SENT_CELL_MISS.get(cellUrl);
@@ -8248,11 +8248,11 @@ public class MessagePagingAdapter
                 // sheet is only for image/video cells, same restriction the
                 // single-media bubble already has.
                 if ("audio".equals(mediaType) || "file".equals(mediaType)) return;
-                try {
-                    String mediaItemsJson = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsToJson(m.mediaItems);
-                    showMediaActionSheet(ctx, m, url, !thumbUrl.isEmpty() ? thumbUrl : url,
-                            mediaType, null, mediaItemsJson, index);
-                } catch (Exception ignored) {}
+                // v1528: list first (top to bottom), then the same swipe viewer from the picked item
+                final boolean own = currentUid != null && currentUid.equals(m.senderId);
+                if (!MediaAlbumDialog.show(ctx, m, own, index, picked -> openGroupItem(ctx, m, picked))) {
+                    openGroupItem(ctx, m, index);
+                }
             }
 
             @Override
@@ -14663,6 +14663,21 @@ public class MessagePagingAdapter
     private void showMediaActionSheet(Context ctx, Message m, String fullUrl, String thumbForViewer,
                                        String mediaType, @Nullable String localPathHint) {
         showMediaActionSheet(ctx, m, fullUrl, thumbForViewer, mediaType, localPathHint, null, -1, null);
+    }
+
+    /** v1528: opens the existing viewer on one item of a grouped-media message. */
+    private void openGroupItem(Context ctx, Message m, int index) {
+        if (m.mediaItems == null || index < 0 || index >= m.mediaItems.size()) return;
+        final java.util.Map<String, Object> item = m.mediaItems.get(index);
+        final Object u = item.get("url"), t = item.get("thumbUrl"), k = item.get("mediaType");
+        final String url = u instanceof String ? (String) u : "";
+        final String thumb = t instanceof String ? (String) t : "";
+        if (url.isEmpty()) return;
+        try {
+            showMediaActionSheet(ctx, m, url, !thumb.isEmpty() ? thumb : url,
+                    k instanceof String ? (String) k : "image", null,
+                    com.callx.app.utils.MediaItemsJsonUtil.mediaItemsToJson(m.mediaItems), index);
+        } catch (Exception ignored) {}
     }
 
     private void showMediaActionSheet(Context ctx, Message m, String fullUrl, String thumbForViewer,
