@@ -8250,7 +8250,7 @@ public class MessagePagingAdapter
                 if ("audio".equals(mediaType) || "file".equals(mediaType)) return;
                 // v1528: list first (top to bottom), then the same swipe viewer from the picked item
                 final boolean own = currentUid != null && currentUid.equals(m.senderId);
-                if (!MediaAlbumDialog.show(ctx, m, own, index, picked -> openGroupItem(ctx, m, picked))) {
+                if (!MediaAlbumDialog.show(ctx, MessagePagingAdapter.this, m, own, index, picked -> openGroupItem(ctx, m, picked))) {
                     openGroupItem(ctx, m, index);
                 }
             }

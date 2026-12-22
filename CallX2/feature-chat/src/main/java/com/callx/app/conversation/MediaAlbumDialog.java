@@ -33,6 +33,7 @@ public final class MediaAlbumDialog {
     public interface OnPick { void onPick(int originalIndex); }
 
     private static Dialog current;
+    private static long lastPickAt;
 
     private MediaAlbumDialog() {}
 
@@ -61,7 +62,8 @@ public final class MediaAlbumDialog {
     }
 
     /** @return false when a list makes no sense (fewer than two photos / videos) - open the viewer directly. */
-    public static boolean show(Context ctx, Message m, boolean own, int tappedIndex, OnPick onPick) {
+    public static boolean show(Context ctx, MessagePagingAdapter adapter, Message m, boolean own, int tappedIndex,
+                               OnPick onPick) {
         final List<Integer> rows = new ArrayList<>();
         for (int i = 0; i < m.mediaItems.size(); i++) if (isVisual(m.mediaItems.get(i))) rows.add(i);
         if (rows.size() < 2) return false;
@@ -89,7 +91,7 @@ public final class MediaAlbumDialog {
         title.setOnClickListener(v -> dismiss());
         root.addView(title);
 
-        final RecyclerView list = new RecyclerView(ctx);
+        final RecyclerView list = new com.callx.app.chat.performance.FastFlingRecyclerView(ctx);   // v1532: same glide as the chat list
         // v1529: lay out half a screen ahead so the next thumbnails are ready before they scroll in
         final int ahead = ctx.getResources().getDisplayMetrics().heightPixels / 2;
         final LinearLayoutManager lm = new LinearLayoutManager(ctx) {
@@ -107,7 +109,10 @@ public final class MediaAlbumDialog {
                 final Holder h = new Holder(parent.getContext(), dp);
                 h.frame.setOnClickListener(v -> {
                     final int p = h.getBindingAdapterPosition();
-                    if (p != RecyclerView.NO_POSITION) onPick.onPick(rows.get(p));
+                    final long now = android.os.SystemClock.uptimeMillis();
+                    if (p == RecyclerView.NO_POSITION || now - lastPickAt < 700L) return;   // v1530: no double open
+                    lastPickAt = now;
+                    onPick.onPick(rows.get(p));
                 });
                 return h;
             }
@@ -151,7 +156,23 @@ public final class MediaAlbumDialog {
         root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         lm.scrollToPositionWithOffset(Math.max(0, rows.indexOf(tappedIndex)), 0);
 
-        dialog.setContentView(root);
+        // v1530: at the top swipe down to close, at the bottom swipe up to close
+        dialog.setContentView(new SwipeToClose(ctx, root, list, MediaAlbumDialog::dismiss));
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+        // v1530: the message was deleted while the list is open -> close it
+        final String id = m.messageId != null ? m.messageId : m.id;
+        final kotlin.jvm.functions.Function0<kotlin.Unit> watchDelete = () -> {
+            for (Message x : adapter.snapshot().getItems()) {
+                if (x != null && id != null && id.equals(x.messageId != null ? x.messageId : x.id)) {
+                    if (Boolean.TRUE.equals(x.deleted)) dismiss();
+                    break;
+                }
+            }
+            return kotlin.Unit.INSTANCE;
+        };
+        adapter.addOnPagesUpdatedListener(watchDelete);
         if (ctx instanceof android.app.Activity && dialog.getWindow() != null) {
             // keep screenshot protection if the chat has it
             dialog.getWindow().addFlags(((android.app.Activity) ctx).getWindow().getAttributes().flags
@@ -162,6 +183,7 @@ public final class MediaAlbumDialog {
         };
         if (ctx instanceof ComponentActivity) ((ComponentActivity) ctx).getLifecycle().addObserver(closeWithHost);
         dialog.setOnDismissListener(d -> {
+            adapter.removeOnPagesUpdatedListener(watchDelete);
             list.setAdapter(null);
             if (ctx instanceof ComponentActivity) ((ComponentActivity) ctx).getLifecycle().removeObserver(closeWithHost);
             if (current == dialog) current = null;
@@ -169,6 +191,108 @@ public final class MediaAlbumDialog {
         current = dialog;
         dialog.show();
         return true;
+    }
+
+    /** Drags the whole screen away only when the gesture STARTS with the list already at that edge. */
+    private static final class SwipeToClose extends FrameLayout {
+        private final View content;
+        private final RecyclerView list;
+        private final Runnable close;
+        private final int slop;
+        private float downX, downY;
+        private boolean atTop, atBottom;
+        private int direction;   // +1 dragging down, -1 dragging up, 0 not dragging
+        private android.view.VelocityTracker velocity;   // v1531: flick to close
+
+        SwipeToClose(Context ctx, View content, RecyclerView list, Runnable close) {
+            super(ctx);
+            this.content = content;
+            this.list = list;
+            this.close = close;
+            slop = android.view.ViewConfiguration.get(ctx).getScaledTouchSlop();
+            addView(content, new LayoutParams(-1, -1));
+        }
+
+        @Override public boolean onInterceptTouchEvent(android.view.MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    direction = 0;
+                    releaseVelocity();
+                    velocity = android.view.VelocityTracker.obtain();
+                    velocity.addMovement(e);
+                    atTop = !list.canScrollVertically(-1);
+                    atBottom = !list.canScrollVertically(1);
+                    break;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    if (velocity != null) velocity.addMovement(e);
+                    final float dy = e.getY() - downY;
+                    if (e.getPointerCount() == 1 && Math.abs(dy) > slop && Math.abs(dy) > Math.abs(e.getX() - downX)
+                            && ((dy > 0 && atTop) || (dy < 0 && atBottom))) {
+                        direction = dy > 0 ? 1 : -1;
+                        content.setLayerType(View.LAYER_TYPE_HARDWARE, null);   // v1531: fade without per-frame redraw
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            return false;
+        }
+
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        @Override public boolean onTouchEvent(android.view.MotionEvent e) {
+            if (direction == 0) return false;
+            final float moved = direction * Math.max(0f, direction * (e.getY() - downY));
+            if (velocity != null) velocity.addMovement(e);
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_MOVE:
+                    content.setTranslationY(moved);
+                    content.setAlpha(1f - Math.min(0.6f, Math.abs(moved) / getHeight()));
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                    final float density = getResources().getDisplayMetrics().density;
+                    float speed = 0f;   // px/s along the drag direction
+                    if (velocity != null) {
+                        velocity.computeCurrentVelocity(1000);
+                        speed = direction * velocity.getYVelocity();
+                    }
+                    final boolean flick = speed > 900f * density && Math.abs(moved) > 24f * density;
+                    if (flick || (Math.abs(moved) > 110f * density && speed > -300f * density)) {
+                        content.animate().translationY(direction * getHeight()).alpha(0f).setDuration(160L)
+                                .withEndAction(close).start();
+                    } else {
+                        settleBack();
+                    }
+                    direction = 0;
+                    releaseVelocity();
+                    break;
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    settleBack();
+                    direction = 0;
+                    releaseVelocity();
+                    break;
+                default:
+                    break;
+            }
+            return true;
+        }
+
+        private void releaseVelocity() {
+            if (velocity != null) velocity.recycle();
+            velocity = null;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            releaseVelocity();
+            super.onDetachedFromWindow();
+        }
+
+        private void settleBack() {
+            content.animate().translationY(0f).alpha(1f).setDuration(180L)
+                    .withEndAction(() -> content.setLayerType(View.LAYER_TYPE_NONE, null)).start();
+        }
     }
 
     private static final class Holder extends RecyclerView.ViewHolder {
