@@ -495,7 +495,7 @@ package com.callx.app.feed;
       private static <T> List<T> snap(List<T> l) { return l == null ? new ArrayList<>() : new ArrayList<>(l); }
 
       /** WhatsApp rule: expired/deleted items never reach the card, ring segments or counts. */
-      private static List<StatusItem> liveOnly(List<StatusItem> in) {
+      static List<StatusItem> liveOnly(List<StatusItem> in) {
           final long now = com.callx.app.utils.ServerClock.now();
           List<StatusItem> out = new ArrayList<>(in.size());
           for (StatusItem s : in) if (StatusItem.isLive(s, now)) out.add(s);

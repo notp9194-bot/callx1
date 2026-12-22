@@ -311,6 +311,8 @@ public class StatusFragment extends BaseFragment {
                 if (myStatuses.isEmpty())
                     startActivity(new Intent(requireContext(),
                         com.callx.app.compose.NewStatusActivity.class));
+                else if (StatusListAdapter.liveOnly(myStatuses).size() > 1)   // v1510: 2+ live statuses -> manage screen
+                    MyStatusActivity.open(requireContext(), myStatuses);
                 else {
                     Intent i = new Intent(requireContext(),
                         com.callx.app.viewer.StatusViewerActivity.class);

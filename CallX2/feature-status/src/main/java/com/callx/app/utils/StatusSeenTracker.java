@@ -54,6 +54,30 @@ public final class StatusSeenTracker {
     public static void markSeenBatch(String ownerUid, Iterable<String> statusIds) {
         markSeenBatch(null, ownerUid, statusIds, "", "");
     }
+    // ── Repeat-view count (owner-only node) ───────────────────────────────
+    /**
+     * v1516: statusViewTimes/{owner}/{statusId}/{viewer} += 1. Kept outside status/ so only the owner can read it,
+     * and written separately from seenBy/viewCount so a rejected counter never costs the view itself.
+     */
+    public static void countViews(String ownerUid, Iterable<String> statusIds) {
+        if (ownerUid == null || statusIds == null) return;
+        String myUid = safeUid();
+        if (myUid == null || myUid.equals(ownerUid)) return;
+        final com.google.firebase.database.DatabaseReference root =
+            FirebaseUtils.db().getReference("statusViewTimes").child(ownerUid);
+        final java.util.HashMap<String, Object> batch = new java.util.HashMap<>();
+        for (String id : statusIds) {
+            if (id != null) batch.put(id + "/" + myUid, ServerValue.increment(1));
+        }
+        if (batch.isEmpty()) return;
+        // v1517: one request per owner. The update is atomic, so if one story is rejected (expired /
+        // deleted meanwhile) retry one by one so the others still count.
+        root.updateChildren(batch, (error, ref) -> {
+            if (error == null || batch.size() < 2) return;
+            for (String path : batch.keySet()) root.child(path).setValue(ServerValue.increment(1));
+        });
+    }
+
     // ── View duration (analytics) ─────────────────────────────────────────
     public static void recordViewDuration(String ownerUid, String statusId, long durationMs) {
         if (ownerUid == null || statusId == null || durationMs < 200) return;
@@ -129,6 +153,7 @@ public final class StatusSeenTracker {
         if (myUid == null || !myUid.equals(ownerUid)) return;
         FirebaseUtils.getStatusRef()
             .child(ownerUid).child(statusId).child("deleted").setValue(true);
+        FirebaseUtils.db().getReference("statusViewTimes").child(ownerUid).child(statusId).removeValue();
         com.callx.app.utils.StatusTemplateUses.clear(ownerUid, statusId); // v743: no counter for a deleted template
     }
     // ── Forward tracking ──────────────────────────────────────────────────

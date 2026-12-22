@@ -117,6 +117,7 @@ import com.callx.app.utils.AlertDialogStyler;
       private ActivityStatusViewerBinding binding;
       private final List<StatusItem> items         = new ArrayList<>();
       private final List<String>     seenInSession  = new ArrayList<>();
+      private final java.util.HashSet<String> countedViews = new java.util.HashSet<>(); // v1516
       // Instagram-style floating-emoji replay: guards against re-triggering
       // the burst every time showCurrent() re-runs for the same status
       // (e.g. swiping back to a previously-viewed segment in this session).
@@ -879,6 +880,27 @@ import com.callx.app.utils.AlertDialogStyler;
               standbyMemoryOff = true;                            // foreground + low memory: stop pre-buffering this session
           }
       }
+      /** Writes the current owner's seen stories. Must run BEFORE ownerUid / items change. */
+      private void flushSeen() {
+          if (!seenInSession.isEmpty() && ownerUid != null) {
+              String thumbForBubble = "";
+              if (!items.isEmpty()) {
+                  StatusItem first = items.get(0);
+                  if (first.thumbnailUrl != null && !first.thumbnailUrl.isEmpty())
+                      thumbForBubble = first.thumbnailUrl;
+                  else if (first.mediaUrl != null && "image".equals(first.type))
+                      thumbForBubble = first.mediaUrl;
+              }
+              StatusSeenTracker.markSeenBatch(this, ownerUid, seenInSession,
+                      ownerName != null ? ownerName : "", thumbForBubble);
+              // v1516: repeat-view count - once per status per viewer open, even if swiped back to.
+              final List<String> fresh = new ArrayList<>(seenInSession.size());
+              for (String id : seenInSession) if (countedViews.add(ownerUid + "/" + id)) fresh.add(id);
+              StatusSeenTracker.countViews(ownerUid, fresh);
+              seenInSession.clear();
+          }
+      }
+
       @Override
       protected void onDestroy() {
           handler.removeCallbacks(expiryWatchRunnable);
@@ -893,18 +915,7 @@ import com.callx.app.utils.AlertDialogStyler;
           stopProgress();
           handler.removeCallbacksAndMessages(null);
           getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-          if (!seenInSession.isEmpty() && ownerUid != null) {
-              String thumbForBubble = "";
-              if (!items.isEmpty()) {
-                  StatusItem first = items.get(0);
-                  if (first.thumbnailUrl != null && !first.thumbnailUrl.isEmpty())
-                      thumbForBubble = first.thumbnailUrl;
-                  else if (first.mediaUrl != null && "image".equals(first.type))
-                      thumbForBubble = first.mediaUrl;
-              }
-              StatusSeenTracker.markSeenBatch(this, ownerUid, seenInSession,
-                      ownerName != null ? ownerName : "", thumbForBubble);
-          }
+          flushSeen();
           if (viewStartTime > 0 && idx < items.size()) {
               StatusItem cur = items.get(idx);
               if (cur.id != null)
@@ -4652,6 +4663,7 @@ import com.callx.app.utils.AlertDialogStyler;
        *  queue entry at the given position, resetting playback to its first
        *  segment. */
       private void switchQueueEntry(int pos) {
+          flushSeen(); // v1516: previous owner's views go under that owner, not the last one opened
           releasePlayer(); stopProgress();
           detachLiveStatusListener();
           items.clear();

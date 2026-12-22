@@ -120,4 +120,5 @@
     <string name="seenby_action_next_story">Next story</string>
     <string name="seenby_action_prev_story">Previous story</string>
     <string name="seenby_swipe_hint">Swipe to switch stories</string>
+    <string name="seenby_times">Viewed %1$d×</string>
 </resources>

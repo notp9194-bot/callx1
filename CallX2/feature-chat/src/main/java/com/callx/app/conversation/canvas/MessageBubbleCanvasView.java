@@ -6790,7 +6790,7 @@ public class MessageBubbleCanvasView extends View {
      * per-item captions, no manual-download gate — see isCanvasEligible() in
      * MessagePagingAdapter for exactly what qualifies.
      */
-    public void bindMediaGroup(java.util.List<GridItem> items, @Nullable String caption, String timeText,
+    public void bindMediaGroup(java.util.List<GridItem> items, int totalCount, @Nullable String caption, String timeText,
                                 boolean isSent, boolean isRead, boolean isDelivered) {
         isFileBubble = false;   // v1284
         // v1056: identical rebind (scroll back / tick payload refresh / same row re-bound) on an already-recorded
@@ -6799,7 +6799,7 @@ public class MessageBubbleCanvasView extends View {
         // Signature: cell content, caption, time, sent/read/delivered, theme epoch, text colour (+ not dirty).
         {
             final java.util.List<GridItem> newItems = items != null ? items : java.util.Collections.<GridItem>emptyList();
-            final int newTotal = newItems.size();
+            final int newTotal = Math.max(totalCount, newItems.size()); // v1513: items holds only the visible cells
             final int newVisible = Math.min(newTotal, GROUP_MAX_VISIBLE);
             if (isMediaGroup && !fullBubbleDirty && !staticPictureDirty
                     && groupVisibleCount == newVisible && groupBitmaps.length == newVisible
@@ -6838,7 +6838,7 @@ public class MessageBubbleCanvasView extends View {
         this.videoDuration = null;
         this.hasLinkPreview = false; // link-preview card is text-mode-only; a stale flag from a recycled view must not leak in here
         this.groupItems = items != null ? items : java.util.Collections.emptyList();
-        int total = this.groupItems.size();
+        final int total = Math.max(totalCount, this.groupItems.size()); // v1513: real album size drives "+N"
         this.groupVisibleCount = Math.min(total, GROUP_MAX_VISIBLE);
         this.groupRemaining = total - GROUP_MAX_VISIBLE; // used only if > 0
         // v1056: reuse the bitmap array when the cell count matches (nulled in place) instead of a fresh allocation.
@@ -8083,21 +8083,12 @@ public class MessageBubbleCanvasView extends View {
      *  tick); pass -1 for an indeterminate spinner. Implies the cell is downloading. */
     public void setGroupCellProgress(int index, int percent) {
         if (index < 0 || index >= groupCellDownloading.length) return;
+        // v1515: same percent on an already-downloading cell -> nothing to repaint.
+        if (groupCellDownloading[index] && index < groupCellProgress.length && groupCellProgress[index] == percent) return;
         groupCellDownloading[index] = true;
         if (index < groupCellProgress.length) groupCellProgress[index] = percent;
-        // A determinate tick (percent >= 0) is drawn straight into the inner
-        // cachedMediaPicture/cachedMediaRenderNode recording next time it's
-        // built (see MediaRenderer's identical comment) — mark dirty so that
-        // recording actually happens; an indeterminate tick (percent < 0) is
-        // handled live by drawIndeterminateSpinnersOnly() every frame without
-        // needing a fresh recording, but marking dirty here too is cheap and
-        // correct since a cell can flip from determinate back to indeterminate.
-        staticPictureDirty = true;
-        // onDraw's groupDownloadActive bypass (hasActiveGroupCellDownload())
-        // now covers determinate ticks too, not just the indeterminate
-        // opening, so the OUTER full-bubble cache never re-records the whole
-        // bubble for this cell's progress — only this cell's small rect needs
-        // repainting on screen.
+        // v1514: the badge/ring is drawn by drawCellBadgesLive() in the overlay, so the cached grid
+        // node stays valid — only this cell's rect needs repainting.
         invalidateGroupCellRegion(index);
     }
 
@@ -8123,38 +8114,41 @@ public class MessageBubbleCanvasView extends View {
      * @param progress   optional per-cell 0-100 (or -1 = indeterminate) parallel to cellStates; only read for state 1.
      */
     public void setGroupUploadState(@Nullable int[] cellStates, @Nullable int[] progress) {
-        int n = groupVisibleCount;
-        boolean[] pending = new boolean[n];
-        boolean[] downloading = new boolean[n];
-        boolean[] failed = new boolean[n];
-        int[] prog = new int[n];
-        java.util.Arrays.fill(prog, -1);
-        if (cellStates != null) {
-            for (int i = 0; i < n && i < cellStates.length; i++) {
-                if (cellStates[i] == 1) {
-                    pending[i] = true;
-                    downloading[i] = true;
-                    if (progress != null && i < progress.length) prog[i] = progress[i];
-                } else if (cellStates[i] == 2) {
-                    pending[i] = true;
-                    failed[i] = true;
-                }
-            }
+        final int n = groupVisibleCount;
+        // v1514: compare and write in place — no per-tick arrays. cellStates/progress are read, never kept.
+        boolean same = true;
+        if (groupCellPending.length != n || groupCellDownloading.length != n
+                || groupCellFailed.length != n || groupCellProgress.length != n) {
+            groupCellPending = new boolean[n];
+            groupCellDownloading = new boolean[n];
+            groupCellFailed = new boolean[n];
+            groupCellProgress = new int[n];
+            java.util.Arrays.fill(groupCellProgress, -1);
+            same = false;
         }
-        if (java.util.Arrays.equals(pending, groupCellPending)
-                && java.util.Arrays.equals(downloading, groupCellDownloading)
-                && java.util.Arrays.equals(failed, groupCellFailed)) {
+        for (int i = 0; same && i < n; i++) {
+            final int s = cellStates != null && i < cellStates.length ? cellStates[i] : 0;
+            same = groupCellPending[i] == (s == 1 || s == 2)
+                    && groupCellDownloading[i] == (s == 1)
+                    && groupCellFailed[i] == (s == 2);
+        }
+        if (same) {
             // Same cells in the same states — only percentages can differ. Repaint just the cells whose
             // ring changed (setGroupCellProgress invalidates that one cell's rect, not the whole bubble).
             for (int i = 0; i < n; i++) {
-                if (downloading[i] && prog[i] != groupCellProgress[i]) setGroupCellProgress(i, prog[i]);
+                if (!groupCellDownloading[i]) continue;
+                final int p = progress != null && i < progress.length ? progress[i] : -1;
+                if (p != groupCellProgress[i]) setGroupCellProgress(i, p);
             }
             return;
         }
-        this.groupCellPending = pending;
-        this.groupCellDownloading = downloading;
-        this.groupCellProgress = prog;
-        this.groupCellFailed = failed;
+        for (int i = 0; i < n; i++) {
+            final int s = cellStates != null && i < cellStates.length ? cellStates[i] : 0;
+            groupCellPending[i] = s == 1 || s == 2;
+            groupCellDownloading[i] = s == 1;
+            groupCellFailed[i] = s == 2;
+            groupCellProgress[i] = s == 1 && progress != null && i < progress.length ? progress[i] : -1;
+        }
         // Upload overlays are per-cell only — the master "Download N photos" pill is a RECEIVED-side thing.
         final boolean gateWas = this.groupGateActive;
         this.groupGateActive = false;

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="my_status_title">My status</string>
+    <string name="my_status_section">Your updates</string>
+    <string name="my_status_just_now">Just now</string>
+    <string name="my_status_today">Today, %1$s</string>
+    <string name="my_status_yesterday">Yesterday, %1$s</string>
+    <string name="my_status_more">More options</string>
+    <string name="my_status_back">Back</string>
+    <string name="my_status_banner_1">Your statuses are </string>
+    <string name="my_status_banner_2">end-to-end encrypted.</string>
+    <string name="my_status_banner_3">They will disappear after 24 hours.</string>
+    <plurals name="my_status_views">
+        <item quantity="one">%d view</item>
+        <item quantity="other">%d views</item>
+    </plurals>
+</resources>

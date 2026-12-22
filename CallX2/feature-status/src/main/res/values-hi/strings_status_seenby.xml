@@ -109,4 +109,5 @@
     <string name="seenby_action_next_story">अगली स्टोरी</string>
     <string name="seenby_action_prev_story">पिछली स्टोरी</string>
     <string name="seenby_swipe_hint">स्टोरी बदलने के लिए स्वाइप करें</string>
+    <string name="seenby_times">%1$d बार देखा</string>
 </resources>

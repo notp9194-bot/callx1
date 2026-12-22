@@ -2945,8 +2945,19 @@ public class MessagePagingAdapter
     private final java.util.Map<String, int[]> groupItemUploadStates =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** v1515: the visible cells' keys are built once per album, not on every upload tick. */
+    private static final android.util.LruCache<String, String[]> GROUP_ITEM_KEYS = new android.util.LruCache<>(16);
+
     private static String groupItemKey(String groupId, int index) {
-        return groupId + "_" + index;
+        if (index >= com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE) return groupId + "_" + index;
+        String[] keys = GROUP_ITEM_KEYS.get(groupId);
+        if (keys == null) {
+            keys = new String[com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE];
+            GROUP_ITEM_KEYS.put(groupId, keys);
+        }
+        String key = keys[index];
+        if (key == null) keys[index] = key = groupId + "_" + index;
+        return key;
     }
 
     /** A cell of a sent group started (1), finished (0) or failed (2) uploading. Resets that cell's percentage. */
@@ -2965,8 +2976,11 @@ public class MessagePagingAdapter
 
     /** Live 0-100 percentage for one cell of a sent group. */
     public void onGroupItemUploadProgress(String groupId, int index, int percent) {
-        if (groupId == null || index < 0) return;
-        uploadProgressTracker.setProgress(groupItemKey(groupId, index), percent);
+        // v1514: cells behind "+N" never show a percentage -> no row refresh for them.
+        if (groupId == null || index < 0 || index >= com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE) return;
+        final String key = groupItemKey(groupId, index);
+        if (uploadProgressTracker.getProgress(key) == percent) return;   // v1514: unchanged (video reports p/2) -> skip
+        uploadProgressTracker.setProgress(key, percent);
         int position = findMessagePositionById(groupId);
         if (position != RecyclerView.NO_POSITION) notifyItemChanged(position, PAYLOAD_GROUP_UPLOAD);
     }
@@ -2982,6 +2996,10 @@ public class MessagePagingAdapter
         if (position != RecyclerView.NO_POSITION) notifyItemChanged(position, PAYLOAD_GROUP_UPLOAD);
     }
 
+    /** v1514: upload-tick scratch (main thread only; setGroupUploadState() copies values, keeps neither array). */
+    private final int[] groupStateScratch = new int[com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE];
+    private final int[] groupProgressScratch = new int[com.callx.app.conversation.canvas.MediaGroupLayout.MAX_VISIBLE];
+
     /**
      * Per-visible-cell upload state (0 none / 1 uploading / 2 failed) for a SENT multi_media message, or
      * null when no cell needs an overlay (not mine, already sent, or nothing left to upload).
@@ -2994,7 +3012,8 @@ public class MessagePagingAdapter
         if (!msgFailed && !msgUploading) return null;
         final String gid = m.messageId != null ? m.messageId : m.id;
         final int[] mem = gid != null ? groupItemUploadStates.get(gid) : null;
-        final int[] out = new int[visible];
+        final int[] out = groupStateScratch;
+        java.util.Arrays.fill(out, 0);
         boolean any = false;
         for (int i = 0; i < visible && i < m.mediaItems.size(); i++) {
             java.util.Map<String, Object> item = m.mediaItems.get(i);
@@ -3015,6 +3034,18 @@ public class MessagePagingAdapter
             out[i] = s;
             if (s != GROUP_CELL_DONE) any = true;
         }
+        // v1513: cells behind "+N" have no tile of their own -> their failed/uploading state shows on the last one.
+        final int last = visible - 1;
+        for (int i = visible; i < m.mediaItems.size() && out[last] != GROUP_CELL_FAILED; i++) {
+            java.util.Map<String, Object> item = m.mediaItems.get(i);
+            Object urlObj = item.get("url");
+            if (urlObj instanceof String && !((String) urlObj).isEmpty()) continue;
+            int s = mem != null && i < mem.length ? mem[i]
+                    : Boolean.TRUE.equals(item.get("failed")) ? GROUP_CELL_FAILED
+                    : Boolean.TRUE.equals(item.get("uploading")) ? GROUP_CELL_UPLOADING : GROUP_CELL_DONE;
+            if (s == GROUP_CELL_UPLOADING && msgFailed) s = GROUP_CELL_FAILED;
+            if (s != GROUP_CELL_DONE) { out[last] = s; any = true; }
+        }
         return any ? out : null;
     }
 
@@ -3028,7 +3059,7 @@ public class MessagePagingAdapter
             return;
         }
         final String gid = m.messageId != null ? m.messageId : m.id;
-        final int[] progress = new int[visible];
+        final int[] progress = groupProgressScratch;
         for (int i = 0; i < visible; i++) {
             progress[i] = states[i] == GROUP_CELL_UPLOADING
                     ? uploadProgressTracker.getProgress(groupItemKey(gid, i)) : -1;
@@ -9061,7 +9092,7 @@ public class MessagePagingAdapter
             // size + density) -> a scroll-back rebind allocates/computes nothing here.
             final GroupBindCache gbc = groupBindCache(ctx, m, items);
             final java.util.List<com.callx.app.conversation.canvas.GridItem> gridItems = gbc.grid;
-            cv.bindMediaGroup(gridItems, m.caption, timeStr, sent, isRead, isDelivered);
+            cv.bindMediaGroup(gridItems, total, m.caption, timeStr, sent, isRead, isDelivered);
             cv.setDeletedStyle(false); // clears any italic/dim state a recycled view carried from a deleted message
             wireCaptionReadMore(h, cv, m.messageId); // caption read-more/read-less
 

@@ -307,6 +307,12 @@
              but was never declared here, so StatusFragment's explicit Intent
              to it threw ActivityNotFoundException when tapping the archive
              button. -->
+        <!-- v1510: manage screen for 2+ own live statuses (views / delete / analytics per status). -->
+        <activity
+            android:name="com.callx.app.feed.MyStatusActivity"
+            android:theme="@style/Theme.CallX"
+            android:exported="false"/>
+
         <activity
             android:name="com.callx.app.archive.StatusArchiveActivity"
             android:theme="@style/Theme.CallX"

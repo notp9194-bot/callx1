@@ -530,8 +530,9 @@ final class MediaGroupRenderer {
         final int last = host.groupVisibleCount - 1;
         final boolean lastIsOverlay = host.groupRemaining > 0;
         for (int i = 0; i < host.groupVisibleCount; i++) {
-            if (lastIsOverlay && i == last) continue;
             if (i >= host.groupCellPending.length || !host.groupCellPending[i]) continue;
+            // v1513: the "+N" tile stays badge-free, except a failed upload (retry must be visible).
+            if (lastIsOverlay && i == last && !(i < host.groupCellFailed.length && host.groupCellFailed[i])) continue;
             RectF rect = host.groupRects[i];
             drawCell(canvas, i, rect, host.groupCellGateDimPaint);
             float cx = rect.centerX(), cy = rect.centerY();

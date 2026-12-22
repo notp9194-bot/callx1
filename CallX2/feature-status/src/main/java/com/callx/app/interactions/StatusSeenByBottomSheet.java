@@ -162,6 +162,7 @@ public class StatusSeenByBottomSheet {
         final String uid, name, nameLower, photo, reaction, reply;
         final long seenAt;
         final int replyCount;
+        int times;   // v1516: viewer opens of this story; set once in compute(), before the row is published
         final boolean follower, contact, closeFriend, hidden;
         Row(String uid, String name, String photo, long seenAt, String reaction, String reply, int replyCount,
             boolean follower, boolean contact, boolean closeFriend, boolean hidden) {
@@ -172,7 +173,7 @@ public class StatusSeenByBottomSheet {
         }
         static boolean eq(String a, String b) { return a == null ? b == null : a.equals(b); }
         boolean sameContent(Row o) {
-            return seenAt == o.seenAt && eq(name, o.name) && eq(photo, o.photo)
+            return seenAt == o.seenAt && times == o.times && eq(name, o.name) && eq(photo, o.photo)
                     && eq(reaction, o.reaction) && eq(reply, o.reply) && replyCount == o.replyCount
                     && follower == o.follower && contact == o.contact
                     && closeFriend == o.closeFriend && hidden == o.hidden;
@@ -188,7 +189,7 @@ public class StatusSeenByBottomSheet {
 
     /** Everything the bg thread needs, copied on main. */
     private static final class Snap {
-        HashMap<String, Long> seenAt; HashMap<String, String> reactions; ArrayList<StatusItem.ReplyPreview> replies;
+        HashMap<String, Long> seenAt; HashMap<String, Integer> viewTimes; HashMap<String, String> reactions; ArrayList<StatusItem.ReplyPreview> replies;
         HashMap<String, Profile> profiles; Map<String, Profile> seeds;
         Set<String> followers, followerChecked, contacts, closeFriends, removed, except, only;
         String mode, query, emoji; boolean relevance; int filter; int counter; int barTotal; boolean exhausted;
@@ -207,6 +208,8 @@ public class StatusSeenByBottomSheet {
         // live data (main thread only)
         final HashMap<String, Long> seenAt = new HashMap<>();
         final HashMap<String, String> reactions = new HashMap<>();
+        final HashMap<String, Integer> viewTimes = new HashMap<>();   // v1516: viewer uid -> times viewed
+        ChildEventListener timesCL; DatabaseReference timesRef; Query timesQ;
         final HashMap<String, StatusItem.ReplyPreview> replies = new HashMap<>();
 
         // profiles (main thread only)
@@ -340,7 +343,7 @@ public class StatusSeenByBottomSheet {
         env.item = item;
         env.ownerUid = item.ownerUid != null ? item.ownerUid : env.myUid;
         env.statusId = item.id;
-        env.seenAt.clear(); env.reactions.clear(); env.replies.clear();
+        env.seenAt.clear(); env.reactions.clear(); env.replies.clear(); env.viewTimes.clear();
         env.pageGen++; env.cursorTs = Long.MAX_VALUE; env.cursorKey = null;
         env.exhausted = false; env.loadingMore = false; env.loadFailed = false; env.initialFailed = false;
         env.initialLoaded = false; env.topBaseTs = 0L;
@@ -1475,6 +1478,17 @@ public class StatusSeenByBottomSheet {
                 @Override public void onCancelled(@NonNull DatabaseError e) {}
             };
             env.seenQ.addChildEventListener(env.seenCL);
+            env.timesRef = FirebaseUtils.db().getReference("statusViewTimes").child(env.ownerUid).child(env.statusId);
+            env.timesCL = new ChildEventListener() {
+                @Override public void onChildAdded(@NonNull DataSnapshot c, String prev) { onTimes(env, pg, c); }
+                @Override public void onChildChanged(@NonNull DataSnapshot c, String prev) { onTimes(env, pg, c); }
+                @Override public void onChildRemoved(@NonNull DataSnapshot c) {}
+                @Override public void onChildMoved(@NonNull DataSnapshot c, String prev) {}
+                @Override public void onCancelled(@NonNull DatabaseError e) {}
+            };
+            // v1517: only repeat viewers (2+) show a label, so only they are downloaded (rules: .indexOn ".value")
+            env.timesQ = env.timesRef.orderByValue().startAt(2);
+            env.timesQ.addChildEventListener(env.timesCL);
             env.reactRef.addChildEventListener(env.reactCL);
             env.replyQ.addChildEventListener(env.replyCL);
             env.seenQ.addListenerForSingleValueEvent(new ValueEventListener() {
@@ -1498,6 +1512,15 @@ public class StatusSeenByBottomSheet {
         env.seenAt.put(c.getKey(), ts);
         noteCursor(env, c.getKey(), ts);
         scheduleRefresh(env);
+    }
+
+    private static void onTimes(Env env, int pg, DataSnapshot c) {
+        if (env.dismissed || pg != env.pageGen || c.getKey() == null) return;
+        Object v = c.getValue();
+        if (!(v instanceof Number)) return;
+        final int n = ((Number) v).intValue();
+        env.viewTimes.put(c.getKey(), n);
+        if (n > 1) scheduleRefresh(env);   // 1 shows no label -> nothing to repaint
     }
 
     private static void onReaction(Env env, int pg, DataSnapshot c, boolean removed) {
@@ -1597,10 +1620,11 @@ public class StatusSeenByBottomSheet {
     private static void detachLive(Env env) {
         try {
             if (env.seenQ != null && env.seenCL != null) env.seenQ.removeEventListener(env.seenCL);
+            if (env.timesQ != null && env.timesCL != null) env.timesQ.removeEventListener(env.timesCL);
             if (env.reactRef != null && env.reactCL != null) env.reactRef.removeEventListener(env.reactCL);
             if (env.replyQ != null && env.replyCL != null) env.replyQ.removeEventListener(env.replyCL);
         } catch (Exception ignored) {}
-        env.seenCL = null; env.reactCL = null; env.replyCL = null;
+        env.seenCL = null; env.reactCL = null; env.replyCL = null; env.timesCL = null;
     }
 
     /** Chat partners / cached names from Room (no Firebase read). Followers are checked per viewer later (see pumpFollowerChecks). */
@@ -1686,6 +1710,7 @@ public class StatusSeenByBottomSheet {
         final Snap s = new Snap();
         for (String uid : universe(env)) profileOf(env, uid); // pull fresh-cached profiles into env
         s.seenAt = new HashMap<>(env.seenAt);
+        s.viewTimes = new HashMap<>(env.viewTimes);
         s.reactions = new HashMap<>(env.reactions);
         s.replies = new ArrayList<>(env.replies.values());
         s.profiles = new HashMap<>(env.profiles);
@@ -1777,6 +1802,8 @@ public class StatusSeenByBottomSheet {
             Row r = new Row(uid, name, photo, ts != null ? ts : 0L, s.reactions.get(uid), replyOf.get(uid),
                     rc != null ? rc : 0, s.followers.contains(uid), s.contacts.contains(uid),
                     s.closeFriends.contains(uid), isHiddenFrom(s.mode, s.except, s.only, uid));
+            Integer times = s.viewTimes.get(uid);
+            if (times != null) r.times = times;
             every.add(r);
             if (r.reaction != null) nReact++;
             if (r.reply != null) nReply++;
@@ -2477,6 +2504,10 @@ public class StatusSeenByBottomSheet {
             final Context ctx = env.ctx;
             SpannableStringBuilder sb = new SpannableStringBuilder();
             if (r.seenAt > 0) sb.append(formatTime(env, r.seenAt));
+            if (r.times > 1) {   // v1516
+                if (sb.length() > 0) sb.append("  \u00B7  ");
+                sb.append(ctx.getString(R.string.seenby_times, r.times));
+            }
             if (r.closeFriend) {
                 if (sb.length() > 0) sb.append("  \u00B7  ");
                 int s = sb.length();
