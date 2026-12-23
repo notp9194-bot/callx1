@@ -8979,7 +8979,7 @@ public class MessageBubbleCanvasView extends View {
      */
     public void setForwardedFrom(@Nullable String originalSenderName) {
         boolean fwd = originalSenderName != null && !originalSenderName.isEmpty();
-        String nextText = fwd ? ("\u21AA Forwarded from " + originalSenderName) : "";
+        String nextText = fwd ? "\u21AA Forwarded" : "";   // v1535: label only, no name
         if (this.hasForwarded == fwd && this.forwardedText.equals(nextText)) return;
         this.hasForwarded = fwd;
         this.forwardedText = nextText;

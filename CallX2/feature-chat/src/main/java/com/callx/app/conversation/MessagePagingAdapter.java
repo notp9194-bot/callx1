@@ -1677,7 +1677,7 @@ public class MessagePagingAdapter
     // Main image/video/reel media surfaces, including local-file and
     // full-media thumbnail decodes.
     private static final android.util.LruCache<String, android.graphics.Bitmap> MEDIA_BITMAP_CACHE =
-            newBitmapPool(16);
+            newBitmapPool(Runtime.getRuntime().maxMemory() > 192L * 1024 * 1024 ? 10 : 16);   // v1536
     // Status-seen and reel-seen thumbnails share a visual slot and workload,
     // but are isolated from large media and grids.
     private static final android.util.LruCache<String, android.graphics.Bitmap> SEEN_THUMB_BITMAP_CACHE =
@@ -5248,6 +5248,11 @@ public class MessagePagingAdapter
 
     /** v1058/v1059: IO-thread prep for a multi_media row (received-downloaded AND sent-local cells). Best-effort. */
     private static void warmAlbumBind(final Context ctx, @NonNull final Message m) {
+        warmAlbumBind(ctx, m, true);
+    }
+
+    /** @param budgeted open-time warm is capped per chat; the scroll look-ahead is already capped by distance. */
+    private static void warmAlbumBind(final Context ctx, @NonNull final Message m, boolean budgeted) {
         final java.util.List<java.util.Map<String, Object>> items = m.mediaItems;
         if (items == null || items.isEmpty() || Boolean.TRUE.equals(m.deleted)) return;
         final GroupBindCache gbc = groupBindCache(ctx, m, items);
@@ -5270,7 +5275,7 @@ public class MessagePagingAdapter
             if (f == null) continue;
             final String key = f.getAbsolutePath() + gbc.sfx[i];
             if (MEDIA_GRID_BITMAP_CACHE.get(key) != null) continue;
-            if (sWarmGridBudget.getAndDecrement() <= 0) return;
+            if (budgeted && sWarmGridBudget.getAndDecrement() <= 0) return;
             preDecodeGridCell(key, f, gbc.px[i][0], gbc.px[i][1]);
         }
     }
@@ -5282,14 +5287,18 @@ public class MessagePagingAdapter
         sTrimRegistered = true;
         appCtx.registerComponentCallbacks(new android.content.ComponentCallbacks2() {
             @Override public void onTrimMemory(int level) {
-                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
                     MEDIA_GRID_BITMAP_CACHE.evictAll();
+                    MEDIA_BITMAP_CACHE.evictAll();
+                } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                    MEDIA_GRID_BITMAP_CACHE.trimToSize(MEDIA_GRID_BITMAP_CACHE.size() / 2);   // v1536: was evictAll
+                    MEDIA_BITMAP_CACHE.trimToSize(MEDIA_BITMAP_CACHE.size() / 2);
                 } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
                     MEDIA_GRID_BITMAP_CACHE.trimToSize(Math.max(1, MEDIA_GRID_BITMAP_CACHE.size() / 2));
                 }
             }
             @Override public void onConfigurationChanged(@NonNull android.content.res.Configuration c) { }
-            @Override public void onLowMemory() { MEDIA_GRID_BITMAP_CACHE.evictAll(); }
+            @Override public void onLowMemory() { MEDIA_GRID_BITMAP_CACHE.evictAll(); MEDIA_BITMAP_CACHE.evictAll(); }
         });
     }
 
@@ -5616,6 +5625,13 @@ public class MessagePagingAdapter
                     // poster / E2E envelope are tiny; the real frame is skipped while a fling is settling
                     warmVideoBind(ctx, m, false, !fling);
                 }
+                continue;
+            }
+            if (m != null && "multi_media".equals(m.type)) {   // v1536: albums, decoded off the main thread
+                final Context appCtx = ctx.getApplicationContext();
+                com.callx.app.utils.AppBgExecutor.execute(() -> {
+                    try { warmAlbumBind(appCtx, m, false); } catch (Throwable ignored) { }
+                });
                 continue;
             }
             if (m == null || !"image".equals(m.type) || Boolean.TRUE.equals(m.deleted)) continue;
@@ -11112,7 +11128,7 @@ public class MessagePagingAdapter
         if (h.tvForwarded != null) {
             boolean fwd = m.forwardedFrom != null && !m.forwardedFrom.isEmpty();
             h.tvForwarded.setVisibility(fwd ? View.VISIBLE : View.GONE);
-            if (fwd) h.tvForwarded.setText("\u21AA Forwarded from " + m.forwardedFrom);
+            if (fwd) h.tvForwarded.setText("\u21AA Forwarded");   // v1535: no name (it held the receiving chat's name)
         }
 
         // Sender name (group chats) — also show broadcast badge for 1:1 received broadcast messages
