@@ -1428,8 +1428,8 @@ package com.callx.app.feed;
           CardGapDecoration(int gapPx) { this.gapPx = gapPx; }
           @Override public void getItemOffsets(@NonNull android.graphics.Rect outRect, @NonNull View view,
                                                @NonNull RecyclerView parent, @NonNull RecyclerView.State state) {
-              final int pos = parent.getChildAdapterPosition(view);
-              if (pos == RecyclerView.NO_POSITION || pos >= state.getItemCount() - 1) return; // no gap after last card
+              // Same gap on every card. RecyclerView caches these offsets per child, so a position
+              // based rule ("no gap on last") stayed stuck on a card after a seen/unseen re-sort moved it.
               if (parent.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) outRect.left = gapPx;
               else outRect.right = gapPx;
           }

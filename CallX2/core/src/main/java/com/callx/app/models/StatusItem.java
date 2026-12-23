@@ -252,6 +252,15 @@ public class StatusItem {
         return !Boolean.TRUE.equals(deleted) && now < effectiveExpiry();
     }
 
+    /** Audience rule (only / except / close friends). Same as the server's statusFeedVisibleTo. */
+    @Exclude
+    public boolean isVisibleTo(String viewerUid) {
+        if ("only".equals(privacy)) return privacyList != null && privacyList.contains(viewerUid);
+        if ("except".equals(privacy)) return privacyList == null || !privacyList.contains(viewerUid);
+        if (isCloseFriends) return privacyList != null && privacyList.contains(viewerUid);
+        return true;
+    }
+
     /** Null-safe static form of {@link #isLive(long)}. */
     @Exclude
     public static boolean isLive(StatusItem s, long now) {

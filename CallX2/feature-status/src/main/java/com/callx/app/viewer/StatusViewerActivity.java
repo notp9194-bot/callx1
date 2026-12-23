@@ -995,7 +995,8 @@ import com.callx.app.utils.AlertDialogStyler;
           // before the first frame. Falls through to the network read when the cache has nothing for
           // this owner, or doesn't (yet) contain the specific status we were asked to open.
           try {
-              List<StatusItem> cached = com.callx.app.cache.StatusCacheManager.getInstance(this).getStatuses(uid);
+              List<StatusItem> cached = new ArrayList<>(com.callx.app.cache.StatusCacheManager.getInstance(this).getStatuses(uid));
+              if (myUid != null && !uid.equals(myUid)) cached.removeIf(ci -> !ci.isVisibleTo(myUid));
               if (!cached.isEmpty()) {
                   boolean targetOk = targetStatusId == null || targetStatusId.isEmpty();
                   if (!targetOk) for (StatusItem c : cached) if (targetStatusId.equals(c.id)) { targetOk = true; break; }
@@ -1020,6 +1021,7 @@ import com.callx.app.utils.AlertDialogStyler;
                           }
                           if (s == null || Boolean.TRUE.equals(s.deleted)) continue;
                           if (!s.isLive(now)) continue;
+                          if (myUid != null && !uid.equals(myUid) && !s.isVisibleTo(myUid)) continue;
                           dbgLog( "load() added item id=" + s.id + " type=" + s.type
                                   + " resharedMediaType=" + s.resharedMediaType
                                   + " hasMediaUrl=" + (s.mediaUrl != null && !s.mediaUrl.isEmpty()));

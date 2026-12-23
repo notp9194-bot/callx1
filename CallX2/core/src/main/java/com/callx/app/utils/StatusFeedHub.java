@@ -120,6 +120,11 @@ public final class StatusFeedHub {
     public static Map<String, Entry> owners() { return Collections.unmodifiableMap(owners); }
 
     /** Ask the server to refresh my contacts' feeds (call after my statuses changed). Debounced. */
+    /** Ask the server to rebuild my feed (server throttles to once per 10 min): repairs missed owner syncs. */
+    public static void refreshViewerFeed() {
+        post("viewer", false, null);
+    }
+
     public static void syncOwnerSoon() {
         MAIN.removeCallbacks(OWNER_SYNC);
         MAIN.postDelayed(OWNER_SYNC, OWNER_SYNC_DEBOUNCE_MS);

@@ -647,11 +647,14 @@ async function rebuildStatusFeedForViewer(viewerUid, force) {
     const snaps = await Promise.all(batch.map((o) => Promise.all([
       db.ref(`status/${o}`).once("value"),
       db.ref(`blocks/${o}/${viewerUid}`).once("value"),
+      db.ref(`contacts/${o}/${viewerUid}`).once("value"),
     ])));
-    snaps.forEach(([sSnap, bSnap], idx) => {
+    snaps.forEach(([sSnap, bSnap, cSnap], idx) => {
       const ownerUid = batch[idx];
       if (bSnap.val() === true) return;
-      const live = statusFeedLiveItems(sSnap.val(), now)
+      // Same audience rule as syncStatusFeedForOwner (owner's contacts),
+      // otherwise the two writers keep adding/removing the same entry.
+      const live = statusFeedLiveItems(cSnap.exists() ? sSnap.val() : null, now)
         .filter((it) => statusFeedVisibleTo(it.v, viewerUid));
       const summary = statusFeedSummarize(live);
       updates[`statusFeed/${viewerUid}/${ownerUid}`] = summary; // null clears a stale entry
@@ -709,6 +712,30 @@ exports.onStatusWriteSyncFeed = functions.database
  * whose app-side sync call never reached the server, (c) picks up new contacts.
  * One `status` read — same cost class as the two existing sweeps.
  */
+let statusSeenPrunedAt = 0;
+/** Once a day: drop statusSeen marks of statuses that are gone or expired over a day ago. */
+async function pruneStatusSeen(db) {
+  const now = Date.now();
+  if (now - statusSeenPrunedAt < STATUS_FEED_DAY) return;
+  // status is read after statusSeen, so a mark added in between is never judged against older data.
+  const seen = (await db.ref("statusSeen").once("value")).val() || {};
+  const status = (await db.ref("status").once("value")).val() || {};
+  const updates = {};
+  Object.keys(seen).forEach((viewer) => {
+    Object.keys(seen[viewer] || {}).forEach((owner) => {
+      Object.keys(seen[viewer][owner] || {}).forEach((id) => {
+        const v = (status[owner] || {})[id];
+        const keep = v && v.deleted !== true && (v.isHighlighted === true || v.highlighted === true
+          || statusFeedEffExpiry(v) > now - STATUS_FEED_DAY);
+        if (!keep) updates[`statusSeen/${viewer}/${owner}/${id}`] = null;
+      });
+    });
+  });
+  await statusFeedWriteUpdates(db, updates);
+  statusSeenPrunedAt = now;
+  console.log(`[status-seen-prune] removed ${Object.keys(updates).length}`);
+}
+
 exports.reconcileStatusFeed = functions.pubsub
   .schedule("every 15 minutes")
   .onRun(async () => {
@@ -727,6 +754,7 @@ exports.reconcileStatusFeed = functions.pubsub
           .catch((e) => console.error(`[status-feed] reconcile ${o} failed:`, e.message))));
     }
     console.log(`[status-feed] reconcile: ${done}/${list.length} owner(s)`);
+    await pruneStatusSeen(db).catch((e) => console.error("[status-seen-prune] failed:", e.message));
     return null;
   });
 

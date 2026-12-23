@@ -565,6 +565,7 @@ public class StatusFragment extends BaseFragment {
             lastChannelRefreshMs = nowMs;
             channelViewModel.refresh();
         }
+        if (isAuthenticated()) com.callx.app.utils.StatusFeedHub.refreshViewerFeed();
 
         // Status: legacy listeners (will move to StatusViewModel in next sprint)
         if (restoredFromState) {   // v731: first frame = last known cards (v952: straight from the saved built lists when we have them)
@@ -714,7 +715,11 @@ public class StatusFragment extends BaseFragment {
             String uid = e.getKey();
             List<StatusItem> items2 = e.getValue();
             if (myUid().equals(uid)) { if (myStatuses.isEmpty()) myStatuses.addAll(items2); }
-            else { if (!statusMap.containsKey(uid)) statusMap.put(uid, new ArrayList<>(items2)); }
+            else if (!statusMap.containsKey(uid)) {
+                List<StatusItem> visible = new ArrayList<>(items2);
+                visible.removeIf(s -> !s.isVisibleTo(myUid()));
+                if (!visible.isEmpty()) statusMap.put(uid, visible);
+            }
         }
         rebuildStatusAdapterNow();
     }
@@ -819,6 +824,8 @@ public class StatusFragment extends BaseFragment {
                 STATUS_IO.execute(() -> {
                     if (gen != statusListenerGen) return;
                     final List<StatusItem> items2 = parseUserStatuses(snap);
+                    final String me = myUid();
+                    if (me != null && !uid.equals(me)) items2.removeIf(s -> !s.isVisibleTo(me));
                     rebuildHandler.post(() -> applyUserStatuses(gen, uid, items2));
                 });
             }
@@ -835,6 +842,7 @@ public class StatusFragment extends BaseFragment {
         statusFeedListener = (feedState, feedOwners) -> {
             if (getContext() == null) return;
             applyWatchedSet();
+            rebuildStatusAdapter(); // paint feed summaries before status/{uid} answers
         };
         StatusFeedHub.attach(myUid(), statusFeedListener);
     }
@@ -860,6 +868,29 @@ public class StatusFragment extends BaseFragment {
             return;
         }
         syncWatchedIncremental(watched, st != StatusFeedHub.State.PENDING);
+    }
+
+    /**
+     * statusMap plus lightweight stand-ins built from the feed for contacts whose status/{uid}
+     * has not answered yet. Used only for drawing: never stored in statusMap, Room or tab state.
+     */
+    private Map<String, List<StatusItem>> withFeedPreview(long now) {
+        if (StatusFeedHub.state() != StatusFeedHub.State.READY) return statusMap;
+        Map<String, List<StatusItem>> out = new LinkedHashMap<>(statusMap);
+        for (StatusFeedHub.Entry f : StatusFeedHub.owners().values()) {
+            String u = f.ownerUid;
+            if (out.containsKey(u) || firstValueDelivered.contains(u) || blockedUids.contains(u)
+                    || !statusContactUids.contains(u) || f.exp <= now || f.ids.isEmpty()) continue;
+            List<StatusItem> list = new ArrayList<>();
+            for (String id : f.ids) {
+                StatusItem s = new StatusItem();
+                s.id = id; s.ownerUid = u; s.timestamp = f.ts; s.expiresAt = f.exp;
+                s.type = f.type; s.thumbnailUrl = f.thumb; s.mediaUrl = f.media; s.text = f.text;
+                if (id.equals(f.id)) list.add(s); else list.add(0, s); // newest last
+            }
+            out.put(u, list);
+        }
+        return out;
     }
 
     /** Adds listeners for newly watched uids and (when prune) drops the ones that left the set. */
@@ -1128,8 +1159,9 @@ public class StatusFragment extends BaseFragment {
         List<StatusListAdapter.Entry> hidden = new ArrayList<>(); // v236
         final long rebuildNow = com.callx.app.utils.ServerClock.now();
         final com.callx.app.cache.UserProfileCache profileCache = com.callx.app.cache.UserProfileCache.getInstance();
-        profileCache.resolveBatch(statusMap.keySet(), this::rebuildStatusAdapter); // no-op for cached uids; re-renders once new photos land
-        for (Map.Entry<String, List<StatusItem>> e : statusMap.entrySet()) {
+        final Map<String, List<StatusItem>> source = withFeedPreview(rebuildNow);
+        profileCache.resolveBatch(source.keySet(), this::rebuildStatusAdapter); // no-op for cached uids; re-renders once new photos land
+        for (Map.Entry<String, List<StatusItem>> e : source.entrySet()) {
             String uid = e.getKey();
             // WhatsApp rule: card, ring segments and counts are derived ONLY from live items.
             // No live item -> no card at all (never an empty-avatar placeholder).
