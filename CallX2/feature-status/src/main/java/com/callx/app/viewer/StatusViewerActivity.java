@@ -2525,7 +2525,7 @@ import com.callx.app.utils.AlertDialogStyler;
           final android.widget.FrameLayout card = binding.flStoryCard;
           final int w = card.getWidth() > 0 ? card.getWidth() : dm.widthPixels;
           final int h = card.getHeight() > 0 ? card.getHeight() : dm.heightPixels;
-          final int topInset = dpToPx(96), bottomInset = dpToPx(24);
+          final int topInset = dpToPx(102), bottomInset = dpToPx(24);   // ~72dp header + 30dp gap
           final int availH = Math.max(1, h - topInset - bottomInset);
           // Card follows the media's own aspect ratio (clamped 1:2 … 1:1), 9:16 when unknown → nothing gets cropped.
           float ratio = (s.mediaWidth > 0 && s.mediaHeight > 0) ? (float) s.mediaWidth / s.mediaHeight
@@ -2534,7 +2534,7 @@ import com.callx.app.utils.AlertDialogStyler;
           int bw0 = Math.round(w * 0.8f), bh = Math.round(bw0 / ratio);
           if (bh > availH) bh = availH;
           final int bw = Math.min(bw0, Math.round(bh * ratio));
-          final int top = topInset + (availH - bh) / 2;
+          final int top = topInset;   // top-aligned: spare height goes below the card
           final int left = (w - bw) / 2;
           final int radius = mediaCornerPx(); // same corner as every other media (no double rounding)
 
