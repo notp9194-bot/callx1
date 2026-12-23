@@ -61,6 +61,39 @@ public final class MediaAlbumDialog {
         if (d != null) try { d.dismiss(); } catch (Exception ignored) { }
     }
 
+    /**
+     * v1533 FIX: in full screen mode a normal dialog window brought the system bars back, so on close they hid
+     * again and the chat's header / input bar / list re-laid out. Give the dialog the chat's full screen state,
+     * and keep it non-focusable until that is applied so the bars never flash.
+     */
+    @SuppressWarnings("deprecation")
+    private static void showLikeHost(Context ctx, Dialog dialog) {
+        final android.view.Window window = dialog.getWindow();
+        final android.view.Window host = ctx instanceof android.app.Activity
+                ? ((android.app.Activity) ctx).getWindow() : null;
+        final int flags = host != null ? host.getDecorView().getSystemUiVisibility() : 0;
+        if (window == null || (flags & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {   // normal mode: unchanged
+            dialog.show();
+            return;
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            final WindowManager.LayoutParams attrs = window.getAttributes();
+            attrs.layoutInDisplayCutoutMode = host.getAttributes().layoutInDisplayCutoutMode;
+            window.setAttributes(attrs);
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        window.getDecorView().setSystemUiVisibility(flags);
+        dialog.show();
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            final android.view.WindowInsetsController c = window.getInsetsController();
+            if (c != null) {
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(android.view.WindowInsets.Type.systemBars());
+            }
+        }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+    }
+
     /** @return false when a list makes no sense (fewer than two photos / videos) - open the viewer directly. */
     public static boolean show(Context ctx, MessagePagingAdapter adapter, Message m, boolean own, int tappedIndex,
                                OnPick onPick) {
@@ -189,7 +222,7 @@ public final class MediaAlbumDialog {
             if (current == dialog) current = null;
         });
         current = dialog;
-        dialog.show();
+        showLikeHost(ctx, dialog);
         return true;
     }
 

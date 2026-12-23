@@ -72,7 +72,7 @@ public final class ForwardHandoff {
     }
 
     public static String put(Bundle extras) {
-        if (MAP.size() >= 8) MAP.clear();
+        if (MAP.size() >= 64) MAP.clear();   // v1534: 8 dropped payloads of screens not opened yet
         final String key = "fh" + SEQ.incrementAndGet();
         MAP.put(key, extras);
         return key;

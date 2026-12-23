@@ -608,8 +608,11 @@ public class GroupChatActivity extends AppCompatActivity
     // LIFECYCLE
     // ─────────────────────────────────────────────────────────────────────
 
+    private boolean forwardAlreadyDone;   // v1534
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        forwardAlreadyDone = savedInstanceState != null;
         super.onCreate(savedInstanceState);
         prewarmAttachSheet();
         // v1126: idle-time, 2 rows per idle pass — the first Info / Seen-by tap binds instead of inflating.
@@ -900,7 +903,9 @@ public class GroupChatActivity extends AppCompatActivity
         String fwdMediaItemsJson = i.getStringExtra("forwardMediaItemsJson");
         String fwdCaption        = i.getStringExtra("forwardCaption");
 
-        if (fwdTexts != null && !fwdTexts.isEmpty()) {
+        if (forwardAlreadyDone) {
+            android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
+        } else if (fwdTexts != null && !fwdTexts.isEmpty()) {
             // Multi-message forward (several separate messages forwarded at once)
             binding.getRoot().post(() -> {
                 // PERF (v1044): dispatched in ONE pass (was postDelayed(idx * 150 ms) = pure dead time); order is
@@ -923,6 +928,11 @@ public class GroupChatActivity extends AppCompatActivity
                         Message m2 = buildOutgoing();
                         m2.timestamp = ts;
                         m2.forwardedFrom = groupName;
+                        if ("multi_media".equals(tp) && com.callx.app.utils.MediaItemsJsonUtil.mediaItemsFromJson(groupJson).isEmpty()) {
+                            android.util.Log.w("FwdAlbum", "receive(multi): empty list, not sent");
+                            android.widget.Toast.makeText(this, "Album forward nahi hua, dobara forward karein", android.widget.Toast.LENGTH_LONG).show();
+                            continue;
+                        }
                         if ("multi_media".equals(tp) && groupJson != null && !groupJson.isEmpty()) {
                             m2.type = "multi_media";
                             m2.mediaItems = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsFromJson(groupJson);
@@ -995,11 +1005,19 @@ public class GroupChatActivity extends AppCompatActivity
                 m.mediaItems = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsFromJson(fwdMediaItemsJson);
                 m.caption = fwdCaption;
                 if (fwdCaption != null && !fwdCaption.isEmpty()) m.text = fwdCaption;
+                android.util.Log.i("FwdAlbum", "receive: items=" + m.mediaItems.size());
+                if (m.mediaItems.isEmpty()) {
+                    android.widget.Toast.makeText(getApplicationContext(), "Album forward nahi hua, dobara forward karein", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
                 Object firstUrl = !m.mediaItems.isEmpty() ? m.mediaItems.get(0).get("url") : null;
                 if (firstUrl instanceof String) m.mediaUrl = (String) firstUrl;
                 m.forwardedFrom = groupName;
                 pushMessage(m, "\uD83D\uDCF7 Photos (forwarded)");
             });
+        } else if ("multi_media".equals(fwdType)) {
+            android.util.Log.w("FwdAlbum", "receive: list missing, not sent");
+            android.widget.Toast.makeText(this, "Album forward nahi hua, dobara forward karein", android.widget.Toast.LENGTH_LONG).show();
         } else if (fwdMedia != null && !fwdMedia.isEmpty()) {
             binding.getRoot().post(() -> {
                 Message m  = buildOutgoing();
@@ -4526,6 +4544,14 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     private void forwardMessage(Message m) {
+        if ("multi_media".equals(m.type)) {
+            final int count = m.mediaItems == null ? 0 : m.mediaItems.size();
+            android.util.Log.i("FwdAlbum", "source: items=" + count);
+            if (count == 0) {
+                android.widget.Toast.makeText(this, "Album forward nahi hua, dobara forward karein", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
         Intent i = new Intent().setClassName(this, "com.callx.app.activities.ContactsActivity");
         i.putExtra("forwardText",     m.text);
         i.putExtra("forwardType",     m.type);

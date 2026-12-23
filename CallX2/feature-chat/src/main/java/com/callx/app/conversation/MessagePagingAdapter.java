@@ -11439,7 +11439,7 @@ public class MessagePagingAdapter
                     // (e.g. legacy/partial data), at least show something instead
                     // of a blank bubble.
                     h.tvMessage.setVisibility(View.VISIBLE);
-                    h.tvMessage.setText("\uD83D\uDCF7 Photos");
+                    h.tvMessage.setText("\uD83D\uDCF7 Photos load nahi hue\n ");   // v1534: last line leaves room for the time
                 }
                 break;
             }
