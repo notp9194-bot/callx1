@@ -70,8 +70,11 @@ public class StatusPrivacyBottomSheet {
         autoSw.setPadding(0, dp(ctx, 8), 0, dp(ctx, 8));
         autoSw.setOnCheckedChangeListener((b, on) -> com.callx.app.cache.StatusCachePrefs.setAutoDownloadOnWifi(ctx, on));
         root.addView(autoSw);
-        final long usedMb = com.callx.app.cache.StatusMediaManifest.totalBytes(ctx) / (1024L * 1024L);
-        final TextView clearTv = makeTv(ctx, "Clear status cache (" + usedMb + " MB)", 15, false);
+        final TextView clearTv = makeTv(ctx, "Clear status cache", 15, false);
+        com.callx.app.utils.AppBgExecutor.execute(() -> {   // size is read off the main thread
+            final long usedMb = com.callx.app.cache.StatusMediaManifest.totalBytes(ctx) / (1024L * 1024L);
+            clearTv.post(() -> clearTv.setText("Clear status cache (" + usedMb + " MB)"));
+        });
         clearTv.setPadding(0, dp(ctx, 12), 0, dp(ctx, 12));
         clearTv.setOnClickListener(v -> com.callx.app.cache.StatusCacheController.clearMedia(ctx, () -> {
             clearTv.setText("Clear status cache (0 MB)");
@@ -94,68 +97,135 @@ public class StatusPrivacyBottomSheet {
                 : mode.equals(StatusPrivacyManager.PRIVACY_ONLY)
                 ? StatusPrivacyManager.getOnlyList(ctx)
                 : StatusCloseFriendsManager.getLocalList(ctx);
-        Set<String> selected = new HashSet<>(initial);
-        LinearLayout list = new LinearLayout(ctx);
-        list.setOrientation(LinearLayout.VERTICAL);
+        final Set<String> before = new HashSet<>(initial);
+        final Set<String> selected = new HashSet<>(initial);
+
         Button done = new Button(ctx);
         done.setText("Done (" + selected.size() + " selected)");
-        // Load contacts
+
+        // Only visible rows are built; the list takes the free height so Done always stays on screen.
+        final ContactAdapter adapter = new ContactAdapter(selected,
+                () -> done.setText("Done (" + selected.size() + " selected)"));
+        adapter.submit(CONTACT_CACHE.get(myUid));   // last list at once, refreshed below
+        androidx.recyclerview.widget.RecyclerView list = new androidx.recyclerview.widget.RecyclerView(ctx);
+        list.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(ctx));
+        list.setHasFixedSize(true);
+        list.setItemAnimator(null);
+        list.setAdapter(adapter);
+
         FirebaseUtils.getContactsRef(myUid).get().addOnSuccessListener(snap -> {
+            List<String[]> rows = new ArrayList<>();
             for (DataSnapshot c : snap.getChildren()) {
-                String uid   = c.getKey();
-                String name  = c.child("name").getValue(String.class);
-                String photo = c.child("photoUrl").getValue(String.class);
+                String uid = c.getKey();
                 if (uid == null) continue;
-                LinearLayout row = new LinearLayout(ctx);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                row.setPadding(0, dp(ctx,10), 0, dp(ctx,10));
-                CheckBox cb2 = new CheckBox(ctx);
-                cb2.setChecked(selected.contains(uid));
-                de.hdodenhof.circleimageview.CircleImageView av =
-                    new de.hdodenhof.circleimageview.CircleImageView(ctx);
-                int sz = dp(ctx,40);
-                av.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
-                if (photo != null) Glide.with(ctx).load(photo).override(480, 853).into(av);
-                else av.setImageResource(android.R.drawable.ic_menu_my_calendar);
-                TextView tv = new TextView(ctx);
-                tv.setText(name != null ? name : uid);
-                tv.setTextSize(15);
-                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
-                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                tlp.setMarginStart(dp(ctx,12));
-                tv.setLayoutParams(tlp);
-                row.addView(cb2); row.addView(av); row.addView(tv);
-                String fuid = uid;
-                row.setOnClickListener(v -> {
-                    if (selected.contains(fuid)) selected.remove(fuid);
-                    else selected.add(fuid);
-                    cb2.setChecked(selected.contains(fuid));
-                    done.setText("Done (" + selected.size() + " selected)");
-                });
-                list.addView(row);
+                String name = c.child("name").getValue(String.class);
+                rows.add(new String[]{uid, name != null ? name : uid,
+                        c.child("photoUrl").getValue(String.class)});
             }
+            CONTACT_CACHE.put(myUid, rows);
+            adapter.submit(rows);
         });
+
         done.setOnClickListener(v -> {
             if (mode.equals(StatusPrivacyManager.PRIVACY_EXCEPT)) {
                 StatusPrivacyManager.setExceptList(ctx, selected);
             } else if (mode.equals(StatusPrivacyManager.PRIVACY_ONLY)) {
                 StatusPrivacyManager.setOnlyList(ctx, selected);
             } else if (mode.equals("close_friends")) {
-                // Sync close friends list
-                for (String uid : selected) StatusCloseFriendsManager.addCloseFriend(ctx, myUid, uid);
+                for (String uid : selected)
+                    if (!before.contains(uid)) StatusCloseFriendsManager.addCloseFriend(ctx, myUid, uid);
+                for (String uid : before)   // unticked: really remove, or they keep seeing private statuses
+                    if (!selected.contains(uid)) StatusCloseFriendsManager.removeCloseFriend(ctx, myUid, uid);
             }
             StatusPrivacyManager.setPrivacyMode(ctx, mode);
             if (cb != null) cb.onSelected(mode, selected);
             picker.dismiss();
         });
-        ScrollView sv = new ScrollView(ctx);
-        sv.addView(list);
-        root.addView(sv);
-        root.addView(done);
-        picker.setContentView(root);
+
+        final int height = (int) (ctx.getResources().getDisplayMetrics().heightPixels * 0.85f);
+        root.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(done, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.setPadding(dp(ctx,20), dp(ctx,12), dp(ctx,20), dp(ctx,12));
+        picker.setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
+        picker.getBehavior().setSkipCollapsed(true);
+        picker.getBehavior().setState(
+                com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED);
         picker.show();
     }
+
+    /** Last contacts per account, so the picker opens filled. */
+    private static final Map<String, List<String[]>> CONTACT_CACHE = new HashMap<>();
+
+    private static final class ContactHolder extends androidx.recyclerview.widget.RecyclerView.ViewHolder {
+        final CheckBox check;
+        final de.hdodenhof.circleimageview.CircleImageView avatar;
+        final TextView name;
+
+        ContactHolder(Context ctx) {
+            super(new LinearLayout(ctx));
+            LinearLayout row = (LinearLayout) itemView;
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(ctx,10), 0, dp(ctx,10));
+            row.setLayoutParams(new androidx.recyclerview.widget.RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            check = new CheckBox(ctx);
+            check.setClickable(false);    // the whole row toggles
+            check.setFocusable(false);
+            avatar = new de.hdodenhof.circleimageview.CircleImageView(ctx);
+            avatar.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx,40), dp(ctx,40)));
+            name = new TextView(ctx);
+            name.setTextSize(15);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginStart(dp(ctx,12));
+            name.setLayoutParams(lp);
+            row.addView(check); row.addView(avatar); row.addView(name);
+        }
+    }
+
+    private static final class ContactAdapter
+            extends androidx.recyclerview.widget.RecyclerView.Adapter<ContactHolder> {
+        private final List<String[]> rows = new ArrayList<>();   // {uid, name, photoUrl}
+        private final Set<String> selected;
+        private final Runnable onChange;
+
+        ContactAdapter(Set<String> selected, Runnable onChange) {
+            this.selected = selected;
+            this.onChange = onChange;
+        }
+
+        void submit(List<String[]> next) {
+            if (next == null) return;
+            rows.clear();
+            rows.addAll(next);
+            notifyDataSetChanged();
+        }
+
+        @Override public int getItemCount() { return rows.size(); }
+
+        @Override public ContactHolder onCreateViewHolder(ViewGroup parent, int type) {
+            return new ContactHolder(parent.getContext());
+        }
+
+        @Override public void onBindViewHolder(ContactHolder h, int position) {
+            final String[] c = rows.get(position);
+            h.name.setText(c[1]);
+            h.check.setChecked(selected.contains(c[0]));
+            h.check.jumpDrawablesToCurrentState();
+            Glide.with(h.avatar).load(c[2]).override(120, 120).centerCrop().dontAnimate()
+                    .placeholder(android.R.drawable.ic_menu_my_calendar)
+                    .fallback(android.R.drawable.ic_menu_my_calendar)
+                    .into(h.avatar);
+            h.itemView.setOnClickListener(v -> {
+                if (!selected.remove(c[0])) selected.add(c[0]);
+                h.check.setChecked(selected.contains(c[0]));
+                onChange.run();
+            });
+        }
+    }
+
     private static LinearLayout buildRootView(Context ctx) {
         LinearLayout r = new LinearLayout(ctx);
         r.setOrientation(LinearLayout.VERTICAL);

@@ -182,6 +182,7 @@ public final class MessageEntityMapper {
         e.voiceUrl = m.voiceUrl;
         e.voiceLocalPath = m.voiceLocalPath;
         e.voiceDuration = m.voiceDuration;
+        e.voiceKeyEnc = m.voiceKeyEnc;
         e.wave = m.wave;   // v1247
         e.mediaWidth = m.mediaWidth;
         e.mediaHeight = m.mediaHeight;

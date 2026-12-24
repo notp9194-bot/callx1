@@ -375,79 +375,11 @@ public class ChatMessageSender {
     // ── Entity builder ────────────────────────────────────────────────────
 
     public MessageEntity messageToEntity(Message m, String status) {
-        MessageEntity e         = new MessageEntity();
-        e.id                    = m.id;
-        e.chatId                = delegate.getChatId();
-        e.senderId              = m.senderId;
-        e.senderName            = m.senderName;
-        e.text                  = m.text;
-        e.type                  = m.type;
-        e.mediaUrl              = m.mediaUrl;
-        e.thumbnailUrl          = m.thumbnailUrl;
-        e.fileName              = m.fileName;
-        e.fileSize              = m.fileSize;
-        e.duration              = m.duration;
-        e.timestamp             = m.timestamp;
-        e.status                = status;
-        e.wireText              = m.e2eWireText;
-        e.replyToId             = m.replyToId;
-        e.replyToText           = m.replyToText;
-        e.replyToSenderName     = m.replyToSenderName;
-        e.replyToType           = m.replyToType;
-        e.replyToMediaUrl       = m.replyToMediaUrl;
-        e.replyToThumbBase64    = m.replyToThumbBase64;
-        e.isGroup               = false;
-        e.syncedAt              = System.currentTimeMillis();
-        e.fontStyle             = m.fontStyle;
-        e.expiresAt             = m.expiresAt;
-        // Feature 13: View Once
-        e.viewOnce              = m.viewOnce;
-        e.viewOnceState         = m.viewOnceState;
-        e.openedAt              = m.openedAt;
-        e.viewOnceExpiresAt     = m.viewOnceExpiresAt;
-        e.pollQuestion          = m.pollQuestion;
-        e.pollOptionsJson       = com.callx.app.utils.PollJsonUtil.optionsToJson(m.pollOptions);
-        e.pollVotesJson         = com.callx.app.utils.PollJsonUtil.votesToJson(m.pollVotes);
-        e.pollAnonymous         = m.pollAnonymous;
-        e.pollClosed            = m.pollClosed;
-        e.pollMultiChoice       = m.pollMultiChoice;
-        e.reelId              = m.reelId;
-        e.reelThumbUrl        = m.reelThumbUrl;
-        e.reelOwnerUid        = m.reelOwnerUid;
-        e.statusOwnerUid      = m.statusOwnerUid;
-        e.statusOwnerName     = m.statusOwnerName;
-        e.statusThumbUrl      = m.statusThumbUrl;
-        e.reelShareUrl        = m.reelShareUrl;
-        e.reelShareThumb      = m.reelShareThumb;
-        e.reelShareThumbBase64 = m.reelShareThumbBase64;
-        e.reelShareCaption    = m.reelShareCaption;
-        e.reelShareUsername   = m.reelShareUsername;
-        e.reelShareOwnerPhoto = m.reelShareOwnerPhoto;
-        e.mediaItemsJson      = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsToJson(m.mediaItems);
-        e.caption             = m.caption;
-        // BUG FIX (v44): blurHash — see AppDatabase.MIGRATION_43_44.
-        e.blurHash            = m.blurHash;
-        e.thumbInlineData     = m.inlineThumbB64; // v873 inline video poster
-        // v46: Media E2E (image) — see AppDatabase.MIGRATION_45_46.
-        e.mediaKeyEnc         = m.mediaKeyEnc;
-        e.contactName         = m.contactName;
-        e.contactPhone        = m.contactPhone;
-        e.contactPhone2       = m.contactPhone2;
-        e.contactPhotoUrl     = m.contactPhotoUrl;
-        e.locationLat         = m.locationLat;
-        e.locationLng         = m.locationLng;
-        e.locationAddress     = m.locationAddress;
-        // BUG FIX (v43): see AppDatabase.MIGRATION_42_43 — these previously
-        // had no Room column and were silently dropped on every round-trip.
-        e.mediaWidth          = m.mediaWidth;
-        e.mediaHeight         = m.mediaHeight;
-        // v48: Voice Caption on Photo — see MessageEntity#voiceUrl.
-        e.voiceUrl            = m.voiceUrl;
-        e.voiceLocalPath      = m.voiceLocalPath;
-        e.voiceDuration       = m.voiceDuration;
-        // v68: Media E2E (voice caption) — see MessageEntity#voiceKeyEnc.
-        e.voiceKeyEnc         = m.voiceKeyEnc;
-        e.wave                = m.wave;   // v1247
+        // One converter for send and sync: the old hand-written copy dropped forwardedFrom and other fields.
+        MessageEntity e = com.callx.app.utils.MessageEntityMapper.fromModel(m, delegate.getChatId());
+        e.status  = status;
+        e.type    = m.type;
+        e.isGroup = false;
         return e;
     }
 

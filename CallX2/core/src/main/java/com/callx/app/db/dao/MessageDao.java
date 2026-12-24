@@ -432,6 +432,7 @@ public interface MessageDao {
     /** Ids already deleted locally (for-everyone tombstone or delete-for-me) — used to
      *  stop a stale Firebase reply from resurrecting them in the shared-media grid. */
     @WorkerThread
+    @WorkerThread
     @Query("SELECT id FROM messages WHERE chatId = :chatId AND deleted = 1 " +
            "AND type IN ('image','video','multi_media','file','document','pdf')")
     List<String> getDeletedMediaIds(String chatId);

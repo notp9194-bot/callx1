@@ -7428,6 +7428,42 @@ public class MessagePagingAdapter
     }
 
     /** True if `m` should visually group with the message immediately above it. */
+    private final java.util.Set<String> albumRestoreTried = new java.util.HashSet<>();
+
+    /** Local row says album but has no items: take them from the server copy, save them and rebind. */
+    private void restoreAlbumFromServer(Context ctx, Message m) {
+        final String id = (m.id != null && !m.id.isEmpty()) ? m.id : m.messageId;
+        if (id == null || chatId == null || !albumRestoreTried.add(id)) return;
+        final Context app = ctx.getApplicationContext();
+        (isGroup ? com.callx.app.utils.FirebaseUtils.getGroupMessagesRef(chatId)
+                 : com.callx.app.utils.FirebaseUtils.getMessagesRef(chatId))
+                .child(id).get().addOnCompleteListener(task -> {
+            Message server = null;
+            try {
+                if (task.isSuccessful() && task.getResult() != null)
+                    server = task.getResult().getValue(Message.class);
+            } catch (Exception e) {
+                android.util.Log.w("FwdAlbum", "restore: cannot read " + id, e);
+            }
+            if (server == null || server.mediaItems == null || server.mediaItems.isEmpty()) {
+                albumRestoreTried.remove(id);   // offline or not there yet: try on a later bind
+                return;
+            }
+            m.mediaItems = server.mediaItems;
+            final String json = com.callx.app.utils.MediaItemsJsonUtil.mediaItemsToJson(server.mediaItems);
+            com.callx.app.utils.AppBgExecutor.execute(() ->
+                    com.callx.app.db.AppDatabase.getInstance(app).messageDao().updateMediaItemsJson(id, json));
+            for (int i = 0; i < getItemCount(); i++) {
+                Message row = peek(i);
+                if (row != null && id.equals(row.id)) {
+                    row.mediaItems = server.mediaItems;
+                    notifyItemChanged(i);
+                    break;
+                }
+            }
+        });
+    }
+
     private boolean isGroupedWithPrevious(int position, @NonNull Message m) {
         if (m.senderId == null || isNonGroupingRow(m)) return false;
         if (position <= 0) return false;
@@ -11456,6 +11492,7 @@ public class MessagePagingAdapter
                     // of a blank bubble.
                     h.tvMessage.setVisibility(View.VISIBLE);
                     h.tvMessage.setText("\uD83D\uDCF7 Photos load nahi hue\n ");   // v1534: last line leaves room for the time
+                    restoreAlbumFromServer(ctx, m);
                 }
                 break;
             }

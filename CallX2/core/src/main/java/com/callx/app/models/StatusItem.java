@@ -255,9 +255,12 @@ public class StatusItem {
     /** Audience rule (only / except / close friends). Same as the server's statusFeedVisibleTo. */
     @Exclude
     public boolean isVisibleTo(String viewerUid) {
+        if (viewerUid != null && viewerUid.equals(ownerUid)) return true;
         if ("only".equals(privacy)) return privacyList != null && privacyList.contains(viewerUid);
         if ("except".equals(privacy)) return privacyList == null || !privacyList.contains(viewerUid);
         if (isCloseFriends) return privacyList != null && privacyList.contains(viewerUid);
+        if ("contacts".equals(privacy) && privacyList != null && !privacyList.isEmpty())
+            return privacyList.contains(viewerUid);
         return true;
     }
 

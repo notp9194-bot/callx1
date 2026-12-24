@@ -4272,17 +4272,46 @@ public class NewStatusActivity extends AppCompatActivity {
     private void setupPrivacyButton() {
         selectedPrivacy = StatusPrivacyManager.getPrivacyMode(this);
         updatePrivacyLabel();
+        loadAudienceData();
         binding.btnPrivacy.setOnClickListener(v -> {
             String myUid = safeUid();
             if (myUid == null) return;
             StatusPrivacyBottomSheet.show(this, myUid, (mode, uids) -> {
                 selectedPrivacy = mode;
                 privacyUids     = uids;
-                if ("close_friends".equals(mode)) isCloseFriends = true;
+                isCloseFriends  = "close_friends".equals(mode);
                 updatePrivacyLabel();
             });
         });
     }
+    /** My contacts, for "My contacts" statuses; also refreshes the close friends list. */
+    private final Set<String> myContactUids = new HashSet<>();
+
+    private void loadAudienceData() {
+        final String me = safeUid();
+        if (me == null) return;
+        com.callx.app.utils.StatusCloseFriendsManager.syncFromFirebase(getApplicationContext(), me);
+        com.callx.app.utils.FirebaseUtils.getContactsRef(me).get().addOnSuccessListener(snap -> {
+            for (com.google.firebase.database.DataSnapshot c : snap.getChildren())
+                if (c.getKey() != null) myContactUids.add(c.getKey());
+        });
+    }
+
+    /** Audience comes from the saved lists, so a remembered mode is applied even if the sheet was not opened. */
+    private void applyAudience(com.callx.app.models.StatusItem item) {
+        final Set<String> list;
+        switch (selectedPrivacy) {
+            case StatusPrivacyManager.PRIVACY_EXCEPT:   list = StatusPrivacyManager.getExceptList(this); break;
+            case StatusPrivacyManager.PRIVACY_ONLY:     list = StatusPrivacyManager.getOnlyList(this); break;
+            case "close_friends":
+                list = com.callx.app.utils.StatusCloseFriendsManager.getLocalList(this); break;
+            case StatusPrivacyManager.PRIVACY_CONTACTS: list = myContactUids; break;
+            default:                                    list = null;
+        }
+        item.privacyList    = list == null || list.isEmpty() ? null : new ArrayList<>(list);
+        item.isCloseFriends = "close_friends".equals(selectedPrivacy);
+    }
+
     private void updatePrivacyLabel() {
         String label;
         switch (selectedPrivacy) {
@@ -4326,8 +4355,10 @@ public class NewStatusActivity extends AppCompatActivity {
                 isCloseFriends = checked;
                 if (checked) {
                     selectedPrivacy = "close_friends";
-                    updatePrivacyLabel();
+                } else if ("close_friends".equals(selectedPrivacy)) {
+                    selectedPrivacy = StatusPrivacyManager.PRIVACY_CONTACTS;
                 }
+                updatePrivacyLabel();
             });
         }
     }
@@ -6931,8 +6962,7 @@ public class NewStatusActivity extends AppCompatActivity {
         item.textAlign        = selectedTextAlign;
         item.privacy          = selectedPrivacy;
         applyLocationToItem(item);
-        item.privacyList      = privacyUids.isEmpty() ? null : new ArrayList<>(privacyUids);
-        item.isCloseFriends   = isCloseFriends;
+        applyAudience(item);
         item.allowSharing     = allowSharing;
         item.stabilizerEnabled = stabilizerEnabled;
         item.ringColor        = selectedRingColor != null ? selectedRingColor : "";
@@ -7155,8 +7185,7 @@ public class NewStatusActivity extends AppCompatActivity {
         item.textAlign      = selectedTextAlign;
         item.privacy        = selectedPrivacy;
         applyLocationToItem(item);
-        item.privacyList    = privacyUids.isEmpty() ? null : new ArrayList<>(privacyUids);
-        item.isCloseFriends = isCloseFriends;
+        applyAudience(item);
         item.allowSharing   = allowSharing;
         item.stabilizerEnabled = stabilizerEnabled;
         item.ringColor      = selectedRingColor != null ? selectedRingColor : "";

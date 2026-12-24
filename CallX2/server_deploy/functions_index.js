@@ -518,6 +518,7 @@ function statusFeedVisibleTo(v, viewerUid) {
   if (v.privacy === "only") return list.includes(viewerUid);
   if (v.privacy === "except") return !list.includes(viewerUid);
   if (v.isCloseFriends === true) return list.includes(viewerUid);
+  if (v.privacy === "contacts" && list.length) return list.includes(viewerUid);
   return true;
 }
 
