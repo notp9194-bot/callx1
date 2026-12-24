@@ -2907,6 +2907,19 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 if (firstUrl instanceof String) m.mediaUrl = (String) firstUrl;
                 m.forwardedFrom = partnerName;
                 pushMessage(m, "\uD83D\uDCF7 Photos (forwarded)");
+                // TEMP diagnostic (album forward): show on screen what was sent and what the server holds.
+                final int sent = m.mediaItems.size();
+                binding.getRoot().postDelayed(() -> {
+                    if (m.id == null || isFinishing() || isDestroyed()) return;
+                    getMessagesRef().child(m.id).get().addOnCompleteListener(t -> {
+                        String server = !t.isSuccessful() || t.getResult() == null ? "read failed"
+                                : "items=" + t.getResult().child("mediaItems").getChildrenCount()
+                                + " type=" + t.getResult().child("type").getValue();
+                        android.widget.Toast.makeText(getApplicationContext(),
+                                "ALBUM sent=" + sent + " | server " + server,
+                                android.widget.Toast.LENGTH_LONG).show();
+                    });
+                }, 3000);
             });
         } else if ("multi_media".equals(fwdType)) {
             android.util.Log.w("FwdAlbum", "receive: list missing, not sent");
