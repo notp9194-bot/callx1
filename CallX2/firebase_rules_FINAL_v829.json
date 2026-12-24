@@ -536,7 +536,7 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid",
-        "$blockedUid": {
+        "$blockedUid": { ".read": "auth != null && auth.uid === $blockedUid",
           ".validate": "newData.isBoolean() || !newData.exists()"
         }
       }

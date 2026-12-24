@@ -783,6 +783,7 @@ public class StatusFragment extends BaseFragment {
                     for (DataSnapshot c : snap.getChildren())
                         if (c.getKey() != null) statusContactUids.add(c.getKey());
                     ensureFeedListener();
+                    checkWhoBlockedMe();
                     applyWatchedSet();
                     attachSeenListener();
                 }
@@ -809,12 +810,45 @@ public class StatusFragment extends BaseFragment {
         }
         firstValueDelivered.clear();
         pendingFirst.clear();
+        wantedUids = watchedUids;
         for (String uid : watchedUids) {
             if (uid == null || uid.isEmpty()) continue;
             if (!uid.equals(me) && blockedUids.contains(uid)) continue;
             pendingFirst.add(uid);
         }
-        for (String uid : new ArrayList<>(pendingFirst)) attachOneStatusListener(gen, uid);
+        attachInOrder(gen, new ArrayList<>(pendingFirst));
+    }
+
+    private static final int ATTACH_BATCH = 20;
+    private static final long ATTACH_STEP_MS = 250L;   // longer than the rebuild debounce, so cards keep painting
+    private Set<String> wantedUids = Collections.emptySet();
+    private final Set<String> queuedUids = new LinkedHashSet<>();
+
+    /** Me and contacts the feed says have a live status attach now; everyone else follows in small batches. */
+    private void attachInOrder(final int gen, List<String> uids) {
+        final String me = myUid();
+        final Set<String> live = StatusFeedHub.owners().keySet();
+        final boolean idle = queuedUids.isEmpty();
+        for (String u : uids) {
+            if (u.equals(me) || live.contains(u)) { queuedUids.remove(u); attachOneStatusListener(gen, u); }
+            else queuedUids.add(u);
+        }
+        if (idle && !queuedUids.isEmpty()) postNextBatch(gen);
+    }
+
+    private void postNextBatch(final int gen) {
+        rebuildHandler.postDelayed(() -> {
+            if (gen != statusListenerGen) return;
+            int n = 0;
+            for (Iterator<String> it = queuedUids.iterator(); it.hasNext() && n < ATTACH_BATCH; ) {
+                String u = it.next();
+                it.remove();
+                if (!wantedUids.contains(u) || statusListeners.containsKey(u)) continue;
+                attachOneStatusListener(gen, u);
+                n++;
+            }
+            if (!queuedUids.isEmpty()) postNextBatch(gen);
+        }, ATTACH_STEP_MS);
     }
 
     /** One status/{uid} listener: parse on STATUS_IO, apply the per-uid result on the main thread. */
@@ -857,12 +891,10 @@ public class StatusFragment extends BaseFragment {
         final StatusFeedHub.State st = StatusFeedHub.state();
         final Set<String> watched = new HashSet<>();
         watched.add(me);
-        if (st == StatusFeedHub.State.READY) {
-            for (String u : StatusFeedHub.owners().keySet())
-                if (statusContactUids.contains(u)) watched.add(u);
-        } else if (st == StatusFeedHub.State.UNAVAILABLE) {
-            watched.addAll(statusContactUids);
-        }
+        // Every contact of mine, whether or not the server feed lists them: gating on the feed made cards
+        // vanish on refresh / tab return. The feed is now only used for the early preview.
+        for (String u : statusContactUids)
+            if (!blockedMeUids.contains(u)) watched.add(u);
         if (statusListeners.isEmpty() && st != StatusFeedHub.State.PENDING) {
             attachStatusListener(watched); // first resolved attach = the original full path
             return;
@@ -880,7 +912,7 @@ public class StatusFragment extends BaseFragment {
         for (StatusFeedHub.Entry f : StatusFeedHub.owners().values()) {
             String u = f.ownerUid;
             if (out.containsKey(u) || firstValueDelivered.contains(u) || blockedUids.contains(u)
-                    || !statusContactUids.contains(u) || f.exp <= now || f.ids.isEmpty()) continue;
+                    || !statusContactUids.contains(u) || blockedMeUids.contains(u) || f.exp <= now || f.ids.isEmpty()) continue;
             List<StatusItem> list = new ArrayList<>();
             for (String id : f.ids) {
                 StatusItem s = new StatusItem();
@@ -893,12 +925,50 @@ public class StatusFragment extends BaseFragment {
         return out;
     }
 
+    /** Contacts who blocked me (needs the blocks/{owner}/{me} read rule). Kept across refreshes. */
+    private final Set<String> blockedMeUids = new HashSet<>();
+
+    private static final long BLOCK_TTL_MS = 10 * 60_000L;
+    private static final Map<String, Long> BLOCK_CHECKED = new HashMap<>();   // main thread only
+    private static final Set<String> BLOCKED_PAIRS = new HashSet<>();
+
+    private void checkWhoBlockedMe() {
+        final String me = myUid();
+        if (me == null) return;
+        final long now = android.os.SystemClock.elapsedRealtime();
+        for (final String u : new ArrayList<>(statusContactUids)) {
+            if (StatusFeedHub.owners().containsKey(u)) { blockedMeUids.remove(u); continue; }
+            final String key = me + "/" + u;
+            final Long checkedAt = BLOCK_CHECKED.get(key);
+            if (checkedAt != null && now - checkedAt < BLOCK_TTL_MS) {
+                if (BLOCKED_PAIRS.contains(key)) blockedMeUids.add(u);
+                continue;
+            }
+            FirebaseUtils.db().getReference("blocks").child(u).child(me)
+                    .addListenerForSingleValueEvent(new ValueEventListener() {
+                @Override public void onDataChange(@NonNull DataSnapshot snap) {
+                    boolean blocked = Boolean.TRUE.equals(snap.getValue(Boolean.class));
+                    BLOCK_CHECKED.put(key, android.os.SystemClock.elapsedRealtime());
+                    if (blocked) BLOCKED_PAIRS.add(key); else BLOCKED_PAIRS.remove(key);
+                    if (!(blocked ? blockedMeUids.add(u) : blockedMeUids.remove(u))) return;
+                    if (blocked) statusMap.remove(u);
+                    applyWatchedSet();
+                    rebuildStatusAdapter();
+                }
+                @Override public void onCancelled(@NonNull DatabaseError e) {}
+            });
+        }
+    }
+
     /** Adds listeners for newly watched uids and (when prune) drops the ones that left the set. */
     private void syncWatchedIncremental(Set<String> watched, boolean prune) {
         final int gen = statusListenerGen;
         final String me = myUid();
         boolean changed = false;
+        wantedUids = watched;
+        final List<String> toAttach = new ArrayList<>();
         if (prune) {
+            pendingFirst.retainAll(watched);
             for (Iterator<Map.Entry<String, ValueEventListener>> it = statusListeners.entrySet().iterator(); it.hasNext(); ) {
                 Map.Entry<String, ValueEventListener> e = it.next();
                 if (watched.contains(e.getKey())) continue;
@@ -917,8 +987,9 @@ public class StatusFragment extends BaseFragment {
             if (uid == null || uid.isEmpty() || statusListeners.containsKey(uid)) continue;
             if (!uid.equals(me) && blockedUids.contains(uid)) continue;
             pendingFirst.add(uid);
-            attachOneStatusListener(gen, uid);
+            toAttach.add(uid);
         }
+        attachInOrder(gen, toAttach);
         if (changed) rebuildStatusAdapter();
     }
 
@@ -960,6 +1031,7 @@ public class StatusFragment extends BaseFragment {
 
     private void detachStatusListeners() {
         statusListenerGen++;
+        queuedUids.clear();
         for (Map.Entry<String, ValueEventListener> e : statusListeners.entrySet())
             FirebaseUtils.getStatusRef().child(e.getKey()).removeEventListener(e.getValue());
         statusListeners.clear();

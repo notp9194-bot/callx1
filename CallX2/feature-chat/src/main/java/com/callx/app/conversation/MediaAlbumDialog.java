@@ -55,6 +55,39 @@ public final class MediaAlbumDialog {
         }
     }
 
+    /** One background thread for the cached-file lookups, so scrolling does not wait on the disk. */
+    private static final java.util.concurrent.ExecutorService FILE_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final int PRELOAD_AHEAD = 3;
+
+    /** Downloaded or local file of a photo item. Safe off the main thread (touches no adapter maps). */
+    private static java.io.File findFile(Context app, Map<String, Object> item) {
+        final java.io.File cached = com.callx.app.utils.MediaCache.getCached(app, str(item, "url"));
+        if (cached != null) return cached;
+        String path = str(item, "localPath");
+        if (path.startsWith("file://")) path = path.substring(7);
+        if (path.isEmpty() || path.charAt(0) != '/') return null;
+        final java.io.File f = new java.io.File(path);
+        return f.isFile() && f.length() > 0 ? f : null;
+    }
+
+    /** What a row shows. A background answer is used when there is one, else the old direct lookup. */
+    private static Object sourceFor(Context ctx, Map<String, Object> item, java.io.File found, int width) {
+        final String url = str(item, "url"), thumb = str(item, "thumbUrl");
+        final boolean video = "video".equals(str(item, "mediaType"));
+        if (!video) {
+            final java.io.File file = found != null && found.length() > 0 ? found
+                    : MessagePagingAdapter.sentCellFile(ctx, item, url);
+            if (file != null) return file;
+        }
+        if (!thumb.isEmpty()) return thumb;
+        return video ? null : com.callx.app.utils.CloudinaryUploader.deriveLimitThumbUrl(url, width, "webp");
+    }
+
+    private static int rowHeight(Map<String, Object> item, int width) {
+        return Math.round(width / Math.max(0.56f, Math.min(2f, MediaGroupLayout.aspectOf(item))));
+    }
+
     private static void dismiss() {
         final Dialog d = current;
         current = null;
@@ -105,11 +138,18 @@ public final class MediaAlbumDialog {
         final List<Map<String, Object>> items = m.mediaItems;
         final float dp = ctx.getResources().getDisplayMetrics().density;
         final int width = ctx.getResources().getDisplayMetrics().widthPixels;
-        final Dialog dialog = new Dialog(ctx, android.R.style.Theme_Black_NoTitleBar);
+        // Follow the app's current light / dark mode.
+        final boolean dark = (ctx.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        final int pageColor = dark ? Color.BLACK : Color.WHITE;
+        final int textColor = dark ? Color.WHITE : 0xFF111111;
+        final Dialog dialog = new Dialog(ctx, dark ? android.R.style.Theme_Black_NoTitleBar
+                : android.R.style.Theme_Light_NoTitleBar);
 
         final LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(pageColor);
 
         final TextView title = new TextView(ctx);
         final String who = own ? "You" : (m.senderName != null ? m.senderName : "");
@@ -118,7 +158,7 @@ public final class MediaAlbumDialog {
                         android.text.format.DateUtils.FORMAT_SHOW_DATE | android.text.format.DateUtils.FORMAT_SHOW_TIME)
                 : "";
         title.setText("\u2190  " + (who.isEmpty() ? "" : who + "  \u00b7  ") + rows.size() + " media\n" + when);
-        title.setTextColor(Color.WHITE);
+        title.setTextColor(textColor);
         title.setTextSize(16f);
         title.setPadding((int) (16 * dp), (int) (12 * dp), (int) (16 * dp), (int) (12 * dp));
         title.setOnClickListener(v -> dismiss());
@@ -137,9 +177,46 @@ public final class MediaAlbumDialog {
         list.setHasFixedSize(true);
         list.setItemAnimator(null);
         list.setItemViewCacheSize(4);
+        // Look every photo's file up once, off the main thread, starting at the tapped row.
+        final java.util.concurrent.ConcurrentHashMap<Integer, java.io.File> files =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        final int start = Math.max(0, rows.indexOf(tappedIndex));
+        final List<Map<String, Object>> visual = new ArrayList<>();
+        for (int row : rows) visual.add(items.get(row));
+        final Context app = ctx.getApplicationContext();
+        FILE_IO.execute(() -> {
+            for (int n = 0; n < visual.size(); n++) {
+                final int p = (start + n) % visual.size();
+                if ("video".equals(str(visual.get(p), "mediaType"))) continue;
+                final java.io.File f = findFile(app, visual.get(p));
+                if (f != null) files.put(p, f);
+            }
+        });
+        // Load the next few rows (in the scroll direction) into Glide's cache before they appear.
+        list.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            private int lastEdge = -1;
+            @Override public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
+                if (dy == 0) return;
+                final int step = dy > 0 ? 1 : -1;
+                final int edge = dy > 0 ? lm.findLastVisibleItemPosition() : lm.findFirstVisibleItemPosition();
+                if (edge == RecyclerView.NO_POSITION || edge == lastEdge) return;
+                lastEdge = edge;
+                for (int n = 1; n <= PRELOAD_AHEAD; n++) {
+                    final int p = edge + step * n;
+                    if (p < 0 || p >= visual.size()) break;
+                    final Map<String, Object> item = visual.get(p);
+                    final Object source = sourceFor(rv.getContext(), item, files.get(p), width);
+                    if (source == null) continue;
+                    final int height = rowHeight(item, width);
+                    // Same size and transform as the row, so the bind hits the memory cache.
+                    Glide.with(rv).load(source).override(width, height).centerCrop()
+                            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC).preload(width, height);
+                }
+            }
+        });
         list.setAdapter(new RecyclerView.Adapter<Holder>() {
             @NonNull @Override public Holder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
-                final Holder h = new Holder(parent.getContext(), dp);
+                final Holder h = new Holder(parent.getContext(), dp, dark, textColor);
                 h.frame.setOnClickListener(v -> {
                     final int p = h.getBindingAdapterPosition();
                     final long now = android.os.SystemClock.uptimeMillis();
@@ -153,16 +230,11 @@ public final class MediaAlbumDialog {
             @Override public void onBindViewHolder(@NonNull Holder h, int position) {
                 final Map<String, Object> item = items.get(rows.get(position));
                 // Height is known before the image arrives, so the list never jumps.
-                final float aspect = Math.max(0.56f, Math.min(2f, MediaGroupLayout.aspectOf(item)));
-                final int height = Math.round(width / aspect);
+                final int height = rowHeight(item, width);
                 h.frame.getLayoutParams().height = height;
-                final String url = str(item, "url"), thumb = str(item, "thumbUrl");
+                final String thumb = str(item, "thumbUrl");
                 final boolean video = "video".equals(str(item, "mediaType"));
-                Object source = video ? null : MessagePagingAdapter.sentCellFile(h.image.getContext(), item, url);
-                if (source == null) {
-                    if (!thumb.isEmpty()) source = thumb;
-                    else if (!video) source = com.callx.app.utils.CloudinaryUploader.deriveLimitThumbUrl(url, width, "webp");
-                }
+                final Object source = sourceFor(h.image.getContext(), item, files.get(position), width);
                 com.bumptech.glide.RequestBuilder<android.graphics.drawable.Drawable> request =
                         Glide.with(h.image).load(source).override(width, height).centerCrop()
                                 .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC);
@@ -221,6 +293,19 @@ public final class MediaAlbumDialog {
             if (ctx instanceof ComponentActivity) ((ComponentActivity) ctx).getLifecycle().removeObserver(closeWithHost);
             if (current == dialog) current = null;
         });
+        final android.view.Window w = dialog.getWindow();
+        if (w != null) {
+            // System bars in the page colour; dark icons on the light page where Android supports it.
+            w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            w.setStatusBarColor(pageColor);
+            int ui = w.getDecorView().getSystemUiVisibility();
+            if (!dark && android.os.Build.VERSION.SDK_INT >= 23) ui |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                w.setNavigationBarColor(pageColor);
+                if (!dark) ui |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            w.getDecorView().setSystemUiVisibility(ui);
+        }
         current = dialog;
         showLikeHost(ctx, dialog);
         return true;
@@ -333,16 +418,16 @@ public final class MediaAlbumDialog {
         final ImageView image;
         final TextView badge, caption;
 
-        Holder(Context ctx, float dp) {
+        Holder(Context ctx, float dp, boolean dark, int textColor) {
             super(new LinearLayout(ctx));
             final LinearLayout row = (LinearLayout) itemView;
             row.setOrientation(LinearLayout.VERTICAL);
             row.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
-            row.setPadding(0, 0, 0, (int) (6 * dp));
+            row.setPadding(0, 0, 0, (int) (20 * dp));   // gap between two media
             frame = new FrameLayout(ctx);
             image = new ImageView(ctx);
-            image.setBackgroundColor(0xFF222222);
+            image.setBackgroundColor(dark ? 0xFF222222 : 0xFFE9EDEF);
             frame.addView(image, new FrameLayout.LayoutParams(-1, -1));
             badge = new TextView(ctx);
             badge.setTextColor(Color.WHITE);
@@ -352,7 +437,7 @@ public final class MediaAlbumDialog {
             frame.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
             row.addView(frame, new LinearLayout.LayoutParams(-1, 0));
             caption = new TextView(ctx);
-            caption.setTextColor(Color.WHITE);
+            caption.setTextColor(textColor);
             caption.setTextSize(15f);
             caption.setPadding((int) (12 * dp), (int) (8 * dp), (int) (12 * dp), (int) (6 * dp));
             row.addView(caption, new LinearLayout.LayoutParams(-1, -2));
