@@ -1371,6 +1371,28 @@ public class MediaViewerActivity extends AppCompatActivity {
     // active pinch-zoom (so PhotoView's own gesture always wins first).
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        if (holdDrag == null) {
+            holdDrag = new com.callx.app.utils.HoldDragAdjuster(getWindow(),
+                    new com.callx.app.utils.HoldDragAdjuster.Host() {
+                @Override public boolean enabled() {
+                    return galleryAdapter == null || !galleryAdapter.isSelectMode();
+                }
+                @Override public boolean isVideo() {
+                    return galleryAdapter != null ? isGalleryActiveVideo()
+                            : "video".equals(getIntent().getStringExtra("type"));
+                }
+                @Override public void onPlainLongPress() {
+                    // Gallery keeps its long-press select mode, now on release.
+                    if (galleryAdapter != null) enterSelectMode(pagerView().getCurrentItem());
+                }
+            });
+        }
+        return holdDrag.dispatch(ev, this::dispatchViewerTouch);
+    }
+
+    private com.callx.app.utils.HoldDragAdjuster holdDrag;
+
+    private boolean dispatchViewerTouch(android.view.MotionEvent ev) {
         boolean gallerySelecting = galleryAdapter != null && galleryAdapter.isSelectMode();
         if (swipeHelper != null && !gallerySelecting && swipeHelper.onTouch(ev)) {
             return true;

@@ -88,6 +88,24 @@ public final class MediaAlbumDialog {
         return Math.round(width / Math.max(0.56f, Math.min(2f, MediaGroupLayout.aspectOf(item))));
     }
 
+    /** Long-press and drag changes brightness in the list too. */
+    private static View withHoldDrag(Context ctx, Dialog dialog, View content) {
+        final com.callx.app.utils.HoldDragAdjuster adjuster = new com.callx.app.utils.HoldDragAdjuster(
+                dialog.getWindow(), new com.callx.app.utils.HoldDragAdjuster.Host() {
+            @Override public boolean enabled() { return true; }
+            @Override public boolean isVideo() { return false; }
+            @Override public void onPlainLongPress() {}
+        });
+        FrameLayout frame = new FrameLayout(ctx) {
+            @Override public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+                return adjuster.dispatch(ev, e -> super.dispatchTouchEvent(e));
+            }
+        };
+        frame.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        return frame;
+    }
+
     private static void dismiss() {
         final Dialog d = current;
         current = null;
@@ -262,7 +280,7 @@ public final class MediaAlbumDialog {
         lm.scrollToPositionWithOffset(Math.max(0, rows.indexOf(tappedIndex)), 0);
 
         // v1530: at the top swipe down to close, at the bottom swipe up to close
-        dialog.setContentView(new SwipeToClose(ctx, root, list, MediaAlbumDialog::dismiss));
+        dialog.setContentView(withHoldDrag(ctx, dialog, new SwipeToClose(ctx, root, list, MediaAlbumDialog::dismiss)));
         if (dialog.getWindow() != null) {
             dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         }
