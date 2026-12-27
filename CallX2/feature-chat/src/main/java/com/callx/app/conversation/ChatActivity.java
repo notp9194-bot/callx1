@@ -2360,6 +2360,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     @Override
     public void pushMessage(Message m, String previewText) {
+        if (m != null && "text".equals(m.type)) ChatExtras.rain(this, m.text);
+        refreshStreakSoon();
         // ROOT-CAUSE FIX (list flicker/rebuild + forced jump-to-bottom on
         // every text/forward send — NOT present on media sends, which never
         // touch this method): this used to force `isUserAtBottom = true`
@@ -3036,6 +3038,53 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // TOOLBAR
     // ─────────────────────────────────────────────────────────────────────
 
+    /** Shows the streak next to the name, from the messages stored on this phone. */
+    private void loadStreak() {
+        final String id = chatId;
+        if (id == null) return;
+        final long now = System.currentTimeMillis();
+        final long day = ChatExtras.dayNumber(now);
+        final long[] known = ChatExtras.STREAKS.get(id);
+        if (known != null && known[0] == day) {
+            showStreak((int) known[1]);          // same frame as the name, no extra redraw
+            if (known[2] == 1) return;
+        }
+        final android.content.Context app = getApplicationContext();
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            final com.callx.app.db.dao.MessageDao dao =
+                    com.callx.app.db.AppDatabase.getInstance(app).messageDao();
+            final android.content.SharedPreferences cache = app.getSharedPreferences("chat_streak", MODE_PRIVATE);
+            int base;                            // streak up to yesterday: counted once a day
+            if (cache.getLong(id + ":on", -1L) == day) {
+                base = cache.getInt(id + ":base", 0);
+            } else {
+                final java.util.List<String> days =
+                        dao.getTwoSidedDays(id, now - 400L * 24 * 60 * 60 * 1000);
+                days.remove(ChatExtras.today());
+                base = ChatExtras.streak(days);
+                cache.edit().putLong(id + ":on", day).putInt(id + ":base", base).apply();
+            }
+            // Only today's messages are looked at from here on.
+            final boolean done = !dao.getTwoSidedDays(id, ChatExtras.startOfDay(now) - 1).isEmpty();
+            final int n = done ? base + 1 : base;
+            ChatExtras.STREAKS.put(id, new long[]{day, n, done ? 1 : 0});
+            runOnUiThread(() -> showStreak(n));
+        });
+    }
+
+    private final Runnable streakRefresh = this::loadStreak;
+
+    private void showStreak(int n) {
+        if (binding != null) binding.chatHeaderText.setNameSuffix(n >= 2 ? "  \uD83D\uDD25" + n : "");
+    }
+
+    /** A new message may complete today; wait for it to reach the database first. */
+    private void refreshStreakSoon() {
+        if (binding == null) return;
+        binding.getRoot().removeCallbacks(streakRefresh);   // the last message of a burst always counts
+        binding.getRoot().postDelayed(streakRefresh, 3500L);
+    }
+
     private void setupToolbar() {
         binding.btnBack.setOnClickListener(v -> {
             if (pagingAdapter != null && pagingAdapter.isInMultiSelectMode()) {
@@ -3051,6 +3100,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         });
 
         if (partnerName != null) binding.chatHeaderText.setName(partnerName);
+        loadStreak();
         bindHeaderVerified(partnerUid);
         binding.ivPartnerAvatar.setOnClickListener(v -> openAvatarZoom());
 
@@ -4320,7 +4370,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         // genuinely rare, one-off cases where the chat is NOT open —
                         // CallxMessagingService (FCM push) and GlobalDeliveryAckManager.
                         presenceController.markRead(m);
-                        if (burst) getEmojiBurstController().onMessageReceived(m);   // ordinary messages never touch it
+                        if (burst) { getEmojiBurstController().onMessageReceived(m); ChatExtras.rain(ChatActivity.this, m.text); }
+                        if (burstLiveNow) refreshStreakSoon();
                     });
                 });
             }

@@ -2809,9 +2809,6 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         View btnXSheet            = sv.findViewById(R.id.btn_x_sheet);
         View btnReelsSheet        = sv.findViewById(R.id.btn_reels_sheet);
         View btnYoutubeSheet      = sv.findViewById(R.id.btn_youtube_sheet);
-        CircleImageView ivAnimX   = sv.findViewById(R.id.iv_anim_x_sheet);
-        CircleImageView ivAnimReel= sv.findViewById(R.id.iv_anim_reel_sheet);
-        CircleImageView ivAnimYt  = sv.findViewById(R.id.iv_anim_youtube_sheet);
 
         View layoutXRow      = sv.findViewById(R.id.layout_x_follow_row);
         View layoutReelsRow  = sv.findViewById(R.id.layout_reels_follow_row);
@@ -2837,33 +2834,36 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         // round trip + Glide decode for the same image on every single open.
         // Only the (cheap) online/offline text needs a live read, and only the
         // image is re-fetched if the server actually reports a *different* url.
-        if (user.uid != null) {
+        // Online state and photo are kept for a short while, so reopening a sheet costs no read.
+        final ContactPeek peek = user.uid != null ? CONTACT_PEEKS.get(user.uid) : null;
+        final boolean fresh = peek != null
+                && android.os.SystemClock.elapsedRealtime() - peek.at < CONTACT_PEEK_TTL_MS;
+        if (fresh) {
+            showPresence(peek.online, onlineDot, tvStatus);
+            if (peek.thumbOrPhoto != null && !peek.thumbOrPhoto.equals(avatarUrl) && ivAvatar != null) {
+                ChatAvatarBinder.bind(getContext(), ivAvatar, peek.thumbOrPhoto, peek.version,
+                        R.drawable.ic_person, CONTACT_SHEET_AVATAR_TIER);
+            }
+        } else if (user.uid != null) {
             FirebaseUtils.getUserRef(user.uid)
                 .addListenerForSingleValueEvent(new ValueEventListener() {
                     @Override public void onDataChange(DataSnapshot snap) {
-                        Boolean online = snap.child("online").getValue(Boolean.class);
-                        if (Boolean.TRUE.equals(online)) {
-                            if (onlineDot != null) onlineDot.setVisibility(View.VISIBLE);
-                            if (tvStatus  != null) {
-                                tvStatus.setText("Online");
-                                tvStatus.setTextColor(getResources().getColor(R.color.brand_accent, null));
-                            }
-                        } else {
-                            if (onlineDot != null) onlineDot.setVisibility(View.GONE);
-                            if (tvStatus  != null) {
-                                tvStatus.setText("Offline");
-                                tvStatus.setTextColor(getResources().getColor(R.color.text_muted, null));
-                            }
-                        }
-                        String photo = snap.child("photoUrl").getValue(String.class);
-                        String thumb = snap.child("thumbUrl").getValue(String.class);
-                        String url   = (thumb != null && !thumb.isEmpty()) ? thumb : photo;
-                        Long freshVersion = snap.child("avatarVersion").getValue(Long.class);
-                        boolean changed = url != null && !url.isEmpty() && !url.equals(avatarUrl);
-                        if (changed && getContext() != null && ivAvatar != null)
-                            ChatAvatarBinder.bind(getContext(), ivAvatar, url,
-                                    freshVersion != null ? freshVersion : user.avatarVersion,
+                        final ContactPeek p = new ContactPeek();
+                        p.at = android.os.SystemClock.elapsedRealtime();
+                        p.online = Boolean.TRUE.equals(snap.child("online").getValue(Boolean.class));
+                        p.photo = snap.child("photoUrl").getValue(String.class);
+                        final String thumb = snap.child("thumbUrl").getValue(String.class);
+                        p.thumbOrPhoto = (thumb != null && !thumb.isEmpty()) ? thumb : p.photo;
+                        final Long version = snap.child("avatarVersion").getValue(Long.class);
+                        p.version = version != null ? version : user.avatarVersion;
+                        CONTACT_PEEKS.put(user.uid, p);
+                        if (getContext() == null) return;
+                        showPresence(p.online, onlineDot, tvStatus);
+                        if (p.thumbOrPhoto != null && !p.thumbOrPhoto.isEmpty()
+                                && !p.thumbOrPhoto.equals(avatarUrl) && ivAvatar != null) {
+                            ChatAvatarBinder.bind(getContext(), ivAvatar, p.thumbOrPhoto, p.version,
                                     R.drawable.ic_person, CONTACT_SHEET_AVATAR_TIER);
+                        }
                     }
                     @Override public void onCancelled(DatabaseError e) {}
                 });
@@ -2872,16 +2872,9 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         if (ivAvatar != null) {
             ivAvatar.setOnClickListener(x -> {
                 if (user.uid == null || getContext() == null) return;
-                FirebaseUtils.getUserRef(user.uid)
-                    .addListenerForSingleValueEvent(new ValueEventListener() {
-                        @Override public void onDataChange(DataSnapshot snap) {
-                            String full = snap.child("photoUrl").getValue(String.class);
-                            showChatAvatarZoom(ivAvatar, (full != null && !full.isEmpty()) ? full : avatarUrl);
-                        }
-                        @Override public void onCancelled(DatabaseError e) {
-                            showChatAvatarZoom(ivAvatar, avatarUrl);
-                        }
-                    });
+                final ContactPeek known = CONTACT_PEEKS.get(user.uid);
+                final String full = known != null ? known.photo : user.photoUrl;
+                showChatAvatarZoom(ivAvatar, (full != null && !full.isEmpty()) ? full : avatarUrl);
             });
         }
 
@@ -2954,32 +2947,39 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         }
 
         if (user.uid != null) {
-            final CircleImageView[] peekViews = {ivAnimX, ivAnimReel, ivAnimYt};
-            final Handler[] animHandler       = {new Handler(Looper.getMainLooper())};
-            final boolean[] animRunning       = {false};
-            final Runnable[] animRunnable     = {null};
 
-            loadChatSocialButtons(user.uid, sv,
-                btnXSheet, btnReelsSheet, btnYoutubeSheet,
-                ivAnimX, ivAnimReel, ivAnimYt,
-                layoutXRow, layoutReelsRow, layoutYtRow,
-                tvXCount, tvReelsCount, tvYtCount,
-                btnXFollow, btnReelsFollow, btnYtSub,
-                sheet, peekViews, animHandler, animRunning, animRunnable);
-
-            sheet.setOnDismissListener(d -> {
-                animRunning[0] = false;
-                animHandler[0].removeCallbacks(animRunnable[0]);
-                for (CircleImageView iv : peekViews) {
-                    if (iv != null) {
-                        iv.setVisibility(View.INVISIBLE);
-                        iv.setScaleX(0f); iv.setScaleY(0f); iv.setAlpha(0f);
-                    }
-                }
+            final View root = sv;
+            root.post(() -> {                        // after the sheet's first frame
+                if (!sheet.isShowing() || getContext() == null) return;
+                loadChatSocialButtons(user.uid, root,
+                    btnXSheet, btnReelsSheet, btnYoutubeSheet,
+                    layoutXRow, layoutReelsRow, layoutYtRow,
+                    tvXCount, tvReelsCount, tvYtCount,
+                    btnXFollow, btnReelsFollow, btnYtSub,
+                    sheet);
             });
+
         }
 
         sheet.show();
+    }
+
+    private static final class ContactPeek {
+        long at, version;
+        boolean online;
+        String photo, thumbOrPhoto;
+    }
+
+    private static final long CONTACT_PEEK_TTL_MS = 30_000L;
+    private static final java.util.Map<String, ContactPeek> CONTACT_PEEKS = new java.util.HashMap<>();
+
+    private void showPresence(boolean online, View dot, TextView status) {
+        if (dot != null) dot.setVisibility(online ? View.VISIBLE : View.GONE);
+        if (status != null) {
+            status.setText(online ? "Online" : "Offline");
+            status.setTextColor(getResources().getColor(
+                    online ? R.color.brand_accent : R.color.text_muted, null));
+        }
     }
 
     /** Contact-sheet social snapshot (X/Reels/YouTube presence + counts +
@@ -3026,13 +3026,10 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     private void loadChatSocialButtons(
             String partnerUid, View sv,
             View btnXSheet, View btnReelsSheet, View btnYoutubeSheet,
-            CircleImageView ivAnimX, CircleImageView ivAnimReel, CircleImageView ivAnimYt,
             View layoutXRow, View layoutReelsRow, View layoutYtRow,
             TextView tvXCount, TextView tvReelsCount, TextView tvYtCount,
             Button btnXFollow, Button btnReelsFollow, Button btnYtSub,
-            BottomSheetDialog sheet,
-            CircleImageView[] peekViews,
-            Handler[] animHandler, boolean[] animRunning, Runnable[] animRunnable) {
+            BottomSheetDialog sheet) {
 
         if (getContext() == null) return;
 
@@ -3041,29 +3038,18 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         if (cachedObj instanceof SocialSnapshot) {
             SocialSnapshot c = (SocialSnapshot) cachedObj;
             if (System.currentTimeMillis() - c.timestamp < SOCIAL_CACHE_TTL_MS) {
-                if (c.hasX && c.xPhoto != null && ivAnimX != null)
-                    com.callx.app.cache.ChatAvatarBinder.bind(getContext(), ivAnimX, c.xPhoto, 0L,
-                            R.drawable.ic_person, SOCIAL_BADGE_TIER);
                 if (c.hasX && tvXCount != null) tvXCount.setText(formatCount(c.xCount) + " Followers");
                 if (c.hasX && layoutXRow != null) layoutXRow.setVisibility(View.VISIBLE);
                 if (c.hasX && btnXFollow != null) updateXBtn(btnXFollow, c.xFollowing);
 
-                if (c.hasReels && c.reelsPhoto != null && ivAnimReel != null)
-                    com.callx.app.cache.ChatAvatarBinder.bind(getContext(), ivAnimReel, c.reelsPhoto, 0L,
-                            R.drawable.ic_person, SOCIAL_BADGE_TIER);
                 if (c.hasReels && tvReelsCount != null) tvReelsCount.setText(formatCount(c.reelsCount) + " Followers");
                 if (c.hasReels && layoutReelsRow != null) layoutReelsRow.setVisibility(View.VISIBLE);
                 if (c.hasReels && btnReelsFollow != null) updateReelsBtn(btnReelsFollow, c.reelsFollowing);
 
-                if (c.hasYt && c.ytPhoto != null && ivAnimYt != null)
-                    com.callx.app.cache.ChatAvatarBinder.bind(getContext(), ivAnimYt, c.ytPhoto, 0L,
-                            R.drawable.ic_person, SOCIAL_BADGE_TIER);
                 if (c.hasYt && tvYtCount != null) tvYtCount.setText(formatCount(c.ytCount) + " Subscribers");
                 if (c.hasYt && layoutYtRow != null) layoutYtRow.setVisibility(View.VISIBLE);
                 if (c.hasYt && btnYtSub != null) updateYtBtn(btnYtSub, c.ytSubscribed);
 
-                if (c.hasX || c.hasReels || c.hasYt)
-                    startChatAvatarPeekLoop(peekViews, animHandler, animRunning, animRunnable);
 
                 // Click-throughs (X/Reels/YouTube profile) and follow-toggle buttons still
                 // need real listeners wired even on the cached instant-paint path.
@@ -3086,10 +3072,6 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                 @Override public void onDataChange(DataSnapshot snap) {
                     if (getContext() == null || !snap.exists()) return;
                     String xPhoto = snap.child("photoUrl").getValue(String.class);
-                    if (xPhoto != null && !xPhoto.isEmpty() && ivAnimX != null)
-                        com.callx.app.cache.ChatAvatarBinder.bind(getContext(), ivAnimX, xPhoto, 0L,
-                                R.drawable.ic_person, SOCIAL_BADGE_TIER);
-                    startChatAvatarPeekLoop(peekViews, animHandler, animRunning, animRunnable);
 
                     Long xF = snap.child("followerCount").getValue(Long.class);
                     long xFCount = xF != null ? xF : 0;
@@ -3152,9 +3134,6 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                     String thumb = snap.child("thumbUrl").getValue(String.class);
                     String photo = snap.child("photoUrl").getValue(String.class);
                     String rp    = (thumb != null && !thumb.isEmpty()) ? thumb : photo;
-                    if (rp != null && !rp.isEmpty() && ivAnimReel != null)
-                        com.callx.app.cache.ChatAvatarBinder.bind(getContext(), ivAnimReel, rp, 0L,
-                                R.drawable.ic_person, SOCIAL_BADGE_TIER);
                     snap0.hasReels = true; snap0.reelsPhoto = rp;
 
                     db.getReference("reels/followers").child(partnerUid)
@@ -3216,9 +3195,6 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                     String yt = snap.child("thumbUrl").getValue(String.class);
                     String yp = snap.child("photoUrl").getValue(String.class);
                     String ya = (yt != null && !yt.isEmpty()) ? yt : yp;
-                    if (ya != null && !ya.isEmpty() && ivAnimYt != null)
-                        com.callx.app.cache.ChatAvatarBinder.bind(getContext(), ivAnimYt, ya, 0L,
-                                R.drawable.ic_person, SOCIAL_BADGE_TIER);
 
                     Long subC = snap.child("subscriberCount").getValue(Long.class);
                     long subs = subC != null ? subC : 0;
@@ -3386,36 +3362,6 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         }
     }
 
-    // ── Avatar Peek Loop ───────────────────────────────────────────────────
-    private void startChatAvatarPeekLoop(
-            CircleImageView[] views, Handler[] handlerArr,
-            boolean[] runningArr, Runnable[] runnableArr) {
-        if (runningArr[0]) return;
-        runningArr[0] = true;
-        for (CircleImageView iv : views) {
-            if (iv == null) continue;
-            iv.setVisibility(View.INVISIBLE);
-            iv.setScaleX(0f); iv.setScaleY(0f); iv.setAlpha(0f);
-        }
-        // Avatar peek loop animation removed for performance — show avatars statically
-        runnableArr[0] = new Runnable() {
-            int idx = 0;
-            @Override public void run() {
-                if (!runningArr[0] || getContext() == null) return;
-                CircleImageView iv = views[idx % views.length]; idx++;
-                if (iv == null) { handlerArr[0].postDelayed(this, 3000); return; }
-                iv.setScaleX(1f); iv.setScaleY(1f); iv.setAlpha(1f);
-                iv.setVisibility(View.VISIBLE);
-                final Runnable me = this;
-                handlerArr[0].postDelayed(() -> {
-                    iv.setVisibility(View.INVISIBLE);
-                    if (runningArr[0] && getContext() != null)
-                        handlerArr[0].postDelayed(me, 1000);
-                }, 3000);
-            }
-        };
-        handlerArr[0].postDelayed(runnableArr[0], 1500);
-    }
 
     // ── Button state helpers ───────────────────────────────────────────────
     private void updateXBtn(Button btn, boolean following) {
@@ -3499,46 +3445,104 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             return;
         }
 
-        FirebaseUtils.getCallsRef(myUid)
-            .orderByChild("partnerUid").equalTo(user.uid)
-            .addListenerForSingleValueEvent(new ValueEventListener() {
-                @Override public void onDataChange(DataSnapshot snap) {
-                    if (getContext() == null) return;
-                    List<com.callx.app.models.CallLog> contactLogs = new ArrayList<>();
-                    for (DataSnapshot c : snap.getChildren()) {
-                        com.callx.app.models.CallLog l = c.getValue(com.callx.app.models.CallLog.class);
-                        if (l != null) {
-                            if (l.id == null) l.id = c.getKey();
-                            contactLogs.add(l);
-                        }
-                    }
-                    contactLogs.sort((a, b) -> {
-                        long ta = a.timestamp != null ? a.timestamp : 0;
-                        long tb = b.timestamp != null ? b.timestamp : 0;
-                        return Long.compare(tb, ta);
-                    });
-
-                    int total = contactLogs.size();
-                    if (tvCount != null) tvCount.setText(total + " call" + (total != 1 ? "s" : ""));
-
-                    if (contactLogs.isEmpty()) {
-                        if (rv     != null) rv.setVisibility(View.GONE);
-                        if (llEmpty != null) llEmpty.setVisibility(View.VISIBLE);
-                    } else {
-                        if (llEmpty != null) llEmpty.setVisibility(View.GONE);
-                        if (rv != null) {
-                            rv.setLayoutManager(new LinearLayoutManager(getContext()));
-                            rv.setAdapter(new ChatCallHistoryAdapter(contactLogs));
-                        }
-                    }
-                }
-                @Override public void onCancelled(DatabaseError e) {
-                    if (tvCount != null) tvCount.setText("0 calls");
-                    if (llEmpty != null) llEmpty.setVisibility(View.VISIBLE);
-                }
+        // Calls saved on this phone show at once; the server answer replaces them.
+        final boolean[] serverShown = {false};
+        final android.content.Context app = getContext().getApplicationContext();
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            final List<com.callx.app.models.CallLog> local = new ArrayList<>();
+            for (com.callx.app.db.entity.CallLogEntity e : com.callx.app.db.AppDatabase.getInstance(app)
+                    .callLogDao().getRecentForPartner(user.uid, CALL_PAGE)) {
+                final com.callx.app.models.CallLog l = new com.callx.app.models.CallLog();
+                l.id = e.id; l.partnerUid = e.partnerUid; l.partnerName = e.partnerName;
+                l.partnerPhoto = e.partnerPhoto; l.direction = e.direction; l.mediaType = e.mediaType;
+                l.timestamp = e.timestamp; l.duration = e.duration;
+                local.add(l);
+            }
+            rv.post(() -> {
+                if (!serverShown[0] && !local.isEmpty() && getContext() != null)
+                    showCallLogs(local, false, rv, tvCount, llEmpty);
             });
+        });
+        loadCallHistory(myUid, user.uid, CALL_PAGE, serverShown, histSheet, rv, tvCount, llEmpty);
 
         histSheet.show();
+    }
+
+    private static final int CALL_PAGE = 30;
+
+    /** limit 0 = everything; asked for only when the person scrolls past the first page. */
+    private void loadCallHistory(String myUid, String partnerUid, int limit, boolean[] serverShown,
+            BottomSheetDialog sheet, androidx.recyclerview.widget.RecyclerView rv,
+            TextView tvCount, View llEmpty) {
+        com.google.firebase.database.Query query =
+                FirebaseUtils.getCallsRef(myUid).orderByChild("partnerUid").equalTo(partnerUid);
+        if (limit > 0) query = query.limitToLast(limit);
+        query.addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override public void onDataChange(DataSnapshot snap) {
+                com.callx.app.utils.AppBgExecutor.execute(() -> {   // parse and sort off the main thread
+                    final List<com.callx.app.models.CallLog> logs = new ArrayList<>();
+                    for (DataSnapshot c : snap.getChildren()) {
+                        final com.callx.app.models.CallLog l = c.getValue(com.callx.app.models.CallLog.class);
+                        if (l == null) continue;
+                        if (l.id == null) l.id = c.getKey();
+                        logs.add(l);
+                    }
+                    logs.sort((a, b) -> Long.compare(b.timestamp != null ? b.timestamp : 0,
+                            a.timestamp != null ? a.timestamp : 0));
+                    rv.post(() -> {
+                        if (getContext() == null || !sheet.isShowing()) return;
+                        serverShown[0] = true;
+                        final boolean more = limit > 0 && snap.getChildrenCount() >= limit;
+                        showCallLogs(logs, more, rv, tvCount, llEmpty);
+                        if (!more) return;
+                        rv.addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+                            @Override public void onScrolled(
+                                    @androidx.annotation.NonNull androidx.recyclerview.widget.RecyclerView v,
+                                    int dx, int dy) {
+                                if (dy <= 0 || v.canScrollVertically(1)) return;
+                                v.removeOnScrollListener(this);
+                                loadCallHistory(myUid, partnerUid, 0, serverShown, sheet, rv, tvCount, llEmpty);
+                            }
+                        });
+                    });
+                });
+            }
+            @Override public void onCancelled(DatabaseError e) {
+                if (!serverShown[0] && rv.getAdapter() == null) {
+                    tvCount.setText("0 calls");
+                    if (llEmpty != null) llEmpty.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+    }
+
+    /** Same calls as far as a row shows them (ids differ between phone and server copies). */
+    private static boolean sameRows(List<com.callx.app.models.CallLog> a, List<com.callx.app.models.CallLog> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            final com.callx.app.models.CallLog x = a.get(i), y = b.get(i);
+            if (!java.util.Objects.equals(x.timestamp, y.timestamp)
+                    || !java.util.Objects.equals(x.duration, y.duration)
+                    || !java.util.Objects.equals(x.direction, y.direction)
+                    || !java.util.Objects.equals(x.mediaType, y.mediaType)
+                    || !java.util.Objects.equals(x.partnerUid, y.partnerUid)) return false;
+        }
+        return true;
+    }
+
+    private void showCallLogs(List<com.callx.app.models.CallLog> logs, boolean more,
+            androidx.recyclerview.widget.RecyclerView rv, TextView tvCount, View llEmpty) {
+        final int total = logs.size();
+        tvCount.setText(total + (more ? "+" : "") + " call" + (total != 1 ? "s" : ""));
+        rv.setVisibility(total == 0 ? View.GONE : View.VISIBLE);
+        if (llEmpty != null) llEmpty.setVisibility(total == 0 ? View.VISIBLE : View.GONE);
+        if (rv.getLayoutManager() == null) rv.setLayoutManager(new LinearLayoutManager(getContext()));
+        if (rv.getAdapter() instanceof ChatCallHistoryAdapter
+                && sameRows(((ChatCallHistoryAdapter) rv.getAdapter()).logs, logs)) return;   // nothing to redraw
+        // Keep the scroll position when the full list replaces the first page.
+        final android.os.Parcelable at = rv.getLayoutManager().onSaveInstanceState();
+        rv.setAdapter(new ChatCallHistoryAdapter(logs));
+        rv.getLayoutManager().onRestoreInstanceState(at);
     }
 
     // ── Inline adapter for call history sheet ──────────────────────────────

@@ -77,14 +77,16 @@ final class BubbleHsvPickerView extends View {
     @Override
     protected void onMeasure(int wSpec, int hSpec) {
         final int w = MeasureSpec.getSize(wSpec);
-        setMeasuredDimension(w, Math.round(w * 0.62f + 16f * d + 30f * d));
+        // On short screens the colour square shrinks so the rainbow strip below it stays visible.
+        final float square = Math.min(w * 0.62f, getResources().getDisplayMetrics().heightPixels * 0.25f);
+        setMeasuredDimension(w, Math.round(square + 60f * d));
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         final float side = 4f * d;
-        sv.set(side, side, w - side, side + (w - side * 2f) * 0.62f);
-        hueRect.set(side, sv.bottom + 16f * d, w - side, sv.bottom + 16f * d + 28f * d);
+        hueRect.set(side, side, w - side, side + 28f * d);          // rainbow first: pick hue, then shade
+        sv.set(side, hueRect.bottom + 16f * d, w - side, h - 12f * d);
         huePaint.setShader(new LinearGradient(hueRect.left, 0f, hueRect.right, 0f, hueCols, null, Shader.TileMode.CLAMP));
         svWhite.setShader(new LinearGradient(sv.left, 0f, sv.right, 0f, 0xFFFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
         svBlack.setShader(new LinearGradient(0f, sv.top, 0f, sv.bottom, 0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
@@ -123,7 +125,7 @@ final class BubbleHsvPickerView extends View {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 getParent().requestDisallowInterceptTouchEvent(true);
-                drag = hueRect.contains(x, y + 12f * d) && y > sv.bottom ? 2 : (sv.contains(x, y) ? 1 : 0);
+                drag = y < sv.top && x >= hueRect.left && x <= hueRect.right ? 2 : (sv.contains(x, y) ? 1 : 0);
                 if (drag == 0) return false;
                 update(x, y);
                 return true;

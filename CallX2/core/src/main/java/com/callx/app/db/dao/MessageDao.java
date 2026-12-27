@@ -61,6 +61,10 @@ public interface MessageDao {
      * Result: preloaded cache matches what the pager shows → no reorder surprise.
      */
     @WorkerThread
+    @Query("SELECT date(timestamp / 1000, 'unixepoch', 'localtime') FROM messages "
+            + "WHERE chatId = :chatId AND timestamp > :since GROUP BY 1 HAVING COUNT(DISTINCT senderId) >= 2")
+    java.util.List<String> getTwoSidedDays(String chatId, long since);
+
     @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') ORDER BY timestamp ASC LIMIT :limit OFFSET :offset")
     List<MessageEntity> getMessagesPaged(String chatId, int limit, int offset);
 

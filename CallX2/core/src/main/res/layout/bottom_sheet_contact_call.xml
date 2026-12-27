@@ -270,12 +270,11 @@
 
                 <!-- Avatar peek (X profile pic) — bottom-right corner -->
                 <de.hdodenhof.circleimageview.CircleImageView
-                    android:id="@+id/iv_anim_x_sheet"
+                    android:id="@+id/iv_anim_x_sheet" android:visibility="gone"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
                     android:layout_gravity="center"
                     android:src="@drawable/ic_person"
-                    android:visibility="gone"
                     app:civ_border_width="1.5dp"
                     app:civ_border_color="#000000"/>
             </FrameLayout>
@@ -320,12 +319,11 @@
 
                 <!-- Avatar peek (Reels profile pic) -->
                 <de.hdodenhof.circleimageview.CircleImageView
-                    android:id="@+id/iv_anim_reel_sheet"
+                    android:id="@+id/iv_anim_reel_sheet" android:visibility="gone"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
                     android:layout_gravity="center"
                     android:src="@drawable/ic_person"
-                    android:visibility="gone"
                     app:civ_border_width="1.5dp"
                     app:civ_border_color="#DD2A7B"/>
             </FrameLayout>
@@ -369,12 +367,11 @@
 
                 <!-- Avatar peek (YouTube channel pic) -->
                 <de.hdodenhof.circleimageview.CircleImageView
-                    android:id="@+id/iv_anim_youtube_sheet"
+                    android:id="@+id/iv_anim_youtube_sheet" android:visibility="gone"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
                     android:layout_gravity="center"
                     android:src="@drawable/ic_person"
-                    android:visibility="gone"
                     app:civ_border_width="1.5dp"
                     app:civ_border_color="#FF0000"/>
             </FrameLayout>

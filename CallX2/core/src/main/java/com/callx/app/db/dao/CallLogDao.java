@@ -33,6 +33,10 @@ public interface CallLogDao {
     void deleteCallLog(String id);
 
     @WorkerThread
+    @Query("SELECT * FROM call_logs WHERE partnerUid = :partnerUid ORDER BY timestamp DESC LIMIT :limit")
+    List<CallLogEntity> getRecentForPartner(String partnerUid, int limit);
+
+    @WorkerThread
     @Query("SELECT COUNT(*) FROM call_logs")
     int getCount();
 

@@ -148,7 +148,8 @@ public final class ChatHeaderTextView extends View {
     // ─────────────────────────────────────────────────────────────────────
 
     public void setName(@Nullable CharSequence n) {
-        final CharSequence v = n == null ? "" : n;
+        rawName = n == null ? "" : n;
+        final CharSequence v = TextUtils.concat(rawName, nameSuffix);
         if (TextUtils.equals(name, v)) return;
         name = v;
         nameDirty = true;
@@ -165,6 +166,15 @@ public final class ChatHeaderTextView extends View {
     }
 
     /** Empty / null hides the status line (the name is then centered vertically). Never triggers a layout pass. */
+    private CharSequence rawName = "";
+    private CharSequence nameSuffix = "";
+
+    /** Text kept after the name (streak), even when the name is set again. */
+    public void setNameSuffix(@Nullable CharSequence s) {
+        nameSuffix = s == null ? "" : s;
+        setName(rawName);
+    }
+
     public void setStatus(@Nullable CharSequence s) {
         final CharSequence v = s == null ? "" : s;
         if (TextUtils.equals(status, v)) return;
@@ -261,7 +271,10 @@ public final class ChatHeaderTextView extends View {
         if (availW != lastAvailW) { lastAvailW = availW; nameDirty = true; statusDirty = true; }
         if (nameDirty) {
             final int nameW = Math.max(0, availW - (verified ? badgeGapPx + badgeSizePx : 0));
-            nameDrawn = TextUtils.ellipsize(name, namePaint, nameW, TextUtils.TruncateAt.END);
+            // Shorten the name, never the streak after it.
+            final float suffixW = namePaint.measureText(nameSuffix, 0, nameSuffix.length());
+            nameDrawn = TextUtils.concat(TextUtils.ellipsize(rawName, namePaint,
+                    Math.max(0, nameW - suffixW), TextUtils.TruncateAt.END), nameSuffix);
             nameDrawnW = namePaint.measureText(nameDrawn, 0, nameDrawn.length());
             nameDirty = false;
         }

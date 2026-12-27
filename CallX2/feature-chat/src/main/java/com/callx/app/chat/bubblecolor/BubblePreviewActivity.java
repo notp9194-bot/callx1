@@ -242,6 +242,8 @@ public class BubblePreviewActivity extends AppCompatActivity {
                 new androidx.activity.result.contract.ActivityResultContracts.GetContent(), uri -> {
                     if (uri == null || applying) return;
                     loading.setVisibility(View.VISIBLE);
+                    photoLoading = true;              // no Apply until the new photo is on screen
+                    if (applyBtn != null) applyBtn.setAlpha(0.5f);
                     decodeImageAsync(uri);
                 });
 
@@ -360,12 +362,16 @@ public class BubblePreviewActivity extends AppCompatActivity {
                     return;
                 }
                 loading.setVisibility(View.GONE);
+                final boolean wasSwap = photoLoading;
+                photoLoading = false;
+                if (applyBtn != null) applyBtn.setAlpha(1f);
                 if (b == null) {
                     Toast.makeText(this, "Couldn't open this image", Toast.LENGTH_SHORT).show();
                     if (!crop.hasBitmap()) finish();       // a failed SWAP keeps the current photo
                     return;
                 }
                 final Bitmap old = crop.bitmap();
+                if (wasSwap) photoChanged = true;     // the saved file no longer matches the preview
                 crop.setBitmap(b);
                 if (old != null && old != b && !baking && !old.isRecycled()) old.recycle();
             });
@@ -628,6 +634,14 @@ public class BubblePreviewActivity extends AppCompatActivity {
         });
         if (send) sendHsv = hsv; else recvHsv = hsv;
 
+        // Chosen colour as #RRGGBB; tap to type an exact one.
+        final TextView code = ui.label(this, "", 13.5f, ui.text, true);
+        code.setGravity(Gravity.CENTER);
+        code.setPadding(0, ui.dp(6), 0, ui.dp(8));
+        code.setVisibility(View.GONE);
+        code.setOnClickListener(v -> askHex(send));
+        if (send) sendCode = code; else recvCode = code;
+
         TextView more = ui.label(this, "Custom colour  \u25BE", 13.5f, BubbleUi.ACCENT, true);
         more.setGravity(Gravity.CENTER);
         more.setPadding(0, ui.dp(8), 0, ui.dp(4));
@@ -635,6 +649,9 @@ public class BubblePreviewActivity extends AppCompatActivity {
         more.setOnClickListener(v -> {
             final boolean show = hsv.getVisibility() != View.VISIBLE;
             hsv.setVisibility(show ? View.VISIBLE : View.GONE);
+            code.setVisibility(show ? View.VISIBLE : View.GONE);
+            // The swatches make room, so the whole picker (rainbow strip included) is on screen.
+            grid.setVisibility(show ? View.GONE : View.VISIBLE);
             more.setText(show ? "Custom colour  \u25B4" : "Custom colour  \u25BE");
             if (show) {
                 final int cur = send ? BubbleColorDraft.sent : BubbleColorDraft.recv;
@@ -642,6 +659,8 @@ public class BubblePreviewActivity extends AppCompatActivity {
             }
         });
         pane.addView(more, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        pane.addView(code, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         pane.addView(hsv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -714,7 +733,43 @@ public class BubblePreviewActivity extends AppCompatActivity {
             recvHsv.setColor(BubbleColorDraft.recv != 0 ? BubbleColorDraft.recv : themeRecv);
     }
 
+    private TextView sendCode, recvCode;
+
+    private String hexOf(boolean send) {
+        final int c = send ? (BubbleColorDraft.sent != 0 ? BubbleColorDraft.sent : themeSent)
+                : (BubbleColorDraft.recv != 0 ? BubbleColorDraft.recv : themeRecv);
+        return String.format(java.util.Locale.US, "#%06X", 0xFFFFFF & c);
+    }
+
+    private void askHex(boolean send) {
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setText(hexOf(send));
+        input.setSelectAllOnFocus(true);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(7)});
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Colour code")
+                .setView(input)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("OK", (dialog, which) -> {
+                    String t = input.getText().toString().trim();
+                    if (t.startsWith("#")) t = t.substring(1);
+                    if (!t.matches("[0-9a-fA-F]{6}")) {
+                        Toast.makeText(this, "Enter 6 characters, like #3A7BFF", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    final int colour = 0xFF000000 | Integer.parseInt(t, 16);
+                    if (send) BubbleColorDraft.sent = colour; else BubbleColorDraft.recv = colour;
+                    onDraftChanged();
+                    final BubbleHsvPickerView picker = send ? sendHsv : recvHsv;
+                    if (picker != null) picker.setColor(colour);
+                })
+                .show();
+    }
+
     private void syncSelections() {
+        if (sendCode != null) sendCode.setText(hexOf(true) + "  \u270E");
+        if (recvCode != null) recvCode.setText(hexOf(false) + "  \u270E");
         if (sendGrid != null) sendGrid.setSelected(indexOf(BubbleColorStore.SEND_PRESETS, BubbleColorDraft.sent));
         if (recvGrid != null) recvGrid.setSelected(indexOf(BubbleColorStore.RECV_PRESETS, BubbleColorDraft.recv));
     }
@@ -743,8 +798,10 @@ public class BubblePreviewActivity extends AppCompatActivity {
      * into a screen-aspect JPEG in app storage (so the chat later only decodes a small local file), then
      * the wallpaper + (changed) bubble colours are saved in one go.
      */
+    private boolean photoLoading, photoChanged;
+
     private void applyWallpaperMode() {
-        if (applying) return;
+        if (applying || photoLoading) return;
         if (!wpIsColor && !crop.hasBitmap()) {
             Toast.makeText(this, "Image is still loading", Toast.LENGTH_SHORT).show();
             return;
@@ -756,7 +813,7 @@ public class BubblePreviewActivity extends AppCompatActivity {
         // Edit Wallpaper opened and nothing changed (framing, dim, text/emoji/draw): reuse the saved file as-is —
         // no decode-sized bake, no JPEG re-encode (which would also lose quality), no new file.
         final String cur = getIntent().getStringExtra(EXTRA_WP_CUR);
-        if (wpEdit && !wpIsColor && !hasEdits && dimLevel == initialDim && crop.isAtFit()
+        if (wpEdit && !wpIsColor && !photoChanged && !hasEdits && dimLevel == initialDim && crop.isAtFit()
                 && cur != null && cur.startsWith("file:")) {
             finishWallpaperApply(Uri.parse(cur));
             return;

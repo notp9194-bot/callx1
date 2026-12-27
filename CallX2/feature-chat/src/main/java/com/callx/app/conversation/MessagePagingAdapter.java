@@ -14911,6 +14911,10 @@ public class MessagePagingAdapter
         if (replyEnabled) optList.add("Reply");
         optList.add("Copy");
         if (isTextMsg) optList.add("Translate");
+        if (isTextMsg && ChatExtras.hasDate(m.text)) optList.add("Add to calendar");
+        if (isTextMsg && ChatExtras.hasAddress(m.text)) optList.add("Open in Maps");
+        final String rainLabel = isTextMsg && ChatExtras.isRainText(m.text) ? ChatExtras.rainMenuLabel(ctx) : null;
+        if (rainLabel != null) optList.add(rainLabel);
         optList.add(isStarred ? "Unstar" : "Star");
         optList.add(isSaved  ? "Unsave" : "Save");    // Feature 2
         optList.add(isPinned ? "Unpin" : "Pin");
@@ -14926,10 +14930,13 @@ public class MessagePagingAdapter
                     .setCustomTitle(wrapper)
                     .setItems(options, (d, which) -> {
                         String choice = options[which];
+                        if (choice.equals(rainLabel)) { ChatExtras.toggleRain(ctx); return; }
                         switch (choice) {
                             case "Reply":   actionListener.onReply(m);   break;
                             case "Copy":    actionListener.onCopy(m);    break;
                             case "Translate": actionListener.onTranslate(m); break;
+                            case "Add to calendar": ChatExtras.addToCalendar(ctx, m.text); break;
+                            case "Open in Maps":    ChatExtras.openMap(ctx, m.text); break;
                             case "Star":    // fall-through
                             case "Unstar":  actionListener.onStar(m);    break;
                             case "Save":    actionListener.onSaveMessage(m, true);  break;  // Feature 2

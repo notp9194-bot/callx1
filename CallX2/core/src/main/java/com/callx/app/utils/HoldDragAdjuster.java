@@ -16,11 +16,12 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Long-press, then drag: up = brightness; on a video, a drag that starts downwards = volume.
- * The first direction picks what is adjusted, then the value follows the finger both ways.
+ * Long-press, then drag: up = more, down = less.
+ * On a video the left half adjusts brightness and the right half volume; elsewhere it is brightness only.
  * Needs no permission and no network; idle cost is one posted Runnable per touch.
  * Brightness applies to this window only, so it resets when the viewer closes.
  */
@@ -46,7 +47,10 @@ public final class HoldDragAdjuster {
     private int viewHeight = 1, mode = NONE;
     private boolean armed, swallow;
     private Sink sink;
-    private TextView label;
+    // Indicator: icon, thin vertical bar, percent. Shown on the side away from the finger.
+    private LinearLayout panel;
+    private TextView icon, label;
+    private View fill;
     // Cached so a drag only calls into the system when the value really changes.
     private AudioManager audioManager;
     private int maxVolume = 1, lastStep = -1, lastPercent = -1;
@@ -114,26 +118,27 @@ public final class HoldDragAdjuster {
         handler.removeCallbacks(arm);
         armed = false;
         mode = NONE;
-        if (label != null) label.setVisibility(View.GONE);
+        if (panel != null) panel.setVisibility(View.GONE);
     }
 
     private void drag(float y) {
         if (mode == NONE) {
             if (Math.abs(y - downY) <= slop) return;
-            mode = (y > downY && host.isVideo()) ? VOLUME : BRIGHTNESS;
+            final boolean rightHalf = downX > window.getDecorView().getWidth() / 2f;
+            mode = (rightHalf && host.isVideo()) ? VOLUME : BRIGHTNESS;
             anchorY = y;
             lastStep = -1;
             lastPercent = -1;
             startValue = mode == VOLUME ? volume() : brightness();
         }
-        final float moved = (mode == VOLUME ? y - anchorY : anchorY - y) / (viewHeight * 0.5f);
+        final float moved = (anchorY - y) / (viewHeight * 0.5f);
         final float value = Math.max(0f, Math.min(1f, startValue + moved));
         final int percent = Math.round(value * 100);
         if (mode == VOLUME) setVolume(value);   // skips itself until the volume step changes
         if (percent == lastPercent) return;
         lastPercent = percent;
         if (mode == BRIGHTNESS) setBrightness(Math.max(0.02f, value));
-        show((mode == VOLUME ? "Volume " : "Brightness ") + percent + "%");
+        show(percent);
     }
 
     private float brightness() {
@@ -173,22 +178,61 @@ public final class HoldDragAdjuster {
         }
     }
 
-    private void show(String text) {
-        if (label == null) {
-            Context ctx = window.getContext();
-            float dp = ctx.getResources().getDisplayMetrics().density;
-            label = new TextView(ctx);
-            label.setTextColor(Color.WHITE);
-            label.setTextSize(15);
-            label.setPadding((int) (18 * dp), (int) (10 * dp), (int) (18 * dp), (int) (10 * dp));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xB3000000);
-            bg.setCornerRadius(22 * dp);
-            label.setBackground(bg);
-            ((ViewGroup) window.getDecorView()).addView(label, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+    private void show(int percent) {
+        if (panel == null) buildPanel();
+        icon.setText(mode == VOLUME ? "\uD83D\uDD0A" : "\u2600");
+        label.setText(percent + "%");
+        fill.setScaleY(percent / 100f);   // no layout pass while dragging
+        if (panel.getVisibility() != View.VISIBLE) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+            lp.gravity = Gravity.CENTER_VERTICAL
+                    | (downX > window.getDecorView().getWidth() / 2f ? Gravity.LEFT : Gravity.RIGHT);
+            panel.setLayoutParams(lp);
+            panel.setVisibility(View.VISIBLE);
         }
-        label.setText(text);
-        label.setVisibility(View.VISIBLE);
+    }
+
+    private void buildPanel() {
+        Context ctx = window.getContext();
+        float dp = ctx.getResources().getDisplayMetrics().density;
+        panel = new LinearLayout(ctx);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER_HORIZONTAL);
+        panel.setPadding(0, (int) (12 * dp), 0, (int) (12 * dp));
+        panel.setBackground(rounded(0xB3000000, 24 * dp));
+        panel.setVisibility(View.GONE);
+
+        icon = new TextView(ctx);
+        icon.setTextColor(Color.WHITE);
+        icon.setTextSize(18);
+        panel.addView(icon);
+
+        FrameLayout track = new FrameLayout(ctx);
+        track.setBackground(rounded(0x55FFFFFF, 3 * dp));
+        fill = new View(ctx);
+        fill.setBackground(rounded(Color.WHITE, 3 * dp));
+        fill.setPivotY(140 * dp);         // grow from the bottom
+        track.addView(fill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, (int) (140 * dp)));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams((int) (5 * dp), (int) (140 * dp));
+        tlp.topMargin = tlp.bottomMargin = (int) (10 * dp);
+        panel.addView(track, tlp);
+
+        label = new TextView(ctx);
+        label.setTextColor(Color.WHITE);
+        label.setTextSize(12);
+        panel.addView(label);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                (int) (48 * dp), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL);
+        lp.leftMargin = lp.rightMargin = (int) (16 * dp);
+        ((ViewGroup) window.getDecorView()).addView(panel, lp);
+    }
+
+    private static GradientDrawable rounded(int color, float radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(radius);
+        return d;
     }
 }
