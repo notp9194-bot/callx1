@@ -75,7 +75,7 @@ public final class DialogFullscreenHelper {
     }
 
     /** Dim scrim's resting alpha (0-255) — matches the old fixed 0xEE background. */
-    private static final int SCRIM_ALPHA = 0xEE;
+    private static final int SCRIM_ALPHA = 0xFF;
     private static final long DOCK_ANIM_BASE_MS = 300L;
     private static final long DOCK_ANIM_MIN_MS = 170L;
     private static final Interpolator DOCK_EASE = new PathInterpolator(0.2f, 0f, 0f, 1f);
@@ -87,7 +87,11 @@ public final class DialogFullscreenHelper {
      * the whole time it's open — matching WhatsApp/Instagram's profile
      * photo viewer, not the chat-media viewer's square dock.
      */
-    private static final float AVATAR_FULLSCREEN_CIRCLE_RATIO = 0.8f;
+    private static final float AVATAR_FULLSCREEN_CIRCLE_RATIO = 0.65f;
+    /** Landscape: smaller, so the circle clears the top pill and the bottom bar. */
+    private static final float AVATAR_LANDSCAPE_CIRCLE_RATIO = 0.55f;
+    /** Dark surface of the name pill, close button and action bar. */
+    private static final int CHROME_COLOR = 0xFF17171C;
 
     /**
      * Re-entry guard: the avatar-zoom dialog that is currently on screen (all callers share
@@ -122,7 +126,9 @@ public final class DialogFullscreenHelper {
     /** Resting (fully open) circle radius in px — shared by idle-state config and the open animation's end target. */
     private static float avatarRestingRadiusPx(Context ctx) {
         android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-        return Math.min(dm.widthPixels, dm.heightPixels) * AVATAR_FULLSCREEN_CIRCLE_RATIO / 2f;
+        float ratio = dm.widthPixels > dm.heightPixels
+            ? AVATAR_LANDSCAPE_CIRCLE_RATIO : AVATAR_FULLSCREEN_CIRCLE_RATIO;
+        return Math.min(dm.widthPixels, dm.heightPixels) * ratio / 2f;
     }
 
     // ── Public entry points (backward compatible — no sourceView) ──────────
@@ -194,6 +200,20 @@ public final class DialogFullscreenHelper {
      */
     public static Dialog showAvatarZoom(Context ctx, View sourceView, String photoUrl, String name,
                                          int icPersonRes, int icCloseRes, ProfileActionsConfig profileActions) {
+        return show(ctx, sourceView, photoUrl, name, false, icPersonRes, icCloseRes, profileActions);
+    }
+
+    /**
+     * For callers that already hold the contact's presence in memory. {@code online} only
+     * shows the "Online" line in the name pill; this dialog never reads presence itself.
+     */
+    public static Dialog showAvatarZoom(Context ctx, View sourceView, String photoUrl, String name,
+                                         boolean online, int icPersonRes, int icCloseRes) {
+        return show(ctx, sourceView, photoUrl, name, online, icPersonRes, icCloseRes, null);
+    }
+
+    private static Dialog show(Context ctx, View sourceView, String photoUrl, String name, boolean online,
+                               int icPersonRes, int icCloseRes, ProfileActionsConfig profileActions) {
         if (ctx == null) return null;
 
         // (1) Re-entry guard — a second tap must not stack another dialog.
@@ -221,9 +241,9 @@ public final class DialogFullscreenHelper {
         float dp = ctx.getResources().getDisplayMetrics().density;
 
         PhotoView photoView = new PhotoView(ctx);
+        int avatarSizePx = Math.round(avatarRestingRadiusPx(ctx) * 2f);
         FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT);
+            avatarSizePx, avatarSizePx, Gravity.CENTER);
         photoView.setLayoutParams(ivLp);
         photoView.setMinimumScale(1f);
         photoView.setMediumScale(2f);
@@ -240,50 +260,37 @@ public final class DialogFullscreenHelper {
         closeLp.rightMargin = (int) (12 * dp);
         btnClose.setLayoutParams(closeLp);
         btnClose.setImageResource(icCloseRes);
-        btnClose.setBackgroundColor(Color.TRANSPARENT);
-        btnClose.setPadding((int) (4 * dp), (int) (4 * dp), (int) (4 * dp), (int) (4 * dp));
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setShape(GradientDrawable.OVAL);
+        closeBg.setColor(CHROME_COLOR);
+        btnClose.setBackground(closeBg);
+        btnClose.setColorFilter(Color.WHITE);
+        btnClose.setPadding((int) (10 * dp), (int) (10 * dp), (int) (10 * dp), (int) (10 * dp));
         btnClose.setScaleType(ImageView.ScaleType.FIT_CENTER);
         btnClose.setContentDescription(ctx.getString(R.string.avatar_zoom_close_desc));
 
-        TextView tvName = null;
-        if (name != null && !name.isEmpty()) {
-            tvName = new TextView(ctx);
-            tvName.setText(name);
-            tvName.setTextColor(Color.WHITE);
-            tvName.setTextSize(15f);
-            tvName.setGravity(Gravity.CENTER);
-            tvName.setPadding(0, 0, 0, (int) (32 * dp));
-            FrameLayout.LayoutParams nameLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT);
-            nameLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            tvName.setLayoutParams(nameLp);
-        }
+        final TextView tvName = (name != null && !name.isEmpty())
+            ? buildNamePill(ctx, name, online) : null;
 
-        // Optional Follow / Share-profile row — Instagram profile-photo-
-        // viewer style, docked under the avatar (and under the name label,
-        // if one is showing). Only built when the caller opted in via
-        // profileActions (currently: UserReelsActivity's avatar tap only)
-        // — every other existing call site leaves this null and never
-        // allocates any of it.
-        LinearLayout profileActionsRow = null;
+        // Bottom column: optional Follow / Share-profile row (opt-in per caller), then the
+        // Share / Download / Set as wallpaper bar (needs a photo to act on).
+        LinearLayout bottomColumn = new LinearLayout(ctx);
+        bottomColumn.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout.LayoutParams columnLp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        columnLp.leftMargin = columnLp.rightMargin = (int) (24 * dp);
+        columnLp.bottomMargin = (int) (32 * dp);
+        bottomColumn.setLayoutParams(columnLp);
         if (profileActions != null && profileActions.targetUid != null
                 && !profileActions.targetUid.equals(profileActions.myUid)) {
-            profileActionsRow = buildProfileActionsRow(ctx, profileActions);
-            FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT);
-            rowLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            rowLp.leftMargin = (int) (40 * dp);
-            rowLp.rightMargin = (int) (40 * dp);
-            rowLp.bottomMargin = (int) (44 * dp);
-            profileActionsRow.setLayoutParams(rowLp);
-            profileActionsRow.setAlpha(0f);
-            // Give the name label (if present) room to sit above this row
-            // instead of overlapping it — both are bottom-anchored.
-            if (tvName != null) tvName.setPadding(0, 0, 0, (int) (128 * dp));
+            bottomColumn.addView(buildProfileActionsRow(ctx, profileActions));
         }
-        final LinearLayout finalProfileActionsRow = profileActionsRow;
+        if (photoUrl != null && !photoUrl.isEmpty()) {
+            bottomColumn.addView(buildActionBar(ctx, photoUrl));
+        }
+        final LinearLayout finalProfileActionsRow =
+            bottomColumn.getChildCount() > 0 ? bottomColumn : null;
 
         // Same interactive live-drag + spring-back + fling-to-dismiss gesture
         // MediaViewerActivity uses for chat media (see MEDIA_VIEWER_TELEGRAM_CLOSE
@@ -437,6 +444,105 @@ public final class DialogFullscreenHelper {
         }
 
         return dialog;
+    }
+
+    // ── Name pill and Share / Download / Wallpaper bar ─────────────────────
+
+    /** One TextView: person icon, name and (only when known online) a green-dot second line. */
+    private static TextView buildNamePill(Context ctx, String name, boolean online) {
+        float dp = ctx.getResources().getDisplayMetrics().density;
+        TextView pill = new TextView(ctx);
+
+        CharSequence label = name;
+        if (online) {
+            String status = ctx.getString(R.string.avatar_zoom_online);
+            android.text.SpannableString text =
+                new android.text.SpannableString(name + "\n\u25CF " + status);
+            int line2 = name.length() + 1;
+            text.setSpan(new android.text.style.RelativeSizeSpan(0.75f), line2, text.length(), 0);
+            text.setSpan(new android.text.style.ForegroundColorSpan(0xFF22DD55), line2, line2 + 1, 0);
+            label = text;
+        }
+        pill.setText(label);
+        pill.setTextColor(Color.WHITE);
+        pill.setTextSize(17f);
+        pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        pill.setMaxLines(2);
+        pill.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        pill.setMaxWidth((int) (240 * dp));
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setMinHeight((int) (48 * dp));
+
+        Drawable icon = chromeIcon(ctx, R.drawable.ic_person, (int) (28 * dp));
+        pill.setCompoundDrawablesRelative(icon, null, null, null);
+        pill.setCompoundDrawablePadding((int) (14 * dp));
+        pill.setPadding((int) (16 * dp), (int) (6 * dp), (int) (22 * dp), (int) (6 * dp));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CHROME_COLOR);
+        bg.setCornerRadius(40 * dp);
+        pill.setBackground(bg);
+        pill.setClickable(true); // a tap on the pill must not count as an outside tap
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        lp.topMargin = (int) (36 * dp);
+        lp.leftMargin = (int) (12 * dp);
+        pill.setLayoutParams(lp);
+        return pill;
+    }
+
+    private static LinearLayout buildActionBar(Context ctx, String photoUrl) {
+        float dp = ctx.getResources().getDisplayMetrics().density;
+        LinearLayout bar = new LinearLayout(ctx);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CHROME_COLOR);
+        bg.setCornerRadius(40 * dp);
+        bar.setBackground(bg);
+        GradientDrawable divider = new GradientDrawable();
+        divider.setColor(0x33FFFFFF);
+        divider.setSize(Math.max(1, (int) dp), 0);
+        bar.setDividerDrawable(divider);
+        bar.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
+        bar.setDividerPadding((int) (16 * dp));
+        bar.setClickable(true); // gaps between actions must not close the dialog
+
+        addAction(ctx, bar, R.drawable.ic_share_reel, R.string.avatar_zoom_share,
+            v -> AvatarPhotoActions.share(ctx, photoUrl));
+        addAction(ctx, bar, R.drawable.ic_download_reel, R.string.avatar_zoom_download,
+            v -> AvatarPhotoActions.download(ctx, photoUrl));
+        addAction(ctx, bar, R.drawable.ic_gallery, R.string.avatar_zoom_wallpaper,
+            v -> AvatarPhotoActions.setAsWallpaper(ctx, photoUrl));
+        return bar;
+    }
+
+    private static void addAction(Context ctx, LinearLayout bar, int iconRes, int labelRes,
+                                  View.OnClickListener onClick) {
+        float dp = ctx.getResources().getDisplayMetrics().density;
+        TextView action = new TextView(ctx);
+        action.setText(labelRes);
+        action.setTextColor(Color.WHITE);
+        action.setTextSize(13f);
+        action.setGravity(Gravity.CENTER);
+        action.setCompoundDrawablesRelative(null, chromeIcon(ctx, iconRes, (int) (26 * dp)), null, null);
+        action.setCompoundDrawablePadding((int) (6 * dp));
+        action.setPadding((int) (4 * dp), (int) (12 * dp), (int) (4 * dp), (int) (12 * dp));
+        action.setFocusable(true);
+        action.setOnClickListener(onClick);
+        bar.addView(action, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+    }
+
+    /** Existing app vector, forced white (some carry theme tints meant for light surfaces). */
+    private static Drawable chromeIcon(Context ctx, int res, int sizePx) {
+        Drawable d = androidx.appcompat.content.res.AppCompatResources.getDrawable(ctx, res);
+        if (d == null) return null;
+        d = d.mutate();
+        d.setTint(Color.WHITE);
+        d.setBounds(0, 0, sizePx, sizePx);
+        return d;
     }
 
     // ── Follow / Share-profile row (avatar-zoom dialog only, opt-in) ───────
