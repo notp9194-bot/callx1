@@ -221,13 +221,6 @@
     <string name="status_load_failed">Couldn\'t load this status\nTap to try again</string>
     <string name="status_load_failed_desc">Couldn\'t load this status. Double tap to try again.</string>
     <string name="avatar_zoom_close_desc">Close photo</string>
-    <string name="avatar_zoom_online">Online</string>
-    <string name="avatar_zoom_share">Share</string>
-    <string name="avatar_zoom_download">Download</string>
-    <string name="avatar_zoom_wallpaper">Set as\nWallpaper</string>
-    <string name="avatar_zoom_saved">Photo saved to Pictures/CallX2</string>
-    <string name="avatar_zoom_action_failed">Couldn\'t complete that. Try again.</string>
-    <string name="avatar_zoom_allow_storage">Allow storage access, then tap Download again</string>
     <string name="avatar_zoom_follow">Follow</string>
     <string name="avatar_zoom_following">Following</string>
     <string name="avatar_zoom_share_profile">Share profile</string>

@@ -35,12 +35,6 @@ final class ChatPresenceDots {
         if (e != null && e.view == view) e.view = null;
     }
 
-    /** Last known value only; never subscribes. */
-    boolean isOnline(String uid) {
-        final Entry e = uid == null ? null : entries.get(uid);
-        return e != null && e.online;
-    }
-
     /** Called after scrolling settles. No-op when this contact is already subscribed. */
     void watch(ChatRowAvatarView view, String uid) {
         if (uid == null) return;

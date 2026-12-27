@@ -311,10 +311,10 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
                         // Fall back to resolvedPhoto (thumb) if full not available
                         String toShow = (fullPhoto != null && !fullPhoto.isEmpty())
                             ? fullPhoto : resolvedPhoto;
-                        showAvatarZoom(ivAvatar, toShow, log.partnerName);
+                        showAvatarZoom(ivAvatar, toShow);
                     }
                     @Override public void onCancelled(DatabaseError e) {
-                        showAvatarZoom(ivAvatar, resolvedPhoto, log.partnerName);
+                        showAvatarZoom(ivAvatar, resolvedPhoto);
                     }
                 });
         });
@@ -1258,10 +1258,10 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
                         String fullPhoto = snap.child("photoUrl").getValue(String.class);
                         String toShow = (fullPhoto != null && !fullPhoto.isEmpty())
                             ? fullPhoto : resolvedPhoto;
-                        showAvatarZoom(ivAvatar, toShow, contactLog.partnerName);
+                        showAvatarZoom(ivAvatar, toShow);
                     }
                     @Override public void onCancelled(DatabaseError e) {
-                        showAvatarZoom(ivAvatar, resolvedPhoto, contactLog.partnerName);
+                        showAvatarZoom(ivAvatar, resolvedPhoto);
                     }
                 });
         });
@@ -1287,10 +1287,10 @@ public class CallsFragment extends Fragment implements CallHistoryAdapter.Select
      * Opens a full-screen dialog with PhotoView (pinch-to-zoom support).
      * Always uses full photoUrl — not thumb — for maximum quality.
      */
-    private void showAvatarZoom(View sourceView, String photoUrl, String name) {
+    private void showAvatarZoom(View sourceView, String photoUrl) {
         if (getContext() == null) return;
         com.callx.app.utils.DialogFullscreenHelper.showAvatarZoom(
-            getContext(), sourceView, photoUrl, name,
+            getContext(), sourceView, photoUrl,
             com.callx.app.calls.R.drawable.ic_person,
             com.callx.app.calls.R.drawable.ic_close);
     }

@@ -644,7 +644,7 @@ public class UserProfileActivity extends AppCompatActivity {
 
     private void showAvatarZoom(View sourceView, String photoUrl) {
         com.callx.app.utils.DialogFullscreenHelper.showAvatarZoom(
-            this, sourceView, photoUrl, partnerName, R.drawable.ic_person, R.drawable.ic_close);
+            this, sourceView, photoUrl, R.drawable.ic_person, R.drawable.ic_close);
     }
 
     // ──────────────────────────────────────────────────────────────────────

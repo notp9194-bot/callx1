@@ -152,7 +152,7 @@ public class ReelUserProfileSheet {
                             final String finalUrl = ytUrl;
                             if (ivAvatar != null)
                                 ivAvatar.setOnClickListener(x ->
-                                    showAvatarZoom(activity, ivAvatar, finalUrl, name));
+                                    showAvatarZoom(activity, ivAvatar, finalUrl));
                         }
                     }
                     @Override public void onCancelled(DatabaseError e) {}
@@ -298,10 +298,10 @@ public class ReelUserProfileSheet {
                         @Override public void onDataChange(DataSnapshot snap) {
                             String full = snap.child("photoUrl").getValue(String.class);
                             showAvatarZoom(activity, ivAvatar,
-                                (full != null && !full.isEmpty()) ? full : photoUrl, name);
+                                (full != null && !full.isEmpty()) ? full : photoUrl);
                         }
                         @Override public void onCancelled(DatabaseError e) {
-                            showAvatarZoom(activity, ivAvatar, photoUrl, name);
+                            showAvatarZoom(activity, ivAvatar, photoUrl);
                         }
                     });
                 });
@@ -614,10 +614,10 @@ public class ReelUserProfileSheet {
 
     // ── Avatar full-screen zoom ────────────────────────────────────────────
 
-    private static void showAvatarZoom(Activity activity, android.view.View sourceView, String photoUrl, String name) {
+    private static void showAvatarZoom(Activity activity, android.view.View sourceView, String photoUrl) {
         if (activity == null || activity.isFinishing()) return;
         com.callx.app.utils.DialogFullscreenHelper.showAvatarZoom(
-            activity, sourceView, photoUrl, name, R.drawable.ic_person, R.drawable.ic_close);
+            activity, sourceView, photoUrl, R.drawable.ic_person, R.drawable.ic_close);
     }
 
     // ── Button state helpers ───────────────────────────────────────────────

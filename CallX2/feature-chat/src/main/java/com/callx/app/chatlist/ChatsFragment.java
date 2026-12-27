@@ -2874,8 +2874,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                 if (user.uid == null || getContext() == null) return;
                 final ContactPeek known = CONTACT_PEEKS.get(user.uid);
                 final String full = known != null ? known.photo : user.photoUrl;
-                showChatAvatarZoom(ivAvatar, (full != null && !full.isEmpty()) ? full : avatarUrl,
-                        user.name, known != null && known.online);
+                showChatAvatarZoom(ivAvatar, (full != null && !full.isEmpty()) ? full : avatarUrl);
             });
         }
 
@@ -3431,7 +3430,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         }
 
         if (ivAvatar != null) {
-            ivAvatar.setOnClickListener(x -> showChatAvatarZoom(ivAvatar, avatarUrl, user.name, false));
+            ivAvatar.setOnClickListener(x -> showChatAvatarZoom(ivAvatar, avatarUrl));
         }
         if (btnClose != null) {
             btnClose.setOnClickListener(x -> histSheet.dismiss());
@@ -3657,9 +3656,9 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     }
 
     // ── Avatar Zoom ────────────────────────────────────────────────────────
-    private void showChatAvatarZoom(android.view.View sourceView, String photoUrl, String name, boolean online) {
+    private void showChatAvatarZoom(android.view.View sourceView, String photoUrl) {
         if (getContext() == null) return;
         com.callx.app.utils.DialogFullscreenHelper.showAvatarZoom(
-            getContext(), sourceView, photoUrl, name, online, R.drawable.ic_person, R.drawable.ic_close);
+            getContext(), sourceView, photoUrl, R.drawable.ic_person, R.drawable.ic_close);
     }
 }
