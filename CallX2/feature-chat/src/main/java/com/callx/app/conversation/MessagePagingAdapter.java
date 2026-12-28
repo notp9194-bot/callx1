@@ -5819,6 +5819,7 @@ public class MessagePagingAdapter
         if (isCanvasEligible(m, sentFlag)) {
             return sentFlag ? TYPE_CANVAS_SENT : TYPE_CANVAS_RECEIVED;
         }
+        com.callx.app.debug.BubblePerfStats.legacyType(m.type);   // v1595: name it in the report
         if (sentFlag) { sLegacySentSeen = true; return TYPE_SENT; }
         sLegacyRecvSeen = true;
         return TYPE_RECEIVED;
@@ -5868,6 +5869,8 @@ public class MessagePagingAdapter
                 case "reel_share":
                 case "reel_link":
                 case "sticker":
+                case "forwarded_status":
+                case "channel_forward":
                     break; // eligible — footer/pill models expiry
                 default:
                     return false;
@@ -5970,6 +5973,8 @@ public class MessagePagingAdapter
         // Sticker — bubbleless-feeling single-image slot (MessageBubbleCanvasView.bindSticker),
         // reuses the GIF layout path minus the badge pill.
         if ("sticker".equals(type)) return true;
+        // v1595: both were drawn as plain text by the XML row; the canvas text branch does the same.
+        if ("forwarded_status".equals(type) || "channel_forward".equals(type)) return true;
         return false;
     }
 
@@ -6047,7 +6052,7 @@ public class MessagePagingAdapter
     public static void configureSharedPool(@NonNull android.content.Context ctx,
                                            @NonNull RecyclerView.RecycledViewPool pool) {
         final boolean low = com.callx.app.utils.DeviceTier.isLowRamDevice(ctx);
-        final int hot  = low ? 10 : 24; // room for mixed fling churn
+        final int hot  = low ? 10 : 32; // room for mixed fling churn
         final int date = low ? 4 : 6; // chip holders are lean now; ~3-5 chips fit on screen
         final int rare = low ? 3 : 6;
         raisePoolMax(pool, TYPE_SENT,                  hot);

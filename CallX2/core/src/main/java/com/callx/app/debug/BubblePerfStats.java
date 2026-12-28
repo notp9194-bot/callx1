@@ -100,6 +100,14 @@ public final class BubblePerfStats {
 
     // v866: typeBind cost per message type (text / image / multi_media / ...)
     private static final java.util.HashMap<String, long[]> typeStat = new java.util.HashMap<>();
+    private static final java.util.Set<String> legacyTypes =
+            java.util.Collections.synchronizedSet(new java.util.TreeSet<String>());
+
+    /** v1595: message types that still use the old XML row (since process start). */
+    public static void legacyType(String type) {
+        legacyTypes.add(type == null ? "?" : type);
+    }
+
     public static void secType(String type, long t0) {
         if (t0 == 0L) return;
         long d = System.nanoTime() - t0;
@@ -541,6 +549,7 @@ public final class BubblePerfStats {
         sb.append("bitmaps set on bubbles: hardware=").append(bmHw).append(" software=").append(bmSw)
           .append(" (").append(bmSwBytes / 1024).append(" KB, max ").append(bmSwMax / 1024)
           .append(" KB) thumbhash-placeholder=").append(bmPh).append("\n\n");
+        sb.append("legacy XML row types: ").append(legacyTypes).append('\n');
         sb.append("typeBind by message type:\n");
         for (java.util.Map.Entry<String, long[]> e : typeStat.entrySet()) {
             long[] a = e.getValue();

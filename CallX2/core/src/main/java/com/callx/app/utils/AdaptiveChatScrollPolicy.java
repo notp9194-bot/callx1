@@ -25,6 +25,7 @@ public final class AdaptiveChatScrollPolicy {
     private long lastDeviceProbeMs = Long.MIN_VALUE;
     private boolean lowMemoryDevice;
     private boolean meteredOrOffline;
+    private boolean hasScrolled;
 
     public AdaptiveChatScrollPolicy(@NonNull Context context) {
         appContext = context.getApplicationContext();
@@ -33,27 +34,14 @@ public final class AdaptiveChatScrollPolicy {
 
     /**
      * Extra layout space as a multiple of the display height.
-     * Slow/idle states intentionally use a small window; only a real fling
-     * earns the larger runway needed to hide layout latency.
+     * v1596: small until the first scroll (fast chat open), then CONSTANT. Changing it with
+     * scroll state/velocity made rows get created again on every fling.
      */
     public float layoutMultiplier(int scrollState, int flingVelocityPxPerSecond) {
         refreshDeviceSignals(false);
-        float velocityRatio = Math.min(1f,
-                Math.abs(flingVelocityPxPerSecond) / FAST_FLING_REFERENCE_PX_PER_SECOND);
-
-        final float multiplier;
-        if (scrollState == RecyclerView.SCROLL_STATE_SETTLING) {
-            multiplier = (lowMemoryDevice ? 0.85f : 1.15f)
-                    + velocityRatio * (lowMemoryDevice ? 0.50f : 1.05f);
-        } else if (scrollState == RecyclerView.SCROLL_STATE_DRAGGING) {
-            multiplier = lowMemoryDevice ? 0.55f : 0.75f;
-        } else {
-            multiplier = lowMemoryDevice ? 0.40f : 0.55f;
-        }
-
-        // A metered/offline connection should not make the UI retain a large
-        // decode/layout runway for media that may never be fetched.
-        return clamp(multiplier * (meteredOrOffline ? 0.82f : 1f), 0.35f, 2.20f);
+        if (scrollState != RecyclerView.SCROLL_STATE_IDLE) hasScrolled = true;
+        if (lowMemoryDevice) return hasScrolled ? 0.55f : 0.40f;
+        return hasScrolled ? 1.0f : 0.55f;
     }
 
     /** RecyclerView's ahead-of-viewport item prefetch count. */

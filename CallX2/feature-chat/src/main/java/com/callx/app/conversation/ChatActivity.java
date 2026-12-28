@@ -8079,19 +8079,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     }
 
     private void handleLayerTypeStateChanged(@NonNull RecyclerView rv, int newState) {
+        // v1596: no HARDWARE layer on the list while scrolling. Rows move every frame, so the
+        // layer was redrawn and then composited again: extra GPU work. Bubbles keep their own RenderNodes.
         if (newState == RecyclerView.SCROLL_STATE_IDLE) {
-            rv.setLayerType(View.LAYER_TYPE_NONE, null);
             isBoostedUserFlingActive = false;
-        } else if ((isUserTouchOnMessages || isBoostedUserFlingActive)
-                && rv.getLayerType() != View.LAYER_TYPE_HARDWARE) {
-            // A real finger-driven drag/fling earns the GPU layer — now also
-            // for as long as a boosted FastFlingRecyclerView fling from that
-            // same gesture keeps coasting after finger-up (isBoostedUserFlingActive,
-            // set only by FastFlingRecyclerView.OnUserFlingListener). A settle
-            // that's purely programmatic (new-message reveal) never sets that
-            // flag, so it still stays on LAYER_TYPE_NONE to avoid the
-            // mid-content-change rebuild flash described above.
-            rv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         }
     }
 

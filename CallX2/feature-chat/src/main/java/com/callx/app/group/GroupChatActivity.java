@@ -2020,11 +2020,7 @@ public class GroupChatActivity extends AppCompatActivity
                 // new-message auto-scroll -> flicker).
                 if (isFinishing() || isDestroyed()) return;
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
-                    rv.setLayerType(android.view.View.LAYER_TYPE_NONE, null);
-                    isBoostedUserFlingActive = false;
-                } else if ((isUserTouchOnMessages || isBoostedUserFlingActive)
-                        && rv.getLayerType() != android.view.View.LAYER_TYPE_HARDWARE) {
-                    rv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null);   // bubble canvas isn't repainted per frame
+                    isBoostedUserFlingActive = false;   // v1596: no HARDWARE layer while scrolling (as in ChatActivity)
                 }
                 if ((isUserTouchOnMessages || isBoostedUserFlingActive)
                         && (newState == RecyclerView.SCROLL_STATE_SETTLING
