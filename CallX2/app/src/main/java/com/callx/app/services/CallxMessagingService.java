@@ -384,7 +384,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
 
               // Update with avatar in background (best-effort, non-blocking)
               bg.execute(() -> {
-                  Bitmap avatar = circle(downloadBitmap(fromPhoto, 100, 100));
+                  Bitmap avatar = avatarBitmap(fromThumb.isEmpty() ? fromPhoto : fromThumb, true);
                   if (avatar != null) {
                       b.setLargeIcon(avatar);
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -459,6 +459,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
           if (_callerName == null || _callerName.isEmpty()) _callerName = safeGet(data, "fromName");
           String _callerPhoto = safeGet(data, "callerPhoto");
           if (_callerPhoto == null || _callerPhoto.isEmpty()) _callerPhoto = safeGet(data, "fromPhoto");
+          String _thumb = safeGet(data, "fromThumb");
+          if (_thumb != null && !_thumb.isEmpty()) _callerPhoto = _thumb;
           final boolean missedIsVideo = "true".equalsIgnoreCase(safeGet(data, "isVideo"));
           if (_callerName == null) return;
 
@@ -672,13 +674,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
 
                       // Avatar only — best-effort
                       if (!callerPhoto.isEmpty()) {
-                          try {
-                              java.net.HttpURLConnection c =
-                                  (java.net.HttpURLConnection) new java.net.URL(callerPhoto).openConnection();
-                              c.setDoInput(true); c.connect();
-                              Bitmap avatarBm = BitmapFactory.decodeStream(c.getInputStream());
-                              if (avatarBm != null) b.setLargeIcon(avatarBm);
-                          } catch (Exception ignored) {}
+                          Bitmap avatarBm = avatarBitmap(callerPhoto, true);
+                          if (avatarBm != null) b.setLargeIcon(avatarBm);
                       }
                       nmMissed.notify(notifId, b.build());
                   });
@@ -781,16 +778,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
     // row — that's the "extra call" (extra network hit + delay) per
     // notification. Simple process-lifetime cache keyed by URL; cleared
     // automatically when the service process dies, refreshed next cold start.
-    private static final java.util.Map<String, Bitmap> avatarCache = new ConcurrentHashMap<>();
-
-    @Nullable
-    private Bitmap cachedCircleAvatar(@Nullable String url) {
-        if (url == null || url.isEmpty()) return null;
-        Bitmap cached = avatarCache.get(url);
-        if (cached != null) return cached;
-        Bitmap fresh = circle(downloadBitmap(url, 100, 100));
-        if (fresh != null) avatarCache.put(url, fresh);
-        return fresh;
+    @Nullable private Bitmap cachedCircleAvatar(@Nullable String url) {
+        return avatarBitmap(url, true);
     }
     // ══════════════════════════════════════════════════════════════════════
     //  showMessage — v18 ZERO-FIREBASE (10ms notification)
@@ -1068,7 +1057,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
             bg.execute(() -> {
                 final Bitmap a = avatar != null ? avatar : avatarBitmap(fromPhoto, net >= 2);
                 final Bitmap mine = myAvatar != null ? myAvatar : avatarBitmap(myThumbUrl, net >= 2);
-                final Bitmap picture = needPhoto ? downloadBitmap(mediaUrl, 400, 300) : null;
+                final Bitmap picture = needPhoto ? downloadPreview(mediaUrl) : null;
                 if (a == avatar && mine == myAvatar && picture == null) return;   // nothing new
                 notifExecutor.execute(() -> {
                     boolean pending = false;   // false once that line was read / replied / swiped
@@ -1271,7 +1260,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
             final String fromPhoto, final String chatId) {
         bg.execute(() -> {
             int net = getNetworkLevel();
-            Bitmap avatar = (net >= 2) ? circle(downloadBitmap(fromPhoto, 100, 100)) : null;
+            Bitmap avatar = avatarBitmap(fromPhoto, net >= 2);
             int blockNotifId = ("block_" + fromUid).hashCode();
             // Tap = unblock and reveal real notification next time
             PendingIntent unblockPi = PendingIntent.getBroadcast(this,
@@ -1318,7 +1307,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
         final int notifId      = ("perma_in_" + fromUid).hashCode();
         bg.execute(() -> {
             int net = getNetworkLevel();
-            Bitmap avatar = (net >= 2) ? circle(downloadBitmap(fromPhoto, 100, 100)) : null;
+            Bitmap avatar = avatarBitmap(fromPhoto, net >= 2);
             // Tap → open chat — banner already wahan dikhega
             Intent open = new Intent(this, ChatActivity.class);
             open.putExtra("partnerUid", fromUid);
@@ -1364,7 +1353,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
         }
         bg.execute(() -> {
             int net = getNetworkLevel();
-            Bitmap avatar = (net >= 2) ? circle(downloadBitmap(fromPhoto, 100, 100)) : null;
+            Bitmap avatar = avatarBitmap(fromPhoto, net >= 2);
             final int notifId = ("spreq_" + fromUid).hashCode();
             // Unblock action button
             PendingIntent unblockPi = PendingIntent.getBroadcast(this,
@@ -1409,7 +1398,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
     // Uses FCM "myThumb" field — no Firebase call needed.
     @Nullable private Bitmap loadMyAvatar(String myThumbUrl) {
         if (myThumbUrl == null || myThumbUrl.isEmpty()) return null;
-        return circle(downloadBitmap(myThumbUrl, 100, 100));
+        return avatarBitmap(myThumbUrl, true);
     }
     // ----- v1584: conversation notification helpers -----
     private static final String EXTRA_UNREAD_MSG_ID = "callx_msg_id";
@@ -1420,7 +1409,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
     private static final Map<Integer, List<NotificationCompat.MessagingStyle.Message>> unreadCache =
             new ConcurrentHashMap<>();
     private static final Map<Integer, Long> postedAt = new ConcurrentHashMap<>();
-    private static final long MEMBERS_TTL_MS = 5 * 60 * 1000L;
+    private static final long MEMBERS_TTL_MS = 60 * 60 * 1000L;
+    private static final Map<String, String> publishedShortcuts = new ConcurrentHashMap<>();
     private static final Map<String, CachedMembers> memberCache = new ConcurrentHashMap<>();
     private interface MembersAck { void accept(java.util.Set<String> members); }
     private static final class CachedMembers {
@@ -1467,24 +1457,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
 
     /** Circular avatar from Glide's disk cache; downloads only when allowed and not cached yet. */
     @Nullable private Bitmap avatarBitmap(@Nullable String url, boolean allowNetwork) {
-        if (url == null || url.isEmpty()) return null;
-        com.bumptech.glide.request.FutureTarget<Bitmap> target = null;
-        try {
-            target = com.bumptech.glide.Glide.with(getApplicationContext())
-                    .asBitmap()
-                    .load(url)
-                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
-                    .onlyRetrieveFromCache(!allowNetwork)
-                    .disallowHardwareConfig()
-                    .override(144, 144)
-                    .centerCrop()
-                    .submit();
-            return circle(target.get(6, java.util.concurrent.TimeUnit.SECONDS)); // circle() copies
-        } catch (Exception e) {
-            return null;
-        } finally {
-            if (target != null) com.bumptech.glide.Glide.with(getApplicationContext()).clear(target);
-        }
+        return com.callx.app.utils.NotifAvatar.get(this, url, allowNetwork);
     }
 
     private boolean isMeteredNetwork() {
@@ -1520,6 +1493,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
         if (chatId == null || chatId.isEmpty()) return;
         try {
             String label = name == null || name.isEmpty() ? "CallX" : name;
+            final String sig = label + "|" + (avatar != null);
+            if (sig.equals(publishedShortcuts.get(chatId))) return;
             Intent intent = new Intent(open).setAction(Intent.ACTION_VIEW);
             intent.removeExtra("notif_msg_id");
             androidx.core.content.pm.ShortcutInfoCompat.Builder sc =
@@ -1530,6 +1505,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
                             .setIntent(intent);
             if (avatar != null) sc.setIcon(IconCompat.createWithBitmap(avatar));
             androidx.core.content.pm.ShortcutManagerCompat.pushDynamicShortcut(this, sc.build());
+            publishedShortcuts.put(chatId, sig);
         } catch (Exception ignored) {}
     }
 
@@ -1634,6 +1610,15 @@ public class CallxMessagingService extends FirebaseMessagingService {
                     return 3; // 4G/5G
             }
         } catch (Exception e) { return 2; } // safe fallback
+    }
+    /** v1592: ask Cloudinary for a small copy; fall back to the original if that fails. */
+    @Nullable private Bitmap downloadPreview(String url) {
+        if (url.startsWith("https://res.cloudinary.com/") && url.contains("/image/upload/")) {
+            Bitmap small = downloadBitmap(url.replaceFirst("/image/upload/",
+                    "/image/upload/c_limit,w_400,h_300,q_auto,f_jpg/"), 400, 300);
+            if (small != null) return small;
+        }
+        return downloadBitmap(url, 400, 300);
     }
     @Nullable private Bitmap downloadBitmap(String url, int maxW, int maxH) {
         if (url == null || url.isEmpty()) return null;
@@ -1783,7 +1768,16 @@ public class CallxMessagingService extends FirebaseMessagingService {
                                 groupMessagesRef, grpMsgId, myUid, fromUid, others, groupId);
                     };
                     // v1589: the member list is read at most once in 5 minutes per group.
-                    final CachedMembers hit = memberCache.get(groupId);
+                    CachedMembers cached = memberCache.get(groupId);
+                    if (cached == null) {   // v1591: fresh process after a kill, use the copy on disk
+                        final android.content.SharedPreferences mp = getSharedPreferences("notif_members", MODE_PRIVATE);
+                        final java.util.Set<String> saved = mp.getStringSet(groupId, null);
+                        final long age = System.currentTimeMillis() - mp.getLong("at_" + groupId, 0L);
+                        if (saved != null && age >= 0 && age < MEMBERS_TTL_MS) {
+                            cached = new CachedMembers(new java.util.HashSet<>(saved));
+                        }
+                    }
+                    final CachedMembers hit = cached;
                     if (hit != null && android.os.SystemClock.elapsedRealtime() - hit.at < MEMBERS_TTL_MS
                             && hit.uids.contains(fromUid) && hit.uids.contains(myUid)) {
                         ack.accept(hit.uids);
@@ -1798,6 +1792,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
                                         if (c.getKey() != null) all.add(c.getKey());
                                     }
                                     memberCache.put(groupId, new CachedMembers(all));
+                                    getSharedPreferences("notif_members", MODE_PRIVATE).edit()
+                                            .putStringSet(groupId, new java.util.HashSet<>(all))
+                                            .putLong("at_" + groupId, System.currentTimeMillis()).apply();
                                     ack.accept(all);
                                 }
 
@@ -1844,7 +1841,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
             bg.execute(() -> {
                 final Bitmap a = sender != null ? sender : avatarBitmap(fromPhoto, net >= 2);
                 final Bitmap g = icon != null ? icon : avatarBitmap(groupIcon, net >= 2);
-                final Bitmap picture = needPhoto ? downloadBitmap(mediaUrl, 400, 300) : null;
+                final Bitmap picture = needPhoto ? downloadPreview(mediaUrl) : null;
                 if (a == sender && g == icon && picture == null) return;   // nothing new
                 notifExecutor.execute(() -> {
                     boolean pending = false;   // false once read / replied / swiped
@@ -2732,8 +2729,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
               android.graphics.Bitmap avatar = null;
               if (!safeFromPhoto.isEmpty()) {
                   try {
-                      avatar = downloadBitmap(safeFromPhoto, 100, 100);
-                      if (avatar != null) avatar = circle(avatar);
+                      avatar = avatarBitmap(safeFromPhoto, true);
                   } catch (Exception ignored) {}
               }
 

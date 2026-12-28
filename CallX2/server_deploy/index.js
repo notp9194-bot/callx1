@@ -3014,7 +3014,30 @@ function notifyAuth(req, res, next) {
   });
 }
 
-app.post("/notify", notifyAuth, async (req, res) => {
+// v1590: app retries a failed push; do not deliver the same message push twice (10 min, in memory).
+const recentPush = new Map();
+function dedupePush(req, res, next) {
+  const b = req.body || {};
+  const type = String(b.type || "");
+  if (!b.messageId || /call|reaction/.test(type)) return next();
+  const key = [req.path, type, b.toUid || b.groupId, b.fromUid, b.messageId].join("|");
+  const hit = recentPush.get(key);
+  if (hit && Date.now() - hit.at < 600000) {
+    // still sending: ask the app to retry later, in case the first attempt fails
+    return hit.done ? res.json({ ok: true, dropped: "duplicate" })
+                    : res.status(503).json({ error: "in progress" });
+  }
+  const entry = { at: Date.now(), done: false };
+  if (recentPush.size >= 5000) recentPush.delete(recentPush.keys().next().value);
+  recentPush.set(key, entry);
+  res.on("finish", () => {
+    if (res.statusCode < 400) entry.done = true;
+    else recentPush.delete(key);
+  });
+  next();
+}
+
+app.post("/notify", notifyAuth, dedupePush, async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });
 
@@ -3066,7 +3089,8 @@ app.post("/notify", notifyAuth, async (req, res) => {
     const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
     const reads = [
-      db.ref("users/" + toUid).once("value"),
+      // v1590: only the three fields the push needs, not the whole user node.
+      Promise.all(["fcmToken", "thumbUrl", "photoUrl"].map(k => db.ref("users/" + toUid + "/" + k).once("value"))),
       fromUid ? readSenderProfile(fromUid, isMissedCall) : Promise.resolve(null),
       (!force && fromUid && !isCall && !skipBlockChecks)
         ? db.ref("permaBlocked/" + toUid + "/" + fromUid).once("value")
@@ -3086,7 +3110,8 @@ app.post("/notify", notifyAuth, async (req, res) => {
     const [receiverSnap, senderSnap, pbSnap, blockedSnap, mutedSnap, sreqSnap]
       = await Promise.all(reads);
 
-    const user = receiverSnap ? (receiverSnap.val() || {}) : {};
+    const [tokenS, thumbS, photoS] = receiverSnap;
+    const user = { fcmToken: tokenS.val(), thumbUrl: thumbS.val(), photoUrl: photoS.val() };
     if (!user.fcmToken) {
       if (isMessageReaction) console.log("[/notify] reaction dropped — toUid has no fcmToken:", toUid);
       return res.status(404).json({ error: "no token" });
@@ -3744,7 +3769,7 @@ app.post("/notify/youtube", async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 // Notify group (production-grade fanout v2)
 // ══════════════════════════════════════════════════════════════════════════════
-app.post("/notify/group", async (req, res) => {
+app.post("/notify/group", dedupePush, async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });
 
@@ -3780,12 +3805,8 @@ app.post("/notify/group", async (req, res) => {
     const safeMid = /^[^.#$\[\]\/]+$/.test(mid);
 
     // v1459: only the fields that are used (was: every member's whole users/{uid} node).
-    const [senderSnap, histSnap, pbResults, tokenResults, nameResults, readBy] = await Promise.all([
+    const [senderSnap, pbResults, tokenResults, nameResults, readBy] = await Promise.all([
       fromUid ? readSenderProfile(fromUid, false) : Promise.resolve(null),
-      // v1458: group messages live under groupMessages/ (messages/ is 1:1), so history was empty.
-      // v1587: new apps ignore history. Set DROP_GROUP_HISTORY=1 once all users are on v1587.
-      process.env.DROP_GROUP_HISTORY === "1" ? Promise.resolve(null)
-        : db.ref("groupMessages/" + groupId).orderByChild("timestamp").limitToLast(5).once("value"),
       Promise.all(memberUids.map(uid => fromUid
         ? db.ref("permaBlocked/" + uid + "/" + fromUid).once("value") : Promise.resolve(null))),
       Promise.all(memberUids.map(uid => db.ref("users/" + uid + "/fcmToken").once("value"))),
@@ -3808,7 +3829,6 @@ app.post("/notify/group", async (req, res) => {
       senderLastSeen = String(f.lastSeen || 0);
     }
 
-    const history = histSnap ? getHistoryJson(histSnap, null) : "";
     const blocked = memberUids.map((uid, idx) => !!(pbResults[idx] && pbResults[idx].val() === true));
 
     const mentionedUids = new Set();
@@ -3875,12 +3895,10 @@ app.post("/notify/group", async (req, res) => {
           text:         String(text      || ""),
           muted:        isMuted ? "1" : "0",
           mention:      mentionedUids.has(uid) ? "true" : "false",
-          priority:     "false",
-          history:      history
+          priority:     "false"
         },
         android: {
           priority:    isMuted ? "normal" : "high",
-          collapseKey: "grp_" + groupId + "_" + (messageId || Date.now()),
           ttl:         24 * 60 * 60 * 1000
         }
       });
@@ -3890,7 +3908,7 @@ app.post("/notify/group", async (req, res) => {
     msgs.forEach(m => {
       const bytes = Object.entries(m.data)
         .reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 0);
-      if (bytes > 3900) { m.data.text = ""; m.data.history = ""; m.data.textOmitted = "1"; }
+      if (bytes > 3900) { m.data.text = ""; m.data.textOmitted = "1"; }
     });
 
     const noteResult = (uid, err) => {

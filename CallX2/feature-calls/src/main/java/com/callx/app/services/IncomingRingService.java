@@ -52,6 +52,7 @@ public class IncomingRingService extends Service {
     private String savedFromUid;
     private String savedFromName;
     private String savedFromPhoto;
+    private String savedFromThumb;
     private boolean savedIsVideo;
 
     // Brand color: #5B5BF6 (from colors.xml)
@@ -94,6 +95,7 @@ public class IncomingRingService extends Service {
         savedFromUid   = fromUid;
         savedFromName  = fromName;
         savedFromPhoto = fromPhoto;
+        savedFromThumb = fromThumb;
         savedIsVideo   = isVideo;
 
         // BUSY SIGNAL: already in a call
@@ -171,7 +173,8 @@ public class IncomingRingService extends Service {
         try {
             final String callerUid   = savedFromUid   != null ? savedFromUid   : "";
             final String callerName  = savedFromName  != null ? savedFromName  : "Unknown";
-            final String callerPhoto = savedFromPhoto != null ? savedFromPhoto : "";
+            final String callerPhoto = savedFromThumb != null && !savedFromThumb.isEmpty() ? savedFromThumb
+                    : savedFromPhoto != null ? savedFromPhoto : "";
             final boolean missedIsVideo = savedIsVideo;
 
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -455,13 +458,7 @@ public class IncomingRingService extends Service {
             if (!callerPhoto.isEmpty()) {
                 new Thread(() -> {
                     try {
-                        java.net.HttpURLConnection c =
-                            (java.net.HttpURLConnection) new java.net.URL(callerPhoto).openConnection();
-                        c.setConnectTimeout(4000);
-                        c.setReadTimeout(4000);
-                        c.setDoInput(true);
-                        c.connect();
-                        Bitmap raw = BitmapFactory.decodeStream(c.getInputStream());
+                        Bitmap raw = com.callx.app.utils.NotifAvatar.get(this, callerPhoto, true);
                         if (raw != null) {
                             // Feature 6: circle crop
                             Bitmap circle = toCircleBitmap(raw);

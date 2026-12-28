@@ -678,6 +678,7 @@ public class CallxApp extends Application implements Configuration.Provider {
 
             // Cache system: CacheManager, SyncWorker, StatusCacheManager
             runWhenUiNeeded(this::preloadChatsEarly);
+            runWhenUiNeeded(() -> com.callx.app.utils.NotifAvatar.prefetchRecent(this));
 
             // v32 Unified Video Cache — replaces 4 separate caches (was 1150MB total)
             // Now: 500MB shared, partial caching (4MB/reel = ~125 reels), weighted quotas

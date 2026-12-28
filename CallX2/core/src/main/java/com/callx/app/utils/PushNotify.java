@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit;
 
 public class PushNotify {
 
-    private static final OkHttpClient client = new OkHttpClient.Builder()
+    static final OkHttpClient client = new OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build();
@@ -834,6 +834,7 @@ public class PushNotify {
         client.newCall(req).enqueue(new Callback() {
             @Override public void onFailure(Call call, java.io.IOException e) {
                 Log.w("PushNotify", "POST fail to " + url + ": " + e.getMessage());
+                PushRetryWorker.enqueue(url, body);
             }
             @Override public void onResponse(Call call, Response response) {
                 // DEBUG: log non-2xx responses with body so failures (missing
@@ -842,6 +843,7 @@ public class PushNotify {
                 // Log.v once the reaction-notification flow is confirmed working.
                 try {
                     if (!response.isSuccessful()) {
+                        if (response.code() >= 500 || response.code() == 429) PushRetryWorker.enqueue(url, body);
                         String errBody = response.body() != null ? response.body().string() : "";
                         Log.w("PushNotify", "POST " + url + " -> HTTP " + response.code() + ": " + errBody);
                     } else {
