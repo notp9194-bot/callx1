@@ -2299,12 +2299,43 @@ public class MessageBubbleCanvasView extends View {
     // "Read more ▼" / "Read less ▲" link below the text block.
     boolean hasLongText = false;
     boolean isTextExpanded = false;
+    // v1599: long messages open in chunks. 0 = collapsed, n = n chunks shown.
+    static final int EXPAND_CHUNK_LINES = 50;
+    private static final int EXPAND_MIN_TAIL_LINES = 10;   // never leave a tiny last chunk
+    private int expandChunks = 0;
+    boolean hasMoreChunks = false;
+    private StaticLayout chunkSrc, chunkLayout;
+    private int chunkLimit;
+
+    private StaticLayout limitExpanded(StaticLayout full) {
+        hasMoreChunks = false;
+        if (!isTextExpanded || !hasLongText || full == null) return full;
+        // Math.max: the idle pre-record flips isTextExpanded while expandChunks is still 0.
+        final int limit = MAX_COLLAPSED_LINES + EXPAND_CHUNK_LINES * Math.max(1, expandChunks);
+        if (full.getLineCount() <= limit + EXPAND_MIN_TAIL_LINES) return full;
+        if (chunkSrc != full || chunkLimit != limit) {
+            final CharSequence src = full.getText();
+            int end = full.getLineEnd(limit - 1);
+            if (end > 0 && src.charAt(end - 1) == '\n') end--;
+            chunkLayout = StaticLayout.Builder.obtain(src, 0, end, full.getPaint(), full.getWidth())
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(0f, 1f)
+                    .setIncludePad(false)
+                    .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                    .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+                    .build();
+            chunkSrc = full;
+            chunkLimit = limit;
+        }
+        hasMoreChunks = true;
+        return chunkLayout;
+    }
     final RectF readMoreRect = new RectF();
     final TextPaint readMorePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
 
     /** Callback fired when the user taps the "Read more" / "Read less" link. */
     public interface ReadMoreListener {
-        void onReadMoreClick(boolean nowExpanded);
+        void onReadMoreClick(int chunks);
     }
     private ReadMoreListener readMoreListener;
 
@@ -2318,8 +2349,13 @@ public class MessageBubbleCanvasView extends View {
      * adapter (not in the view) so scroll recycling never loses it.
      */
     public void setTextExpanded(boolean expanded) {
-        if (this.isTextExpanded == expanded) return;
-        this.isTextExpanded = expanded;
+        setExpandChunks(expanded ? 1 : 0);
+    }
+
+    public void setExpandChunks(int chunks) {
+        if (this.expandChunks == chunks) return;
+        this.expandChunks = chunks;
+        this.isTextExpanded = chunks > 0;
         if (requestLayoutIfSizeChanged()) textLayout = null;
         markBubbleDirty();
         invalidate();
@@ -2337,7 +2373,7 @@ public class MessageBubbleCanvasView extends View {
     void layoutReadMoreRect(float x, float rowTop) {
         readMorePaint.setTextSize(spToPx(READ_MORE_TEXT_SP));
         readMorePaint.setFakeBoldText(false);
-        String rmLabel = isTextExpanded ? "Read less \u25B2" : "Read more \u25BC";
+        String rmLabel = isTextExpanded && !hasMoreChunks ? "Read less \u25B2" : "Read more \u25BC";
         float rowH = READ_MORE_ROW_HEIGHT_DP * density;
         float rmW = readMoreWidthCache.get(readMorePaint, rmLabel);
         readMoreRect.set(x, rowTop, x + rmW, rowTop + rowH);
@@ -2375,7 +2411,7 @@ public class MessageBubbleCanvasView extends View {
         // Gold (sent) / blue (received), swapped for a darker tone when the fill is too light.
         readMorePaint.setColor(readableAccent(sent ? 0xFFFFD54F : 0xFF64B5F6));
         readMorePaint.setFakeBoldText(false);
-        String rmLabel = isTextExpanded ? "Read less ▲" : "Read more ▼";
+        String rmLabel = isTextExpanded && !hasMoreChunks ? "Read less ▲" : "Read more ▼";
         readMorePaint.getFontMetrics(readMoreFmScratch);
         Paint.FontMetrics rfm = readMoreFmScratch;
         // Centre the text vertically within the READ_MORE_ROW_HEIGHT_DP strip
@@ -9764,6 +9800,7 @@ public class MessageBubbleCanvasView extends View {
                     capLastW = (int) Math.ceil(textLayout.getLineWidth(textLayout.getLineCount() - 1));
                 }
 
+                textLayout = limitExpanded(textLayout);
                 captionWidth = capW;
                 int lastLineW = capLastW;
                 captionWidth = Math.max(captionWidth, (int) (lastLineW + captionFooterReserve));
@@ -10250,6 +10287,7 @@ public class MessageBubbleCanvasView extends View {
                     gcLastW = (int) Math.ceil(groupCaptionLayout.getLineWidth(groupCaptionLayout.getLineCount() - 1));
                 }
 
+                groupCaptionLayout = limitExpanded(groupCaptionLayout);
                 groupCaptionWidth = gcW;
                 int lastLineW = gcLastW;
                 groupCaptionWidth = Math.max(groupCaptionWidth, (int) (lastLineW + captionFooterReserve));
@@ -10445,6 +10483,7 @@ public class MessageBubbleCanvasView extends View {
                 lastLineWidth = (int) Math.ceil(textLayout.getLineWidth(textLayout.getLineCount() - 1));
             }
             if (hasLongText) textWidth = maxTextWidth;   // v1581: same width collapsed and expanded
+            textLayout = limitExpanded(textLayout);
             // v891: stable identity for the shared-node key (collapsed layouts wrap text in a fresh Ellipsizer).
             sharedKeySrcLayout = textLayout;
             sharedKeySrc = cachedLayout != null ? cachedLayout.layout.getText() : messageTextSpanned;
@@ -12280,7 +12319,7 @@ public class MessageBubbleCanvasView extends View {
             // visually stays cut off even though the "Read less ▲" label
             // now shows (that part redraws fine since it just reads the
             // isTextExpanded flag directly at draw time).
-            if (mediaHasCaption) sb.append('|').append(isTextExpanded ? 'X' : 'x');
+            if (mediaHasCaption) sb.append('|').append(isTextExpanded ? 'X' : 'x').append(expandChunks);
         } else if (isReelShare) {
             sb.append("|RE").append(reelHasCaption ? reelCaptionText : "");
         } else if (isContact) {
@@ -12304,7 +12343,7 @@ public class MessageBubbleCanvasView extends View {
             sb.append("|MG").append(com.callx.app.utils.BubbleColorStore.sMediaInsetDp).append('.').append(groupVisibleCount).append('\u0001')
                     .append('\u0001'); appendTextKey(sb, groupHasCaption ? messageText : "");
             // Same fix as the isMedia branch above, for group captions.
-            if (groupHasCaption) sb.append('|').append(isTextExpanded ? 'X' : 'x');
+            if (groupHasCaption) sb.append('|').append(isTextExpanded ? 'X' : 'x').append(expandChunks);
         } else if (isFileBubble) {
             sb.append("|FB");
         } else if (isAudio) {
@@ -12317,7 +12356,7 @@ public class MessageBubbleCanvasView extends View {
             // key even though the string itself didn't change.
             sb.append("|T").append(isDeletedStyle ? '1' : '0'); appendTextKey(sb, messageText);
             // Include expand state so toggling "Read more" triggers a re-measure.
-            sb.append('|').append(isTextExpanded ? 'X' : 'x');
+            sb.append('|').append(isTextExpanded ? 'X' : 'x').append(expandChunks);
             if (hasLinkPreview) {
                 sb.append("|LP").append(linkTitle).append('\u0001')
                         .append(linkPreviewUrl).append('\u0001')
@@ -13537,16 +13576,22 @@ public class MessageBubbleCanvasView extends View {
                 && readMoreRect.contains(event.getX(), event.getY())) {
             cancelPendingLongPress(event);
             final boolean keep0 = stValid[0], keep1 = stValid[1];
-            final int stashed = stashForToggle();         // v892
-            isTextExpanded = !isTextExpanded;
-            if (readMoreListener != null) readMoreListener.onReadMoreClick(isTextExpanded);
+            android.os.Trace.beginSection("CallX.readMoreTap");
+            final int next = !isTextExpanded ? 1 : (hasMoreChunks ? expandChunks + 1 : 0);
+            // v1599: the parked nodes only know "collapsed" and "first chunk".
+            final boolean canStash = expandChunks <= 1 && next <= 1;
+            final int stashed = canStash ? stashForToggle() : -1;         // v892
+            expandChunks = next;
+            isTextExpanded = next > 0;
+            if (readMoreListener != null) readMoreListener.onReadMoreClick(next);
             // Trigger a re-measure so the bubble resizes for the full/collapsed text.
             if (requestLayoutIfSizeChanged()) textLayout = null;
             markBubbleDirty();
             invalidate();
             // v892: the toggle's own dirtying must not kill the stash it just made (or the other state's slot)
-            stValid[0] = keep0; stValid[1] = keep1;
+            stValid[0] = canStash && keep0; stValid[1] = canStash && keep1;
             if (stashed >= 0) stValid[stashed] = true;
+            android.os.Trace.endSection();
             return true;
         }
 

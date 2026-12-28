@@ -121,6 +121,34 @@ public final class GroupMessageStatusSync {
     }
 
     /**
+     * v1600: low-data "delivered" ack for the push handler. One plain write + one receipts read;
+     * no transaction and no live members read ({@code otherMemberUids} comes from the caller's cache).
+     * A member who left while still pending is cleared by the chat-open batch acks.
+     */
+    public static void ackDeliveredFromPush(@NonNull DatabaseReference groupMessagesRef,
+                                            @NonNull String msgId,
+                                            @NonNull String myUid,
+                                            @NonNull String senderId,
+                                            @NonNull Set<String> otherMemberUids,
+                                            @NonNull String groupId) {
+        if (myUid.equals(senderId)) return;
+        final DatabaseReference receipts = groupMessagesRef.child(msgId).child("deliveredBy");
+        receipts.child(myUid).setValue(ServerValue.TIMESTAMP, (writeError, ref) -> {
+            if (writeError != null || otherMemberUids.isEmpty()) return;
+            receipts.addListenerForSingleValueEvent(new ValueEventListener() {
+                @Override public void onDataChange(@NonNull DataSnapshot snap) {
+                    for (String uid : otherMemberUids) {
+                        if (!snap.hasChild(uid)) return; // someone still pending
+                    }
+                    MessageStatusSync.upgradeStatus(groupMessagesRef, msgId, "delivered");
+                    updateGroupListTicks(groupId, msgId, "delivered");
+                }
+                @Override public void onCancelled(@NonNull DatabaseError error) { }
+            });
+        });
+    }
+
+    /**
      * GROUP TICK FIX v61: "read"-only ack — the counterpart to ackDelivered()
      * above. Stamps readBy ONLY (never re-touches deliveredBy).
      *

@@ -79,8 +79,8 @@ public class MessagePagingAdapter
     // ── Read-more / Read-less expanded-state tracker ─────────────────────
     // Keeps expand state here (in the adapter) rather than in the canvas
     // view, so RecyclerView recycling never loses a user's "Read more" tap.
-    private final java.util.Set<String> expandedMessageIds =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private final java.util.Map<String, Integer> expandedMessageIds =
+            java.util.Collections.synchronizedMap(new java.util.HashMap<>());   // v1599: messageId -> chunks shown
 
     // ── TELEGRAM-STYLE SCROLL OPTIMIZATION ────────────────────────────────
     // Track RecyclerView scroll state to defer expensive binds during fling.
@@ -223,11 +223,19 @@ public class MessagePagingAdapter
      * the layout pass that re-measures the bubble, before it is drawn) compensates any shift with
      * a plain scrollBy — no post(), no scrollToPositionWithOffset(), no second layout pass.
      */
-    void anchorAfterReadMoreToggle(VH h) {
+    void anchorAfterReadMoreToggle(VH h, int chunks) {
         final View item = h.itemView;
         if (!(item.getParent() instanceof RecyclerView)) return;
         final RecyclerView rv = (RecyclerView) item.getParent();
+        // v1598: choose which edge stays fixed. "Read less" -> bottom (where the button is).
+        // "Read more" -> top, except for a bubble sitting at the bottom of the screen.
+        // Called before the re-layout, so these are the OLD bounds.
+        final float nearPx = 48f * rv.getResources().getDisplayMetrics().density;
+        // v1599: chunk 2+ always keeps the top, so the reading position never skips ahead.
+        final boolean keepBottom = chunks == 0
+                || (chunks == 1 && item.getBottom() >= rv.getHeight() - rv.getPaddingBottom() - nearPx);
         final int savedTop = item.getTop();
+        final int savedBottom = item.getBottom();
         // v892: let the LayoutManager keep the item's top in the SAME layout pass the bubble's requestLayout()
         // already schedules (was: PreDraw -> scrollBy() = a second layout/fill pass after the toggle).
         final int pos = h.getBindingAdapterPosition();
@@ -236,8 +244,15 @@ public class MessagePagingAdapter
             final androidx.recyclerview.widget.LinearLayoutManager llm =
                     (androidx.recyclerview.widget.LinearLayoutManager) lm;
             if (!llm.getReverseLayout() && llm.getOrientation() == androidx.recyclerview.widget.LinearLayoutManager.VERTICAL) {
-                llm.scrollToPositionWithOffset(pos, savedTop - rv.getPaddingTop());
-                return;
+                // Keeping the bottom fixed = keeping the NEXT row where it is.
+                final View anchor = keepBottom ? llm.findViewByPosition(pos + 1) : item;
+                if (anchor != null) {
+                    final int margin = ((ViewGroup.MarginLayoutParams) anchor.getLayoutParams()).topMargin;
+                    llm.scrollToPositionWithOffset(keepBottom ? pos + 1 : pos,
+                            llm.getDecoratedTop(anchor) - margin - rv.getPaddingTop());
+                    return;
+                }
+                // No row below (last message): fall through to the pre-draw correction.
             }
         }
         final android.view.ViewTreeObserver vto = rv.getViewTreeObserver();
@@ -247,7 +262,7 @@ public class MessagePagingAdapter
                 android.view.ViewTreeObserver o = rv.getViewTreeObserver();
                 if (o.isAlive()) o.removeOnPreDrawListener(this);
                 if (rv.isComputingLayout() || item.getParent() != rv) return true;
-                int delta = item.getTop() - savedTop;
+                int delta = keepBottom ? item.getBottom() - savedBottom : item.getTop() - savedTop;
                 if (delta != 0) rv.scrollBy(0, delta);
                 return true;
             }
@@ -268,7 +283,8 @@ public class MessagePagingAdapter
      */
     private void wireCaptionReadMore(VH h,
             com.callx.app.conversation.canvas.MessageBubbleCanvasView cv, String msgId) {
-        cv.setTextExpanded(expandedMessageIds.contains(msgId));
+        final Integer shown = expandedMessageIds.get(msgId);
+        cv.setExpandChunks(shown == null ? 0 : shown);
         // v425 PERF: this used to allocate a brand-new capturing lambda on
         // EVERY image/caption/album bind (every visible row on chat open and
         // on every scroll rebind). The listener is now built ONCE per VH and
@@ -280,18 +296,18 @@ public class MessagePagingAdapter
         // never fires the previous chat's callback.
         h.readMoreMsgId = msgId;
         if (h.readMoreListenerCached == null) {
-            h.readMoreListenerCached = nowExpanded -> {
+            h.readMoreListenerCached = chunks -> {
                 final MessagePagingAdapter ad = h.canvasListenerOwner;
                 if (ad == null) return;
                 final String id = h.readMoreMsgId;
-                if (nowExpanded) ad.expandedMessageIds.add(id);
-                else             ad.expandedMessageIds.remove(id);
+                if (chunks > 0) ad.expandedMessageIds.put(id, chunks);
+                else            ad.expandedMessageIds.remove(id);
 
                 // PERF v890: NO notifyItemChanged() here. The bubble already flipped its own
                 // expanded state and requested a re-measure/re-record (same holder, one
                 // measure + one record). notifyItemChanged() used to force a full adapter
                 // re-bind AND (payload-less) a second ViewHolder + 250ms change cross-fade.
-                ad.anchorAfterReadMoreToggle(h);
+                ad.anchorAfterReadMoreToggle(h, chunks);
             };
         }
         cv.setReadMoreListener(h.readMoreListenerCached);

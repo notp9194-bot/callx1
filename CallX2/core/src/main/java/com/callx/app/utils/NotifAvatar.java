@@ -27,6 +27,26 @@ public final class NotifAvatar {
         Bitmap hit = MEMORY.get(url);
         if (hit != null) return hit;
         Context app = context.getApplicationContext();
+        final String small = smallUrl(url);
+        Bitmap bmp = load(app, url, false);   // full copy the app already has on disk: free
+        if (bmp == null && !small.equals(url)) bmp = load(app, small, false);
+        if (bmp == null && allowNetwork) {
+            bmp = load(app, small, true);
+            if (bmp == null && !small.equals(url)) bmp = load(app, url, true);
+        }
+        if (bmp != null) MEMORY.put(url, bmp);
+        return bmp;
+    }
+
+    /** Cloudinary thumbnail (a few KB) instead of the full-size photo / group icon. */
+    private static String smallUrl(String url) {
+        if (url.startsWith("https://res.cloudinary.com/") && url.contains("/image/upload/")) {
+            return url.replaceFirst("/image/upload/", "/image/upload/c_fill,w_144,h_144,q_auto,f_jpg/");
+        }
+        return url;
+    }
+
+    @Nullable private static Bitmap load(Context app, String url, boolean allowNetwork) {
         FutureTarget<Bitmap> target = null;
         try {
             target = Glide.with(app).asBitmap().load(url)
@@ -35,9 +55,7 @@ public final class NotifAvatar {
                     .disallowHardwareConfig()
                     .override(144, 144).centerCrop()
                     .submit();
-            Bitmap round = circle(target.get(6, TimeUnit.SECONDS));
-            MEMORY.put(url, round);
-            return round;
+            return circle(target.get(6, TimeUnit.SECONDS));
         } catch (Exception e) {
             return null;
         } finally {
@@ -67,7 +85,7 @@ public final class NotifAvatar {
                 for (String url : urls) {
                     if (cm.isActiveNetworkMetered()) return;
                     if (url == null || url.isEmpty()) continue;
-                    FutureTarget<File> target = Glide.with(app).downloadOnly().load(url).submit();
+                    FutureTarget<File> target = Glide.with(app).downloadOnly().load(smallUrl(url)).submit();
                     try {
                         target.get(8, TimeUnit.SECONDS);
                     } catch (Exception ignored) {

@@ -1491,21 +1491,27 @@ public class CallxMessagingService extends FirebaseMessagingService {
     private void publishChatShortcut(@Nullable String chatId, String name, Person person,
             @Nullable Bitmap avatar, Intent open) {
         if (chatId == null || chatId.isEmpty()) return;
+        publishShortcut("chat_" + chatId, name, person, avatar, open);
+    }
+
+    /** Long-lived shortcut = Android 11+ conversation layout (1:1 and group). */
+    private void publishShortcut(String id, String name, @Nullable Person person,
+            @Nullable Bitmap avatar, Intent open) {
         try {
             String label = name == null || name.isEmpty() ? "CallX" : name;
             final String sig = label + "|" + (avatar != null);
-            if (sig.equals(publishedShortcuts.get(chatId))) return;
+            if (sig.equals(publishedShortcuts.get(id))) return;
             Intent intent = new Intent(open).setAction(Intent.ACTION_VIEW);
             intent.removeExtra("notif_msg_id");
             androidx.core.content.pm.ShortcutInfoCompat.Builder sc =
-                    new androidx.core.content.pm.ShortcutInfoCompat.Builder(this, "chat_" + chatId)
+                    new androidx.core.content.pm.ShortcutInfoCompat.Builder(this, id)
                             .setShortLabel(label)
                             .setLongLived(true)
-                            .setPerson(person)
                             .setIntent(intent);
+            if (person != null) sc.setPerson(person);
             if (avatar != null) sc.setIcon(IconCompat.createWithBitmap(avatar));
             androidx.core.content.pm.ShortcutManagerCompat.pushDynamicShortcut(this, sc.build());
-            publishedShortcuts.put(chatId, sig);
+            publishedShortcuts.put(id, sig);
         } catch (Exception ignored) {}
     }
 
@@ -1764,7 +1770,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
                     final MembersAck ack = members -> {
                         java.util.Set<String> others = new java.util.HashSet<>(members);
                         others.remove(fromUid);
-                        com.callx.app.utils.GroupMessageStatusSync.ackDelivered(
+                        com.callx.app.utils.GroupMessageStatusSync.ackDeliveredFromPush(
                                 groupMessagesRef, grpMsgId, myUid, fromUid, others, groupId);
                     };
                     // v1589: the member list is read at most once in 5 minutes per group.
@@ -2000,7 +2006,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
             .setSmallIcon(R.drawable.ic_group)
             .setContentTitle(groupName)
             .setContentText(fromName + ": " + text)
-            .setSubText(subText)
+            .setShortcutId("group_" + groupId)
             .setStyle(style)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
@@ -2041,6 +2047,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
                 }
             } catch (Exception ignored) {}
         }
+        publishShortcut("group_" + groupId, groupName, null, groupAvatar, open);
         NotificationManager nm = (NotificationManager)
             getSystemService(Context.NOTIFICATION_SERVICE);
         nm.notify(notifId, b.build());
