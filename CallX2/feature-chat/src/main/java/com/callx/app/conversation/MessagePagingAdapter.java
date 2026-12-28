@@ -5905,17 +5905,12 @@ public class MessagePagingAdapter
             // dark placeholder + glyph + filename/duration label for those
             // cells (GridItem.isAudio/isFile/label), same visual as
             // MediaGroupLayoutHelper.buildCell()'s isAudio||isFile branch.
-            if (m.mediaItems == null || m.mediaItems.isEmpty()) return false;
-            for (java.util.Map<String, Object> item : m.mediaItems) {
-                if (item == null) return false;
-                Object mtObj = item.get("mediaType");
-                // FIX: every binder (grid/gate/viewer) treats a missing mediaType as "image".
-                // Treating it as "" here sent forwarded / echo-stripped albums to the legacy
-                // XML bubble (blank media + old overlay time pill) instead of the Canvas bubble.
-                String mt = (mtObj instanceof String && !((String) mtObj).isEmpty())
-                        ? (String) mtObj : "image";
-                if (!"image".equals(mt) && !"video".equals(mt)
-                        && !"audio".equals(mt) && !"file".equals(mt)) return false;
+            // v1597: no XML fallback for albums. An empty list gets a text placeholder in
+            // bindCanvasMessage(); an unknown mediaType is drawn like a thumbnail cell.
+            if (m.mediaItems != null) {
+                for (java.util.Map<String, Object> item : m.mediaItems) {
+                    if (item == null) return false;
+                }
             }
             return true;
         }
@@ -6141,7 +6136,7 @@ public class MessagePagingAdapter
                                               int countPerType) {
         // v1441: remember across app launches that legacy rows exist, so the first one is warmed too.
         final android.content.SharedPreferences legacy = parent.getContext()
-                .getSharedPreferences("callx_row_warm", android.content.Context.MODE_PRIVATE);
+                .getSharedPreferences("callx_row_warm_v1597", android.content.Context.MODE_PRIVATE);
         if (sLegacySentSeen) { if (!legacy.getBoolean("sent", false)) legacy.edit().putBoolean("sent", true).apply(); }
         else sLegacySentSeen = legacy.getBoolean("sent", false);
         if (sLegacyRecvSeen) { if (!legacy.getBoolean("recv", false)) legacy.edit().putBoolean("recv", true).apply(); }
@@ -8930,7 +8925,9 @@ public class MessagePagingAdapter
             case "poll": tPoll = true; break;
             default: break;
         }
-        final boolean isImage = tImage, isMultiMedia = tMulti, isReelShare = tReel, isVideo = tVideo,
+        // v1597: album with no items (partial data) -> text placeholder + restore from server
+        final boolean albumMissing = tMulti && (m.mediaItems == null || m.mediaItems.isEmpty());
+        final boolean isImage = tImage, isMultiMedia = tMulti && !albumMissing, isReelShare = tReel, isVideo = tVideo,
                 isAudio = tAudio, isContact = tContact, isLocation = tLocation, isGif = tGif,
                 isSticker = tSticker, isFile = tFile, isPoll = tPoll;
         // v1278 PERF (#3): first audio/video bubble -> tell the chat screen to attach the partner-playback listener (lazy, once)
@@ -10591,7 +10588,12 @@ public class MessagePagingAdapter
             if (com.callx.app.utils.SpoilerTextHelper.hasSpoiler(canvasText)) {
                 canvasText = com.callx.app.utils.SpoilerTextHelper.stripMarkers(canvasText);
             }
-            cv.bind(canvasText, timeStr, sent, isRead, isDelivered);
+            if (albumMissing) {
+                cv.bind("\uD83D\uDCF7 Photos load nahi hue", timeStr, sent, isRead, isDelivered);
+                restoreAlbumFromServer(ctx, m);
+            } else {
+                cv.bind(canvasText, timeStr, sent, isRead, isDelivered);
+            }
             cv.setDeletedStyle(false); // clears any italic/dim state a recycled view carried from a deleted message
             cv.setSearchHighlight(activeSearchQuery);
 
