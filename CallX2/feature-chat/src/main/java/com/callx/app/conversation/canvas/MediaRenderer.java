@@ -400,7 +400,7 @@ final class MediaRenderer {
                 host.readMoreRect.setEmpty();
             }
 
-            host.drawFooter(canvas, host.captionFooterBaseline(host.textLayout, captionTop, vPad),
+            host.drawFooter(canvas, host.footerBaseline(),
                     host.bubbleRect.right - hPad);
         } else if (!host.voiceStripRect.isEmpty()) {
             host.readMoreRect.setEmpty(); // v845: time/ticks already drawn inside the voice strip
@@ -429,7 +429,7 @@ final class MediaRenderer {
         final float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SLOT_DP + MessageBubbleCanvasView.TICK_GAP_DP) * d : 0f;
         final float rightX = f.right - pad;
         host.footerPaint.getFontMetrics(host.footerFmScratch);
-        final float base = cy - (host.footerFmScratch.ascent + host.footerFmScratch.descent) / 2f;
+        final float base = host.footerBaseline();
         final float timeX = rightX - host.footerTimeTextWidth() - tickReserve;
         canvas.drawText(host.footerTimeText, timeX, base, host.footerPaint);
         if (host.hasExpiry) canvas.drawText(host.expiryText, timeX - host.expiryReserveWidth(), base, host.expiryPaint);

@@ -263,7 +263,7 @@ public class MessageBubbleCanvasView extends View {
     // (draw cost is independent of the radius: single drawRoundRect). Media/album corners are decoupled (MEDIA_CORNER_RADIUS_DP).
     static final float CORNER_RADIUS_DP = 8f;
     static final float TAIL_RADIUS_DP    = 4f;
-    static final float H_PADDING_DP      = 11f;
+    static final float H_PADDING_DP      = 10f;
     // TELEGRAM-STYLE COMPACT PASS: was 8f. Telegram's bubble text padding
     // reads tighter/denser than WhatsApp's — smaller per-bubble height means
     // more messages fit in the same viewport, so scrolling covers more
@@ -271,7 +271,7 @@ public class MessageBubbleCanvasView extends View {
     // screenful during a fling). Kept modest (8→6) so tap targets and text
     // legibility aren't hurt.
     static final float V_PADDING_DP      = 7f;
-    static final float FOOTER_OWN_ROW_BOTTOM_DP = 5f; // time baseline above bubble bottom when on its own line
+    static final float FOOTER_BOTTOM_GAP_DP = 7f; // time baseline above bubble bottom, same in every bubble
     static final float TEXT_SIZE_SP      = 16f;
     /** Message body weight 350 (slightly lighter than Regular). Every body-text paint must use this. */
     static final Typeface BODY_FACE = android.os.Build.VERSION.SDK_INT >= 28
@@ -289,9 +289,8 @@ public class MessageBubbleCanvasView extends View {
     static final float FOOTER_TEXT_SP    = 12f;
     /** Inline footer (time+tick) drops this far below the last text baseline. Draw-only: bubble measure/size untouched.
      *  Max safe ~6dp (text descent + vPad below the baseline). */
-    static final float FOOTER_INLINE_DROP_DP = 3f;
     static final int   FILE_FOOTER_TIME_ALPHA = 179; // 0.70 * 255 — matches the file meta line
-    static final int   FOOTER_TIME_ALPHA = 153; // 0.60 * 255 — WhatsApp-like muted time
+    static final int   FOOTER_TIME_ALPHA = 191; // v1582: 0.75 * 255 — muted but readable time
     static final float TICK_GAP_DP       = 3f;
     static final float TICK_SIZE_DP      = 12f;
     static final float TICK_OVERLAP_STEP = 0.4f;   // second check offset, fraction of size
@@ -943,7 +942,7 @@ public class MessageBubbleCanvasView extends View {
     static final float SEEN_CARD_PAD_H_DP        = 12f;
     static final float SEEN_CARD_PAD_END_DP      = 14f;
     static final float SEEN_CARD_PAD_TOP_DP      = 8f;
-    static final float SEEN_CARD_PAD_BOTTOM_DP   = 6f;
+    static final float SEEN_CARD_PAD_BOTTOM_DP   = 4f;
     static final float SEEN_CARD_MIN_WIDTH_DP    = 160f;
     static final float SEEN_THUMB_W_DP           = 120f;
     static final float SEEN_THUMB_H_DP           = 80f;
@@ -2215,7 +2214,7 @@ public class MessageBubbleCanvasView extends View {
     }
     // Reused across every drawFooter() call — see its PERF comment.
     final Paint.FontMetrics footerFmScratch = new Paint.FontMetrics();   // filled once in init (footer size never changes)
-    private float footerDropPx;
+    float footerBottomGapPx;   // FOOTER_BOTTOM_GAP_DP in px
     // PERF: same zero-alloc pattern as footerFmScratch above, applied to the
     // 3 remaining onDraw() call sites that were still using the no-arg
     // getFontMetrics() (each allocates a fresh FontMetrics object every
@@ -2319,7 +2318,6 @@ public class MessageBubbleCanvasView extends View {
      * adapter (not in the view) so scroll recycling never loses it.
      */
     public void setTextExpanded(boolean expanded) {
-        revealStartMs = 0L;   // v891: a rebind never inherits a running reveal
         if (this.isTextExpanded == expanded) return;
         this.isTextExpanded = expanded;
         if (requestLayoutIfSizeChanged()) textLayout = null;
@@ -2345,11 +2343,37 @@ public class MessageBubbleCanvasView extends View {
         readMoreRect.set(x, rowTop, x + rmW, rowTop + rowH);
     }
 
+    // v1582: fill colour behind this bubble, and a 4.5:1 safe version of an accent on it (last result cached).
+    private int accentBg, accentPreferred, accentResult;
+
+    private int bubbleFillColor() {
+        if (channelStyle) { ensureChannelColors(getContext()); return sChannelBubbleColor; }
+        return com.callx.app.utils.BubbleColorStore.bubbleColor(sent,
+                androidx.core.content.ContextCompat.getColor(getContext(), sent
+                        ? com.callx.app.core.R.color.bubble_sent
+                        : com.callx.app.core.R.color.bubble_received));
+    }
+
+    private int readableAccent(int preferred) {
+        final int bg = bubbleFillColor();
+        if (bg == accentBg && preferred == accentPreferred) return accentResult;
+        int out = preferred;
+        if (com.callx.app.utils.BubbleColorStore.contrast(preferred, bg) < 4.5f) {
+            out = sent ? 0xFF0F6B4F : 0xFF1565C0;
+            if (com.callx.app.utils.BubbleColorStore.contrast(out, bg) < 4.5f) {
+                out = com.callx.app.utils.BubbleColorStore.readableOn(bg);
+            }
+        }
+        accentBg = bg;
+        accentPreferred = preferred;
+        accentResult = out;
+        return out;
+    }
+
     void drawReadMoreStrip(Canvas canvas, float x, float rowTop) {
         readMorePaint.setTextSize(spToPx(READ_MORE_TEXT_SP));
-        // Gold for sent bubbles (matches tick/waveform accent),
-        // WhatsApp-blue for received bubbles.
-        readMorePaint.setColor(sent ? 0xFFFFD54F : 0xFF64B5F6);
+        // Gold (sent) / blue (received), swapped for a darker tone when the fill is too light.
+        readMorePaint.setColor(readableAccent(sent ? 0xFFFFD54F : 0xFF64B5F6));
         readMorePaint.setFakeBoldText(false);
         String rmLabel = isTextExpanded ? "Read less ▲" : "Read more ▼";
         readMorePaint.getFontMetrics(readMoreFmScratch);
@@ -3309,17 +3333,20 @@ public class MessageBubbleCanvasView extends View {
     Bitmap[] groupBitmaps = new Bitmap[0];
     final RectF[] groupRects = new RectF[GROUP_MAX_VISIBLE];
     int groupVisibleCount = 0;
-    // PERF: computeGroupGridDims() was called once in onMeasure and again
+    // PERF: grid size was once computed in onMeasure and again
     // in onLayout for the exact same groupVisibleCount — same result,
     // wasted work, plus a `new int[2]` allocation each time. onMeasure now
     // stores its result here so onLayout just reads it back.
     int cachedGroupGridW, cachedGroupGridH;
-    // Hybrid album layout (see MediaGroupLayout): computed ONCE per bind (+ on density change), then
-    // onMeasure/onLayout just read it. [0]=W,[1]=H, then l,t,r,b per cell relative to the grid origin.
-    private final float[] groupLayoutBuf = new float[MediaGroupLayout.outLength()];
+    // Hybrid album layout (see MediaGroupLayout). v1580: the default-width and caption-widened grids are
+    // cached separately, so a long-caption album no longer recomputes both on every measure.
+    // [0]=W,[1]=H, then l,t,r,b per cell relative to the grid origin.
+    private final float[] groupBaseBuf = new float[MediaGroupLayout.outLength()];
+    private final float[] groupWideBuf = new float[MediaGroupLayout.outLength()];
+    private float[] groupLayoutBuf = groupBaseBuf;   // whichever grid is in use now
     private final float[] groupAspects = new float[MediaGroupLayout.MAX_VISIBLE];
-    private boolean groupLayoutDirty = true;
-    private float groupLayoutDensity = -1f;
+    private float groupBaseDensity = -1f, groupWideDensity = -1f;   // -1 = stale
+    private int groupWideWidthPx;
     int groupRemaining = 0; // >0 only on the last visible cell when total > GROUP_MAX_VISIBLE
     boolean groupHasCaption = false;
     StaticLayout groupCaptionLayout;
@@ -3982,12 +4009,7 @@ public class MessageBubbleCanvasView extends View {
         if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();   // v893
         // v891: the node holds the "Read more" glyphs, but the tap rect is per-view live state -> set it without drawing.
         if (hasLongText) layoutReadMoreRect(bubbleLeft + hPad, textBlockTop + textLayout.getHeight());
-        if (footerInlineWithText) {
-            drawFooter(null, textBlockTop + textLayout.getLineBaseline(textLayout.getLineCount() - 1)
-                    + footerDropPx, bubbleRect.right - hPad);
-        } else {
-            drawFooter(null, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
-        }
+        drawFooter(null, footerBaseline(), bubbleRect.right - hPad);
     }
 
     // ── v982: process-wide RenderNode cache for IDLE voice-note bubbles ──────────────────────────────────
@@ -4206,7 +4228,7 @@ public class MessageBubbleCanvasView extends View {
             final int hPad = Math.round(H_PADDING_DP * density);
             final int vPad = Math.round(V_PADDING_DP * density);
             if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();
-            drawFooter(null, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
+            drawFooter(null, footerBaseline(), bubbleRect.right - hPad);
             sRenderCacheHits++;
             if (com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.hit();
         } else {
@@ -4366,7 +4388,7 @@ public class MessageBubbleCanvasView extends View {
                     // v1488 FIX: SONG bubbles have no mic disc (their orange headphone tile is drawn live) - drawing it here
                     // left a gold mic circle behind the tile whenever the card node was re-recorded while a song played.
                     if (!audioMusic) audioRenderer.drawMicStatic(c);
-                    drawFooter(c, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
+                    drawFooter(c, footerBaseline(), bubbleRect.right - hPad);
                 } else {
                     audioRenderer.draw(c, hPad, vPad);
                 }
@@ -4791,7 +4813,7 @@ public class MessageBubbleCanvasView extends View {
         sharedNode = null; // v885: shared nodes live in SHARED_NODES, never discarded here
         if (stNode[0] != null) stNode[0].discardDisplayList();
         if (stNode[1] != null) stNode[1].discardDisplayList();
-        revealStartMs = 0L; otherPreDone = false;
+        otherPreDone = false;
         fullBubbleEmptyRecord = false;
         staticPictureDirty = true;
         markBubbleDirty();
@@ -4820,7 +4842,7 @@ public class MessageBubbleCanvasView extends View {
         textPaint.setTypeface(BODY_FACE);
         footerPaint.setTextSize(spToPx(FOOTER_TEXT_SP));
         footerPaint.getFontMetrics(footerFmScratch);   // PERF: size is fixed -> metrics computed once, not per draw/anchor
-        footerDropPx = FOOTER_INLINE_DROP_DP * density;
+        footerBottomGapPx = FOOTER_BOTTOM_GAP_DP * density;
         // v1410: reply paint text sizes are set in ensureReplyPaints() (lazy).
         mediaPillBgPaint.setColor(MEDIA_PILL_BG);
         mediaPillTextPaint.setColor(MEDIA_PILL_TEXT);
@@ -6861,7 +6883,7 @@ public class MessageBubbleCanvasView extends View {
         for (int gi = 0; gi < groupVisibleCount; gi++) {
             groupAspects[gi] = MediaGroupLayout.normalize(this.groupItems.get(gi).aspect);
         }
-        groupLayoutDirty = true;
+        groupBaseDensity = groupWideDensity = -1f;   // new cells -> both cached grids are stale
         // Gate state is cleared here and only re-armed by an explicit
         // setGroupDownloadGate() call right after bind — for SENT groups
         // (or a RECEIVED group with nothing left to fetch) that call is
@@ -9260,9 +9282,11 @@ public class MessageBubbleCanvasView extends View {
         if (sent) {
             if (replyPaints) {
                 replyBgPaint.setColor(com.callx.app.utils.BubbleColorStore.replyBg(true, SENT_REPLY_BG));
-                replyBarPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, SENT_REPLY_BAR));
-                replySenderPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, SENT_REPLY_SENDER));
-                replyTextPaint.setColor(com.callx.app.utils.BubbleColorStore.replyText(true, SENT_REPLY_TEXT));
+                replyBarPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, readableAccent(SENT_REPLY_BAR)));
+                replySenderPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(true, readableAccent(SENT_REPLY_SENDER)));
+                replyTextPaint.setColor(com.callx.app.utils.BubbleColorStore.replyText(true,
+                        com.callx.app.utils.BubbleColorStore.readableOn(bubbleFillColor()) == 0xFFFFFFFF
+                                ? SENT_REPLY_TEXT : 0xDD111B21));
             }
             // bg_reply_preview_sent — same #33000000 6dp-radius card background the
             // link-preview card reuses (see LINK_PREVIEW_* constants doc).
@@ -9499,7 +9523,7 @@ public class MessageBubbleCanvasView extends View {
         int maxBubbleWidth = Math.round(parentWidth * maxBubbleWidthFraction) - avatarColW;   // channel: 0.97 (forward pill sits BELOW the bubble now)
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
-        int footerHeight = Math.round(footerTextPx() + (FOOTER_GAP_DP + 2f) * density); // +2dp: own-row time sits higher
+        int footerHeight = Math.round(footerTextPx() + (FOOTER_GAP_DP + 4f) * density); // +4dp: room for own-row time at FOOTER_BOTTOM_GAP_DP
         footerInlineWithText = false; // only the plain-text branch below may flip this on
         captionFooterInline = false;  // only the media / album caption branches may flip this on
         // hasLongText/readMoreRect drive the "Read more/Read less" strip for
@@ -9743,6 +9767,7 @@ public class MessageBubbleCanvasView extends View {
                 captionWidth = capW;
                 int lastLineW = capLastW;
                 captionWidth = Math.max(captionWidth, (int) (lastLineW + captionFooterReserve));
+                if (hasLongText) captionWidth = maxTextWidth;   // v1581: same width collapsed and expanded
                 int captionReadMoreRowH = hasLongText ? Math.round(READ_MORE_ROW_HEIGHT_DP * density) : 0;
                 captionFooterInline = canInlineCaptionFooter(textLayout, lastLineW, captionFooterReserve, maxTextWidth);
                 captionBlockHeight = Math.round(MEDIA_CAPTION_GAP_DP * density)
@@ -9771,6 +9796,11 @@ public class MessageBubbleCanvasView extends View {
             mediaWidthPad = mediaDrivesWidth
                     ? insetPx
                     : hPad;
+            if (mediaHasCaption && !mediaDrivesWidth) {
+                // Long caption drives the width: keep the bubble as wide, stretch the media so side gap = top gap.
+                bubbleContentWidth += (hPad - insetPx) * 2;
+                mediaWidthPad = insetPx;
+            }
 
             // Captionless images get a tight WhatsApp-style margin around
             // the image; captioned images get the same tight top/bottom
@@ -10149,9 +10179,9 @@ public class MessageBubbleCanvasView extends View {
             // overlay/scrim on top of the images), with the same textPaint
             // + normal text-bubble footer (timestamp+tick) treatment as the
             // single-image caption path below (isMedia) — see MediaGroupRenderer.draw().
-            int[] dims = computeGroupGridDims(groupVisibleCount);
-            int gridW = dims[0];
-            int gridH = dims[1];
+            useGroupLayout(0);   // default width first; widened below for a long caption
+            int gridW = Math.round(groupLayoutBuf[0]);
+            int gridH = Math.round(groupLayoutBuf[1]);
             cachedGroupGridW = gridW;
             cachedGroupGridH = gridH;
             int groupCaptionWidth = 0;
@@ -10223,6 +10253,7 @@ public class MessageBubbleCanvasView extends View {
                 groupCaptionWidth = gcW;
                 int lastLineW = gcLastW;
                 groupCaptionWidth = Math.max(groupCaptionWidth, (int) (lastLineW + captionFooterReserve));
+                if (hasLongText) groupCaptionWidth = maxTextWidth;   // v1581: same width collapsed and expanded
                 int groupReadMoreRowH = hasLongText ? Math.round(READ_MORE_ROW_HEIGHT_DP * density) : 0;
                 captionFooterInline = canInlineCaptionFooter(groupCaptionLayout, lastLineW, captionFooterReserve, maxTextWidth);
                 groupCaptionBlockHeight = Math.round(MEDIA_CAPTION_GAP_DP * density)
@@ -10248,6 +10279,16 @@ public class MessageBubbleCanvasView extends View {
             } else {
                 mediaWidthPad = hPad;
                 bubbleContentWidth = Math.min(groupTextW, maxTextWidth);
+                if (groupHasCaption) {
+                    // Same rule as single media: side gap = top gap, grid stretches.
+                    bubbleContentWidth += (hPad - groupTight) * 2;
+                    mediaWidthPad = groupTight;
+                    // Re-layout the grid at the real width (not stretched): gaps stay equal, height grows too.
+                    useGroupLayout(bubbleContentWidth);
+                    gridH = Math.round(groupLayoutBuf[1]);
+                    cachedGroupGridW = Math.round(groupLayoutBuf[0]);
+                    cachedGroupGridH = gridH;
+                }
             }
             // Captionless: 2dp top, footer strip + 2dp bottom.
             // Captioned: 2dp top, then caption+footer block below (keeps the
@@ -10283,7 +10324,7 @@ public class MessageBubbleCanvasView extends View {
             bubbleContentWidth = Math.min(Math.max(cardW, replyBoxContentWidth), maxTextWidth);
             // v1310: no footer row - time/tick are drawn in the bottom padding, under the action button
             final int vPadF = Math.round(AUDIO_MUSIC_VPAD_DP * density);
-            bubbleHeight = headH + replyGap + vPadF + Math.round(contentH) + fileFooterExtraPx() + vPadF;
+            bubbleHeight = headH + replyGap + vPadF + Math.round(contentH) + fileFooterExtraPx() + vPadF + Math.round(3f * density);
 
         } else if (isAudio) {
             // ── Audio row (fixed-width, like the legacy ll_audio row) —
@@ -10302,11 +10343,11 @@ public class MessageBubbleCanvasView extends View {
             if (audioMusic) {
                 // v1260: no separate footer line (time/tick live on the title line) + tighter v-pad
                 final int vPadM = Math.round(AUDIO_MUSIC_VPAD_DP * density);
-                bubbleHeight = headH + replyGap + vPadM + audioRowHeight + vPadM;
+                bubbleHeight = headH + replyGap + vPadM + audioRowHeight + vPadM - Math.round(2f * density);
             } else {
                 // v1261: voice note too - time/tick ride the bottom line, so no separate footer + tighter v-pad
                 final int vPadV = Math.round(AUDIO_VOICE_VPAD_DP * density);
-                bubbleHeight = headH + replyGap + vPadV + audioRowHeight + vPadV;
+                bubbleHeight = headH + replyGap + vPadV + audioRowHeight + vPadV - Math.round(2f * density);
             }
 
         } else {
@@ -10403,6 +10444,7 @@ public class MessageBubbleCanvasView extends View {
                 textWidth = maxLineWidth(textLayout);
                 lastLineWidth = (int) Math.ceil(textLayout.getLineWidth(textLayout.getLineCount() - 1));
             }
+            if (hasLongText) textWidth = maxTextWidth;   // v1581: same width collapsed and expanded
             // v891: stable identity for the shared-node key (collapsed layouts wrap text in a fresh Ellipsizer).
             sharedKeySrcLayout = textLayout;
             sharedKeySrc = cachedLayout != null ? cachedLayout.layout.getText() : messageTextSpanned;
@@ -10746,9 +10788,9 @@ public class MessageBubbleCanvasView extends View {
             float pillH = spToPx(FOOTER_TEXT_SP) + pillPadV * 2;
             mediaPillRect.set(
                     reelCardRect.right - pillMargin - pillTextW - pillPadH * 2,
-                    reelCardRect.bottom - pillMargin - pillH,
+                    reelCardRect.bottom - footerBottomGapPx - pillH,
                     reelCardRect.right - pillMargin,
-                    reelCardRect.bottom - pillMargin);
+                    reelCardRect.bottom - footerBottomGapPx);
         }
 
         if (isContact) {
@@ -10830,7 +10872,10 @@ public class MessageBubbleCanvasView extends View {
         if (isMediaGroup) {
             final int groupTightL = insetPx;
             float gridTop = bubbleTop + headH + replyGap + groupTightL;
+            useGroupLayout(groupHasCaption ? bubbleWidth - groupTightL * 2 : 0);
             layoutGroupCells(bubbleLeft + groupTightL, gridTop);
+            cachedGroupGridW = Math.round(groupLayoutBuf[0]);
+            cachedGroupGridH = Math.round(groupLayoutBuf[1]);
             // groupContentRect is just the grid's own bounds — the caption
             // (when present) is a separate row below it, not part of this
             // rect, so it never overlaps the images. gridH comes from
@@ -10910,25 +10955,22 @@ public class MessageBubbleCanvasView extends View {
         return Math.round(v * density);
     }
 
-    /**
-     * Grid outer dimensions [width, height] in px for `n` visible cells,
-     * following MediaGroupLayoutHelper's exact rules: 1 → wide single card,
-     * 2 → side-by-side pair, 3 → wide top + 2 below, 4 → 2x2, 5-9 → 3x3
-     * (rows may be partial; each row still reserves full 3-column width —
-     * a deliberate simplification vs. the old WRAP_CONTENT-per-row helper,
-     * traded for simpler/robust hit-testing in a Canvas-drawn grid).
-     */
-    private int[] computeGroupGridDims(int n) {
-        if (n <= 0) return new int[]{0, 0};
-        ensureGroupLayout();
-        return new int[]{Math.round(groupLayoutBuf[0]), Math.round(groupLayoutBuf[1])};
-    }
-
-    private void ensureGroupLayout() {
-        if (!groupLayoutDirty && groupLayoutDensity == density) return;
-        MediaGroupLayout.compute(groupAspects, groupVisibleCount, density, groupLayoutBuf);
-        groupLayoutDensity = density;
-        groupLayoutDirty = false;
+    /** Points groupLayoutBuf at the grid for this width (default 240dp if not wider), computing only if stale. */
+    private void useGroupLayout(int widthPx) {
+        if (widthPx <= Math.round(MediaGroupLayout.WIDTH_DP * density)) {
+            if (groupBaseDensity != density) {
+                MediaGroupLayout.compute(groupAspects, groupVisibleCount, density, groupBaseBuf);
+                groupBaseDensity = density;
+            }
+            groupLayoutBuf = groupBaseBuf;
+        } else {
+            if (groupWideDensity != density || groupWideWidthPx != widthPx) {
+                MediaGroupLayout.compute(groupAspects, groupVisibleCount, density, widthPx, groupWideBuf);
+                groupWideDensity = density;
+                groupWideWidthPx = widthPx;
+            }
+            groupLayoutBuf = groupWideBuf;
+        }
     }
 
     /** Fills groupRects[0..groupVisibleCount) with absolute on-screen cell
@@ -10936,8 +10978,7 @@ public class MessageBubbleCanvasView extends View {
     private void layoutGroupCells(float originX, float originY) {
         final int n = groupVisibleCount;
         if (n <= 0) return;
-        ensureGroupLayout();
-        final float[] b = groupLayoutBuf;
+        final float[] b = groupLayoutBuf;   // selected by useGroupLayout() just before
         for (int i = 0; i < n; i++) {
             final int o = 2 + 4 * i;
             groupRects[i].set(originX + b[o], originY + b[o + 1], originX + b[o + 2], originY + b[o + 3]);
@@ -11158,44 +11199,6 @@ public class MessageBubbleCanvasView extends View {
         return cur;
     }
 
-    // ── v891 #4: smooth expand reveal. Height snaps; only the clip bottom animates (~150ms). Both states are
-    // shared nodes, so this never re-records: draw() just clips the already-recorded node.
-    private long revealStartMs = 0L;
-    private int revealFromH = 0;
-    private static final long REVEAL_MS = 150L;
-
-    private void startReveal(int fromH) {
-        if (fromH <= 0) return;
-        revealFromH = fromH;
-        revealStartMs = android.os.SystemClock.uptimeMillis();
-    }
-
-    @Override
-    public void draw(Canvas canvas) {
-        if (revealStartMs == 0L) { super.draw(canvas); return; }
-        final long dt = android.os.SystemClock.uptimeMillis() - revealStartMs;
-        final int h = getHeight();
-        if (dt >= REVEAL_MS) {
-            revealStartMs = 0L;
-            super.draw(canvas);
-            return;
-        }
-        overlayDirty = true;
-        if (h <= revealFromH) {            // new height not laid out yet: draw normally, keep ticking
-            super.draw(canvas);
-            super.postInvalidateOnAnimation();
-            return;
-        }
-        float f = dt / (float) REVEAL_MS;
-        f = 1f - (1f - f) * (1f - f);
-        final float bottom = revealFromH + (h - revealFromH) * f;
-        final int sc = canvas.save();
-        canvas.clipRect(0f, 0f, (float) getWidth(), bottom);
-        super.draw(canvas);
-        canvas.restoreToCount(sc);
-        super.postInvalidateOnAnimation();  // View's own: does NOT mark fullBubbleDirty
-    }
-
     // ── v891 #2: idle pre-record of the OTHER Read more/less state ───────────
     private int lastWSpec, lastHSpec;
     private boolean hasLastSpec;
@@ -11222,7 +11225,7 @@ public class MessageBubbleCanvasView extends View {
     private void runOtherStatePreRecord() {
         otherPreQueued = false;
         if (!isAttachedToWindow() || !hasLastSpec || !hasLongText || isLayoutRequested() || fullBubbleDirty
-                || getWidth() <= 0 || isAudio || isMedia || !isSharedNodeEligible() || revealStartMs != 0L) return;
+                || getWidth() <= 0 || isAudio || isMedia || !isSharedNodeEligible()) return;
         final boolean was = isTextExpanded;
         final CharSequence src = sharedKeySrc;
         try {
@@ -11549,16 +11552,7 @@ public class MessageBubbleCanvasView extends View {
                 linkPreviewRenderer.draw(canvas);
             }
 
-            if (footerInlineWithText) {
-                // Same row as the last text line — no separate footer strip,
-                // so the bubble stays as tight as the text itself.
-                float lastLineBaselineY = textBlockTop
-                        + textLayout.getLineBaseline(textLayout.getLineCount() - 1)
-                        + footerDropPx;   // WhatsApp: time/tick sit slightly below the text baseline
-                drawFooter(canvas, lastLineBaselineY, bubbleRect.right - hPad);
-            } else {
-                drawFooter(canvas, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
-            }
+            drawFooter(canvas, footerBaseline(), bubbleRect.right - hPad);
         }
 
     }
@@ -12380,11 +12374,9 @@ public class MessageBubbleCanvasView extends View {
                 && l.getParagraphDirection(l.getLineCount() - 1) == Layout.DIR_LEFT_TO_RIGHT;
     }
 
-    /** v1454: footer baseline for a captioned media / album bubble. */
-    float captionFooterBaseline(Layout l, float captionTop, float vPad) {
-        return captionFooterInline
-                ? captionTop + l.getLineBaseline(l.getLineCount() - 1) + footerDropPx
-                : bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density;
+    /** Time/tick baseline: the same gap from the bubble bottom in every bubble. */
+    float footerBaseline() {
+        return bubbleRect.bottom - footerBottomGapPx;
     }
 
     void drawFooter(Canvas canvas, float footerBaselineY, float footerRightX) {
@@ -13544,7 +13536,6 @@ public class MessageBubbleCanvasView extends View {
                 && event.getActionMasked() == MotionEvent.ACTION_UP
                 && readMoreRect.contains(event.getX(), event.getY())) {
             cancelPendingLongPress(event);
-            if (!isTextExpanded) startReveal(getHeight());   // v891: expand -> clip-reveal, no re-record
             final boolean keep0 = stValid[0], keep1 = stValid[1];
             final int stashed = stashForToggle();         // v892
             isTextExpanded = !isTextExpanded;

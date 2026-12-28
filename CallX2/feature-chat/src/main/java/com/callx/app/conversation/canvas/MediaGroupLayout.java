@@ -48,9 +48,13 @@ public final class MediaGroupLayout {
     }
 
     public static void compute(float[] aspects, int n, float density, float[] out) {
+        compute(aspects, n, density, Math.round(WIDTH_DP * density), out);
+    }
+
+    /** Same layout for a custom grid width: gaps stay GAP_DP, heights follow the width. */
+    public static void compute(float[] aspects, int n, float density, int W, float[] out) {
         if (n <= 0) { out[0] = 0; out[1] = 0; return; }
         if (n > MAX_VISIBLE) n = MAX_VISIBLE;
-        final int W = Math.round(WIDTH_DP * density);
         final int g = Math.max(1, Math.round(GAP_DP * density));
         final float[] r = out;   // v1060: clamped aspects live in out[RO..RO+n) -> no allocation at all
         for (int i = 0; i < n; i++) r[RO + i] = clamp(aspects[i], R_MIN, R_MAX);

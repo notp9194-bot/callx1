@@ -170,7 +170,7 @@ final class AudioRenderer {
 
     void draw(Canvas canvas, int hPad, int vPad) {
         drawRow(canvas, hPad, vPad);
-        host.drawFooter(canvas, host.bubbleRect.bottom - vPad * 0.4f, host.bubbleRect.right - hPad);
+        host.drawFooter(canvas, host.footerBaseline(), host.bubbleRect.right - hPad);
     }
 
     /**

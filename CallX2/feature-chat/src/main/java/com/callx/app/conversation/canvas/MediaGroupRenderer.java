@@ -409,7 +409,7 @@ final class MediaGroupRenderer {
                 host.readMoreRect.setEmpty();
             }
 
-            host.drawFooter(canvas, host.captionFooterBaseline(host.groupCaptionLayout, captionTop, vPad), capRight);
+            host.drawFooter(canvas, host.footerBaseline(), capRight);
         } else {
             host.readMoreRect.setEmpty();
             // v853: the captionless time/tick pill is drawn LIVE from the overlay layer (drawPill()).

@@ -72,8 +72,7 @@ final class PollRenderer {
      */
     void armFooter() {
         final int hPad = Math.round(MessageBubbleCanvasView.H_PADDING_DP * host.density);
-        final int fvPad = Math.round(MessageBubbleCanvasView.V_PADDING_DP * host.density);
-        host.drawFooter(null, host.bubbleRect.bottom - fvPad * 0.4f, host.bubbleRect.right - hPad);
+        host.drawFooter(null, host.footerBaseline(), host.bubbleRect.right - hPad);
     }
 
     // ═════════════════════════════ STATIC ═════════════════════════════════

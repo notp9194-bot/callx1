@@ -145,7 +145,7 @@ final class ViewOnceRenderer {
         }
 
         timeFm.load(host.viewOnceTimePaint);
-        float timeBaselineY = host.viewOnceCardRect.bottom - pad - timeFm.descent;
+        float timeBaselineY = host.viewOnceCardRect.bottom - host.footerBottomGapPx;
         canvas.drawText(host.footerTimeText, right, timeBaselineY, host.viewOnceTimePaint);
     }
 }

@@ -215,7 +215,7 @@ final class FileBubbleRenderer {
 
         // ── Footer ─────────────────────────────────────────────────────────────
         // v1310: bottom padding, right-aligned to the bubble edge (under the action button).
-        host.drawFooter(canvas, host.bubbleRect.bottom - 4f * host.density, host.bubbleRect.right - hPad);
+        host.drawFooter(canvas, host.footerBaseline(), host.bubbleRect.right - hPad);
         // expiry stays on the name line, left of the action target ("Open" pill can be wider than the 44dp column)
         final float footerRight = Math.min(aLeft, host.fileActionRect.left) - rowPad;
         if (expOnName) {
