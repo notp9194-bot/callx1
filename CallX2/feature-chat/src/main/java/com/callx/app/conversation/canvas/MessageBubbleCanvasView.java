@@ -263,14 +263,15 @@ public class MessageBubbleCanvasView extends View {
     // (draw cost is independent of the radius: single drawRoundRect). Media/album corners are decoupled (MEDIA_CORNER_RADIUS_DP).
     static final float CORNER_RADIUS_DP = 8f;
     static final float TAIL_RADIUS_DP    = 4f;
-    static final float H_PADDING_DP      = 12f;
+    static final float H_PADDING_DP      = 11f;
     // TELEGRAM-STYLE COMPACT PASS: was 8f. Telegram's bubble text padding
     // reads tighter/denser than WhatsApp's — smaller per-bubble height means
     // more messages fit in the same viewport, so scrolling covers more
     // content per frame's worth of layout/bind work (fewer bind calls per
     // screenful during a fling). Kept modest (8→6) so tap targets and text
     // legibility aren't hurt.
-    static final float V_PADDING_DP      = 6f;
+    static final float V_PADDING_DP      = 7f;
+    static final float FOOTER_OWN_ROW_BOTTOM_DP = 5f; // time baseline above bubble bottom when on its own line
     static final float TEXT_SIZE_SP      = 16f;
     /** Message body weight 350 (slightly lighter than Regular). Every body-text paint must use this. */
     static final Typeface BODY_FACE = android.os.Build.VERSION.SDK_INT >= 28
@@ -298,7 +299,7 @@ public class MessageBubbleCanvasView extends View {
     static final float TICK_SPLIT        = 0.07f;  // clear space around the front check, fraction of size
     static final float TICK_SLOT_DP      = TICK_SIZE_DP * (1f + TICK_OVERLAP_STEP); // double-tick width
     private boolean tickOnDarkSurface;               // set while drawing on a dark media pill
-    static final float MAX_BUBBLE_WIDTH_FRACTION = 0.75f;
+    static final float MAX_BUBBLE_WIDTH_FRACTION = 0.78f;
     /** v1460: per-view bubble width (channels use a wider bubble). Set once at view creation, before the first bind. */
     float maxBubbleWidthFraction = MAX_BUBBLE_WIDTH_FRACTION;
     /** v1465: channel posts only — media slot fills the bubble width instead of the 260dp chat cap. */
@@ -2611,7 +2612,7 @@ public class MessageBubbleCanvasView extends View {
     // v850: captionless single media (image/video/gif): time + ticks live in a slim strip BELOW the
     // photo (no translucent pill over the pixels). Voice strip already carries time/ticks itself,
     // and a caption puts them in the caption footer, so those two cases never get this strip.
-    static final float MEDIA_FOOTER_STRIP_DP = 22f;
+    static final float MEDIA_FOOTER_STRIP_DP = 20f;
     final RectF mediaFooterRect = new RectF();
     boolean hasFooterStrip() {
         // v1059: captionless ALBUM gets the same live strip below the grid as single media.
@@ -3985,7 +3986,7 @@ public class MessageBubbleCanvasView extends View {
             drawFooter(null, textBlockTop + textLayout.getLineBaseline(textLayout.getLineCount() - 1)
                     + footerDropPx, bubbleRect.right - hPad);
         } else {
-            drawFooter(null, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
+            drawFooter(null, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
         }
     }
 
@@ -4205,7 +4206,7 @@ public class MessageBubbleCanvasView extends View {
             final int hPad = Math.round(H_PADDING_DP * density);
             final int vPad = Math.round(V_PADDING_DP * density);
             if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();
-            drawFooter(null, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
+            drawFooter(null, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
             sRenderCacheHits++;
             if (com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.hit();
         } else {
@@ -4365,7 +4366,7 @@ public class MessageBubbleCanvasView extends View {
                     // v1488 FIX: SONG bubbles have no mic disc (their orange headphone tile is drawn live) - drawing it here
                     // left a gold mic circle behind the tile whenever the card node was re-recorded while a song played.
                     if (!audioMusic) audioRenderer.drawMicStatic(c);
-                    drawFooter(c, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
+                    drawFooter(c, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
                 } else {
                     audioRenderer.draw(c, hPad, vPad);
                 }
@@ -9498,7 +9499,7 @@ public class MessageBubbleCanvasView extends View {
         int maxBubbleWidth = Math.round(parentWidth * maxBubbleWidthFraction) - avatarColW;   // channel: 0.97 (forward pill sits BELOW the bubble now)
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
-        int footerHeight = Math.round(footerTextPx() + FOOTER_GAP_DP * density);
+        int footerHeight = Math.round(footerTextPx() + (FOOTER_GAP_DP + 2f) * density); // +2dp: own-row time sits higher
         footerInlineWithText = false; // only the plain-text branch below may flip this on
         captionFooterInline = false;  // only the media / album caption branches may flip this on
         // hasLongText/readMoreRect drive the "Read more/Read less" strip for
@@ -11556,7 +11557,7 @@ public class MessageBubbleCanvasView extends View {
                         + footerDropPx;   // WhatsApp: time/tick sit slightly below the text baseline
                 drawFooter(canvas, lastLineBaselineY, bubbleRect.right - hPad);
             } else {
-                drawFooter(canvas, bubbleRect.bottom - vPad * 0.4f, bubbleRect.right - hPad);
+                drawFooter(canvas, bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density, bubbleRect.right - hPad);
             }
         }
 
@@ -12383,7 +12384,7 @@ public class MessageBubbleCanvasView extends View {
     float captionFooterBaseline(Layout l, float captionTop, float vPad) {
         return captionFooterInline
                 ? captionTop + l.getLineBaseline(l.getLineCount() - 1) + footerDropPx
-                : bubbleRect.bottom - vPad * 0.4f;
+                : bubbleRect.bottom - FOOTER_OWN_ROW_BOTTOM_DP * density;
     }
 
     void drawFooter(Canvas canvas, float footerBaselineY, float footerRightX) {
