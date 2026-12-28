@@ -104,6 +104,7 @@ public class CallxApp extends Application implements Configuration.Provider {
         // Pay SimpleDateFormat/locale class-init off the main thread so the first list bind never hitches.
         new Thread(com.callx.app.utils.FastTime::prewarm, "FastTime-prewarm").start();
         com.callx.app.ui.NeonTheme.init(this);
+        final Runnable themeWarm = () -> {
         if (com.callx.app.ui.NeonTheme.ON) { com.callx.app.ui.NeonBackground.prewarm(this); com.callx.app.ui.NeonDrawables.prewarm(this); com.callx.app.ui.NeonCardDrawable.prewarm(this); com.callx.app.conversation.canvas.ForwardNeonView.prewarm(this); }   // v1193/v1194/v1195
         else {
             // v1213: default theme — bake the hot XML drawables' ConstantStates off-thread (chips, search, badges, placeholders).
@@ -148,6 +149,8 @@ public class CallxApp extends Application implements Configuration.Provider {
             iconWarm.setPriority(Thread.MIN_PRIORITY);
             iconWarm.start();
         }
+        };
+        runWhenUiNeeded(themeWarm);
         com.callx.app.debug.TabOpenPerfLog.mark("CallxApp.onCreate start");
         // v803: cheap static assign so deferred video-cache init can be triggered lazily by any caller.
         UnifiedVideoCacheManager.registerAppContext(this);
@@ -161,6 +164,7 @@ public class CallxApp extends Application implements Configuration.Provider {
 
         // v929: load the user's bubble colours off the main thread so the first chat bubble bind never
         // touches SharedPreferences (disk). ensureLoaded() is idempotent + thread-safe.
+        final Runnable chatWarm = () -> {
         new Thread(() -> {
             com.callx.app.utils.BubbleColorStore.ensureLoaded(this);
             // v930: custom colour saved -> build tick bitmaps now (off main), not at the first chat draw
@@ -175,6 +179,9 @@ public class CallxApp extends Application implements Configuration.Provider {
         final Thread inputWarm = new Thread(() -> com.callx.app.chat.ui.ChatInputPrewarm.run(this), "chat-input-prewarm");
         inputWarm.setPriority(Thread.MIN_PRIORITY + 1);
         inputWarm.start();
+        };
+        runWhenUiNeeded(chatWarm);
+
 
         // FIX (cold-start priority queue): marks process-start time so
         // AvatarBinderCore#prefetch can stagger its LOW-priority
@@ -459,6 +466,7 @@ public class CallxApp extends Application implements Configuration.Provider {
         // thread's class-init lock, so this thread must not be de-prioritised (priority inversion).
         // Both static initialisers are Context/Looper-free (LruCache, Resources.getSystem()), so
         // running them off-main is safe; every failure is swallowed (class then loads normally on main).
+        runWhenUiNeeded(() -> {
         new Thread(() -> {
             final ClassLoader cl = CallxApp.this.getClassLoader();
             final String[] init = {
@@ -493,12 +501,14 @@ public class CallxApp extends Application implements Configuration.Provider {
                 com.callx.app.conversation.canvas.MessageBubbleCanvasView.precomputeDeletedLayoutIfPossible(false);
             } catch (Throwable ignored) { }
         }, "chat-class-preload").start();
+        });
 
         // v843 CHATS-TAB cold start: same trick as the chat screen (v841/v842). Load/verify the
         // Chats-tab classes and warm the two plain SharedPreferences files ChatsFragment.onCreateView
         // reads on MAIN (chat_list_snapshot via ChatSnapshotCache, chat_list_settings pinned/archived),
         // so main never blocks on class verification or first-touch disk reads. Default priority on
         // purpose (class-init lock priority inversion, see v841 note). All failures swallowed.
+        runWhenUiNeeded(() -> {
         new Thread(() -> {
             final ClassLoader cl = CallxApp.this.getClassLoader();
             try {
@@ -539,6 +549,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             // so ChatsFragment.onCreateView's first paint does no disk read / JSON parse / ellipsize.
             com.callx.app.debug.TabOpenPerfLog.mark("chats class preload done");
         }, "chats-class-preload").start();
+        });
 
         // ── MAIN THREAD: sirf lightweight kaam ────────────────────────
 
@@ -642,7 +653,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             }
 
             // User photo URL Firebase listener
-            cacheMyPhotoUrl();
+            runWhenUiNeeded(this::cacheMyPhotoUrl);
 
             // ── E2E RE-KEY FIX: self-healing "🔒 Unable to decrypt message" ──
             // Listens for other devices telling us they lost their session
@@ -666,7 +677,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             // does real work when a groupmate is genuinely stuck.
 
             // Cache system: CacheManager, SyncWorker, StatusCacheManager
-            preloadChatsEarly();
+            runWhenUiNeeded(this::preloadChatsEarly);
 
             // v32 Unified Video Cache — replaces 4 separate caches (was 1150MB total)
             // Now: 500MB shared, partial caching (4MB/reel = ~125 reels), weighted quotas
@@ -690,6 +701,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             // (see UnifiedVideoCacheManager#ensureInit), so an early Reels/Status open is safe.
             final Runnable deferredInit = () -> {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                runWhenUiNeeded(() -> {
                 try { com.callx.app.cache.CameraProviderCache.warmUp(CallxApp.this); } catch (Throwable ignored) {}
                 try { com.callx.app.utils.ThumbHashPlaceholder.warmUpFromDisk(CallxApp.this); } catch (Throwable ignored) {}
                 // v1073: parse wallpaper prefs + sweep orphan baked files + warm the global wallpaper into Glide's memory cache
@@ -697,6 +709,7 @@ public class CallxApp extends Application implements Configuration.Provider {
                     final String gw = com.callx.app.utils.ChatWallpaperManager.get(CallxApp.this).prewarm();
                     com.callx.app.chat.ui.WallpaperApplier.preload(CallxApp.this, gw);
                 } catch (Throwable ignored) {}
+                });
                 initCacheSystem();
                 // ── moved blocks ──
                 try {
@@ -808,6 +821,32 @@ public class CallxApp extends Application implements Configuration.Provider {
     // above) — release builds stay quiet, debug builds get WorkManager's
     // own Logcat output for its schedule()/enqueue() calls above.
     /** Cold-start critical: warm the in-memory top-chats cache for the Chat List (cheap, background thread). */
+    /**
+     * v1586: UI warm-ups. Run at once on a normal launch; when the process was started in the
+     * background (push, worker) wait for the first Activity, so the notification gets the CPU.
+     */
+    private void runWhenUiNeeded(Runnable warm) {
+        android.app.ActivityManager.RunningAppProcessInfo info =
+                new android.app.ActivityManager.RunningAppProcessInfo();
+        android.app.ActivityManager.getMyMemoryState(info);
+        if (info.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+            warm.run();
+            return;
+        }
+        // Posted to main: safe from the deferred-init thread, and registration stays ordered.
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+            registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
+                private void go() { unregisterActivityLifecycleCallbacks(this); warm.run(); }
+                @Override public void onActivityCreated(android.app.Activity a, android.os.Bundle b) { go(); }
+                @Override public void onActivityStarted(android.app.Activity a) {}
+                @Override public void onActivityResumed(android.app.Activity a) {}
+                @Override public void onActivityPaused(android.app.Activity a) {}
+                @Override public void onActivityStopped(android.app.Activity a) {}
+                @Override public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
+                @Override public void onActivityDestroyed(android.app.Activity a) {}
+            }));
+    }
+
     private void preloadChatsEarly() {
         try {
             CacheManager.getInstance(this).preloadTopChats();
@@ -1005,7 +1044,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             // Start global status cache — ek baar Firebase read, pure app mein reuse
             if (FirebaseAuth.getInstance().getCurrentUser() != null) {
                 String uid = FirebaseUtils.getCurrentUid();
-                StatusCacheManager.getInstance(this).startListening(uid);
+                runWhenUiNeeded(() -> StatusCacheManager.getInstance(this).startListening(uid));
             }
 
             // WhatsApp-level approach: don't run a permanent foreground

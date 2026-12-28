@@ -28,6 +28,29 @@ public class NotificationReplyWorker extends Worker {
         super(context, params);
     }
 
+    /** Returns the E2E envelope, or null when no key could be set up. */
+    private String encrypt(boolean isGroup, String myUid, String partnerUid, String chatId, String text) {
+        try {
+            final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+            if (isGroup) {
+                com.callx.app.utils.GroupE2EManager g =
+                        com.callx.app.utils.GroupE2EManager.getInstance(getApplicationContext());
+                g.ensureGroupCrypto(chatId, myUid, rotated -> ready.countDown());
+                // Never encrypt with a key the members may not have (or a pre-rotation one).
+                if (!ready.await(8, java.util.concurrent.TimeUnit.SECONDS)) return null;
+                return g.encryptGroupMessage(text, chatId);
+            }
+            com.callx.app.utils.E2EEncryptionManager e =
+                    com.callx.app.utils.E2EEncryptionManager.getInstance(getApplicationContext());
+            e.ensureSession(myUid, partnerUid, ok -> ready.countDown());
+            ready.await(8, java.util.concurrent.TimeUnit.SECONDS);
+            return e.encrypt(text, partnerUid);
+        } catch (Exception ex) {
+            android.util.Log.w("NotificationReplyWorker", "encrypt failed: " + ex.getMessage());
+            return null;
+        }
+    }
+
     @NonNull
     @Override
     public Result doWork() {
@@ -46,12 +69,42 @@ public class NotificationReplyWorker extends Worker {
         try {
             AppDatabase db = AppDatabase.getInstance(getApplicationContext());
 
-            // Step 1: Firebase push key generate karo (offline bhi kaam karta hai)
-            DatabaseReference msgRef = isGroup
-                ? FirebaseUtils.getGroupMessagesRef(chatId).push()
-                : FirebaseUtils.getMessagesRef(chatId).push();
-            String msgKey = msgRef.getKey();
-            if (msgKey == null) return Result.retry();
+            // v1588: one message key per reply, kept across retries (no duplicate messages).
+            android.content.SharedPreferences pending = getApplicationContext()
+                    .getSharedPreferences("notif_reply_pending", Context.MODE_PRIVATE);
+            final String job = getId().toString();
+            final DatabaseReference parent = isGroup
+                ? FirebaseUtils.getGroupMessagesRef(chatId)
+                : FirebaseUtils.getMessagesRef(chatId);
+            String msgKey = pending.getString(job + ":key", null);
+            if (msgKey == null) {
+                msgKey = parent.push().getKey();
+                if (msgKey == null) return Result.retry();
+                pending.edit().putString(job + ":key", msgKey).apply();
+            }
+            final DatabaseReference msgRef = parent.child(msgKey);
+
+            // v1588: E2E, same as a send from the chat screen. The envelope is kept for retries.
+            String wire = pending.getString(job + ":wire", null);
+            if (wire == null) {
+                wire = encrypt(isGroup, myUid, partnerUid, chatId, text);
+                if (wire != null) {
+                    pending.edit().putString(job + ":wire", wire).apply();
+                } else if (getRunAttemptCount() < 3) {
+                    return Result.retry();
+                }
+                // Still no key after 3 tries: send as the chat screen does when encryption fails.
+            }
+            if (wire != null) {
+                if (isGroup) {
+                    com.callx.app.utils.GroupE2EManager.getInstance(getApplicationContext())
+                            .cacheOwnPlaintext(msgKey, text);
+                } else {
+                    com.callx.app.utils.E2EEncryptionManager.getInstance(getApplicationContext())
+                            .cacheOwnPlaintext(msgKey, text);
+                }
+            }
+            final String preview = wire != null ? "🔒 Message" : text;
 
             // Step 2: Room mein pending status ke saath save karo (offline-first)
             MessageEntity entity = new MessageEntity();
@@ -72,7 +125,7 @@ public class NotificationReplyWorker extends Worker {
             m.put("id",         msgKey);
             m.put("senderId",   myUid);
             m.put("senderName", myName);
-            m.put("text",       text);
+            m.put("text",       wire != null ? wire : text);
             m.put("type",       "text");
             m.put("timestamp",  entity.timestamp);
 
@@ -90,11 +143,12 @@ public class NotificationReplyWorker extends Worker {
             if (success[0]) {
                 // Room mein status update karo
                 db.messageDao().updateStatus(msgKey, "sent");
+                pending.edit().remove(job + ":key").remove(job + ":wire").apply();
 
                 if (isGroup) {
                     // Group meta update
                     Map<String, Object> meta = new HashMap<>();
-                    meta.put("lastMessage",     text);
+                    meta.put("lastMessage",     preview);
                     meta.put("lastSenderName",  myName);
                     meta.put("lastMessageAt",   entity.timestamp);
                     meta.put("unread/" + myUid, 0);
@@ -103,18 +157,18 @@ public class NotificationReplyWorker extends Worker {
 
                     // Fanout — baaki members ko notify karo
                     PushNotify.notifyGroupRich(chatId, myUid, myName, "",
-                        msgKey, "group_message", text, "");
+                        msgKey, "group_message", preview, "");
                 } else {
                     // 1-1 chat: last message + unread counters update
                     // v1144: one multi-path update (my row unread=0, partner row unread +1).
                     Map<String, Object> rowUpd = new HashMap<>(4);
-                    rowUpd.put("lastMessage",   text);
+                    rowUpd.put("lastMessage",   preview);
                     rowUpd.put("lastMessageAt", entity.timestamp);
                     FirebaseUtils.pushContactRows(myUid, partnerUid, rowUpd, true, true);
 
                     // Partner ko notify karo
                     PushNotify.notifyMessage(partnerUid, myUid, myName, chatId,
-                        msgKey, text, "message", "");
+                        msgKey, wire != null ? wire : text, "message", "");
                 }
                 return Result.success();
             } else {

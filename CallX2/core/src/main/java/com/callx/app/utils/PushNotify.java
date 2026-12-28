@@ -28,7 +28,7 @@ public class PushNotify {
                 }
                 payload.put("data", dataObj);
             }
-            postAsync(Constants.SERVER_URL + "/notify", payload);
+            postAuthed(Constants.SERVER_URL + "/notify", payload);
         } catch (Exception e) {
             Log.w("PushNotify", "send err: " + e.getMessage());
         }
@@ -49,7 +49,7 @@ public class PushNotify {
                     && text != null && !text.isEmpty()) {
                 body.put("callId", text);
             }
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyUser err: " + e.getMessage());
         }
@@ -88,7 +88,7 @@ public class PushNotify {
                 .put("messageId", messageId == null ? "" : messageId)
                 .put("mediaUrl",  mediaUrl  == null ? "" : mediaUrl)
                 .put("broadcast", isBroadcast);
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyMessage err: " + e.getMessage());
         }
@@ -170,7 +170,7 @@ public class PushNotify {
                 .put("fromPhoto", fromPhoto == null ? "" : fromPhoto)
                 .put("text",      text      == null ? "" : text)
                 .put("type",      "special_request");
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifySpecialRequest err: " + e.getMessage());
         }
@@ -185,7 +185,7 @@ public class PushNotify {
                 .put("fromUid",  fromUid  == null ? "" : fromUid)
                 .put("fromName", fromName == null ? "" : fromName)
                 .put("type",     "perma_block");
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyPermaBlock err: " + e.getMessage());
         }
@@ -200,7 +200,7 @@ public class PushNotify {
                 .put("fromUid",  fromUid  == null ? "" : fromUid)
                 .put("fromName", fromName == null ? "" : fromName)
                 .put("type",     "unblock_notify");
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyUnblock err: " + e.getMessage());
         }
@@ -319,7 +319,7 @@ public class PushNotify {
                 .put("callId",      callId      == null ? "" : callId)
                 .put("isVideo",     isVideo)
                 .put("type",        "missed_call");
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyMissedCall err: " + e.getMessage());
         }
@@ -422,7 +422,7 @@ public class PushNotify {
                   .put("text",     replyText != null ? replyText : "")
                   .put("chatId",   chatId    != null ? chatId    : "")
                   .put("type",     "status_reply");
-              postAsync(Constants.SERVER_URL + "/notify", body);
+              postAuthed(Constants.SERVER_URL + "/notify", body);
           } catch (Exception e) {
               Log.w("PushNotify", "notifyStatusReply err: " + e.getMessage());
           }
@@ -719,7 +719,7 @@ public class PushNotify {
                 .put("messageId",   messageId    == null ? "" : messageId)
                 .put("text",        "")
                 .put("force",       true); // bypass mute — sender always gets this
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyViewOnceViewed err: " + e.getMessage());
         }
@@ -759,9 +759,9 @@ public class PushNotify {
                 .put("chatId",    chatId      == null ? "" : chatId)
                 .put("messageId", messageId   == null ? "" : messageId)
                 .put("reaction",  reaction    == null ? "❤️" : reaction)
-                .put("text",      messageText == null ? "" : messageText)
+                .put("text",      "")   // v1589: E2E text stays on the phone; receiver reads its own copy
                 .put("type",      "message_reaction");
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyMessageReaction err: " + e.getMessage());
         }
@@ -801,9 +801,9 @@ public class PushNotify {
                 .put("groupName", groupName   == null ? "" : groupName)
                 .put("messageId", messageId   == null ? "" : messageId)
                 .put("reaction",  reaction    == null ? "❤️" : reaction)
-                .put("text",      messageText == null ? "" : messageText)
+                .put("text",      "")   // v1589: E2E text stays on the phone; receiver reads its own copy
                 .put("type",      "group_message_reaction");
-            postAsync(Constants.SERVER_URL + "/notify", body);
+            postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyGroupMessageReaction err: " + e.getMessage());
         }
@@ -811,12 +811,26 @@ public class PushNotify {
 
     // ── Internal ──────────────────────────────────────────────────────────
 
+    /** v1586: like postAsync, plus the Firebase ID token (cached by the SDK) for /notify. */
+    private static void postAuthed(String url, JSONObject body) {
+        com.google.firebase.auth.FirebaseUser user =
+                com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null) { postAsync(url, body); return; }
+        user.getIdToken(false).addOnCompleteListener(t -> post(url, body,
+                t.isSuccessful() && t.getResult() != null ? t.getResult().getToken() : null));
+    }
+
     private static void postAsync(String url, JSONObject body) {
-        Request req = new Request.Builder()
+        post(url, body, null);
+    }
+
+    private static void post(String url, JSONObject body, String idToken) {
+        Request.Builder rb = new Request.Builder()
             .url(url)
             .post(RequestBody.create(body.toString(),
-                MediaType.parse("application/json")))
-            .build();
+                MediaType.parse("application/json")));
+        if (idToken != null) rb.header("Authorization", "Bearer " + idToken);
+        Request req = rb.build();
         client.newCall(req).enqueue(new Callback() {
             @Override public void onFailure(Call call, java.io.IOException e) {
                 Log.w("PushNotify", "POST fail to " + url + ": " + e.getMessage());

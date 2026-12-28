@@ -131,7 +131,7 @@ public class ChatScheduledMessageWorker extends Worker {
         Fired f = fired[0];
         if (f != null) {
             if (isGroup) updateGroupAndNotify(chatId, f);
-            else updateContactsAndNotify(chatId, f.sm, f.preview);
+            else updateContactsAndNotify(chatId, f.sm, f.preview, f.msgId);
             cacheLocally(chatId, f.msgId, f.sm, f.timestamp);
         } else if (gone[0]) {
             try {
@@ -268,7 +268,7 @@ public class ChatScheduledMessageWorker extends Worker {
                 null, f.msgId, f.preview, f.sm.type != null ? f.sm.type : "text");
     }
 
-    private void updateContactsAndNotify(String chatId, ScheduledMessage sm, String previewText) {
+    private void updateContactsAndNotify(String chatId, ScheduledMessage sm, String previewText, String msgId) {
         if (sm.senderId == null || sm.partnerUid == null) return;
         long ts = System.currentTimeMillis();
 
@@ -279,7 +279,7 @@ public class ChatScheduledMessageWorker extends Worker {
         FirebaseUtils.pushContactRows(sm.senderId, sm.partnerUid, rowUpd, true);
 
         PushNotify.notifyMessage(sm.partnerUid, sm.senderId, sm.senderName,
-                chatId, null, previewText, "text", "");
+                chatId, msgId, previewText, "text", "");
     }
 
     /** Best-effort local Room insert + scheduled-row cleanup so the device

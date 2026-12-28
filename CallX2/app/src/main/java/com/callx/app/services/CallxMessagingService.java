@@ -70,10 +70,20 @@ public class CallxMessagingService extends FirebaseMessagingService {
     }
     @Override public void onMessageReceived(RemoteMessage msg) {
         Map<String, String> data = msg.getData();
+        final long receivedAt = android.os.SystemClock.elapsedRealtime();
+        try {
+            dispatchMessage(data);
+        } finally {
+            // v1589: seen in Chats tab menu -> "Chats Open Log" (times there are since process start).
+            com.callx.app.debug.TabOpenPerfLog.mark("push " + data.getOrDefault("type", "message")
+                    + ": handled in " + (android.os.SystemClock.elapsedRealtime() - receivedAt)
+                    + " ms, arrived after " + (System.currentTimeMillis() - msg.getSentTime()) + " ms");
+            // v1586: Notification Center log is written after the notification is posted.
+            logNotificationToPrefs(data);
+        }
+    }
 
-        // ── Log every notification to SharedPrefs for NotificationCenterActivity ──
-        logNotificationToPrefs(data);
-        // ─────────────────────────────────────────────────────────────────────────
+    private void dispatchMessage(Map<String, String> data) {
 
         // ── Reel notification system (v5) ──────────────────────────────
         // If payload contains reel_notif_type, delegate entirely to
@@ -827,11 +837,13 @@ public class CallxMessagingService extends FirebaseMessagingService {
                         .decrypt(rawTextEncrypted, fromUid,
                                 msgIdForDecrypt.isEmpty() ? null : msgIdForDecrypt)
                 : rawTextEncrypted;
+        // v1586: server drops "text" when the push would cross FCM's 4KB limit.
+        final boolean textOmitted = "1".equals(data.getOrDefault("textOmitted", "0"));
         // Feature 4: view once notification — blur text, block image preview
         final boolean isViewOnce = "1".equals(data.getOrDefault("viewOnce", "0"));
         final String text = isViewOnce
                 ? "🔒  View Once message"
-                : previewTextFor(type, rawText);
+                : previewTextFor(type, textOmitted ? "" : rawText);
         final String effectiveMediaUrl = isViewOnce ? null : mediaUrl; // block image preview
         long ls = 0L;
         try { ls = Long.parseLong(data.getOrDefault("fromLastSeen", "0")); }
@@ -855,8 +867,14 @@ public class CallxMessagingService extends FirebaseMessagingService {
         }
         final String msgId = extractedMsgIdFor1to1 != null ? extractedMsgIdFor1to1
                 : fromUid + "_" + System.currentTimeMillis();
-        saveMessageToDb(msgId, chatId, fromUid, fromName, rawText, type, mediaUrl,
-            data.getOrDefault("fileName", null), false);
+        // v1586: never store a placeholder; chat sync brings the real message.
+        final boolean placeholder = textOmitted || "🔒 Message".equals(rawText)
+                || (com.callx.app.utils.E2EEncryptionManager.isEncrypted(rawTextEncrypted)
+                    && rawText != null && rawText.startsWith("🔒"));
+        if (!placeholder) {
+            saveMessageToDb(msgId, chatId, fromUid, fromName, rawText, type, mediaUrl,
+                data.getOrDefault("fileName", null), false);
+        }
 
         // FIX [P2-3]: "Delivered" status — FCM notification hamare device pe pahuncha matlab
         // message deliver ho gaya. Sender ko ✓✓ (gray) dikhao, chahe chat khuli ho ya na ho.
@@ -865,7 +883,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
             final String currentUid = FirebaseAuth.getInstance().getCurrentUser() != null
                     ? FirebaseUtils.getCurrentUid() : "";
             if (!currentUid.isEmpty() && !currentUid.equals(fromUid)) {
-                Executors.newSingleThreadExecutor().execute(() -> {
+                tickExecutor.execute(() -> {
                     try {
                         // TICK FIX v19: atomic transaction instead of read-then-write —
                         // see MessageStatusSync for why (race with a concurrent "read"
@@ -900,54 +918,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
                 return;
             }
 
-            // Build history from FCM "history" JSON field
-            // Format: [{"t":"text","ts":1234567890,"me":false,"id":"msgId"}, ...]
-            // "me":true = message sent by the notification receiver
-            // "id" = the Firebase message id (see server's getHistoryJson) —
-            // lets us decrypt E2E entries through the idempotent, per-
-            // messageId cached path instead of a placeholder.
-            List<HistoryItem> hist = null;
-            final String histJson = data.getOrDefault("history", "");
-            if (!histJson.isEmpty()) {
-                try {
-                    org.json.JSONArray arr = new org.json.JSONArray(histJson);
-                    hist = new ArrayList<>();
-                    for (int i = 0; i < arr.length(); i++) {
-                        org.json.JSONObject o = arr.getJSONObject(i);
-                        String t    = o.optString("t", "");
-                        long   ts   = o.optLong("ts", System.currentTimeMillis() - (arr.length() - i) * 1000L);
-                        boolean me  = o.optBoolean("me", false);
-                        String histId = o.has("id") ? o.optString("id", null) : null;
-                        // E2EE FIX: decrypt through the idempotent, id-cached
-                        // path when the server gave us this item's real
-                        // message id — safe to call any number of times
-                        // across ChatActivity/ChatRepository/notifications
-                        // for the same message. Older servers that don't
-                        // send "id" yet fall back to a neutral placeholder
-                        // rather than leaking ciphertext or risking a
-                        // double-consume of the one-time ratchet key.
-                        if (com.callx.app.utils.E2EEncryptionManager.isEncrypted(t)) {
-                            if (histId != null) {
-                                if (me) {
-                                    String cachedOwn = com.callx.app.utils.E2EEncryptionManager
-                                            .getInstance(getApplicationContext()).takeOwnPlaintext(histId);
-                                    t = (cachedOwn != null) ? cachedOwn : "🔒 Sent message";
-                                } else {
-                                    t = com.callx.app.utils.E2EEncryptionManager
-                                            .getInstance(getApplicationContext())
-                                            .decrypt(t, fromUid, histId);
-                                }
-                            } else {
-                                t = me ? "🔒 Sent message" : "🔒 Message";
-                            }
-                        }
-                        if (!t.isEmpty()) hist.add(new HistoryItem(t, ts, me));
-                    }
-                    if (hist.isEmpty()) hist = null;
-                } catch (Exception ignored) {
-                    hist = null; // malformed JSON — skip history gracefully
-                }
-            }
+            // v1585: older messages are not shown any more, so "history" is not parsed or decrypted.
+            final List<HistoryItem> hist = null;
 
             // Direct build — no Firebase, no waiting
             final String myThumbUrl = data.getOrDefault("myThumb", "");
@@ -1048,58 +1020,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
             final String chatId, final String mediaUrl, final String text,
             final String type, final String subText, final int notifId,
             final boolean muted) {
-        if (chatId == null || chatId.isEmpty()) {
-            buildAndShow(fromUid, fromName, fromMobile, fromPhoto,
-                chatId, mediaUrl, text, type, subText, notifId, null, muted);
-            return;
-        }
-        Query q = FirebaseUtils.getMessagesRef(chatId)
-            .orderByChild("timestamp").limitToLast(5); // Fix 5: was limitToLast(1), now 5 for proper grouping
-        q.addListenerForSingleValueEvent(new ValueEventListener() {
-            @Override public void onDataChange(DataSnapshot snap) {
-                List<HistoryItem> hist = new ArrayList<>();
-                for (DataSnapshot c : snap.getChildren()) {
-                    String s   = String.valueOf(c.child("senderId").getValue());
-                    String t   = c.child("text").getValue() != null
-                                ? String.valueOf(c.child("text").getValue()) : "";
-                    String tp  = c.child("type").getValue() != null
-                                ? String.valueOf(c.child("type").getValue()) : "text";
-                    Long   ts  = c.child("timestamp").getValue() != null
-                                ? c.child("timestamp").getValue(Long.class)
-                                : System.currentTimeMillis();
-                    boolean fromMe = s != null && s.equals(myUid);
-                    // E2EE FIX: this history is read straight from Firebase,
-                    // same as the "current message" — for E2E text it's the
-                    // ratchet envelope, not plaintext. c.getKey() gives us
-                    // this message's real id, so we decrypt through the same
-                    // idempotent, id-cached path as everywhere else in the
-                    // app (see E2EEncryptionManager#decrypt(3-arg)).
-                    if (com.callx.app.utils.E2EEncryptionManager.isEncrypted(t)) {
-                        String histMsgId = c.getKey();
-                        if (fromMe) {
-                            String cachedOwn = com.callx.app.utils.E2EEncryptionManager
-                                    .getInstance(getApplicationContext()).takeOwnPlaintext(histMsgId);
-                            t = (cachedOwn != null) ? cachedOwn : "🔒 Sent message";
-                        } else {
-                            t = com.callx.app.utils.E2EEncryptionManager
-                                    .getInstance(getApplicationContext())
-                                    .decrypt(t, fromUid, histMsgId);
-                        }
-                    }
-                    if (t.isEmpty()) {
-                        t = previewTextFor(tp, "");
-                    }
-                    hist.add(new HistoryItem(t, ts, fromMe));
-                }
-                Collections.sort(hist, (a, b) -> Long.compare(a.ts, b.ts));
-                buildAndShow(fromUid, fromName, fromMobile, fromPhoto,
-                    chatId, mediaUrl, text, type, subText, notifId, hist, muted);
-            }
-            @Override public void onCancelled(DatabaseError e) {
-                buildAndShow(fromUid, fromName, fromMobile, fromPhoto,
-                    chatId, mediaUrl, text, type, subText, notifId, null, muted);
-            }
-        });
+        // v1585: no history read; only unread lines are shown.
+        buildAndShow(fromUid, fromName, fromMobile, fromPhoto,
+            chatId, mediaUrl, text, type, subText, notifId, null, muted);
     }
     private void buildAndShow(final String fromUid, final String fromName,
             final String fromMobile, final String fromPhoto, final String chatId,
@@ -1126,25 +1049,48 @@ public class CallxMessagingService extends FirebaseMessagingService {
             final String subText, final int notifId,
             @Nullable final List<HistoryItem> hist, final boolean muted,
             final String myThumbUrl, @Nullable final String msgId) {
-        // Avatar + (optional) attached image downloaded off-thread.
-        // Network-aware: 2G/no-network → skip avatar (instant notification).
-        bg.execute(() -> {
-            int net = getNetworkLevel();
-            Bitmap avatar   = null;
-            Bitmap myAvatar = null;
-            if (net >= 2) { // 3G, 4G, 5G, WiFi
-                avatar   = circle(downloadBitmap(fromPhoto, 100, 100));  // sender
-                myAvatar = loadMyAvatar(myThumbUrl);                      // receiver (me)
-            }
-            boolean isImage = "image".equals(type)
-                && mediaUrl != null && !mediaUrl.isEmpty();
-            // Image preview: only on WiFi/4G/5G (net==3), skip on 3G and below
-            Bitmap picture = (isImage && net == 3)
-                ? downloadBitmap(mediaUrl, 400, 300) : null;
+        // v1585: post at once with whatever is already cached, then update when downloads finish.
+        final String lineId = msgId != null && !msgId.isEmpty() ? msgId : "local_" + System.nanoTime();
+        // v1586: wait for the first post, so it is on screen before onMessageReceived returns.
+        final java.util.concurrent.Future<?> firstPost = notifExecutor.submit(() -> {
+            final Bitmap avatar   = avatarBitmap(fromPhoto,  false);
+            final Bitmap myAvatar = avatarBitmap(myThumbUrl, false);
             postRichNotification(fromUid, fromName, fromMobile, fromPhoto,
                 chatId, mediaUrl, text, type, subText, notifId, hist,
-                avatar, myAvatar, picture, muted, msgId);
+                avatar, myAvatar, null, muted, lineId);
+
+            final int net = getNetworkLevel();
+            final boolean needAvatar = net >= 2 && ((avatar == null && fromPhoto != null && !fromPhoto.isEmpty())
+                    || (myAvatar == null && myThumbUrl != null && !myThumbUrl.isEmpty()));
+            final boolean needPhoto = "image".equals(type) && mediaUrl != null && !mediaUrl.isEmpty()
+                    && net == 3 && !isMeteredNetwork();
+            if (!needAvatar && !needPhoto) return;
+            bg.execute(() -> {
+                final Bitmap a = avatar != null ? avatar : avatarBitmap(fromPhoto, net >= 2);
+                final Bitmap mine = myAvatar != null ? myAvatar : avatarBitmap(myThumbUrl, net >= 2);
+                final Bitmap picture = needPhoto ? downloadBitmap(mediaUrl, 400, 300) : null;
+                if (a == avatar && mine == myAvatar && picture == null) return;   // nothing new
+                notifExecutor.execute(() -> {
+                    boolean pending = false;   // false once that line was read / replied / swiped
+                    for (NotificationCompat.MessagingStyle.Message m : unreadMessages(notifId)) {
+                        if (lineId.equals(m.getExtras().getString(EXTRA_UNREAD_MSG_ID))) pending = true;
+                    }
+                    if (!pending) return;
+                    postRichNotification(fromUid, fromName, fromMobile, fromPhoto,
+                        chatId, mediaUrl, text, type, subText, notifId, hist,
+                        a, mine, picture, muted, lineId);
+                });
+            });
         });
+        // Old-server fallback reaches here on the main thread: never block that one.
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return;
+        try {
+            firstPost.get(8, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            android.util.Log.w("CallxFCM", "notification post failed: " + e);
+        }
     }
     private void postRichNotification(String fromUid, String fromName, String fromMobile,
             String fromPhoto, String chatId, String mediaUrl, String text,
@@ -1222,52 +1168,36 @@ public class CallxMessagingService extends FirebaseMessagingService {
                 .setSemanticAction(
                     NotificationCompat.Action.SEMANTIC_ACTION_MUTE)
                 .build();
-        // Action: Block
-        PendingIntent blockPi = PendingIntent.getBroadcast(this, notifId * 10 + 4,
-            buildActionIntent(Constants.ACTION_BLOCK, fromUid, fromName,
-                fromPhoto, chatId, notifId),
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        NotificationCompat.Action blockAction =
-            new NotificationCompat.Action.Builder(
-                    R.drawable.ic_message_notification, "Block", blockPi)
-                .build();
-        // Action: Small Window — floating overlay quick launch from notification
-        PendingIntent smallWindowPi = PendingIntent.getBroadcast(this, notifId * 10 + 7,
-            buildActionIntent(Constants.ACTION_OPEN_SMALL_WINDOW, fromUid, fromName,
-                fromPhoto, chatId, notifId),
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        NotificationCompat.Action smallWindowAction =
-            new NotificationCompat.Action.Builder(
-                    R.drawable.ic_message_notification, "🪟 Small Window", smallWindowPi)
-                .setShowsUserInterface(false)
-                .build();
-        // MessagingStyle — expands to last 3 messages + current message (Feature 7)
-        // NOTE: FCM can arrive before Firebase DB write propagates, so the
-        // current `text` from the payload is always appended last to guarantee
-        // the latest message is what the user sees in the collapsed notification.
-        NotificationCompat.MessagingStyle style =
-            new NotificationCompat.MessagingStyle(me)
-                .setConversationTitle(fromName);
-        if (hist != null && !hist.isEmpty()) {
-            // Fix 3: Dedup — server limitToLast(5) history mein current message bhi hota hai.
-            // Text match weak hai (same text 2 msgs ho sakti hai). Better: last item skip karo
-            // agar uska timestamp current msg ke closest hai (within 3s window) aur text same ho.
-            int skipIdx = -1;
-            for (int i = hist.size() - 1; i >= 0; i--) {
-                HistoryItem h = hist.get(i);
-                if (h.text.equals(text) && Math.abs(System.currentTimeMillis() - h.ts) < 3000L) {
-                    skipIdx = i;
-                    break;
-                }
-            }
-            for (int i = 0; i < hist.size(); i++) {
-                if (i == skipIdx) continue;
-                HistoryItem h = hist.get(i);
-                style.addMessage(h.text, h.ts, h.fromMe ? me : sender);
-            }
+        // v1584: only unread messages. Carry over the lines still showing in this chat's
+        // notification (gone after reply / mark read / swipe), then add the new one.
+        NotificationCompat.MessagingStyle style = new NotificationCompat.MessagingStyle(me);
+        final List<NotificationCompat.MessagingStyle.Message> lines = new ArrayList<>(unreadMessages(notifId));
+        int at = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (msgId != null && msgId.equals(lines.get(i).getExtras().getString(EXTRA_UNREAD_MSG_ID))) at = i;
         }
-        // Always add the just-arrived message at the end (latest = most visible)
-        style.addMessage(text, System.currentTimeMillis(), sender);
+        if (at < 0) {
+            NotificationCompat.MessagingStyle.Message latest =
+                    new NotificationCompat.MessagingStyle.Message(text, System.currentTimeMillis(), sender);
+            latest.getExtras().putString(EXTRA_UNREAD_MSG_ID, msgId != null ? msgId : "");
+            lines.add(latest);
+            at = lines.size() - 1;
+        }
+        if (picture != null) {
+            android.net.Uri preview = previewUri(picture, notifId, msgId);
+            if (preview != null) lines.get(at).setData("image/jpeg", preview);
+        }
+        while (lines.size() > NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES) lines.remove(0);
+        for (NotificationCompat.MessagingStyle.Message old : lines) {
+            // Re-wrap with the current Person so lines posted before the avatar loaded get it too.
+            NotificationCompat.MessagingStyle.Message line =
+                    new NotificationCompat.MessagingStyle.Message(old.getText(), old.getTimestamp(), sender);
+            line.getExtras().putAll(old.getExtras());
+            if (old.getDataUri() != null) line.setData(old.getDataMimeType(), old.getDataUri());
+            style.addMessage(line);
+        }
+        unreadCache.put(notifId, lines);
+        postedAt.put(notifId, android.os.SystemClock.elapsedRealtime());
         // Channel — muted to silent channel, baki messages channel
         String channel = muted ? Constants.CHANNEL_MUTED : Constants.CHANNEL_MESSAGES;
         // Lock-screen-safe public version (no preview / no image)
@@ -1282,7 +1212,6 @@ public class CallxMessagingService extends FirebaseMessagingService {
             .setSmallIcon(smallIconFor(type))
             .setContentTitle(fromName)
             .setContentText(text)
-            .setSubText(subText)
             .setShortcutId("chat_" + (chatId == null ? "" : chatId))
             .setStyle(style)
             .setPriority(muted ? NotificationCompat.PRIORITY_LOW
@@ -1295,8 +1224,6 @@ public class CallxMessagingService extends FirebaseMessagingService {
             .addAction(replyAction)
             .addAction(markReadAction)
             .addAction(muteAction)
-            .addAction(blockAction)
-            .addAction(smallWindowAction)
             .setGroup(Constants.GROUP_KEY_MESSAGES)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicB.build());
@@ -1308,17 +1235,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
             b.setOnlyAlertOnce(true);
         }
         if (avatar != null) b.setLargeIcon(avatar);
-        // Image message → BigPictureStyle (only when unlocked)
-        if (picture != null) {
-            NotificationCompat.BigPictureStyle bp =
-                new NotificationCompat.BigPictureStyle()
-                    .bigPicture(picture)
-                    .setBigContentTitle(fromName)
-                    .setSummaryText(subText);
-            if (avatar != null) bp.bigLargeIcon((Bitmap) null);
-            b.setStyle(bp);
-            b.setContentText(text);
-        }
+        if (subText != null && subText.startsWith("📢")) b.setSubText("📢 Broadcast");
+        // v1584: Android 11+ shows the conversation layout only if this shortcut exists.
+        publishChatShortcut(chatId, fromName, sender, avatar, open);
         NotificationManager nm = (NotificationManager)
             getSystemService(Context.NOTIFICATION_SERVICE);
         nm.notify(notifId, b.build());
@@ -1492,6 +1411,128 @@ public class CallxMessagingService extends FirebaseMessagingService {
         if (myThumbUrl == null || myThumbUrl.isEmpty()) return null;
         return circle(downloadBitmap(myThumbUrl, 100, 100));
     }
+    // ----- v1584: conversation notification helpers -----
+    private static final String EXTRA_UNREAD_MSG_ID = "callx_msg_id";
+
+    // One thread for building 1:1 notifications (no lost lines), one for delivered ticks.
+    private static final ExecutorService notifExecutor = Executors.newSingleThreadExecutor();
+    private static final ExecutorService tickExecutor  = Executors.newSingleThreadExecutor();
+    private static final Map<Integer, List<NotificationCompat.MessagingStyle.Message>> unreadCache =
+            new ConcurrentHashMap<>();
+    private static final Map<Integer, Long> postedAt = new ConcurrentHashMap<>();
+    private static final long MEMBERS_TTL_MS = 5 * 60 * 1000L;
+    private static final Map<String, CachedMembers> memberCache = new ConcurrentHashMap<>();
+    private interface MembersAck { void accept(java.util.Set<String> members); }
+    private static final class CachedMembers {
+        final java.util.Set<String> uids;
+        final long at = android.os.SystemClock.elapsedRealtime();
+        CachedMembers(java.util.Set<String> uids) { this.uids = uids; }
+    }
+    private static final long POST_SETTLE_MS = 1500L;   // notify() shows up in the active list with a delay
+
+    @Nullable private Notification activeNotification(int notifId) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            for (StatusBarNotification sbn : nm.getActiveNotifications()) {
+                if (sbn.getId() == notifId) return sbn.getNotification();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private boolean justPosted(int notifId) {
+        Long at = postedAt.get(notifId);
+        return at != null && android.os.SystemClock.elapsedRealtime() - at < POST_SETTLE_MS;
+    }
+
+    /** Unread lines of this chat: from memory, or from the shade after a process restart. */
+    private List<NotificationCompat.MessagingStyle.Message> unreadMessages(int notifId) {
+        Notification active = activeNotification(notifId);
+        if (active == null && !justPosted(notifId)) {   // read / replied / swiped
+            unreadCache.remove(notifId);
+            return new ArrayList<>();
+        }
+        List<NotificationCompat.MessagingStyle.Message> cached = unreadCache.get(notifId);
+        if (cached != null) return cached;
+        List<NotificationCompat.MessagingStyle.Message> out = new ArrayList<>();
+        NotificationCompat.MessagingStyle old = active == null ? null
+                : NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(active);
+        if (old != null) {
+            for (NotificationCompat.MessagingStyle.Message m : old.getMessages()) {
+                if (m.getExtras().containsKey(EXTRA_UNREAD_MSG_ID)) out.add(m);
+            }
+        }
+        return out;
+    }
+
+    /** Circular avatar from Glide's disk cache; downloads only when allowed and not cached yet. */
+    @Nullable private Bitmap avatarBitmap(@Nullable String url, boolean allowNetwork) {
+        if (url == null || url.isEmpty()) return null;
+        com.bumptech.glide.request.FutureTarget<Bitmap> target = null;
+        try {
+            target = com.bumptech.glide.Glide.with(getApplicationContext())
+                    .asBitmap()
+                    .load(url)
+                    .diskCacheStrategy(com.bumptech.glide.load.engine.DiskCacheStrategy.ALL)
+                    .onlyRetrieveFromCache(!allowNetwork)
+                    .disallowHardwareConfig()
+                    .override(144, 144)
+                    .centerCrop()
+                    .submit();
+            return circle(target.get(6, java.util.concurrent.TimeUnit.SECONDS)); // circle() copies
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (target != null) com.bumptech.glide.Glide.with(getApplicationContext()).clear(target);
+        }
+    }
+
+    private boolean isMeteredNetwork() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        return cm == null || cm.isActiveNetworkMetered();
+    }
+
+    /** Writes the preview to cache and returns a content URI the notification shade can read. */
+    @Nullable private android.net.Uri previewUri(Bitmap picture, int notifId, @Nullable String msgId) {
+        try {
+            java.io.File dir = new java.io.File(getCacheDir(), "notif_preview");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            java.io.File[] old = dir.listFiles();
+            if (old != null) {
+                long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+                for (java.io.File f : old) if (f.lastModified() < cutoff) f.delete();
+            }
+            java.io.File file = new java.io.File(dir, notifId + "_" + String.valueOf(msgId).hashCode() + ".jpg");
+            try (java.io.FileOutputStream os = new java.io.FileOutputStream(file)) {
+                picture.compress(Bitmap.CompressFormat.JPEG, 80, os);
+            }
+            android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                    this, "com.callx.app.fileprovider", file);
+            grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            return uri;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void publishChatShortcut(@Nullable String chatId, String name, Person person,
+            @Nullable Bitmap avatar, Intent open) {
+        if (chatId == null || chatId.isEmpty()) return;
+        try {
+            String label = name == null || name.isEmpty() ? "CallX" : name;
+            Intent intent = new Intent(open).setAction(Intent.ACTION_VIEW);
+            intent.removeExtra("notif_msg_id");
+            androidx.core.content.pm.ShortcutInfoCompat.Builder sc =
+                    new androidx.core.content.pm.ShortcutInfoCompat.Builder(this, "chat_" + chatId)
+                            .setShortLabel(label)
+                            .setLongLived(true)
+                            .setPerson(person)
+                            .setIntent(intent);
+            if (avatar != null) sc.setIcon(IconCompat.createWithBitmap(avatar));
+            androidx.core.content.pm.ShortcutManagerCompat.pushDynamicShortcut(this, sc.build());
+        } catch (Exception ignored) {}
+    }
+
     // ----- Feature 5/10: bitmap → circular crop (WhatsApp style) -----
     @Nullable private static Bitmap circle(@Nullable Bitmap src) {
         if (src == null) return null;
@@ -1538,6 +1579,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
 
     private void showTypingNotification(String fromUid, String fromName,
                                         String chatId, int notifId, String subText) {
+        if (!unreadMessages(notifId).isEmpty()) return;   // v1584: keep the unread lines
         Intent open = new Intent(this, ChatActivity.class);
         open.putExtra("partnerUid", fromUid);
         open.putExtra("partnerName", fromName);
@@ -1646,16 +1688,20 @@ public class CallxMessagingService extends FirebaseMessagingService {
         final String rawText    = data.getOrDefault("text", "Naya message");
         final String type       = data.getOrDefault("type", "group_message");
         final boolean serverMuted = "1".equals(data.getOrDefault("muted", "0"));
-        final String text = previewTextFor(messageTypeFromGroupType(type), rawText);
+        final String text = previewTextFor(messageTypeFromGroupType(type),
+                "1".equals(data.getOrDefault("textOmitted", "0")) ? "" : rawText);
 
         // ── Real-time DB insert: save group message to Room DB immediately ────
         final String extractedGrpMsgId = extractMsgId(data);
         final String grpMsgId = extractedGrpMsgId != null ? extractedGrpMsgId
                 : fromUid + "_" + System.currentTimeMillis();
-        saveMessageToDb(grpMsgId, groupId, fromUid, fromName,
-            rawText, messageTypeFromGroupType(type),
-            data.getOrDefault("mediaUrl", ""),
-            data.getOrDefault("fileName", null), true);
+        // v1587: never store a placeholder; chat sync brings the real message.
+        if (!"🔒 Message".equals(rawText) && !"1".equals(data.getOrDefault("textOmitted", "0"))) {
+            saveMessageToDb(grpMsgId, groupId, fromUid, fromName,
+                rawText, messageTypeFromGroupType(type),
+                data.getOrDefault("mediaUrl", ""),
+                data.getOrDefault("fileName", null), true);
+        }
 
         // ── @Mention detection ───────────────────────────────────────────────
         // Check FCM flag first; fall back to scanning text for "@name" / "@everyone"
@@ -1708,8 +1754,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
         // Logged out → just show simple
         if (FirebaseAuth.getInstance().getCurrentUser() == null) {
             buildAndShowGroup(groupId, groupName, groupIcon, fromUid, fromName,
-                fromPhoto, mediaUrl, text, type, subText, notifId, null,
-                serverMuted, isMention, isPriority);
+                fromPhoto, mediaUrl, text, type, subText, notifId,
+                serverMuted, isMention, isPriority, grpMsgId);
             return;
         }
         final String myUid = FirebaseUtils.getCurrentUid();
@@ -1726,21 +1772,33 @@ public class CallxMessagingService extends FirebaseMessagingService {
         // silently kabhi nahi milta. ackDelivered() (readBy nahi, sirf
         // deliveredBy — push receive = delivered, na ki read) fixes that.
         if (grpMsgId != null && !grpMsgId.isEmpty() && !groupId.isEmpty()) {
-            Executors.newSingleThreadExecutor().execute(() -> {
+            tickExecutor.execute(() -> {
                 try {
                     final com.google.firebase.database.DatabaseReference groupMessagesRef =
                             FirebaseUtils.getGroupMessagesRef(groupId);
+                    final MembersAck ack = members -> {
+                        java.util.Set<String> others = new java.util.HashSet<>(members);
+                        others.remove(fromUid);
+                        com.callx.app.utils.GroupMessageStatusSync.ackDelivered(
+                                groupMessagesRef, grpMsgId, myUid, fromUid, others, groupId);
+                    };
+                    // v1589: the member list is read at most once in 5 minutes per group.
+                    final CachedMembers hit = memberCache.get(groupId);
+                    if (hit != null && android.os.SystemClock.elapsedRealtime() - hit.at < MEMBERS_TTL_MS
+                            && hit.uids.contains(fromUid) && hit.uids.contains(myUid)) {
+                        ack.accept(hit.uids);
+                        return;
+                    }
                     FirebaseUtils.getGroupMembersRef(groupId)
                             .addListenerForSingleValueEvent(new ValueEventListener() {
                                 @Override
                                 public void onDataChange(@androidx.annotation.NonNull DataSnapshot snap) {
-                                    java.util.Set<String> others = new java.util.HashSet<>();
+                                    java.util.Set<String> all = new java.util.HashSet<>();
                                     for (DataSnapshot c : snap.getChildren()) {
-                                        String uid = c.getKey();
-                                        if (uid != null && !uid.equals(fromUid)) others.add(uid);
+                                        if (c.getKey() != null) all.add(c.getKey());
                                     }
-                                    com.callx.app.utils.GroupMessageStatusSync.ackDelivered(
-                                            groupMessagesRef, grpMsgId, myUid, fromUid, others, groupId);
+                                    memberCache.put(groupId, new CachedMembers(all));
+                                    ack.accept(all);
                                 }
 
                                 @Override
@@ -1753,127 +1811,74 @@ public class CallxMessagingService extends FirebaseMessagingService {
         // Fix 2: Firebase mute listener hata diya — server already "muted" flag bhejta hai.
         // Killed state mein addListenerForSingleValueEvent unreliable hai — server flag use karo.
         // Fix 7: Server ab history bhi bhejta hai (same as 1-1) — parse karo
-        List<GroupHistoryItem> serverHist = null;
-        final String histJson = data.getOrDefault("history", "");
-        if (!histJson.isEmpty()) {
-            try {
-                org.json.JSONArray arr = new org.json.JSONArray(histJson);
-                serverHist = new ArrayList<>();
-                final String myUidFinal = myUid;
-                for (int i = 0; i < arr.length(); i++) {
-                    org.json.JSONObject o = arr.getJSONObject(i);
-                    String ht  = o.optString("t", "");
-                    long   hts = o.optLong("ts",
-                        System.currentTimeMillis() - (arr.length() - i) * 1000L);
-                    boolean hme = o.optBoolean("me", false);
-                    if (!ht.isEmpty()) serverHist.add(new GroupHistoryItem(
-                        ht, hts, hme,
-                        hme ? "You" : fromName,
-                        hme ? myUidFinal : fromUid));
-                }
-                if (serverHist.isEmpty()) serverHist = null;
-            } catch (Exception ignored) {
-                serverHist = null;
-            }
-        }
-
-        if (serverHist != null) {
-            // Fix 7: History server se mili — direct build, zero Firebase
-            buildAndShowGroup(groupId, groupName, groupIcon, fromUid, fromName,
-                fromPhoto, mediaUrl, text, type, subText, notifId, serverHist,
-                serverMuted, isMention, isPriority);
-        } else {
-            // Fallback: server history nahi aayi (old server) — Firebase se fetch karo
-            loadGroupHistoryAndBuild(myUid, groupId, groupName, groupIcon,
-                fromUid, fromName, fromPhoto, mediaUrl, text, type, subText,
-                notifId, serverMuted, isMention, isPriority);
-        }
+        // v1587: only unread lines are shown (like 1:1) — no history parse or Firebase query.
+        buildAndShowGroup(groupId, groupName, groupIcon, fromUid, fromName,
+            fromPhoto, mediaUrl, text, type, subText, notifId,
+            serverMuted, isMention, isPriority, grpMsgId);
     }
-    // group_message → message; image/video/audio/file/pdf passthrough
     private static String messageTypeFromGroupType(String t) {
         if (t == null || "group_message".equals(t)) return "text";
         return t;
-    }
-    private void loadGroupHistoryAndBuild(final String myUid, final String groupId,
-            final String groupName, final String groupIcon, final String fromUid,
-            final String fromName, final String fromPhoto, final String mediaUrl,
-            final String text, final String type, final String subText,
-            final int notifId, final boolean muted,
-            final boolean isMention, final boolean isPriority) {
-        Query q = FirebaseUtils.getGroupMessagesRef(groupId)
-            .orderByChild("timestamp").limitToLast(3);
-        q.addListenerForSingleValueEvent(new ValueEventListener() {
-            @Override public void onDataChange(DataSnapshot snap) {
-                List<GroupHistoryItem> hist = new ArrayList<>();
-                for (DataSnapshot c : snap.getChildren()) {
-                    String s   = c.child("senderId").getValue() != null
-                                ? String.valueOf(c.child("senderId").getValue()) : "";
-                    String sn  = c.child("senderName").getValue() != null
-                                ? String.valueOf(c.child("senderName").getValue()) : "Member";
-                    String t   = c.child("text").getValue() != null
-                                ? String.valueOf(c.child("text").getValue()) : "";
-                    String tp  = c.child("type").getValue() != null
-                                ? String.valueOf(c.child("type").getValue()) : "text";
-                    Long   ts  = c.child("timestamp").getValue() != null
-                                ? c.child("timestamp").getValue(Long.class)
-                                : System.currentTimeMillis();
-                    if (t.isEmpty()) t = previewTextFor(tp, "");
-                    boolean fromMe = s.equals(myUid);
-                    hist.add(new GroupHistoryItem(t, ts, fromMe, sn, s));
-                }
-                Collections.sort(hist, (a, b) -> Long.compare(a.ts, b.ts));
-                buildAndShowGroup(groupId, groupName, groupIcon, fromUid, fromName,
-                    fromPhoto, mediaUrl, text, type, subText, notifId, hist, muted,
-                    isMention, isPriority);
-            }
-            @Override public void onCancelled(DatabaseError e) {
-                buildAndShowGroup(groupId, groupName, groupIcon, fromUid, fromName,
-                    fromPhoto, mediaUrl, text, type, subText, notifId, null, muted,
-                    isMention, isPriority);
-            }
-        });
     }
     private void buildAndShowGroup(final String groupId, final String groupName,
             final String groupIcon, final String fromUid, final String fromName,
             final String fromPhoto, final String mediaUrl, final String text,
             final String type, final String subText, final int notifId,
-            @Nullable final List<GroupHistoryItem> hist, final boolean muted,
-            final boolean isMention, final boolean isPriority) {
-        // Network-aware: 2G/no-network → skip avatars (instant notification).
-        // myAvatar removed — not worth extra HTTP call.
-        bg.execute(() -> {
-            int net = getNetworkLevel();
-            Bitmap senderAvatar = null;
-            Bitmap groupAvatar  = null;
-            if (net >= 2) { // 3G, 4G, 5G, WiFi
-                senderAvatar = circle(downloadBitmap(fromPhoto, 100, 100));
-                groupAvatar  = circle(downloadBitmap(groupIcon, 100, 100));
-            }
-            boolean isImage = "image".equals(type)
+            final boolean muted, final boolean isMention, final boolean isPriority,
+            final String lineId) {
+        // v1587: post at once with cached avatars, then update when downloads finish.
+        final boolean isImage = "image".equals(messageTypeFromGroupType(type))
                 && mediaUrl != null && !mediaUrl.isEmpty();
-            // Image preview: only on WiFi/4G/5G (net==3)
-            Bitmap picture = (isImage && net == 3)
-                ? downloadBitmap(mediaUrl, 400, 300) : null;
-            postRichGroupNotification(groupId, groupName, fromUid, fromName,
-                fromPhoto, mediaUrl, text, type, subText, notifId, hist,
-                senderAvatar, null, groupAvatar, picture, muted,
-                isMention, isPriority);
+        final java.util.concurrent.Future<?> firstPost = notifExecutor.submit(() -> {
+            final Bitmap sender = avatarBitmap(fromPhoto, false);
+            final Bitmap icon   = avatarBitmap(groupIcon, false);
+            postRichGroupNotification(groupId, groupName, fromUid, fromName, fromPhoto,
+                text, subText, notifId, sender, icon, null, muted,
+                isMention, isPriority, lineId, false);
+
+            final int net = getNetworkLevel();
+            final boolean needAvatar = net >= 2 && ((sender == null && !fromPhoto.isEmpty())
+                    || (icon == null && !groupIcon.isEmpty()));
+            final boolean needPhoto = isImage && net == 3 && !isMeteredNetwork();
+            if (!needAvatar && !needPhoto) return;
+            bg.execute(() -> {
+                final Bitmap a = sender != null ? sender : avatarBitmap(fromPhoto, net >= 2);
+                final Bitmap g = icon != null ? icon : avatarBitmap(groupIcon, net >= 2);
+                final Bitmap picture = needPhoto ? downloadBitmap(mediaUrl, 400, 300) : null;
+                if (a == sender && g == icon && picture == null) return;   // nothing new
+                notifExecutor.execute(() -> {
+                    boolean pending = false;   // false once read / replied / swiped
+                    for (NotificationCompat.MessagingStyle.Message m : unreadMessages(notifId)) {
+                        if (lineId.equals(m.getExtras().getString(EXTRA_UNREAD_MSG_ID))) pending = true;
+                    }
+                    if (!pending) return;
+                    postRichGroupNotification(groupId, groupName, fromUid, fromName, fromPhoto,
+                        text, subText, notifId, a, g, picture, muted,
+                        isMention, isPriority, lineId, true);
+                });
+            });
         });
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return;
+        try {
+            firstPost.get(8, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            android.util.Log.w("CallxFCM", "group notification post failed: " + e);
+        }
     }
     private void postRichGroupNotification(String groupId, String groupName,
-            String fromUid, String fromName, String fromPhoto, String mediaUrl,
-            String text, String type, String subText, int notifId,
-            @Nullable List<GroupHistoryItem> hist,
-            @Nullable Bitmap senderAvatar, @Nullable Bitmap myAvatar,
-            @Nullable Bitmap groupAvatar, @Nullable Bitmap picture, boolean muted,
-            boolean isMention, boolean isPriority) {
+            String fromUid, String fromName, String fromPhoto,
+            String text, String subText, int notifId,
+            @Nullable Bitmap senderAvatar, @Nullable Bitmap groupAvatar,
+            @Nullable Bitmap picture, boolean muted,
+            boolean isMention, boolean isPriority, String lineId, boolean isUpdate) {
         // Sender Person (with circular avatar)
         Person.Builder sb = new Person.Builder().setName(fromName).setKey(fromUid);
         if (senderAvatar != null) sb.setIcon(IconCompat.createWithBitmap(senderAvatar));
         Person sender = sb.build();
         // Me Person (with my own avatar — inline reply right side me dikhega)
         Person.Builder meB = new Person.Builder().setName("You").setKey("me");
-        if (myAvatar != null) meB.setIcon(IconCompat.createWithBitmap(myAvatar));
         Person me = meB.build();
         // Fix 1: TaskStackBuilder — killed state mein proper back stack ke saath launch
         // FLAG_ACTIVITY_NEW_TASK alone se back press pe crash hota tha (no back stack).
@@ -1932,48 +1937,39 @@ public class CallxMessagingService extends FirebaseMessagingService {
                     NotificationCompat.Action.SEMANTIC_ACTION_MUTE)
                 .build();
 
-        // MessagingStyle — last 3 messages + current message, isGroupConversation = true
-        // NOTE: current `text` from FCM payload is always appended last so the
-        // latest message is always visible even if DB write hasn't propagated yet.
+        // v1587: unread lines only; each line keeps its own sender.
         NotificationCompat.MessagingStyle style =
             new NotificationCompat.MessagingStyle(me)
                 .setConversationTitle(groupName)
                 .setGroupConversation(true);
-        if (hist != null && !hist.isEmpty()) {
-            // Sender Person ko reuse karne ke liye uid → Person map maintain karo
-            Map<String, Person> personCache = new HashMap<>();
-            personCache.put(fromUid, sender);
-            personCache.put("me",    me);
-            // Fix 3: Dedup — server history mein current message bhi hota hai (limitToLast).
-            // Last item skip karo agar text match kare aur timestamp recent ho (3s window).
-            int grpSkipIdx = -1;
-            for (int i = hist.size() - 1; i >= 0; i--) {
-                GroupHistoryItem gh = hist.get(i);
-                if (gh.text.equals(text) && Math.abs(System.currentTimeMillis() - gh.ts) < 3000L) {
-                    grpSkipIdx = i;
-                    break;
-                }
-            }
-            for (int i = 0; i < hist.size(); i++) {
-                if (i == grpSkipIdx) continue;
-                GroupHistoryItem h = hist.get(i);
-                Person p;
-                if (h.fromMe) {
-                    p = me;
-                } else if (personCache.containsKey(h.senderUid)) {
-                    p = personCache.get(h.senderUid);
-                } else {
-                    p = new Person.Builder()
-                        .setName(h.senderName == null ? "Member" : h.senderName)
-                        .setKey(h.senderUid)
-                        .build();
-                    personCache.put(h.senderUid, p);
-                }
-                style.addMessage(h.text, h.ts, p);
-            }
+        final List<NotificationCompat.MessagingStyle.Message> lines =
+                new ArrayList<>(unreadMessages(notifId));
+        int at = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (lineId.equals(lines.get(i).getExtras().getString(EXTRA_UNREAD_MSG_ID))) at = i;
         }
-        // Always add the just-arrived message last (latest = most visible)
-        style.addMessage(text, System.currentTimeMillis(), sender);
+        if (at < 0) {
+            NotificationCompat.MessagingStyle.Message latest =
+                    new NotificationCompat.MessagingStyle.Message(text, System.currentTimeMillis(), sender);
+            latest.getExtras().putString(EXTRA_UNREAD_MSG_ID, lineId);
+            lines.add(latest);
+            at = lines.size() - 1;
+        } else {
+            // Same line again (avatar arrived): swap in the Person that has the icon.
+            NotificationCompat.MessagingStyle.Message old = lines.get(at);
+            NotificationCompat.MessagingStyle.Message again =
+                    new NotificationCompat.MessagingStyle.Message(old.getText(), old.getTimestamp(), sender);
+            again.getExtras().putAll(old.getExtras());
+            lines.set(at, again);
+        }
+        if (picture != null) {
+            android.net.Uri preview = previewUri(picture, notifId, lineId);
+            if (preview != null) lines.get(at).setData("image/jpeg", preview);
+        }
+        while (lines.size() > NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES) lines.remove(0);
+        for (NotificationCompat.MessagingStyle.Message line : lines) style.addMessage(line);
+        unreadCache.put(notifId, lines);
+        postedAt.put(notifId, android.os.SystemClock.elapsedRealtime());
 
         // ── Enhanced channel selection ────────────────────────────────────────
         // Priority: mention bypass > priority flag > muted > normal
@@ -2012,7 +2008,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(!isMention)  // Fix 9: same sender ke multiple msgs pe sirf pehli baar sound/vibrate
+            .setOnlyAlertOnce(isUpdate || !isMention)  // Fix 9: same sender ke multiple msgs pe sirf pehli baar sound/vibrate
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicB.build())
@@ -2048,12 +2044,6 @@ public class CallxMessagingService extends FirebaseMessagingService {
                 }
             } catch (Exception ignored) {}
         }
-        // Image attachment preview
-        if (picture != null) {
-            b.setStyle(new NotificationCompat.BigPictureStyle()
-                .bigPicture(picture)
-                .setSummaryText(fromName + ": " + text));
-        }
         NotificationManager nm = (NotificationManager)
             getSystemService(Context.NOTIFICATION_SERVICE);
         nm.notify(notifId, b.build());
@@ -2074,15 +2064,14 @@ public class CallxMessagingService extends FirebaseMessagingService {
         nm.notify(Constants.GROUP_KEY_GROUPS.hashCode(), summary.build());
 
         // ✅ Fix: Save to notification_log so AllNotificationsActivity Groups tab shows this notification
-        if (!muted) { // Don't log muted groups (would pollute the notification center)
+        if (!muted && !isUpdate) { // Don't log muted groups (would pollute the notification center)
             String logTitle = groupName != null ? groupName : "Group message";
             String logBody  = (fromName != null ? fromName + ": " : "") + text;
-            com.callx.app.utils.NotificationFirebaseStore.save(
-                com.callx.app.utils.NotificationFirebaseStore.TYPE_GROUP,
-                logTitle, logBody,
-                fromUid, fromName, fromPhoto,
-                /*reelId*/ null, /*chatId*/ null, /*groupId*/ groupId,
-                com.callx.app.utils.NotificationFirebaseStore.DELIVERY_BACKGROUND);
+            com.google.firebase.auth.FirebaseUser u = FirebaseAuth.getInstance().getCurrentUser();
+            if (u != null) {
+                com.callx.app.utils.LocalGroupNotifLog.add(this, u.getUid(), logTitle, logBody,
+                        fromUid, fromName, fromPhoto, groupId);
+            }
         }
     }
     private Intent buildGroupActionIntent(String action, String groupId,
@@ -2095,13 +2084,6 @@ public class CallxMessagingService extends FirebaseMessagingService {
             .putExtra(Constants.EXTRA_PARTNER_UID,  fromUid   == null ? "" : fromUid)
             .putExtra(Constants.EXTRA_PARTNER_NAME, fromName  == null ? "" : fromName)
             .putExtra(Constants.EXTRA_NOTIF_ID,     notifId);
-    }
-    private static class GroupHistoryItem {
-        final String text; final long ts; final boolean fromMe;
-        final String senderName; final String senderUid;
-        GroupHistoryItem(String t, long s, boolean me, String sn, String su) {
-            text = t; ts = s; fromMe = me; senderName = sn; senderUid = su;
-        }
     }
     // ─── Status @mention (data-only push from functions: onStatusCreatedMentions) ───
     // The in-app notification row (statusNotifications) is written server-side, so this only shows the system
@@ -2446,6 +2428,54 @@ public class CallxMessagingService extends FirebaseMessagingService {
        *
        * Tapping the notification opens ChatActivity with the reactor.
        */
+    private interface ReactionPoster { void post(@Nullable Bitmap avatar, boolean isUpdate); }
+
+    /** Posts with the cached avatar, then again if a download brings one. */
+    private void postReaction(int notifId, String lineId, @Nullable String avatarUrl,
+                              ReactionPoster poster) {
+        final java.util.concurrent.Future<?> first = notifExecutor.submit(() -> {
+            final Bitmap cached = avatarBitmap(avatarUrl, false);
+            poster.post(cached, false);
+            if (cached != null || avatarUrl == null || avatarUrl.isEmpty() || getNetworkLevel() < 2) return;
+            bg.execute(() -> {
+                final Bitmap fresh = avatarBitmap(avatarUrl, true);
+                if (fresh == null) return;
+                notifExecutor.execute(() -> {
+                    for (NotificationCompat.MessagingStyle.Message m : unreadMessages(notifId)) {
+                        if (lineId.equals(m.getExtras().getString(EXTRA_UNREAD_MSG_ID))) {
+                            poster.post(fresh, true);
+                            return;
+                        }
+                    }
+                });
+            });
+        });
+        try {
+            first.get(8, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            android.util.Log.w("CallxFCM", "reaction post failed: " + e);
+        }
+    }
+
+    /** The reacted-to message is ours, so its text is already in the local DB. */
+    private String localMessageText(@Nullable String msgId, @Nullable String fromPush) {
+        if (msgId == null || msgId.isEmpty()) return fromPush;
+        try {
+            MessageEntity m = AppDatabase.getInstance(getApplicationContext())
+                    .messageDao().getMessageById(msgId);
+            if (m != null && m.text != null && !m.text.isEmpty()
+                    && !com.callx.app.utils.E2EEncryptionManager.isEncrypted(m.text)) {
+                return m.text;
+            }
+        } catch (Exception e) {
+            android.util.Log.w("CallxFCM", "reaction preview: " + e.getMessage());
+        }
+        // An older sender may still send the text.
+        return fromPush;
+    }
+
       private void handleMessageReaction(Map<String, String> data) {
           String reactorUid  = safeGet(data, "fromUid");
           String reactorName = safeGet(data, "fromName");
@@ -2478,6 +2508,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
 
           // HUN-FIX: longer preview (was 40 chars) so the reacted-to message
           // is actually readable.
+          msgText = localMessageText(messageId, msgText);
           String preview = (msgText != null && !msgText.isEmpty())
                   ? ("\"" + (msgText.length() > 80 ? msgText.substring(0, 80) + "…" : msgText) + "\"")
                   : "your message";
@@ -2491,88 +2522,21 @@ public class CallxMessagingService extends FirebaseMessagingService {
           catch (NumberFormatException e) { parsedWhen = System.currentTimeMillis(); }
           final long when = parsedWhen;
 
-          Intent chatIntent = new Intent(this, ChatActivity.class);
-          chatIntent.putExtra("partnerUid", reactorUid);
-          chatIntent.putExtra("partnerName", finalReactorName);
-          chatIntent.putExtra("partnerPhoto", reactorPhoto != null ? reactorPhoto : "");
-          chatIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-          // HUN-FIX: SAME notifId formula as regular 1:1 chat messages
-          // (see buildAndShow: ("chat_" + fromUid).hashCode()) — a reaction
-          // is just another event in the SAME conversation, so it should
-          // update that one notification, not stack a brand-new separate
-          // notification for every single reaction.
+          // v1588: a reaction is one more line in the chat's own notification, so it is posted by the
+          // same builder (Reply / Mark as read / Mute stay, avatar from disk cache, posted at once).
           final int notifId = ("chat_" + (reactorUid == null ? "" : reactorUid)).hashCode();
-          PendingIntent pi = PendingIntent.getActivity(this, notifId, chatIntent,
-                  PendingIntent.FLAG_UPDATE_CURRENT |
-                  (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
-
-          // HUN-FIX (proper): avatar comes from a small process-lifetime cache
-          // (cachedCircleAvatar) instead of hitting the network again on
-          // every reaction — that was the "extra call". Also, instead of
-          // building a brand-new MessagingStyle from scratch, we try to pull
-          // the ALREADY-POSTED conversation notification for this contact
-          // (same notifId) and just append the reaction as one more message
-          // line, so it merges into the existing chat notification.
-          bg.execute(() -> {
-              Bitmap avatarBm = null;
-              try { avatarBm = cachedCircleAvatar(avatarUrl); }
-              catch (Exception e) {
-                  android.util.Log.w("CallxFCM", "handleMessageReaction: avatar fetch failed: " + e.getMessage());
-              }
-
-              Person.Builder pb = new Person.Builder().setName(finalReactorName);
-              if (reactorUid != null) pb.setKey(reactorUid);
-              if (avatarBm != null) pb.setIcon(IconCompat.createWithBitmap(avatarBm));
-              Person sender = pb.build();
-
-              NotificationManager nm =
-                      (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-
-              NotificationCompat.MessagingStyle style = null;
-              if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                  try {
-                      for (StatusBarNotification sbn : nm.getActiveNotifications()) {
-                          if (sbn.getId() == notifId) {
-                              style = NotificationCompat.MessagingStyle
-                                      .extractMessagingStyleFromNotification(sbn.getNotification());
-                              break;
-                          }
-                      }
-                  } catch (Exception e) {
-                      android.util.Log.w("CallxFCM", "handleMessageReaction: extract style failed: " + e.getMessage());
-                  }
-              }
-              if (style == null) {
-                  Person me = new Person.Builder().setName("You").setKey("me").build();
-                  style = new NotificationCompat.MessagingStyle(me);
-              }
-              style.setConversationTitle(finalReactorName);
-              style.addMessage(body, when, sender);
-
-              // Same channel as the regular 1:1 chat message notification —
-              // that way reactions respect the same mute setting and share
-              // the same IMPORTANCE_HIGH heads-up behavior, instead of a
-              // separate CHANNEL_REACTIONS the user never asked to control.
-              NotificationCompat.Builder b = new NotificationCompat.Builder(
-                      this, com.callx.app.utils.Constants.CHANNEL_MESSAGES)
-                  .setSmallIcon(R.drawable.ic_message_notification)
-                  .setContentTitle(title)
-                  .setContentText(body)
-                  .setStyle(style)
-                  .setAutoCancel(true)
-                  .setPriority(NotificationCompat.PRIORITY_HIGH)
-                  .setCategory(NotificationCompat.CATEGORY_SOCIAL)
-                  .setWhen(when)
-                  .setShowWhen(true)
-                  .setContentIntent(pi);
-              if (avatarBm != null) b.setLargeIcon(avatarBm);
-
-              if (nm != null) nm.notify(notifId, b.build());
-          });
+          final String uid = reactorUid == null ? "" : reactorUid;
+          final boolean muted = "1".equals(data.get("muted"));
+          final String myThumb = data.getOrDefault("myThumb", "");
+          final String lineId = "react_" + messageId + "_" + uid + "_" + reaction;
+          postReaction(notifId, lineId, avatarUrl, (avatar, isUpdate) ->
+                  postRichNotification(uid, finalReactorName, "", avatarUrl, chatId, null, body,
+                          "message", "", notifId, null, avatar, avatarBitmap(myThumb, false),
+                          null, muted, lineId));
 
           com.callx.app.utils.NotificationFirebaseStore.save(
               com.callx.app.utils.NotificationFirebaseStore.TYPE_MESSAGE,
-              title, body, reactorUid, finalReactorName, reactorPhoto, null, null, null,
+              title, "Reacted " + reaction, reactorUid, finalReactorName, reactorPhoto, null, null, null,
               isForegrounded() ? com.callx.app.utils.NotificationFirebaseStore.DELIVERY_FOREGROUND
                                : com.callx.app.utils.NotificationFirebaseStore.DELIVERY_BACKGROUND);
       }
@@ -2613,6 +2577,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
           final String finalGroupName   = groupName != null ? groupName : "";
 
           // HUN-FIX: longer preview (was 40 chars).
+          msgText = localMessageText(messageId, msgText);
           String preview = (msgText != null && !msgText.isEmpty())
                   ? ("\"" + (msgText.length() > 80 ? msgText.substring(0, 80) + "…" : msgText) + "\"")
                   : "your message";
@@ -2625,80 +2590,19 @@ public class CallxMessagingService extends FirebaseMessagingService {
           catch (NumberFormatException e) { parsedWhen = System.currentTimeMillis(); }
           final long when = parsedWhen;
 
-          Intent groupIntent = new Intent(this, GroupChatActivity.class);
-          groupIntent.putExtra("groupId", groupId);
-          groupIntent.putExtra("groupName", groupName);
-          groupIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-          // HUN-FIX: SAME notifId as regular group messages ("group_"+groupId,
-          // see the group message handler) so a reaction updates that one
-          // ongoing notification instead of stacking a separate one.
+          // v1588: same builder as group messages (actions stay, cached avatar, posted at once).
           final int notifId = ("group_" + (groupId == null ? "" : groupId)).hashCode();
-          PendingIntent pi = PendingIntent.getActivity(this, notifId, groupIntent,
-                  PendingIntent.FLAG_UPDATE_CURRENT |
-                  (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
-
-          // HUN-FIX (proper): cached avatar (no repeat network call) +
-          // append reaction into the EXISTING group conversation notification
-          // when one is already posted, same approach as the 1:1 handler.
-          bg.execute(() -> {
-              Bitmap avatarBm = null;
-              try { avatarBm = cachedCircleAvatar(avatarUrl); }
-              catch (Exception e) {
-                  android.util.Log.w("CallxFCM", "handleGroupMessageReaction: avatar fetch failed: " + e.getMessage());
-              }
-
-              Person.Builder pb = new Person.Builder().setName(finalReactorName);
-              if (reactorUid != null) pb.setKey(reactorUid);
-              if (avatarBm != null) pb.setIcon(IconCompat.createWithBitmap(avatarBm));
-              Person sender = pb.build();
-
-              NotificationManager nm =
-                      (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-
-              NotificationCompat.MessagingStyle style = null;
-              if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                  try {
-                      for (StatusBarNotification sbn : nm.getActiveNotifications()) {
-                          if (sbn.getId() == notifId) {
-                              style = NotificationCompat.MessagingStyle
-                                      .extractMessagingStyleFromNotification(sbn.getNotification());
-                              break;
-                          }
-                      }
-                  } catch (Exception e) {
-                      android.util.Log.w("CallxFCM", "handleGroupMessageReaction: extract style failed: " + e.getMessage());
-                  }
-              }
-              if (style == null) {
-                  Person me = new Person.Builder().setName("You").setKey("me").build();
-                  style = new NotificationCompat.MessagingStyle(me)
-                          .setGroupConversation(true);
-              }
-              style.setConversationTitle(finalGroupName.isEmpty() ? null : finalGroupName);
-              style.addMessage(body, when, sender);
-
-              // Same channel as regular group messages — respects mute +
-              // shares the IMPORTANCE_HIGH heads-up behavior already set there.
-              NotificationCompat.Builder b = new NotificationCompat.Builder(
-                      this, com.callx.app.utils.Constants.CHANNEL_GROUPS)
-                  .setSmallIcon(R.drawable.ic_message_notification)
-                  .setContentTitle(title)
-                  .setContentText(body)
-                  .setStyle(style)
-                  .setAutoCancel(true)
-                  .setPriority(NotificationCompat.PRIORITY_HIGH)
-                  .setCategory(NotificationCompat.CATEGORY_SOCIAL)
-                  .setWhen(when)
-                  .setShowWhen(true)
-                  .setContentIntent(pi);
-              if (avatarBm != null) b.setLargeIcon(avatarBm);
-
-              if (nm != null) nm.notify(notifId, b.build());
-          });
+          final String gid = groupId == null ? "" : groupId;
+          final boolean muted = "1".equals(data.get("muted"));
+          final String lineId = "react_" + messageId + "_" + reactorUid + "_" + reaction;
+          postReaction(notifId, lineId, avatarUrl, (avatar, isUpdate) ->
+                  postRichGroupNotification(gid, finalGroupName, reactorUid, finalReactorName,
+                          avatarUrl, body, "", notifId, avatar, null, null, muted,
+                          false, false, lineId, true));
 
           com.callx.app.utils.NotificationFirebaseStore.save(
               com.callx.app.utils.NotificationFirebaseStore.TYPE_GROUP,
-              title, body, reactorUid, finalReactorName, reactorPhoto, null, null, null,
+              title, "Reacted " + reaction, reactorUid, finalReactorName, reactorPhoto, null, null, null,
               isForegrounded() ? com.callx.app.utils.NotificationFirebaseStore.DELIVERY_FOREGROUND
                                : com.callx.app.utils.NotificationFirebaseStore.DELIVERY_BACKGROUND);
       }

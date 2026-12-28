@@ -249,8 +249,10 @@ public class ChatMessageSender {
         FirebaseUtils.pushContactRows(currentUid, partnerUid, rowUpd, true);
 
         if (!delegate.isMuted()) {
+            // v1586: push carries the same E2E envelope as Firebase (receiver decrypts, cached by msgId),
+            // so the notification shows the real message instead of the "Message" placeholder.
             PushNotify.notifyMessage(partnerUid, currentUid, delegate.getCurrentName(),
-                    delegate.getChatId(), m.id, previewText,
+                    delegate.getChatId(), m.id, sentEncrypted ? m.e2eWireText : previewText,
                     m.type != null ? m.type : "text",
                     m.mediaUrl != null ? m.mediaUrl : "");
         }

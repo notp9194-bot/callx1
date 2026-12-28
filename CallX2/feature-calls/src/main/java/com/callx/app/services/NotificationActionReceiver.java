@@ -23,6 +23,22 @@ import java.util.Map;
 import com.callx.app.call.CallActivity;
 import com.callx.app.incoming.IncomingCallActivity;
 public class NotificationActionReceiver extends BroadcastReceiver {
+    /**
+     * v1588: replies run as expedited work (Android 12+; older versions would need a foreground
+     * notification) and wait for a network instead of failing.
+     */
+    private static OneTimeWorkRequest.Builder replyBuilder() {
+        OneTimeWorkRequest.Builder b = new OneTimeWorkRequest.Builder(
+                com.callx.app.workers.NotificationReplyWorker.class)
+                .setConstraints(new androidx.work.Constraints.Builder()
+                        .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                        .build());
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            b.setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST);
+        }
+        return b;
+    }
+
     @Override public void onReceive(Context context, Intent intent) {
         // Fix 3: goAsync() — OS ko batao ki background kaam chal raha hai
         // Bina iske killed state mein receiver finish hote hi Thread/Firebase drop ho jaata hai
@@ -214,8 +230,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                   Constraints replyConstraints = new Constraints.Builder()
                       .setRequiredNetworkType(NetworkType.CONNECTED)
                       .build();
-                  OneTimeWorkRequest replyWork = new OneTimeWorkRequest.Builder(
-                          com.callx.app.workers.NotificationReplyWorker.class)
+                  OneTimeWorkRequest replyWork = replyBuilder()
                       .setInputData(inputData)
                       .setConstraints(replyConstraints)
                       .build();
@@ -441,8 +456,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                       Constraints mcConstraints = new Constraints.Builder()
                           .setRequiredNetworkType(NetworkType.CONNECTED)
                           .build();
-                      OneTimeWorkRequest replyWork = new OneTimeWorkRequest.Builder(
-                              com.callx.app.workers.NotificationReplyWorker.class)
+                      OneTimeWorkRequest replyWork = replyBuilder()
                           .setInputData(inputData)
                           .setConstraints(mcConstraints)
                           .build();
@@ -566,8 +580,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 .putInt("notifId",       notifId)
                 .putBoolean("isGroup",   false)
                 .build();
-            OneTimeWorkRequest replyWork = new OneTimeWorkRequest.Builder(
-                    com.callx.app.workers.NotificationReplyWorker.class)
+            OneTimeWorkRequest replyWork = replyBuilder()
                 .setInputData(inputData)
                 .build();
             WorkManager.getInstance(context.getApplicationContext()).enqueue(replyWork);
@@ -666,8 +679,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 .putInt("notifId",      notifId)
                 .putBoolean("isGroup",  true)
                 .build();
-            OneTimeWorkRequest replyWork = new OneTimeWorkRequest.Builder(
-                    com.callx.app.workers.NotificationReplyWorker.class)
+            OneTimeWorkRequest replyWork = replyBuilder()
                 .setInputData(inputData)
                 .build();
             WorkManager.getInstance(context.getApplicationContext()).enqueue(replyWork);

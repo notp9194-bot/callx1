@@ -215,6 +215,7 @@ public class AllNotificationsActivity extends AppCompatActivity {
         loadChatNotifs();
         loadGroupNotifs();        // source 1: unread counter from getUserGroupsRef
         loadGroupNotifsFromLog(); // source 2: notification_log type=group
+        loadLocalGroupNotifs();   // source 3: on-device group push log
         loadReelNotifs();
         loadCallNotifs();
         loadStatusNotifs();        // source 1: statusNotifications path
@@ -357,6 +358,27 @@ public class AllNotificationsActivity extends AppCompatActivity {
         FirebaseUtils.db().getReference("notification_log").child(myUid)
             .orderByChild("type").equalTo("group")
             .addValueEventListener(groupListener2);
+    }
+
+    private void loadLocalGroupNotifs() {
+        org.json.JSONArray a = com.callx.app.utils.LocalGroupNotifLog.read(this, myUid);
+        for (int i = 0; i < a.length(); i++) {
+            org.json.JSONObject o = a.optJSONObject(i);
+            if (o == null) continue;
+            NotifItem item = new NotifItem();
+            item.id        = "grploc_" + o.optString("id");
+            item.category  = "group";
+            item.fromUid   = o.optString("senderUid");
+            item.fromName  = o.optString("senderName");
+            item.fromPhoto = o.optString("senderPhoto");
+            item.fromThumb = item.fromPhoto;
+            item.groupId   = o.optString("groupId");
+            item.title     = o.optString("title");
+            item.body      = o.optString("body");
+            item.timestamp = o.optLong("timestamp");
+            item.read      = o.optBoolean("read");
+            allItems.add(item);
+        }
     }
 
     private String buildGroupBody(String senderName, String lastMsg, String lastType, long unread) {
@@ -704,6 +726,7 @@ public class AllNotificationsActivity extends AppCompatActivity {
                 }
             }
         }
+        com.callx.app.utils.LocalGroupNotifLog.markRead(this, myUid, null);
         recalcBadges();
         adapter.notifyDataSetChanged();
         Toast.makeText(this, "All marked as read", Toast.LENGTH_SHORT).show();
@@ -796,6 +819,10 @@ public class AllNotificationsActivity extends AppCompatActivity {
 
     private void markReadInFirebase(NotifItem it) {
         if (it.id == null) return;
+        if (it.id.startsWith("grploc_")) {
+            com.callx.app.utils.LocalGroupNotifLog.markRead(this, myUid, it.id.substring(7));
+            return;
+        }
         if ("reel".equals(it.category)) {
             FirebaseUtils.db().getReference("reel_notifications")
                 .child(myUid).child(it.id).child("read").setValue(true);

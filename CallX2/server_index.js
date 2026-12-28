@@ -2993,7 +2993,28 @@ function getHistoryJson(histSnap, receiverUid) {
 // ══════════════════════════════════════════════════════════════════════════════
 // Notify single user (v18 — zero Firebase on app side)
 // ══════════════════════════════════════════════════════════════════════════════
-app.post("/notify", async (req, res) => {
+// v1586: sender profile cache (name/photo change rarely) — one DB read less per push.
+const senderProfileCache = new Map();
+const SENDER_PROFILE_TTL_MS = 5 * 60 * 1000;
+async function readSenderProfile(uid, fresh) {
+  const hit = senderProfileCache.get(uid);
+  if (!fresh && hit && Date.now() - hit.at < SENDER_PROFILE_TTL_MS) return hit.snap;
+  const snap = await admin.database().ref("users/" + uid).once("value");
+  if (senderProfileCache.size >= 5000) senderProfileCache.delete(senderProfileCache.keys().next().value);
+  senderProfileCache.set(uid, { snap, at: Date.now() });
+  return snap;
+}
+
+// v1586: login check for /notify. Set REQUIRE_NOTIFY_AUTH=1 only after all users are on v1586+.
+function notifyAuth(req, res, next) {
+  if (process.env.REQUIRE_NOTIFY_AUTH !== "1") return next();
+  verifyFirebaseAuth(req, res, () => {
+    if (!req.body || req.body.fromUid !== req.uid) return res.status(403).json({ error: "fromUid mismatch" });
+    next();
+  });
+}
+
+app.post("/notify", notifyAuth, async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });
 
@@ -3046,7 +3067,7 @@ app.post("/notify", async (req, res) => {
 
     const reads = [
       db.ref("users/" + toUid).once("value"),
-      fromUid ? db.ref("users/" + fromUid).once("value") : Promise.resolve(null),
+      fromUid ? readSenderProfile(fromUid, isMissedCall) : Promise.resolve(null),
       (!force && fromUid && !isCall && !skipBlockChecks)
         ? db.ref("permaBlocked/" + toUid + "/" + fromUid).once("value")
         : Promise.resolve(null),
@@ -3056,17 +3077,13 @@ app.post("/notify", async (req, res) => {
       (!force && fromUid && !isCall && !skipBlockChecks)
         ? db.ref("muted/" + toUid + "/" + fromUid).once("value")
         : Promise.resolve(null),
-      (chatId && !isCall)
-        ? db.ref("messages/" + chatId)
-            .orderByChild("timestamp").limitToLast(5).once("value")
-        : Promise.resolve(null),
       // Special request: attempt count + ts for limit & expire checks
       (isSpecialRequest && fromUid)
         ? db.ref("specialRequests/" + toUid + "/" + fromUid).once("value")
         : Promise.resolve(null)
     ];
 
-    const [receiverSnap, senderSnap, pbSnap, blockedSnap, mutedSnap, histSnap, sreqSnap]
+    const [receiverSnap, senderSnap, pbSnap, blockedSnap, mutedSnap, sreqSnap]
       = await Promise.all(reads);
 
     const user = receiverSnap ? (receiverSnap.val() || {}) : {};
@@ -3142,7 +3159,6 @@ app.post("/notify", async (req, res) => {
       } catch (_) {}
     }
 
-    const history = getHistoryJson(histSnap, toUid);
     const isMuted = !skipBlockChecks && mutedSnap && mutedSnap.val() === true;
 
     const message = {
@@ -3176,7 +3192,6 @@ app.post("/notify", async (req, res) => {
         permaBlocked: "0",
         blocked:      isBlocked ? "1" : "0",
         muted:        isMuted   ? "1" : "0",
-        history:      history,
         myThumb:      myThumb,
         broadcast:    (broadcast === true || broadcast === "true") ? "1" : "0",
         // Emoji Reaction passthrough — see PushNotify.notifyMessageReaction()
@@ -3216,6 +3231,14 @@ app.post("/notify", async (req, res) => {
         ...(isViewOnceViewed ? { ttl: 3600000 } : {})  // view_once_viewed: 1h TTL
       }
     };
+
+    // v1586: FCM rejects data over 4KB — send without the text instead of failing.
+    const dataBytes = Object.entries(message.data)
+      .reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 0);
+    if (dataBytes > 3900 && !isCall) {
+      message.data.text = "";
+      message.data.textOmitted = "1";
+    }
 
     const r = await admin.messaging().send(message);
     if (isMessageReaction) console.log("[/notify] reaction FCM sent OK, id:", r, "toUid:", toUid);
@@ -3758,9 +3781,11 @@ app.post("/notify/group", async (req, res) => {
 
     // v1459: only the fields that are used (was: every member's whole users/{uid} node).
     const [senderSnap, histSnap, pbResults, tokenResults, nameResults, readBy] = await Promise.all([
-      fromUid ? db.ref("users/" + fromUid).once("value") : Promise.resolve(null),
+      fromUid ? readSenderProfile(fromUid, false) : Promise.resolve(null),
       // v1458: group messages live under groupMessages/ (messages/ is 1:1), so history was empty.
-      db.ref("groupMessages/" + groupId).orderByChild("timestamp").limitToLast(5).once("value"),
+      // v1587: new apps ignore history. Set DROP_GROUP_HISTORY=1 once all users are on v1587.
+      process.env.DROP_GROUP_HISTORY === "1" ? Promise.resolve(null)
+        : db.ref("groupMessages/" + groupId).orderByChild("timestamp").limitToLast(5).once("value"),
       Promise.all(memberUids.map(uid => fromUid
         ? db.ref("permaBlocked/" + uid + "/" + fromUid).once("value") : Promise.resolve(null))),
       Promise.all(memberUids.map(uid => db.ref("users/" + uid + "/fcmToken").once("value"))),
@@ -3783,7 +3808,7 @@ app.post("/notify/group", async (req, res) => {
       senderLastSeen = String(f.lastSeen || 0);
     }
 
-    const history = getHistoryJson(histSnap, null);
+    const history = histSnap ? getHistoryJson(histSnap, null) : "";
     const blocked = memberUids.map((uid, idx) => !!(pbResults[idx] && pbResults[idx].val() === true));
 
     const mentionedUids = new Set();
@@ -3859,6 +3884,13 @@ app.post("/notify/group", async (req, res) => {
           ttl:         24 * 60 * 60 * 1000
         }
       });
+    });
+
+    // v1587: FCM rejects data over 4KB — send without the text instead of failing.
+    msgs.forEach(m => {
+      const bytes = Object.entries(m.data)
+        .reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 0);
+      if (bytes > 3900) { m.data.text = ""; m.data.history = ""; m.data.textOmitted = "1"; }
     });
 
     const noteResult = (uid, err) => {
