@@ -290,6 +290,8 @@ public class MessageBubbleCanvasView extends View {
     static final float TICK_GAP_DP       = 3f;
     static final float TICK_SIZE_DP      = 14f;
     static final float TICK_OVERLAP_STEP = 0.4f;   // second check offset, fraction of size
+    static final float TICK_STROKE       = 0.13f;  // stroke width (and bitmap pad), fraction of size
+    static final float TICK_SPLIT        = 0.07f;  // clear space around the front check, fraction of size
     static final float TICK_SLOT_DP      = TICK_SIZE_DP * (1f + TICK_OVERLAP_STEP); // double-tick width
     private boolean tickOnDarkSurface;               // set while drawing on a dark media pill
     static final float MAX_BUBBLE_WIDTH_FRACTION = 0.75f;
@@ -12959,7 +12961,7 @@ public class MessageBubbleCanvasView extends View {
         // Matches tickPaint's own density*1.2f stroke width, expressed
         // relative to `size` (= TICK_SIZE_DP * density) so the cache key
         // only needs one axis (size) instead of tracking density separately.
-        float strokeWidth = size * 0.12f;
+        float strokeWidth = size * TICK_STROKE;
         float pad = strokeWidth; // headroom for the round stroke caps
         float glyphWidth = isDouble ? size * (1f + TICK_OVERLAP_STEP) : size;
         int w = Math.max(1, (int) Math.ceil(glyphWidth + pad * 2));
@@ -12971,6 +12973,7 @@ public class MessageBubbleCanvasView extends View {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(strokeWidth);
         p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
         p.setColor(color);
 
         if (variant == TICK_VARIANT_PENDING) {
@@ -12980,8 +12983,17 @@ public class MessageBubbleCanvasView extends View {
             c.drawLine(ccx, ccy, ccx, ccy - cr * 0.6f, p);
             c.drawLine(ccx, ccy, ccx + cr * 0.45f, ccy, p);
         } else {
-            drawSingleTickGlyph(c, pad, pad, size, p);
-            if (isDouble) drawSingleTickGlyph(c, pad + size * TICK_OVERLAP_STEP, pad, size, p);
+            final android.graphics.Path back = tickPath(pad, pad, size);
+            c.drawPath(back, p);
+            if (isDouble) {
+                final android.graphics.Path front = tickPath(pad + size * TICK_OVERLAP_STEP, pad, size);
+                // cut a thin gap out of the back check so the two strokes never merge
+                final Paint cut = new Paint(p);
+                cut.setStrokeWidth(strokeWidth + size * TICK_SPLIT * 2f);
+                cut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR));
+                c.drawPath(front, cut);
+                c.drawPath(front, p);
+            }
         }
 
         TICK_BITMAP_CACHE.put(key, bmp);
@@ -12989,9 +13001,13 @@ public class MessageBubbleCanvasView extends View {
         return bmp;
     }
 
-    private static void drawSingleTickGlyph(Canvas canvas, float x, float y, float size, Paint paint) {
-        canvas.drawLine(x, y + size * 0.5f, x + size * 0.35f, y + size * 0.8f, paint);
-        canvas.drawLine(x + size * 0.35f, y + size * 0.8f, x + size, y + size * 0.1f, paint);
+    /** One check as a single path (rounded elbow), both legs at 45 degrees. */
+    private static android.graphics.Path tickPath(float x, float y, float size) {
+        final android.graphics.Path path = new android.graphics.Path();
+        path.moveTo(x + size * 0.10f, y + size * 0.52f);
+        path.lineTo(x + size * 0.36f, y + size * 0.78f);
+        path.lineTo(x + size * 0.96f, y + size * 0.18f);
+        return path;
     }
 
     void setTickOnDarkSurface(boolean dark) { tickOnDarkSurface = dark; }
@@ -13029,7 +13045,7 @@ public class MessageBubbleCanvasView extends View {
         Bitmap bmp = getTickBitmap(size, variant, onBubble, onLight);
         // x is the single-tick position; a double grows to the LEFT so the right edge never overflows.
         if (!pending && isDouble) x -= size * TICK_OVERLAP_STEP;
-        float pad = size * 0.12f; // must match getTickBitmap()'s own pad
+        float pad = size * TICK_STROKE; // must match getTickBitmap()'s own pad
         canvas.drawBitmap(bmp, x - pad, y - pad, null);
     }
 

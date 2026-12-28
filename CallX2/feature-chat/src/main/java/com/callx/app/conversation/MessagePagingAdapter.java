@@ -12322,40 +12322,31 @@ public class MessagePagingAdapter
             switch (status) {
                 case "seen":
                 case "read":
-                    h.tvStatus.setText("✓✓");
-                    h.tvStatus.setTextColor(
-                        com.callx.app.utils.ChatThemeManager.getTickColor(true));
+                    StatusGlyphs.show(h.tvStatus, StatusGlyphs.DOUBLE, com.callx.app.utils.ChatThemeManager.getTickColor(true));
                     break;
                 case "delivered":
-                    h.tvStatus.setText("✓✓");
-                    h.tvStatus.setTextColor(
-                        com.callx.app.utils.ChatThemeManager.getTickColor(false));
+                    StatusGlyphs.show(h.tvStatus, StatusGlyphs.DOUBLE, com.callx.app.utils.ChatThemeManager.getTickColor(false));
                     break;
                 case "pending":
                     // Clock icon — sent locally, not yet reached Firebase
-                    h.tvStatus.setText("🕐");
-                    h.tvStatus.setTextColor(0xFFAAAAAA);
+                    StatusGlyphs.show(h.tvStatus, StatusGlyphs.PENDING, 0xFFAAAAAA);
                     break;
                 case "uploading":
                     // WhatsApp-style local-first media bubble — clock icon,
                     // same treatment as "pending" (the bubble's own spinner
                     // ring is what actually shows upload progress).
-                    h.tvStatus.setText("🕐");
-                    h.tvStatus.setTextColor(0xFFAAAAAA);
+                    StatusGlyphs.show(h.tvStatus, StatusGlyphs.PENDING, 0xFFAAAAAA);
                     h.tvStatus.setOnClickListener(null);
                     break;
                 case "failed":
                     // Error icon — Firebase push rejected; tap to retry
-                    h.tvStatus.setText("⚠");
-                    h.tvStatus.setTextColor(0xFFFF5555);
+                    StatusGlyphs.show(h.tvStatus, StatusGlyphs.FAILED, 0xFFFF5555);
                     h.tvStatus.setOnClickListener(v -> {
                         if (actionListener != null) actionListener.onRetry(m);
                     });
                     break;
                 default: // "sent" — one grey tick
-                    h.tvStatus.setText("✓");
-                    h.tvStatus.setTextColor(
-                        com.callx.app.utils.ChatThemeManager.getTickColor(false));
+                    StatusGlyphs.show(h.tvStatus, StatusGlyphs.SENT, com.callx.app.utils.ChatThemeManager.getTickColor(false));
                     h.tvStatus.setOnClickListener(null);
                     break;
             }
@@ -15424,13 +15415,11 @@ public class MessagePagingAdapter
         }
         switch (s) {
             case "read":
-                h.tvStatus.setText("✓✓");
-                h.tvStatus.setTextColor(0xFF4FC3F7);
+                StatusGlyphs.show(h.tvStatus, StatusGlyphs.DOUBLE, com.callx.app.utils.ChatThemeManager.getTickColor(true));
                 h.tvStatus.setOnClickListener(null);
                 break;
             case "delivered":
-                h.tvStatus.setText("✓✓");
-                h.tvStatus.setTextColor(0xAAFFFFFF);
+                StatusGlyphs.show(h.tvStatus, StatusGlyphs.DOUBLE, com.callx.app.utils.ChatThemeManager.getTickColor(false));
                 h.tvStatus.setOnClickListener(null);
                 break;
             case "sending":
@@ -15440,17 +15429,14 @@ public class MessagePagingAdapter
                 // (see ChatMessageSender#insertLocalPendingMedia) — same
                 // clock-icon treatment as "sending"; the bubble's own
                 // spinner ring shows the real upload progress.
-                h.tvStatus.setText("🕐");
-                h.tvStatus.setTextColor(0xFFAAAAAA);
+                StatusGlyphs.show(h.tvStatus, StatusGlyphs.PENDING, 0xFFAAAAAA);
                 h.tvStatus.setOnClickListener(null);
                 break;
             case "failed":
-                h.tvStatus.setText("⚠");
-                h.tvStatus.setTextColor(0xFFFF5555);
+                StatusGlyphs.show(h.tvStatus, StatusGlyphs.FAILED, 0xFFFF5555);
                 break;
             default:
-                h.tvStatus.setText("✓");
-                h.tvStatus.setTextColor(0xAAFFFFFF);
+                StatusGlyphs.show(h.tvStatus, StatusGlyphs.SENT, com.callx.app.utils.ChatThemeManager.getTickColor(false));
                 h.tvStatus.setOnClickListener(null);
                 break;
         }

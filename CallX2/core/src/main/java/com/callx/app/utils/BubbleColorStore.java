@@ -125,8 +125,8 @@ public final class BubbleColorStore {
             }
             text       = readableOn(bg);
             final boolean lightText = text == TEXT_LIGHT;
-            tickRead   = ensureContrast(bg, GOLD, TICK_MIN, text);
-            tickUnread = ensureContrast(bg, TICK_UNREAD, TICK_MIN, blend(text, bg, 0.62f));
+            tickRead   = tickReadOn(bg);
+            tickUnread = ensureContrast(bg, TICK_UNREAD, TICK_MIN, blend(text, bg, 0.70f));
             gold       = ensureContrast(bg, GOLD, ACCENT_MIN, text);
             replyBg    = lightText ? 0x33000000 : 0x1F000000;
             replyText  = (text & 0x00FFFFFF) | 0xDD000000;
@@ -280,7 +280,12 @@ public final class BubbleColorStore {
 
     // ── pure helpers (also used by the preview screen for the in-progress draft) ─
 
-    public static int tickReadOn(int bg)  { return ensureContrast(bg, GOLD, TICK_MIN, readableOn(bg)); }
+    /** Read tick: signature gold; if that is too faint on the fill, a pale/deep gold so "read" never looks like "delivered". */
+    public static int tickReadOn(int bg) {
+        if (contrast(GOLD, bg) >= TICK_MIN) return GOLD | 0xFF000000;
+        final int text = readableOn(bg);
+        return ensureContrast(bg, text == TEXT_LIGHT ? 0xFFFFE57F : 0xFF7A5C00, 2.2f, text);
+    }
     public static int goldOn(int bg)      { return ensureContrast(bg, GOLD, ACCENT_MIN, readableOn(bg)); }
 
     /**
