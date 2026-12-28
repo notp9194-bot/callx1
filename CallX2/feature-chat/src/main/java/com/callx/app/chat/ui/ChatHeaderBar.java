@@ -36,7 +36,7 @@ public final class ChatHeaderBar extends ViewGroup {
     private Paint pillPaint;
     private RectF pillRect;
     /** Owned by ChatHeaderMode (list clip listener) - lives and dies with the header, so no static map is needed. */
-    ChatHeaderMode.ClipTop listClip;
+    ChatHeaderMode.ClipList listClip;
     private boolean pillValid;
 
     public ChatHeaderBar(@NonNull Context c) { this(c, null); }

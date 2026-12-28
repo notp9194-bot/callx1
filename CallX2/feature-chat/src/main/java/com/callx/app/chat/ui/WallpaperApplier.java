@@ -53,12 +53,16 @@ public final class WallpaperApplier {
         if (tag instanceof Painted) {
             final Painted p = (Painted) tag;
             // nothing was written since the last paint and same chat -> no prefs lookup, no work at all
-            if (p.version == ver && java.util.Objects.equals(p.chatId, chatId)) return;
+            if (p.version == ver && java.util.Objects.equals(p.chatId, chatId)) {
+                reassertRootBackground(iv);
+                return;
+            }
         }
         final String value = ChatWallpaperManager.get(act).getEffectiveWallpaper(chatId);
         final boolean prevGlide = tag instanceof Painted && ((Painted) tag).glide;
         if (tag instanceof Painted && java.util.Objects.equals(((Painted) tag).value, value)) {
             iv.setTag(new Painted(chatId, value, ver, prevGlide));   // version moved but our wallpaper did not
+            reassertRootBackground(iv);
             return;
         }
 
@@ -168,6 +172,30 @@ public final class WallpaperApplier {
         final android.graphics.drawable.Drawable want =
                 mode == 0 ? ORIG_BG.get(root) : mode == 1 ? null : color;
         if (root.getBackground() != want) root.setBackground(want);
+        ROOT_STATE.put(root, new int[] { mode, mode == 2 ? ((ColorDrawable) color).getColor() : 0 });
+    }
+
+    /** What the wallpaper last asked of the root: {mode, solid colour}. */
+    private static final java.util.WeakHashMap<View, int[]> ROOT_STATE = new java.util.WeakHashMap<>();
+
+    /**
+     * v1567: ChatThemeManager.applyScreenTheme() repaints the root on every theme re-apply, while apply() returns
+     * early for an unchanged wallpaper. That brought back the hidden full-screen fill under a photo wallpaper, and
+     * painted over a solid colour wallpaper. Puts the wallpaper's root state back; no-op when nothing changed.
+     */
+    public static void reassertRootBackground(ImageView iv) {
+        final View root = iv != null ? rootOf(iv) : null;
+        if (root == null) return;
+        final int[] state = ROOT_STATE.get(root);
+        if (state == null || state[0] == 0) return;      // theme background is the right one
+        final android.graphics.drawable.Drawable cur = root.getBackground();
+        if (cur == null) {
+            if (state[0] == 1) return;
+        } else if (state[0] == 2 && cur instanceof ColorDrawable && ((ColorDrawable) cur).getColor() == state[1]) {
+            return;
+        }
+        if (cur != null) ORIG_BG.put(root, cur);         // freshest theme background, for when the wallpaper is removed
+        root.setBackground(state[0] == 1 ? null : new ColorDrawable(state[1]));
     }
 
     /** Root paints its own background again (no wallpaper / translucent colour / not painted yet). */

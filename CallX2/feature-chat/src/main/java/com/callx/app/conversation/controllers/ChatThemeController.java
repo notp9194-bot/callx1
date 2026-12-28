@@ -73,6 +73,7 @@ public class ChatThemeController {
                 com.callx.app.chat.ui.ChatIconBarView.accentFor(delegate.getActivity()));
 
         if (reloadWallpaper) applyWallpaper();
+        else com.callx.app.chat.ui.WallpaperApplier.reassertRootBackground(binding.ivChatWallpaper);
     }
 
     // ── Wallpaper ─────────────────────────────────────────────────────────

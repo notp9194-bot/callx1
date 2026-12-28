@@ -260,7 +260,7 @@ private fun MacrobenchmarkScope.journeyScrollMessages() {
 }
 
 private fun MacrobenchmarkScope.journeySendMessage() {
-    val input = device.findObject(By.res(TARGET_PACKAGE, "inputMessage"))
+    val input = device.findObject(By.res(TARGET_PACKAGE, "et_message"))
         ?: device.findObject(By.clazz("android.widget.EditText")) ?: return
     input.click()
     device.wait(Until.hasObject(By.focused(true)), 2_000L)
@@ -271,14 +271,8 @@ private fun MacrobenchmarkScope.journeySendMessage() {
 }
 
 private fun MacrobenchmarkScope.journeyOpenGroupTab() {
-    val tab = device.findObject(By.res(TARGET_PACKAGE, "tabGroups"))
-        ?: device.findObject(By.text("Groups")) ?: return
-    tab.click()
-    device.wait(Until.hasObject(By.res(TARGET_PACKAGE, "recyclerGroups")), TIMEOUT)
-    Thread.sleep(SETTLE)
-    device.findObject(By.res(TARGET_PACKAGE, "recyclerGroups"))
-        ?.children?.firstOrNull()?.click()
-    device.wait(Until.hasObject(By.res(TARGET_PACKAGE, "rv_messages")), TIMEOUT)
+    // Groups ab Chats list ke andar "Groups" filter chip hai; uske baad journeyOpenFirstChat() group kholta hai.
+    device.findObject(By.text("Groups"))?.click()
     Thread.sleep(SETTLE)
 }
 
@@ -300,7 +294,7 @@ private fun MacrobenchmarkScope.journeyChatSearch() {
 }
 
 private fun MacrobenchmarkScope.journeyOpenStatusTab() {
-    val tab = device.findObject(By.res(TARGET_PACKAGE, "tabStatus"))
+    val tab = device.findObject(By.res(TARGET_PACKAGE, "nav_status"))
         ?: device.findObject(By.text("Status")) ?: return
     tab.click()
     device.wait(Until.hasObject(By.res(TARGET_PACKAGE, "rv_status")), TIMEOUT)
@@ -345,12 +339,12 @@ private fun MacrobenchmarkScope.journeyOpenStatusViewer() {
 }
 
 private fun MacrobenchmarkScope.journeyOpenCallsTab() {
-    val tab = device.findObject(By.res(TARGET_PACKAGE, "tabCalls"))
+    val tab = device.findObject(By.res(TARGET_PACKAGE, "nav_calls"))
         ?: device.findObject(By.text("Calls")) ?: return
     tab.click()
-    device.wait(Until.hasObject(By.res(TARGET_PACKAGE, "recyclerCalls")), TIMEOUT)
+    device.wait(Until.hasObject(By.res(TARGET_PACKAGE, "rv_calls")), TIMEOUT)
     Thread.sleep(SETTLE)
-    val rv = device.findObject(By.res(TARGET_PACKAGE, "recyclerCalls"))
+    val rv = device.findObject(By.res(TARGET_PACKAGE, "rv_calls"))
         ?: device.findObject(By.clazz("androidx.recyclerview.widget.RecyclerView")) ?: return
     rv.scroll(Direction.DOWN, 0.7f, 800)
     Thread.sleep(300)

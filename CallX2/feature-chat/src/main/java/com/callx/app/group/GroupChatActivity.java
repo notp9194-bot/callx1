@@ -7506,7 +7506,8 @@ public class GroupChatActivity extends AppCompatActivity
         com.callx.app.utils.ImmersiveModeUtils.applyMode(this, immersive);
         // v1475: Normal mode = classic static solid header bar; Immersive (full screen) = floating capsule (unchanged).
         if (binding != null) com.callx.app.chat.ui.ChatHeaderMode.apply(
-                binding.toolbar, binding.rvMessages, binding.tvStickyDateHeader, !immersive);
+                binding.toolbar, binding.rvMessages, binding.llFloatingBottomStack,
+                binding.tvStickyDateHeader, !immersive);
     }
 
     /** Shown once — the very first time the user ever opens a chat. Not cancelable. */

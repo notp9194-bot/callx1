@@ -26,7 +26,8 @@ public final class ChatHeaderMode {
     private static final float FLOAT_STICKY_TOP_DP = 76f;
     private static final float STATIC_STICKY_GAP_DP = 8f;   // date chip sits 8dp under the static bar
 
-    public static void apply(@Nullable ChatHeaderBar bar, @Nullable View list, @Nullable View stickyDate, boolean staticMode) {
+    public static void apply(@Nullable ChatHeaderBar bar, @Nullable View list, @Nullable View inputStack,
+                             @Nullable View stickyDate, boolean staticMode) {
         if (bar == null || bar.isStaticBar() == staticMode) return;
         bar.setStaticBar(staticMode);
         final float d = bar.getResources().getDisplayMetrics().density;
@@ -36,16 +37,19 @@ public final class ChatHeaderMode {
             list.setPadding(list.getPaddingLeft(),
                     staticMode ? barH : Math.round(FLOAT_LIST_TOP_DP * d),
                     list.getPaddingRight(), list.getPaddingBottom());
+            final ClipList old = bar.listClip;
+            if (old != null) {
+                list.removeOnLayoutChangeListener(old);
+                if (old.stack != null) old.stack.removeOnLayoutChangeListener(old);
+                bar.listClip = null;
+            }
             if (staticMode) {
-                if (bar.listClip != null) list.removeOnLayoutChangeListener(bar.listClip);
-                final ClipTop c = new ClipTop(barH);
+                final ClipList c = new ClipList(barH, list, inputStack);
                 bar.listClip = c;
                 list.addOnLayoutChangeListener(c);
-                c.update(list);
+                if (inputStack != null) inputStack.addOnLayoutChangeListener(c);
+                c.update();
             } else {
-                final ClipTop c = bar.listClip;
-                bar.listClip = null;
-                if (c != null) list.removeOnLayoutChangeListener(c);
                 list.setClipBounds(null);
             }
         }
@@ -64,25 +68,36 @@ public final class ChatHeaderMode {
         }
     }
 
-    /** Keeps the list's clip rect = (0, barHeight, width, height); zero allocation (one reusable Rect). */
-    static final class ClipTop implements View.OnLayoutChangeListener {
+    /**
+     * Normal mode: list is drawn only between the static header and the input stack, so rows never show behind
+     * the input bar while the wallpaper (a separate full-screen view) still does. Draw-only clip, no relayout.
+     * List and stack are both bottom-anchored in the same parent, so bottom = listHeight - stackHeight; during a
+     * keyboard shift both translate together and the clip stays correct.
+     */
+    static final class ClipList implements View.OnLayoutChangeListener {
         private final int top;
-        private int lastW = -1, lastH = -1;
+        private final View list;
+        final View stack;
         private final Rect rect = new Rect();   // v1479: View.setClipBounds copies it -> one Rect for the life of the header
 
-        ClipTop(int top) { this.top = top; }
+        ClipList(int top, View list, @Nullable View stack) {
+            this.top = top;
+            this.list = list;
+            this.stack = stack;
+        }
 
-        void update(View v) {
-            final int w = v.getWidth(), h = v.getHeight();
-            if (w <= 0 || h <= 0 || (w == lastW && h == lastH)) return;
-            lastW = w; lastH = h;
-            rect.set(0, top, w, h);
-            v.setClipBounds(rect);
+        void update() {
+            final int w = list.getWidth(), h = list.getHeight();
+            if (w <= 0 || h <= 0) return;
+            final int bottom = Math.max(top, h - (stack != null ? stack.getHeight() : 0));
+            if (rect.right == w && rect.top == top && rect.bottom == bottom) return;
+            rect.set(0, top, w, bottom);
+            list.setClipBounds(rect);
         }
 
         @Override
         public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-            update(v);
+            update();
         }
     }
 }
