@@ -272,6 +272,10 @@ public class MessageBubbleCanvasView extends View {
     // legibility aren't hurt.
     static final float V_PADDING_DP      = 6f;
     static final float TEXT_SIZE_SP      = 16f;
+    /** Message body weight 350 (slightly lighter than Regular). Every body-text paint must use this. */
+    static final Typeface BODY_FACE = android.os.Build.VERSION.SDK_INT >= 28
+            ? Typeface.create(Typeface.DEFAULT, 350, false)
+            : Typeface.DEFAULT;
 
     // ── Read-more / Read-less collapse feature ───────────────────────────
     // Messages longer than MAX_COLLAPSED_LINES are truncated with an
@@ -288,7 +292,7 @@ public class MessageBubbleCanvasView extends View {
     static final int   FILE_FOOTER_TIME_ALPHA = 179; // 0.70 * 255 — matches the file meta line
     static final int   FOOTER_TIME_ALPHA = 153; // 0.60 * 255 — WhatsApp-like muted time
     static final float TICK_GAP_DP       = 3f;
-    static final float TICK_SIZE_DP      = 14f;
+    static final float TICK_SIZE_DP      = 12f;
     static final float TICK_OVERLAP_STEP = 0.4f;   // second check offset, fraction of size
     static final float TICK_STROKE       = 0.13f;  // stroke width (and bitmap pad), fraction of size
     static final float TICK_SPLIT        = 0.07f;  // clear space around the front check, fraction of size
@@ -1575,6 +1579,7 @@ public class MessageBubbleCanvasView extends View {
         if (getCachedText(key, text) != null) return;
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         paint.setTextSize(sp2pxStatic(TEXT_SIZE_SP));
+        paint.setTypeface(BODY_FACE);
         StaticLayout layout;
         try {
             layout = StaticLayout.Builder
@@ -4811,6 +4816,7 @@ public class MessageBubbleCanvasView extends View {
         tickPaint.setStrokeWidth(density * 1.2f);
         tickPaint.setStrokeCap(Paint.Cap.ROUND);
         textPaint.setTextSize(spToPx(TEXT_SIZE_SP));
+        textPaint.setTypeface(BODY_FACE);
         footerPaint.setTextSize(spToPx(FOOTER_TEXT_SP));
         footerPaint.getFontMetrics(footerFmScratch);   // PERF: size is fixed -> metrics computed once, not per draw/anchor
         footerDropPx = FOOTER_INLINE_DROP_DP * density;
@@ -9049,7 +9055,7 @@ public class MessageBubbleCanvasView extends View {
     public void setDeletedStyle(boolean deleted) {
         if (this.isDeletedStyle == deleted) return;
         this.isDeletedStyle = deleted;
-        textPaint.setTypeface(deleted ? DELETED_TYPEFACE : Typeface.DEFAULT);
+        textPaint.setTypeface(deleted ? DELETED_TYPEFACE : BODY_FACE);
         textPaint.setAlpha(deleted ? DELETED_TEXT_ALPHA : 255);
         if (requestLayoutIfSizeChanged()) {
             textLayout = null; // rebuild with the new typeface/alpha before the next draw
@@ -10262,6 +10268,8 @@ public class MessageBubbleCanvasView extends View {
                 textPaint.setTextSize(spToPx(11.5f));
                 textPaint.setTypeface(Typeface.DEFAULT);
                 float metaLineH = textPaint.getFontSpacing();
+                textPaint.setTextSize(spToPx(TEXT_SIZE_SP));
+                textPaint.setTypeface(isDeletedStyle ? DELETED_TYPEFACE : BODY_FACE);
                 sFileCardH    = Math.max(AUDIO_MUSIC_ROW_HEIGHT_DP * density, nameLineH + 2f * density + metaLineH);
                 sFileCardKeyD = density; sFileCardKeySp = spKey;
             }

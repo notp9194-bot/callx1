@@ -28,7 +28,7 @@ final class StatusGlyphs {
     private StatusGlyphs() { }
 
     static void show(TextView tv, int kind, int color) {
-        final int h = Math.round(tv.getTextSize() * 1.15f);
+        final int h = Math.round(12f * tv.getResources().getDisplayMetrics().density);   // = canvas TICK_SIZE_DP
         final String key = kind + ":" + color + ":" + h;
         CharSequence cs = CACHE.get(key);
         if (cs == null) {

@@ -21,12 +21,12 @@
     <color name="text_on_primary">#FFFFFF</color>
     <color name="bubble_sent">#005C4B</color>
     <color name="bubble_sent_end">#004D40</color>
-    <color name="bubble_sent_text">#E9EDEF</color>
+    <color name="bubble_sent_text">#DDE2E5</color>
     <color name="bubble_time_sent">#99E9EDEF</color>
     <color name="bubble_time_received">#99E9EDEF</color>
     <color name="bubble_received">#202C33</color>
     <color name="bubble_received_end">#1A252B</color>
-    <color name="bubble_received_text">#E9EDEF</color>
+    <color name="bubble_received_text">#DDE2E5</color>
     <color name="forward_icon_tint">#FFC107</color>
     <color name="status_online">#4CAF50</color>
     <color name="status_typing">#4CAF50</color>
