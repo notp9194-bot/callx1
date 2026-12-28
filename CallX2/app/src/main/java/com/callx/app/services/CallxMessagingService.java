@@ -68,6 +68,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
         String uid = FirebaseUtils.getCurrentUid();
         FirebaseUtils.getUserRef(uid).child("fcmToken").setValue(token);
     }
+    /** Disk work of the current push; started after its notification has been handled. */
+    private final List<Runnable> afterNotify = new java.util.concurrent.CopyOnWriteArrayList<>();
+
     @Override public void onMessageReceived(RemoteMessage msg) {
         Map<String, String> data = msg.getData();
         final long receivedAt = android.os.SystemClock.elapsedRealtime();
@@ -79,7 +82,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
                     + ": handled in " + (android.os.SystemClock.elapsedRealtime() - receivedAt)
                     + " ms, arrived after " + (System.currentTimeMillis() - msg.getSentTime()) + " ms");
             // v1586: Notification Center log is written after the notification is posted.
-            logNotificationToPrefs(data);
+            for (Runnable work : afterNotify) bg.execute(work);
+            afterNotify.clear();
+            tickExecutor.execute(() -> logNotificationToPrefs(data));
         }
     }
 
@@ -1421,12 +1426,21 @@ public class CallxMessagingService extends FirebaseMessagingService {
     private static final long POST_SETTLE_MS = 1500L;   // notify() shows up in the active list with a delay
 
     @Nullable private Notification activeNotification(int notifId) {
+        return find(shade(), notifId);
+    }
+
+    private StatusBarNotification[] shade() {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            for (StatusBarNotification sbn : nm.getActiveNotifications()) {
-                if (sbn.getId() == notifId) return sbn.getNotification();
-            }
+            return nm.getActiveNotifications();
         } catch (Exception ignored) {}
+        return new StatusBarNotification[0];
+    }
+
+    @Nullable private static Notification find(StatusBarNotification[] shade, int notifId) {
+        for (StatusBarNotification sbn : shade) {
+            if (sbn.getId() == notifId) return sbn.getNotification();
+        }
         return null;
     }
 
@@ -1437,7 +1451,11 @@ public class CallxMessagingService extends FirebaseMessagingService {
 
     /** Unread lines of this chat: from memory, or from the shade after a process restart. */
     private List<NotificationCompat.MessagingStyle.Message> unreadMessages(int notifId) {
-        Notification active = activeNotification(notifId);
+        return unreadMessages(notifId, activeNotification(notifId));
+    }
+
+    private List<NotificationCompat.MessagingStyle.Message> unreadMessages(int notifId,
+            @Nullable Notification active) {
         if (active == null && !justPosted(notifId)) {   // read / replied / swiped
             unreadCache.remove(notifId);
             return new ArrayList<>();
@@ -1763,7 +1781,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
         // silently kabhi nahi milta. ackDelivered() (readBy nahi, sirf
         // deliveredBy — push receive = delivered, na ki read) fixes that.
         if (grpMsgId != null && !grpMsgId.isEmpty() && !groupId.isEmpty()) {
-            tickExecutor.execute(() -> {
+            final Runnable directAck = () -> {
                 try {
                     final com.google.firebase.database.DatabaseReference groupMessagesRef =
                             FirebaseUtils.getGroupMessagesRef(groupId);
@@ -1808,7 +1826,10 @@ public class CallxMessagingService extends FirebaseMessagingService {
                                 public void onCancelled(@androidx.annotation.NonNull DatabaseError error) { }
                             });
                 } catch (Exception ignored) {}
-            });
+            };
+            // Server batch ack; the direct Firebase write runs only if that fails.
+            com.callx.app.utils.GroupAckBatcher.add(groupId, grpMsgId,
+                    () -> tickExecutor.execute(directAck));
         }
 
         // Fix 2: Firebase mute listener hata diya — server already "muted" flag bhejta hai.
@@ -1945,8 +1966,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
             new NotificationCompat.MessagingStyle(me)
                 .setConversationTitle(groupName)
                 .setGroupConversation(true);
+        final StatusBarNotification[] shade = shade();
         final List<NotificationCompat.MessagingStyle.Message> lines =
-                new ArrayList<>(unreadMessages(notifId));
+                new ArrayList<>(unreadMessages(notifId, find(shade, notifId)));
         int at = -1;
         for (int i = 0; i < lines.size(); i++) {
             if (lineId.equals(lines.get(i).getExtras().getString(EXTRA_UNREAD_MSG_ID))) at = i;
@@ -2052,20 +2074,25 @@ public class CallxMessagingService extends FirebaseMessagingService {
             getSystemService(Context.NOTIFICATION_SERVICE);
         nm.notify(notifId, b.build());
 
-        // Summary notification — multiple groups ko ek bundle me dikhata hai
-        NotificationCompat.Builder summary = new NotificationCompat.Builder(this,
-                channel)
-            .setSmallIcon(R.drawable.ic_group)
-            .setContentTitle("Group messages")
-            .setContentText(groupName + ": " + fromName)
-            .setStyle(new NotificationCompat.InboxStyle()
-                .setSummaryText("CallX Groups"))
-            .setGroup(Constants.GROUP_KEY_GROUPS)
-            .setGroupSummary(true)
-            .setAutoCancel(true);
-        // Fix 9: Muted group summary bhi silent hona chahiye (1-1 mein tha, group mein missing tha)
-        if (muted) summary.setSilent(true);
-        nm.notify(Constants.GROUP_KEY_GROUPS.hashCode(), summary.build());
+        // Summary is posted only when it is not already in the shade.
+        final int summaryId = Constants.GROUP_KEY_GROUPS.hashCode();
+        if (find(shade, summaryId) == null && !justPosted(summaryId)) {
+            // Summary notification — multiple groups ko ek bundle me dikhata hai
+            NotificationCompat.Builder summary = new NotificationCompat.Builder(this,
+                    channel)
+                .setSmallIcon(R.drawable.ic_group)
+                .setContentTitle("Group messages")
+                .setContentText(groupName + ": " + fromName)
+                .setStyle(new NotificationCompat.InboxStyle()
+                    .setSummaryText("CallX Groups"))
+                .setGroup(Constants.GROUP_KEY_GROUPS)
+                .setGroupSummary(true)
+                .setAutoCancel(true);
+            // Fix 9: Muted group summary bhi silent hona chahiye (1-1 mein tha, group mein missing tha)
+            if (muted) summary.setSilent(true);
+            nm.notify(summaryId, summary.build());
+            postedAt.put(summaryId, android.os.SystemClock.elapsedRealtime());
+        }
 
         // ✅ Fix: Save to notification_log so AllNotificationsActivity Groups tab shows this notification
         if (!muted && !isUpdate) { // Don't log muted groups (would pollute the notification center)
@@ -2231,7 +2258,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
         if (chatId == null || chatId.isEmpty()) return;
         if (msgId  == null || msgId.isEmpty())  return;
 
-        bg.execute(() -> {
+        afterNotify.add(() -> {
             try {
                 MessageEntity entity = new MessageEntity();
                 entity.id         = msgId;

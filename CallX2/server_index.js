@@ -3964,6 +3964,41 @@ app.post("/notify/group", dedupePush, async (req, res) => {
 });
 
 // ══════════════════════════════════════════════════════════════════════════════
+// POST /group/ackDelivered — batched "delivered" receipts from killed/background pushes.
+// Body: { items: [{ groupId, msgId }] }. The uid comes from the verified token only.
+app.post("/group/ackDelivered", verifyFirebaseAuth, async (req, res) => {
+  const items = Array.isArray(req.body && req.body.items) ? req.body.items.slice(0, 50) : [];
+  const safe = (k) => typeof k === "string" && /^[^.#$\[\]\/]{1,128}$/.test(k);
+  const db = admin.database();
+  const uid = req.uid;
+  const members = new Map();
+  try {
+    await Promise.all(items.map(async (it) => {
+      const { groupId, msgId } = it || {};
+      if (!safe(groupId) || !safe(msgId)) return;
+      if (!members.has(groupId))
+        members.set(groupId, db.ref(`groups/${groupId}/members`).once("value").then((s) => s.val() || {}));
+      const all = await members.get(groupId);
+      if (!all[uid]) return;
+      const msgRef = db.ref(`groupMessages/${groupId}/${msgId}`);
+      const sender = (await msgRef.child("senderId").once("value")).val();
+      if (!sender || sender === uid) return;
+      await msgRef.child(`deliveredBy/${uid}`).set(admin.database.ServerValue.TIMESTAMP);
+      const got = (await msgRef.child("deliveredBy").once("value")).val() || {};
+      if (Object.keys(all).some((m) => m !== sender && !got[m])) return;
+      const tx = await msgRef.child("status").transaction((cur) =>
+        (cur === "read" || cur === "seen" || cur === "delivered") ? undefined : "delivered");
+      if (!tx.committed) return;
+      await msgRef.child("deliveredAt").set(admin.database.ServerValue.TIMESTAMP);
+      const last = (await db.ref(`groups/${groupId}/lastMessageId`).once("value")).val();
+      if (last === msgId) await db.ref(`groups/${groupId}/lastMessageStatus`).set("delivered");
+    }));
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 app.post("/group/markRead", async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });

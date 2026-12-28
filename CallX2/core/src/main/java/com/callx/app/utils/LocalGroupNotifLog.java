@@ -14,6 +14,9 @@ public final class LocalGroupNotifLog {
     private static final String PREFS = "group_notif_log";
     private static final int MAX = 100;
 
+    private static final java.util.concurrent.ExecutorService IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     private LocalGroupNotifLog() {}
 
     private static SharedPreferences prefs(Context c) {
@@ -25,9 +28,17 @@ public final class LocalGroupNotifLog {
         catch (Exception e) { return new JSONArray(); }
     }
 
-    public static synchronized void add(Context c, String uid, String title, String body,
-                                        String senderUid, String senderName, String senderPhoto,
-                                        String groupId) {
+    public static void add(Context c, String uid, String title, String body,
+                           String senderUid, String senderName, String senderPhoto,
+                           String groupId) {
+        final Context app = c.getApplicationContext();
+        final long now = System.currentTimeMillis();
+        IO.execute(() -> write(app, uid, title, body, senderUid, senderName, senderPhoto, groupId, now));
+    }
+
+    private static synchronized void write(Context c, String uid, String title, String body,
+                                           String senderUid, String senderName, String senderPhoto,
+                                           String groupId, long now) {
         try {
             JSONArray old = read(c, uid);
             JSONArray out = new JSONArray();
@@ -37,7 +48,7 @@ public final class LocalGroupNotifLog {
                     .put("title", title).put("body", body)
                     .put("senderUid", senderUid).put("senderName", senderName)
                     .put("senderPhoto", senderPhoto).put("groupId", groupId)
-                    .put("timestamp", System.currentTimeMillis()).put("read", false));
+                    .put("timestamp", now).put("read", false));
             prefs(c).edit().putString(uid, out.toString()).apply();
         } catch (Exception ignored) {}
     }

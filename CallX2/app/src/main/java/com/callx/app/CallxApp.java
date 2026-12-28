@@ -381,7 +381,7 @@ public class CallxApp extends Application implements Configuration.Provider {
         // migration-validation cost is paid on this background thread,
         // BEFORE the user ever reaches the Chat List, instead of on the
         // Chat List's own timed load-start→load-end window.
-        new Thread(() -> {
+        final Runnable dbWarm = () -> new Thread(() -> {
             try {
                 com.callx.app.db.AppDatabase db =
                         com.callx.app.db.AppDatabase.getInstance(CallxApp.this);
@@ -404,6 +404,7 @@ public class CallxApp extends Application implements Configuration.Provider {
                 com.callx.app.db.AppDatabase.markDbWarmupComplete();
             }
         }, "db-warmup").start();
+        runWhenUiNeeded(dbWarm);   // a push-only start must not compete with the notification
 
         // ── PERF FIX: E2EEncryptionManager / ChatLockManager warm-up thread ──
         // Same class of bug as the AppDatabase one above, different singletons:

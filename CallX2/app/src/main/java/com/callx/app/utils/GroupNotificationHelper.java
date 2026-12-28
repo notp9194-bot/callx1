@@ -48,7 +48,10 @@ public class GroupNotificationHelper {
     }
 
     // ── Channel registration ──────────────────────────────────────────────
+    private static volatile boolean channelsReady;
+
     public static void ensureChannels(Context ctx) {
+        if (channelsReady) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
@@ -103,6 +106,7 @@ public class GroupNotificationHelper {
         priority.enableVibration(true);
         priority.setVibrationPattern(new long[]{0, 300, 100, 300, 100, 500});
         nm.createNotificationChannel(priority);
+        channelsReady = true;
     }
 
     // ── Main entry point ──────────────────────────────────────────────────
