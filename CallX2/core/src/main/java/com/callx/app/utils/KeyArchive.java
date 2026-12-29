@@ -53,7 +53,10 @@ public final class KeyArchive {
     public static void note(Context c, String wire, String plain) {
         if (wire == null || plain == null || !plain.startsWith("{")) return;
         try {
-            if (MediaE2ECrypto.parseKeyEnvelopeJson(plain) != null) prefs(c).edit().putString(id(wire), plain).apply();
+            if (MediaE2ECrypto.parseKeyEnvelopeJson(plain) == null) return;
+            String name = id(wire);
+            if (prefs(c).contains(name)) return;
+            prefs(c).edit().putString(name, plain).apply();
         } catch (Exception ignored) {}
     }
 

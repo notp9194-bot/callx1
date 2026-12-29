@@ -760,6 +760,10 @@ public class CallxApp extends Application implements Configuration.Provider {
                         String myUid = FirebaseUtils.getCurrentUid();
                         com.callx.app.utils.GroupE2EManager.getInstance(CallxApp.this)
                                 .listenForGroupKeyRequests(myUid);
+                        // a few seconds later, so it does not compete with startup
+                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() ->
+                                com.callx.app.utils.GroupE2EManager.getInstance(CallxApp.this)
+                                        .prefetchSenderKeys(myUid), 4000);
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "Group E2E key-resend listener attach failed: " + e.getMessage());

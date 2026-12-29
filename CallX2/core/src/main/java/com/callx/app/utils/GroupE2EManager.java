@@ -109,6 +109,11 @@ public class GroupE2EManager {
     private final java.util.concurrent.ConcurrentHashMap<String, Object> groupLocks =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    private final java.util.Set<String> watchedGroups =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+    private final java.util.Set<String> markedCheckpoints =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
     private Object lockFor(String groupId) {
         return groupLocks.computeIfAbsent(groupId, k -> new Object());
     }
@@ -213,6 +218,7 @@ public class GroupE2EManager {
                                 }
                                 boolean rotated = onMembersKnown(groupId, currentUid, current);
                                 importIncomingSenderKeys(groupId, currentUid);
+                                servePendingKeyRequests(groupId, currentUid);
                                 if (callback != null) callback.onComplete(rotated);
                             } catch (Exception e) {
                                 Log.e(TAG, "ensureGroupCrypto post-members failed", e);
@@ -293,8 +299,15 @@ public class GroupE2EManager {
                 try {
                     JSONObject payload = new JSONObject();
                     payload.put("kid", own.keyId);
-                    payload.put("ck", b64(own.chainKey));
-                    payload.put("n", own.n);
+                    String cpKey = checkpointKey(groupId, own.keyId, memberUid);
+                    String start = membersPrefs.getString(cpKey, null);
+                    if (start == null) {
+                        start = own.n + ":" + b64(own.chainKey);
+                        membersPrefs.edit().putString(cpKey, start).apply();
+                    }
+                    int colon = start.indexOf(':');
+                    payload.put("ck", start.substring(colon + 1));
+                    payload.put("n", Integer.parseInt(start.substring(0, colon)));
 
                     String sealed = e2e.encrypt(payload.toString(), memberUid);
 
@@ -312,49 +325,123 @@ public class GroupE2EManager {
 
     /** Fetches everyone else's Sender Key that's been dropped into OUR mailbox and imports any we haven't seen yet. */
     private void importIncomingSenderKeys(String groupId, String currentUid) {
+        if (watchedGroups.contains(groupId)) return;   // the live listener already delivers these
         FirebaseUtils.getGroupSenderKeysRef(groupId).child(currentUid)
                 .addListenerForSingleValueEvent(new ValueEventListener() {
                     @Override public void onDataChange(DataSnapshot snap) {
-                        E2EEncryptionManager e2e = E2EEncryptionManager.getInstance(context);
-                        for (DataSnapshot child : snap.getChildren()) {
-                            String fromUid = child.getKey();
-                            String sealed  = child.getValue(String.class);
-                            if (fromUid == null || sealed == null) continue;
-                            if (fromUid.equals(currentUid)) continue;
-
-                            String syntheticId = "gsk_" + sha256Short(sealed);
-                            e2e.ensureSession(currentUid, fromUid, ok -> {
-                                try {
-                                    String json = e2e.decrypt(sealed, fromUid, syntheticId);
-                                    if (json == null || E2EEncryptionManager.DECRYPT_FAILED_MARKER.equals(json)) return;
-                                    if (!json.trim().startsWith("{")) return; // not one of our envelopes (ignore)
-
-                                    JSONObject payload = new JSONObject(json);
-                                    String kid = payload.getString("kid");
-                                    byte[] chain = Base64.decode(payload.getString("ck"), Base64.NO_WRAP);
-                                    int n = payload.optInt("n", 0);
-
-                                    SenderKeyState existing = loadRecvState(groupId, fromUid);
-                                    if (existing != null && existing.keyId.equals(kid)) {
-                                        return; // already have this exact key
-                                    }
-                                    SenderKeyState newState = new SenderKeyState();
-                                    newState.keyId = kid;
-                                    newState.chainKey = chain;
-                                    newState.n = n;
-                                    saveRecvState(groupId, fromUid, newState);
-                                    // Genuinely new/replaced key just landed — this
-                                    // sender's WAITING_FOR_KEY_MARKER messages can
-                                    // now be retried.
-                                    notifySenderKeyHealed(groupId, fromUid);
-                                } catch (Exception e) {
-                                    Log.w(TAG, "importIncomingSenderKeys: import failed for " + fromUid + ": " + e.getMessage());
-                                }
-                            });
-                        }
+                        for (DataSnapshot child : snap.getChildren()) importSenderKey(groupId, currentUid, child);
                     }
                     @Override public void onCancelled(DatabaseError error) {}
                 });
+    }
+
+    /** Watches our mailbox while a group is open, so a key is used the moment it arrives. Run the result to stop. */
+    public Runnable listenForIncomingSenderKeys(String groupId, String currentUid) {
+        DatabaseReference ref = FirebaseUtils.getGroupSenderKeysRef(groupId).child(currentUid);
+        ChildEventListener listener = ref.addChildEventListener(new ChildEventListener() {
+            @Override public void onChildAdded(DataSnapshot snap, String prev) { importSenderKey(groupId, currentUid, snap); }
+            @Override public void onChildChanged(DataSnapshot snap, String prev) { importSenderKey(groupId, currentUid, snap); }
+            @Override public void onChildRemoved(DataSnapshot snap) {}
+            @Override public void onChildMoved(DataSnapshot snap, String prev) {}
+            @Override public void onCancelled(DatabaseError error) {}
+        });
+        watchedGroups.add(groupId);
+        return () -> {
+            watchedGroups.remove(groupId);
+            ref.removeEventListener(listener);
+        };
+    }
+
+    private void importSenderKey(String groupId, String currentUid, DataSnapshot child) {
+        String fromUid = child.getKey();
+        Object value = child.getValue();
+        if (fromUid == null || !(value instanceof String) || fromUid.equals(currentUid)) return;
+        String sealed = (String) value;
+        executor.execute(() -> {
+            try {
+                // No ensureSession() here: creating our own session first would make the sender's
+                // packet unopenable. decrypt() accepts their handshake, or asks them to re-key.
+                String json = E2EEncryptionManager.getInstance(context)
+                        .decrypt(sealed, fromUid, "gsk_" + sha256Short(sealed));
+                if (json == null || !json.trim().startsWith("{")) {
+                    if (loadRecvState(groupId, fromUid) == null) requestSenderKeyResend(groupId, fromUid);
+                    return;
+                }
+                JSONObject payload = new JSONObject(json);
+                String kid = payload.getString("kid");
+                synchronized (lockFor(groupId)) {
+                    SenderKeyState existing = loadRecvState(groupId, fromUid);
+                    if (existing != null && existing.keyId.equals(kid)) return; // already have this exact key
+                    SenderKeyState fresh = new SenderKeyState();
+                    fresh.keyId = kid;
+                    fresh.chainKey = Base64.decode(payload.getString("ck"), Base64.NO_WRAP);
+                    fresh.n = payload.optInt("n", 0);
+                    saveRecvState(groupId, fromUid, fresh);
+                }
+                notifySenderKeyHealed(groupId, fromUid);
+            } catch (Exception e) {
+                Log.w(TAG, "importSenderKey failed for " + fromUid + ": " + e.getMessage());
+            }
+        });
+    }
+
+    /** Answers requests that arrived while this app was closed (it is woken by a push). */
+    private void servePendingKeyRequests(String groupId, String currentUid) {
+        DatabaseReference ref = FirebaseUtils.getGroupSenderKeyRequestsRef(currentUid).child(groupId);
+        ref.addListenerForSingleValueEvent(new ValueEventListener() {
+            @Override public void onDataChange(DataSnapshot snap) {
+                for (DataSnapshot request : snap.getChildren()) {
+                    String requester = request.getKey();
+                    if (requester == null) continue;
+                    executor.execute(() -> {
+                        try {
+                            forceRedistributeSenderKeyTo(groupId, currentUid, requester);
+                            ref.child(requester).removeValue();
+                        } catch (Exception e) {
+                            Log.w(TAG, "servePendingKeyRequests failed: " + e.getMessage());
+                        }
+                    });
+                }
+            }
+            @Override public void onCancelled(DatabaseError error) {}
+        });
+    }
+
+    /** Remembers which key a stuck message needs, so it is not downloaded again until that key is here. */
+    public void noteBlocked(String messageId, String envelope) {
+        try {
+            String kid = new JSONObject(envelope.substring(ENC_PREFIX.length())).getString("kid");
+            membersPrefs.edit().putString("blk_" + messageId, kid).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public boolean isStillBlocked(String messageId, String groupId, String senderUid) {
+        String kid = membersPrefs.getString("blk_" + messageId, null);
+        if (kid == null) return false;
+        SenderKeyState s = loadRecvState(groupId, senderUid);
+        return s == null || !s.keyId.equals(kid);
+    }
+
+    /** Fetches keys for the most recent groups ahead of time, so they open readable. */
+    public void prefetchSenderKeys(String currentUid) {
+        executor.execute(() -> {
+            try {
+                for (String groupId : com.callx.app.db.AppDatabase.getInstance(context)
+                        .messageDao().getRecentGroupIds(5)) {
+                    importIncomingSenderKeys(groupId, currentUid);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "prefetchSenderKeys failed: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Where each member's access to our current key starts. A resend uses this point, not the
+     * present one, so messages they were waiting for can still be opened.
+     */
+    private static String checkpointKey(String groupId, String keyId, String memberUid) {
+        return "cp_" + groupId + "_" + keyId + "_" + memberUid;
     }
 
     // ═════════════════════════════════════════════════════════════════════
@@ -406,7 +493,10 @@ public class GroupE2EManager {
 
             FirebaseUtils.getGroupSenderKeyRequestsRef(fromUid)
                     .child(groupId).child(myUid)
-                    .setValue(ServerValue.TIMESTAMP);
+                    .setValue(ServerValue.TIMESTAMP)
+                    // wakes a sender whose app is closed
+                    .addOnSuccessListener(v -> PushNotify.notifyGroupKeyRotate(groupId, myUid))
+                    .addOnFailureListener(e -> Log.w(TAG, "Key request refused: " + e.getMessage()));
         } catch (Exception e) {
             Log.w(TAG, "requestSenderKeyResend failed: " + e.getMessage());
         }
@@ -500,6 +590,16 @@ public class GroupE2EManager {
     private String encryptInner(String plaintext, String groupId) throws Exception {
         synchronized (lockFor(groupId)) {
             SenderKeyState s = getOrCreateOwnSenderKey(groupId);
+
+            // a member whose key is not delivered yet must still be able to open this message
+            SharedPreferences.Editor marks = null;
+            for (String uid : loadKnownMembers(groupId)) {
+                String cpKey = checkpointKey(groupId, s.keyId, uid);
+                if (!markedCheckpoints.add(cpKey) || membersPrefs.contains(cpKey)) continue;
+                if (marks == null) marks = membersPrefs.edit();
+                marks.putString(cpKey, s.n + ":" + b64(s.chainKey));
+            }
+            if (marks != null) marks.apply();
 
             byte[][] ckAndMk = kdfChainKey(s.chainKey);
             s.chainKey = ckAndMk[0];
@@ -835,7 +935,7 @@ public class GroupE2EManager {
             String prefix = "dist_" + groupId + "_";
             SharedPreferences.Editor editor = membersPrefs.edit();
             for (String key : all.keySet()) {
-                if (key.startsWith(prefix)) editor.remove(key);
+                if (key.startsWith(prefix) || key.startsWith("cp_" + groupId + "_")) editor.remove(key);
             }
             editor.apply();
         } catch (Exception e) {

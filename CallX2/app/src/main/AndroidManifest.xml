@@ -1035,5 +1035,13 @@
             android:foregroundServiceType="specialUse"
             android:stopWithTask="false"/>
 
+        <!-- Chat backup / restore runs as a data-sync foreground worker; shortService is used by feature-status -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync|shortService"
+            android:exported="false"
+            tools:node="merge"
+            tools:replace="android:foregroundServiceType" />
+
       </application>
 </manifest>

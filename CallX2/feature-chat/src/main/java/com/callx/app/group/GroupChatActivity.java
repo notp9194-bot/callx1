@@ -136,6 +136,7 @@ public class GroupChatActivity extends AppCompatActivity
     // get re-fetched and retried instead of staying stuck forever.
     // Registered in onCreate(), removed in onDestroy().
     private com.callx.app.utils.GroupE2EManager.SenderKeyHealedListener senderKeyHealedListener;
+    private Runnable stopSenderKeyListener;
 
     // ── Paging 3 (FIX #7) ─────────────────────────────────────────────────
     private MessagePagingAdapter pagingAdapter;
@@ -772,6 +773,8 @@ public class GroupChatActivity extends AppCompatActivity
         };
         com.callx.app.utils.GroupE2EManager.getInstance(this)
                 .addSenderKeyHealedListener(senderKeyHealedListener);
+        stopSenderKeyListener = com.callx.app.utils.GroupE2EManager.getInstance(this)
+                .listenForIncomingSenderKeys(groupId, currentUid);
 
         // PERF FIX v8: DB ko background mein init karo, UI turant shuru karo.
         // db is null initially; Firebase events buffer hote hain pendingUpserts mein.
@@ -1194,6 +1197,7 @@ public class GroupChatActivity extends AppCompatActivity
         // skipped.
         if (historyQuery != null && historyListener != null)
             historyQuery.removeEventListener(historyListener);
+        if (stopSenderKeyListener != null) stopSenderKeyListener.run();
         if (senderKeyHealedListener != null) {
             com.callx.app.utils.GroupE2EManager.getInstance(this)
                     .removeSenderKeyHealedListener(senderKeyHealedListener);
@@ -2201,6 +2205,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     private void onGroupDbReady() {
         if (isFinishing() || isDestroyed()) return;
+        retryAllStuckGroupMessages();   // the key may have arrived while this group was closed
         takeJumpExtra(getIntent());
         scheduleJumpWhenLoaded();
 
@@ -2781,6 +2786,9 @@ public class GroupChatActivity extends AppCompatActivity
             for (String staleId : stuck) {
                 final String messageId = staleId;
                 if (messageId == null) continue;
+                final com.callx.app.utils.GroupE2EManager keys =
+                        com.callx.app.utils.GroupE2EManager.getInstance(GroupChatActivity.this);
+                if (keys.isStillBlocked(messageId, groupId, fromUid)) continue;   // its key is not here yet
                 FirebaseUtils.getGroupMessagesRef(groupId).child(messageId)
                         .addListenerForSingleValueEvent(new ValueEventListener() {
                             @Override public void onDataChange(DataSnapshot snap) {
@@ -2790,11 +2798,12 @@ public class GroupChatActivity extends AppCompatActivity
 
                                 String plaintext = com.callx.app.utils.GroupE2EManager.getInstance(GroupChatActivity.this)
                                         .decryptGroupMessage(raw.text, groupId, fromUid, messageId);
-                                if (plaintext == null
-                                        || com.callx.app.utils.GroupE2EManager.DECRYPT_FAILED_MARKER.equals(plaintext)
-                                        || com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(plaintext)) {
-                                    return; // still genuinely stuck — leave the marker as-is
+                                if (plaintext == null) return;
+                                if (com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(plaintext)) {
+                                    keys.noteBlocked(messageId, raw.text);
+                                    return;
                                 }
+                                // a "cannot decrypt" result is final: saving it stops further retries
                                 final String finalPlaintext = plaintext;
                                 ioExecutor.execute(() -> {
                                     try {
@@ -2806,6 +2815,20 @@ public class GroupChatActivity extends AppCompatActivity
                             }
                             @Override public void onCancelled(DatabaseError error) {}
                         });
+            }
+        });
+    }
+
+    private void retryAllStuckGroupMessages() {
+        if (db == null || groupId == null) return;
+        ioExecutor.execute(() -> {
+            try {
+                for (String uid : db.messageDao().getStuckSenderIds(
+                        groupId, com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER)) {
+                    redecryptStuckGroupMessagesFrom(uid);
+                }
+            } catch (Exception e) {
+                android.util.Log.w(TAG, "retryAllStuckGroupMessages failed", e);
             }
         });
     }

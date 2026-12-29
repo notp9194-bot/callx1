@@ -4634,7 +4634,8 @@ const ASSET_LINKS = [
       namespace: "android_app",
       package_name: "com.callx.app",
       sha256_cert_fingerprints: [
-        "92:31:CD:9F:90:15:45:54:3B:92:D8:21:FC:6E:1F:DC:D5:40:8B:F0:69:04:96:85:BD:30:99:50:1A:EB:5D:03"
+        "92:31:CD:9F:90:15:45:54:3B:92:D8:21:FC:6E:1F:DC:D5:40:8B:F0:69:04:96:85:BD:30:99:50:1A:EB:5D:03",
+        "76:BB:0F:29:36:59:1D:82:73:3A:0A:17:00:15:5B:7B:E5:83:E6:67:47:1A:B0:15:CF:E3:63:91:7A:DE:AA:C1"
       ]
     }
   }

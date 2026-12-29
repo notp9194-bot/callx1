@@ -518,11 +518,20 @@ public interface MessageDao {
     List<String> getViewOnceTombstoneIdsOlderThan(String chatId, long cutoff, int limit);
 
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE ((text IS NOT NULL AND text != '') OR mediaUrl IS NOT NULL OR voiceUrl IS NOT NULL) " +
+    @Query("SELECT * FROM messages WHERE ((text IS NOT NULL AND text != '') OR mediaUrl IS NOT NULL OR voiceUrl IS NOT NULL OR mediaItemsJson IS NOT NULL) " +
             "AND (deleted IS NULL OR deleted = 0) AND (viewOnce IS NULL OR viewOnce = 0) " +
             "AND (expiresAt IS NULL OR expiresAt = 0) " +
+            "AND (status IS NULL OR status NOT IN ('pending','uploading','failed')) " +
             "AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND id > :afterId ORDER BY id LIMIT :limit")
     List<MessageEntity> getTextMessagesForBackup(String afterId, int limit);
+
+    @WorkerThread
+    @Query("SELECT COUNT(*) FROM messages WHERE ((text IS NOT NULL AND text != '') OR mediaUrl IS NOT NULL OR voiceUrl IS NOT NULL OR mediaItemsJson IS NOT NULL) " +
+            "AND (deleted IS NULL OR deleted = 0) AND (viewOnce IS NULL OR viewOnce = 0) " +
+            "AND (expiresAt IS NULL OR expiresAt = 0) " +
+            "AND (status IS NULL OR status NOT IN ('pending','uploading','failed')) " +
+            "AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me')")
+    int countMessagesForBackup();
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void insertMessages(List<MessageEntity> messages);
@@ -687,6 +696,14 @@ public interface MessageDao {
     @WorkerThread
     @Query("SELECT id FROM messages WHERE chatId = :chatId AND senderId = :senderId AND text = :marker ORDER BY timestamp ASC")
     List<String> getStuckMessageIdsFrom(String chatId, String senderId, String marker);
+
+    @WorkerThread
+    @Query("SELECT DISTINCT senderId FROM messages WHERE chatId = :chatId AND text = :marker AND senderId IS NOT NULL")
+    List<String> getStuckSenderIds(String chatId, String marker);
+
+    @WorkerThread
+    @Query("SELECT chatId FROM messages WHERE isGroup = 1 AND chatId IS NOT NULL GROUP BY chatId ORDER BY MAX(timestamp) DESC LIMIT :limit")
+    List<String> getRecentGroupIds(int limit);
 
     /**
      * Same as {@link #updateText} but does NOT touch edited/editedAt — used

@@ -52,10 +52,15 @@ final class BackupCrypto {
     }
 
     static OutputStream encryptTo(File file, byte[] key, byte[] salt) throws Exception {
+        return encryptTo(file, key, salt, java.util.zip.Deflater.DEFAULT_COMPRESSION);
+    }
+
+    /** level NO_COMPRESSION for photos / video / audio: same format, without wasting CPU on them. */
+    static OutputStream encryptTo(File file, byte[] key, byte[] salt, int level) throws Exception {
         final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(file)));
         out.write(MAGIC);
         out.write(salt);
-        return new GZIPOutputStream(new OutputStream() {
+        GZIPOutputStream zip = new GZIPOutputStream(new OutputStream() {
             private final byte[] buf = new byte[CHUNK];
             private final SecureRandom random = new SecureRandom();
             private int used, index;
@@ -90,7 +95,8 @@ final class BackupCrypto {
                 closed = true;
                 try { flushChunk(true); } finally { out.close(); }
             }
-        });
+        }, CHUNK) {{ def.setLevel(level); }};
+        return zip;
     }
 
     /** Reading throws an IOException caused by AEADBadTagException when the password is wrong. */
