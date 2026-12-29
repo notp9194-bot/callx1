@@ -17,7 +17,15 @@ final class DriveStore {
 
     private Response run(Request.Builder r) throws IOException {
         Response res = http.newCall(r.header("Authorization", auth).build()).execute();
-        if (!res.isSuccessful()) { int code = res.code(); res.close(); throw new IOException("Drive error " + code); }
+        if (!res.isSuccessful()) {
+            int code = res.code();
+            String why = "";
+            try {   // Google says which setting is missing
+                why = new JSONObject(res.body().string()).getJSONObject("error").getString("message");
+            } catch (Exception ignored) {}
+            res.close();
+            throw new IOException("Drive error " + code + (why.isEmpty() ? "" : ": " + why));
+        }
         return res;
     }
 
