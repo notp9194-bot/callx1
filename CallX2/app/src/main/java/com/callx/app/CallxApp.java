@@ -454,6 +454,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             try {
                 com.callx.app.utils.E2EEncryptionManager.getInstance(CallxApp.this);
+                com.callx.app.utils.KeyArchive.warm(CallxApp.this);
                 Log.d(TAG, "E2EEncryptionManager warm-up complete");
             } catch (Exception e) {
                 Log.w(TAG, "E2EEncryptionManager warm-up failed (will retry on first use): " + e.getMessage());

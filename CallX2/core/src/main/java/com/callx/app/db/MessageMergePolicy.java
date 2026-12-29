@@ -125,6 +125,7 @@ public final class MessageMergePolicy {
     public static boolean isUnreadableText(@Nullable String t) {
         return t == null || t.isEmpty() || "🔒 Sent message".equals(t)
                 || "🔒 Unable to decrypt message".equals(t)
+                || com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(t)
                 || com.callx.app.utils.E2EEncryptionManager.isEncrypted(t)
                 || com.callx.app.utils.GroupE2EManager.isEncrypted(t);
     }

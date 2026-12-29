@@ -181,3 +181,7 @@
 
 # v1473: channel screens (own module) — keep Activity names stable for stack traces / intents
 -keepnames class com.callx.app.channel.**
+
+# Passkey (Credential Manager)
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** { *; }

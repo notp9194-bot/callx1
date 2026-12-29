@@ -664,6 +664,12 @@ public class E2EEncryptionManager {
      * this on chat open).
      */
     public String encrypt(String plaintext, String partnerUid) throws Exception {
+        String wire = encryptInner(plaintext, partnerUid);
+        KeyArchive.note(context, wire, plaintext);
+        return wire;
+    }
+
+    private String encryptInner(String plaintext, String partnerUid) throws Exception {
         synchronized (lockFor(partnerUid)) {
             Session s = loadSession(partnerUid);
             if (s == null) {
@@ -759,6 +765,15 @@ public class E2EEncryptionManager {
      * chat — worst case is the raw string shown, not a crash.
      */
     public String decrypt(String maybeEnvelope, String partnerUid, @Nullable String messageId) {
+        if (!KeyArchive.isMediaKeyId(messageId)) return decryptInner(maybeEnvelope, partnerUid, messageId);   // text: no extra work
+        String archived = KeyArchive.find(context, maybeEnvelope);
+        if (archived != null) return archived;
+        String plain = decryptInner(maybeEnvelope, partnerUid, messageId);
+        KeyArchive.note(context, maybeEnvelope, plain);
+        return plain;
+    }
+
+    private String decryptInner(String maybeEnvelope, String partnerUid, @Nullable String messageId) {
         if (!isEncrypted(maybeEnvelope)) return maybeEnvelope;
 
         // CONCURRENCY FIX: the cache check-then-decrypt-then-cache-write
@@ -782,6 +797,9 @@ public class E2EEncryptionManager {
 
             if (messageId != null && !DECRYPT_FAILED_MARKER.equals(plaintext)) {
                 cacheRecvPlaintext(messageId, plaintext);
+            } else if (DECRYPT_FAILED_MARKER.equals(plaintext)) {
+                String local = com.callx.app.db.LocalPlaintext.find(context, messageId);
+                if (local != null) return local;
             }
             return plaintext;
         }
@@ -1207,7 +1225,8 @@ public class E2EEncryptionManager {
     @Nullable
     public String takeOwnPlaintext(String messageId) {
         if (messageId == null) return null;
-        return sentCachePrefs.getString("pt_" + messageId, null);
+        String cached = sentCachePrefs.getString("pt_" + messageId, null);
+        return cached != null ? cached : com.callx.app.db.LocalPlaintext.find(context, messageId);
     }
 
     private java.util.List<String> loadSentCacheOrder() {

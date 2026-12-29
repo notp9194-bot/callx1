@@ -492,6 +492,12 @@ public class GroupE2EManager {
 
     /** Encrypts {@code plaintext} with our own Sender Key for {@code groupId}. Call {@link #ensureGroupCrypto} at least once first (GroupChatActivity does this on open). */
     public String encryptGroupMessage(String plaintext, String groupId) throws Exception {
+        String wire = encryptInner(plaintext, groupId);
+        KeyArchive.note(context, wire, plaintext);
+        return wire;
+    }
+
+    private String encryptInner(String plaintext, String groupId) throws Exception {
         synchronized (lockFor(groupId)) {
             SenderKeyState s = getOrCreateOwnSenderKey(groupId);
 
@@ -523,6 +529,15 @@ public class GroupE2EManager {
      * {@link #ensureGroupCrypto} next runs and picks it up).
      */
     public String decryptGroupMessage(String maybeEnvelope, String groupId, String senderUid, @Nullable String messageId) {
+        if (!KeyArchive.isMediaKeyId(messageId)) return decryptInner(maybeEnvelope, groupId, senderUid, messageId);   // text: no extra work
+        String archived = KeyArchive.find(context, maybeEnvelope);
+        if (archived != null) return archived;
+        String plain = decryptInner(maybeEnvelope, groupId, senderUid, messageId);
+        KeyArchive.note(context, maybeEnvelope, plain);
+        return plain;
+    }
+
+    private String decryptInner(String maybeEnvelope, String groupId, String senderUid, @Nullable String messageId) {
         if (!isEncrypted(maybeEnvelope)) return maybeEnvelope;
 
         synchronized (lockFor(groupId)) {
@@ -537,6 +552,9 @@ public class GroupE2EManager {
                     && !DECRYPT_FAILED_MARKER.equals(plaintext)
                     && !WAITING_FOR_KEY_MARKER.equals(plaintext)) {
                 cacheRecvPlaintext(messageId, plaintext);
+            } else {
+                String local = com.callx.app.db.LocalPlaintext.find(context, messageId);
+                if (local != null) return local;
             }
             return plaintext;
         }
@@ -672,7 +690,8 @@ public class GroupE2EManager {
     @Nullable
     public String takeOwnPlaintext(String messageId) {
         if (messageId == null) return null;
-        return sentCachePrefs.getString("pt_" + messageId, null);
+        String cached = sentCachePrefs.getString("pt_" + messageId, null);
+        return cached != null ? cached : com.callx.app.db.LocalPlaintext.find(context, messageId);
     }
 
     private void cacheRecvPlaintext(String messageId, String plaintext) {

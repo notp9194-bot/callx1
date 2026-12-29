@@ -35,15 +35,16 @@ final class DriveStore {
                 .addQueryParameter("spaces", "appDataFolder")
                 .addQueryParameter("q", "name='" + name + "'")
                 .addQueryParameter("orderBy", "createdTime desc")
-                .addQueryParameter("fields", "files(id,createdTime,size)").build();
+                .addQueryParameter("fields", "files(id,createdTime,size,appProperties)").build();
         try (Response res = run(new Request.Builder().url(url))) {
             return new JSONObject(res.body().string()).getJSONArray("files");
         }
     }
 
-    void upload(String name, java.io.File data) throws Exception {
+    void upload(String name, java.io.File data, JSONObject props) throws Exception {
         JSONObject meta = new JSONObject().put("name", name)
                 .put("parents", new JSONArray().put("appDataFolder"));
+        meta.put("appProperties", props);
         String session;
         try (Response res = run(new Request.Builder()
                 .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
@@ -61,6 +62,15 @@ final class DriveStore {
              java.io.OutputStream out = new java.io.FileOutputStream(into)) {
             byte[] buf = new byte[65536];
             for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        }
+    }
+
+    String accountEmail() {
+        try (Response res = run(new Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)"))) {
+            return new JSONObject(res.body().string()).getJSONObject("user").optString("emailAddress");
+        } catch (Exception e) {
+            return "";   // only for display
         }
     }
 

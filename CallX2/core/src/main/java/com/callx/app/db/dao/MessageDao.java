@@ -518,7 +518,7 @@ public interface MessageDao {
     List<String> getViewOnceTombstoneIdsOlderThan(String chatId, long cutoff, int limit);
 
     @WorkerThread
-    @Query("SELECT * FROM messages WHERE type = 'text' AND text IS NOT NULL AND text != '' " +
+    @Query("SELECT * FROM messages WHERE ((text IS NOT NULL AND text != '') OR mediaUrl IS NOT NULL OR voiceUrl IS NOT NULL) " +
             "AND (deleted IS NULL OR deleted = 0) AND (viewOnce IS NULL OR viewOnce = 0) " +
             "AND (expiresAt IS NULL OR expiresAt = 0) " +
             "AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND id > :afterId ORDER BY id LIMIT :limit")
