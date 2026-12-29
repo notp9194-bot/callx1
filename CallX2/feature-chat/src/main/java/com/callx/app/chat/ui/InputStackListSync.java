@@ -71,6 +71,17 @@ public final class InputStackListSync {
         });
     }
 
+    /** Equal capsule margins (normal mode): the list ends exactly at the stack, so the gap equals the margin. */
+    public static int wantPadding(@NonNull View stack, int base, int stackH, int gap) {
+        final View capsule = stack.findViewById(R.id.cv_input_capsule);
+        if (capsule != null && capsule.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
+            final android.view.ViewGroup.MarginLayoutParams m =
+                    (android.view.ViewGroup.MarginLayoutParams) capsule.getLayoutParams();
+            if (m.topMargin == m.bottomMargin) return stackH;
+        }
+        return Math.max(base, stackH + gap);
+    }
+
     /** Newest row must end ABOVE the input stack (same rule as ChatActivity.snapTailClearOfInputStack). */
     public static void snapTail(@NonNull RecyclerView rv) {
         if (rv.getScrollState() != RecyclerView.SCROLL_STATE_IDLE || rv.getAdapter() == null) return;
@@ -96,7 +107,7 @@ public final class InputStackListSync {
             final int h = b - t;
             final int oldH = ob - ot;
             if (h == oldH || h <= 0) return;
-            final int want = Math.max(base, h + gap);
+            final int want = wantPadding(stack, base, h, gap);
             final int old = rv.getPaddingBottom();
             if (want == old) return;
             final boolean bottom = atBottom.get();

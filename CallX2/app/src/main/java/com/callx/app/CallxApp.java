@@ -431,7 +431,7 @@ public class CallxApp extends Application implements Configuration.Provider {
         // from main during inflate (measured: super.onResume 433ms, lock gate 1290ms).
         // Now ONE thread, strict priority order: chat lock -> app lock -> E2E last. E2E is never needed
         // by main (ChatActivity builds/awaits it on its own IO thread), so it goes at the back.
-        new Thread(() -> {
+        runWhenUiNeeded(() -> new Thread(() -> {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT);
             // v843: AppLock FIRST — MainActivity (Chats tab cold start) needs it in super.onResume();
             // ChatLock is only needed once a chat is opened, so it goes second.
@@ -458,7 +458,7 @@ public class CallxApp extends Application implements Configuration.Provider {
             } catch (Exception e) {
                 Log.w(TAG, "E2EEncryptionManager warm-up failed (will retry on first use): " + e.getMessage());
             }
-        }, "keystore-warmup").start();
+        }, "keystore-warmup").start());
 
         // PERF v841: cold-process chat open spent 50-130ms in `rv1 adapter constructed` and a large part
         // of `inflate` just LOADING / VERIFYING two huge classes (MessagePagingAdapter ~12k lines,

@@ -8254,7 +8254,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 // as the FAB; it only needs the same lift above the input stack.
                 chip.setTranslationY(-fabLift - imeShiftPx);
             }
-            final int wantPad = Math.max(baseLiftPx, stackH + dp(6));
+            final int wantPad = com.callx.app.chat.ui.InputStackListSync
+                    .wantPadding(stack, baseLiftPx, stackH, dp(6));
             if (rv != null && rv.getPaddingBottom() != wantPad) {
                 final int oldPad = rv.getPaddingBottom();
                 if (!isUserAtBottom && lastStackOldH > 0) com.callx.app.chat.ui.InputStackListSync.keepRows(binding.rvMessages);

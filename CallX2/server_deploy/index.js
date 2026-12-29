@@ -3769,6 +3769,30 @@ app.post("/notify/youtube", async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 // Notify group (production-grade fanout v2)
 // ══════════════════════════════════════════════════════════════════════════════
+// Values kept live by a listener, so /notify/group reads memory and never serves an
+// outdated token or block entry while the database connection is up.
+const liveCache = new Map();
+const LIVE_MAX = 20000;
+function liveSnap(path) {
+  let e = liveCache.get(path);
+  if (e) {
+    liveCache.delete(path); liveCache.set(path, e);   // most recently used
+    return e.snap ? Promise.resolve(e.snap) : e.first;
+  }
+  e = { ref: admin.database().ref(path) };
+  liveCache.set(path, e);
+  e.first = new Promise((resolve, reject) => {
+    e.cb = (s) => { e.snap = s; resolve(s); };
+    e.ref.on("value", e.cb, (err) => { liveCache.delete(path); reject(err); });
+  });
+  if (liveCache.size > LIVE_MAX) {
+    const [oldPath, old] = liveCache.entries().next().value;
+    liveCache.delete(oldPath);
+    old.ref.off("value", old.cb);
+  }
+  return e.first;
+}
+
 app.post("/notify/group", dedupePush, async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });
@@ -3808,8 +3832,8 @@ app.post("/notify/group", dedupePush, async (req, res) => {
     const [senderSnap, pbResults, tokenResults, nameResults, readBy] = await Promise.all([
       fromUid ? readSenderProfile(fromUid, false) : Promise.resolve(null),
       Promise.all(memberUids.map(uid => fromUid
-        ? db.ref("permaBlocked/" + uid + "/" + fromUid).once("value") : Promise.resolve(null))),
-      Promise.all(memberUids.map(uid => db.ref("users/" + uid + "/fcmToken").once("value"))),
+        ? liveSnap("permaBlocked/" + uid + "/" + fromUid) : Promise.resolve(null))),
+      Promise.all(memberUids.map(uid => liveSnap("users/" + uid + "/fcmToken"))),
       mentionTokens.length
         ? Promise.all(memberUids.map(uid => Promise.all([
             db.ref("users/" + uid + "/name").once("value"),
@@ -3820,13 +3844,9 @@ app.post("/notify/group", dedupePush, async (req, res) => {
     ]);
 
     let senderPhoto    = String(fromPhoto || "");
-    let senderMobile   = "";
-    let senderLastSeen = "0";
     if (senderSnap) {
       const f = senderSnap.val() || {};
       if (!senderPhoto) senderPhoto = String(f.thumbUrl || f.photoUrl || "");
-      senderMobile   = String(f.mobile || f.callxId || "");
-      senderLastSeen = String(f.lastSeen || 0);
     }
 
     const blocked = memberUids.map((uid, idx) => !!(pbResults[idx] && pbResults[idx].val() === true));
@@ -3887,8 +3907,6 @@ app.post("/notify/group", dedupePush, async (req, res) => {
           fromName:     String(fromName  || ""),
           fromPhoto:    senderPhoto,
           fromThumb:    senderPhoto,
-          fromMobile:   senderMobile,
-          fromLastSeen: senderLastSeen,
           messageId:    String(messageId || ""),
           msgId:        String(messageId || ""),
           mediaUrl:     String(mediaUrl  || ""),

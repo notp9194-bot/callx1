@@ -30,6 +30,16 @@ public final class ChatHeaderMode {
                              @Nullable View stickyDate, boolean staticMode) {
         if (bar == null || bar.isStaticBar() == staticMode) return;
         bar.setStaticBar(staticMode);
+        // Normal mode: equal 8dp above and below the input bar. Full screen keeps 6dp / 12dp.
+        final View capsule = inputStack == null ? null
+                : inputStack.findViewById(com.callx.app.chat.R.id.cv_input_capsule);
+        if (capsule != null) {
+            final float density = capsule.getResources().getDisplayMetrics().density;
+            final ViewGroup.MarginLayoutParams cm = (ViewGroup.MarginLayoutParams) capsule.getLayoutParams();
+            cm.topMargin = Math.round((staticMode ? 8f : 6f) * density);
+            cm.bottomMargin = Math.round((staticMode ? 8f : 12f) * density);
+            capsule.setLayoutParams(cm);
+        }
         final float d = bar.getResources().getDisplayMetrics().density;
         final int barH = bar.staticHeightPx();
 
