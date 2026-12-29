@@ -209,6 +209,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
             // No system tray notification. Shows as an in-app snackbar if
             // the sender has the chat open, or a silent badge update otherwise.
             handleViewOnceViewed(data);
+        } else if (!data.getOrDefault("groupId", "").isEmpty()) {
+            // v1603: group pushes carry the message type ("text", "image"...), not "group_message".
+            showGroupMessage(data);
         } else {
             showMessage(data);
         }
