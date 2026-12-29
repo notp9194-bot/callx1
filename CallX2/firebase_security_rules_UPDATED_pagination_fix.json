@@ -1293,7 +1293,7 @@
         "$recipientUid": {
           ".read": "auth != null && auth.uid === $recipientUid",
           "$fromUid": {
-            ".write": "auth != null && auth.uid === $fromUid && root.child('groups/' + $groupId + '/members/' + auth.uid).val() === true",
+            ".write": "auth != null && auth.uid === $fromUid && root.child('groups/' + $groupId + '/members/' + auth.uid).exists()",
             ".validate": "newData.isString()"
           }
         }

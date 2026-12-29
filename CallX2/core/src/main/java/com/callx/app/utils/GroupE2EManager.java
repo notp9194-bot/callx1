@@ -212,7 +212,8 @@ public class GroupE2EManager {
                             try {
                                 List<String> current = new ArrayList<>();
                                 for (DataSnapshot child : snap.getChildren()) {
-                                    if (Boolean.TRUE.equals(child.getValue(Boolean.class))) {
+                                    Object member = child.getValue();
+                                    if (member != null && !Boolean.FALSE.equals(member)) {
                                         current.add(child.getKey());
                                     }
                                 }
@@ -313,9 +314,9 @@ public class GroupE2EManager {
 
                     FirebaseUtils.getGroupSenderKeysRef(groupId)
                             .child(memberUid).child(currentUid)
-                            .setValue(sealed);
-
-                    markDistributedTo(groupId, own.keyId, memberUid);
+                            .setValue(sealed)
+                            .addOnSuccessListener(v -> markDistributedTo(groupId, own.keyId, memberUid))
+                            .addOnFailureListener(err -> Log.w(TAG, "Sender key write refused: " + err.getMessage()));
                 } catch (Exception e) {
                     Log.w(TAG, "distributeOwnSenderKey: seal/send failed for " + memberUid + ": " + e.getMessage());
                 }
@@ -572,7 +573,7 @@ public class GroupE2EManager {
     private void removeDistributedTo(String groupId, String keyId, String memberUid) {
         List<String> list = loadDistributedTo(groupId, keyId);
         if (list.remove(memberUid)) {
-            membersPrefs.edit().putString("dist_" + groupId + "_" + keyId, String.join(",", list)).apply();
+            membersPrefs.edit().putString("dist2_" + groupId + "_" + keyId, String.join(",", list)).apply();
         }
     }
 
@@ -916,7 +917,7 @@ public class GroupE2EManager {
     }
 
     private List<String> loadDistributedTo(String groupId, String keyId) {
-        String raw = membersPrefs.getString("dist_" + groupId + "_" + keyId, "");
+        String raw = membersPrefs.getString("dist2_" + groupId + "_" + keyId, "");
         List<String> list = new ArrayList<>();
         if (!raw.isEmpty()) for (String uid : raw.split(",")) if (!uid.isEmpty()) list.add(uid);
         return list;
@@ -925,14 +926,14 @@ public class GroupE2EManager {
     private void markDistributedTo(String groupId, String keyId, String memberUid) {
         List<String> list = loadDistributedTo(groupId, keyId);
         if (!list.contains(memberUid)) list.add(memberUid);
-        membersPrefs.edit().putString("dist_" + groupId + "_" + keyId, String.join(",", list)).apply();
+        membersPrefs.edit().putString("dist2_" + groupId + "_" + keyId, String.join(",", list)).apply();
     }
 
     /** Removes every "who have I sent my key to" record for {@code groupId}'s PREVIOUS keyId(s) — a rotation always starts a fresh keyId, so the new one needs a clean slate rather than inheriting the old key's distribution list. */
     private void clearDistributedTo(String groupId) {
         try {
             Map<String, ?> all = membersPrefs.getAll();
-            String prefix = "dist_" + groupId + "_";
+            String prefix = "dist2_" + groupId + "_";
             SharedPreferences.Editor editor = membersPrefs.edit();
             for (String key : all.keySet()) {
                 if (key.startsWith(prefix) || key.startsWith("cp_" + groupId + "_")) editor.remove(key);

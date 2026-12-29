@@ -48,7 +48,7 @@
           ".read": "auth != null && auth.uid === $recipientUid",
           "$fromUid": {
             "_comment_write": "Only an existing member of the group can drop a Sender Key distribution blob, and only under their OWN uid as the sender — matches GroupE2EManager's client write path (groupSenderKeys/{groupId}/{recipientUid}/{fromUid}).",
-            ".write": "auth != null && auth.uid === $fromUid && root.child('groups/' + $groupId + '/members/' + auth.uid).val() === true",
+            ".write": "auth != null && auth.uid === $fromUid && root.child('groups/' + $groupId + '/members/' + auth.uid).exists()",
             ".validate": "newData.isString()"
           }
         }
