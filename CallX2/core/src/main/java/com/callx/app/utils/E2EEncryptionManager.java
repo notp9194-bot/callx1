@@ -121,7 +121,7 @@ public class E2EEncryptionManager {
     private static final String IDENTITY_PREFS   = "e2e_identity_v2";
     private static final String SESSION_PREFS    = "e2e_sessions_v2";
     private static final String SENT_CACHE_PREFS = "e2e_sent_plaintext_v1";
-    private static final int MAX_CACHED_SENT_PLAINTEXT = 1000;
+    public static final int MAX_CACHED_SENT_PLAINTEXT = 1000;
     private static final String RECV_CACHE_PREFS = "e2e_recv_plaintext_v1";
     private static final int MAX_CACHED_RECV_PLAINTEXT = 1000;
 
@@ -1159,6 +1159,26 @@ public class E2EEncryptionManager {
         while (order.size() > MAX_CACHED_SENT_PLAINTEXT) {
             String evictId = order.remove(0);
             editor.remove("pt_" + evictId);
+        }
+        editor.putString("order", String.join(",", order));
+        editor.apply();
+    }
+
+    /** Bulk form of cacheOwnPlaintext: the id list is read and written once. */
+    public void cacheOwnPlaintexts(java.util.Map<String, String> items) {
+        if (items.isEmpty()) return;
+        SharedPreferences.Editor editor = sentCachePrefs.edit();
+        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadSentCacheOrder());
+        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
+            editor.putString("pt_" + e.getKey(), e.getValue());
+            order.remove(e.getKey());
+            order.add(e.getKey());
+        }
+        java.util.Iterator<String> oldest = order.iterator();
+        while (order.size() > MAX_CACHED_SENT_PLAINTEXT && oldest.hasNext()) {
+            String id = oldest.next();
+            oldest.remove();
+            editor.remove("pt_" + id);
         }
         editor.putString("order", String.join(",", order));
         editor.apply();

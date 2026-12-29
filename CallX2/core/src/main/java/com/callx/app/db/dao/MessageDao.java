@@ -517,6 +517,13 @@ public interface MessageDao {
            "AND timestamp < :cutoff ORDER BY timestamp ASC LIMIT :limit")
     List<String> getViewOnceTombstoneIdsOlderThan(String chatId, long cutoff, int limit);
 
+    @WorkerThread
+    @Query("SELECT * FROM messages WHERE type = 'text' AND text IS NOT NULL AND text != '' " +
+            "AND (deleted IS NULL OR deleted = 0) AND (viewOnce IS NULL OR viewOnce = 0) " +
+            "AND (expiresAt IS NULL OR expiresAt = 0) " +
+            "AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND id > :afterId ORDER BY id LIMIT :limit")
+    List<MessageEntity> getTextMessagesForBackup(String afterId, int limit);
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void insertMessages(List<MessageEntity> messages);
 

@@ -185,9 +185,9 @@ public class AccountMenuActivity extends AppCompatActivity {
         binding.rowNotifications.getRoot().setOnClickListener(v ->
             startActivity(new Intent(this, GlobalNotificationSettingsActivity.class)));
 
-        configureRow(binding.rowChats.getRoot(), R.drawable.ic_message_notification, "Chats", "Chat history and media");
+        configureRow(binding.rowChats.getRoot(), R.drawable.ic_message_notification, "Chat backup", "Google Drive backup aur restore");
         binding.rowChats.getRoot().setOnClickListener(v ->
-            Toast.makeText(this, "Chat settings — coming soon", Toast.LENGTH_SHORT).show());
+            startActivity(new Intent(this, com.callx.app.backup.CloudBackupActivity.class)));
 
         configureRow(binding.rowStorage.getRoot(), R.drawable.ic_file, "Storage & Cache", "Cache size, hit rate, clear cache");
         binding.rowStorage.getRoot().setOnClickListener(v -> startActivity(new Intent(this, CacheStatsActivity.class)));

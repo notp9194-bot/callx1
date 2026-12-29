@@ -42,6 +42,11 @@ public final class MessageMergePolicy {
                 && !Boolean.TRUE.equals(local.viewOnce) && !Boolean.TRUE.equals(incoming.viewOnce)) {
             return null;
         }
+        // A server replay this install cannot decrypt must not erase text we already hold (restore).
+        if (!Boolean.TRUE.equals(incoming.deleted) && isUnreadableText(incoming.text)
+                && !isUnreadableText(local.text)) {
+            incoming.text = local.text;
+        }
         // Delete wins over edit/status updates.
         if (Boolean.TRUE.equals(incoming.deleted)) {
             incoming.text = "";
@@ -114,6 +119,14 @@ public final class MessageMergePolicy {
         incoming.nextRetryAt = Math.max(local.nextRetryAt, incoming.nextRetryAt);
         if (incoming.lastError == null) incoming.lastError = local.lastError;
         return incoming;
+    }
+
+    /** Ciphertext or one of the placeholders shown when a message cannot be decrypted. */
+    public static boolean isUnreadableText(@Nullable String t) {
+        return t == null || t.isEmpty() || "🔒 Sent message".equals(t)
+                || "🔒 Unable to decrypt message".equals(t)
+                || com.callx.app.utils.E2EEncryptionManager.isEncrypted(t)
+                || com.callx.app.utils.GroupE2EManager.isEncrypted(t);
     }
 
     private static boolean isEmpty(@Nullable String s) { return s == null || s.isEmpty(); }

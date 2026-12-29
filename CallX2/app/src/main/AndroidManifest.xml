@@ -310,6 +310,7 @@
 
       <!-- NotificationActionReceiver and group call services moved to feature-calls module -->
 
+        <activity android:name=".backup.CloudBackupActivity" android:exported="false" />
         <activity android:name=".activities.AccountMenuActivity" android:exported="false"
             android:theme="@style/Theme.CallX.NoTransition"/>
         <activity android:name=".activities.AccountCenterActivity" android:exported="false"

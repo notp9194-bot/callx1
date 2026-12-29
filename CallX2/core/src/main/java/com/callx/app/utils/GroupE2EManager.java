@@ -93,7 +93,7 @@ public class GroupE2EManager {
     private static final String MEMBERS_PREFS   = "gsk_members_v1";
     private static final String SENT_CACHE_PREFS = "gsk_sent_plaintext_v1";
     private static final String RECV_CACHE_PREFS = "gsk_recv_plaintext_v1";
-    private static final int MAX_CACHED_PLAINTEXT = 500;
+    public static final int MAX_CACHED_PLAINTEXT = 500;
 
     private static volatile GroupE2EManager instance;
 
@@ -624,6 +624,26 @@ public class GroupE2EManager {
         order.add(messageId);
         while (order.size() > MAX_CACHED_PLAINTEXT) {
             editor.remove("pt_" + order.remove(0));
+        }
+        editor.putString("order", String.join(",", order));
+        editor.apply();
+    }
+
+    /** Bulk form of cacheOwnPlaintext: the id list is read and written once. */
+    public void cacheOwnPlaintexts(java.util.Map<String, String> items) {
+        if (items.isEmpty()) return;
+        SharedPreferences.Editor editor = sentCachePrefs.edit();
+        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadCacheOrder(sentCachePrefs));
+        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
+            editor.putString("pt_" + e.getKey(), e.getValue());
+            order.remove(e.getKey());
+            order.add(e.getKey());
+        }
+        java.util.Iterator<String> oldest = order.iterator();
+        while (order.size() > MAX_CACHED_PLAINTEXT && oldest.hasNext()) {
+            String id = oldest.next();
+            oldest.remove();
+            editor.remove("pt_" + id);
         }
         editor.putString("order", String.join(",", order));
         editor.apply();

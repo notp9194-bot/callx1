@@ -541,6 +541,7 @@ public class MainActivity extends AppCompatActivity
         // queued to draw — never in front of it.
         requestNotificationPermission();
         binding.getRoot().post(this::requestOptionalSettingsPermissionsOnce);
+        binding.getRoot().post(this::offerRestoreOnce);
         // Step 4 (Instagram-style rollout): one-time forced "choose your
         // username" prompt for accounts created before real usernames
         // existed (their `username` is still just the phone number).
@@ -1453,6 +1454,20 @@ public class MainActivity extends AppCompatActivity
      *     never again be the thing standing between a cold start and the
      *     user's first real view of their chat list.
      */
+    /** Once per install: offer to bring back messages from a Google Drive backup. */
+    private void offerRestoreOnce() {
+        android.content.SharedPreferences p = getSharedPreferences("restore_offer", MODE_PRIVATE);
+        if (p.getBoolean("asked", false) || isFinishing()
+                || com.google.firebase.auth.FirebaseAuth.getInstance().getCurrentUser() == null) return;
+        p.edit().putBoolean("asked", true).apply();
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Purani chat wapas layein?")
+                .setMessage("Agar aapne Google Drive par backup liya tha, to abhi restore kar sakte ho.")
+                .setPositiveButton("Restore", (d, w) ->
+                        startActivity(new Intent(this, com.callx.app.backup.CloudBackupActivity.class)))
+                .setNegativeButton("Baad me", null).show();
+    }
+
     private void requestOptionalSettingsPermissionsOnce() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                 && !android.provider.Settings.canDrawOverlays(this)
