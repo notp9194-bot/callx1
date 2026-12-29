@@ -123,7 +123,7 @@ public class E2EEncryptionManager {
     private static final String SENT_CACHE_PREFS = "e2e_sent_plaintext_v1";
     public static final int MAX_CACHED_SENT_PLAINTEXT = 1000;
     private static final String RECV_CACHE_PREFS = "e2e_recv_plaintext_v1";
-    private static final int MAX_CACHED_RECV_PLAINTEXT = 1000;
+    public static final int MAX_CACHED_RECV_PLAINTEXT = 1000;
 
     private static volatile E2EEncryptionManager instance;
 
@@ -1176,6 +1176,26 @@ public class E2EEncryptionManager {
         }
         java.util.Iterator<String> oldest = order.iterator();
         while (order.size() > MAX_CACHED_SENT_PLAINTEXT && oldest.hasNext()) {
+            String id = oldest.next();
+            oldest.remove();
+            editor.remove("pt_" + id);
+        }
+        editor.putString("order", String.join(",", order));
+        editor.apply();
+    }
+
+    /** Restore: lets a server resync show received messages whose keys this install does not have. */
+    public void cacheRecvPlaintexts(java.util.Map<String, String> items) {
+        if (items.isEmpty()) return;
+        SharedPreferences.Editor editor = recvCachePrefs.edit();
+        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadRecvCacheOrder());
+        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
+            editor.putString("pt_" + e.getKey(), e.getValue());
+            order.remove(e.getKey());
+            order.add(e.getKey());
+        }
+        java.util.Iterator<String> oldest = order.iterator();
+        while (order.size() > MAX_CACHED_RECV_PLAINTEXT && oldest.hasNext()) {
             String id = oldest.next();
             oldest.remove();
             editor.remove("pt_" + id);

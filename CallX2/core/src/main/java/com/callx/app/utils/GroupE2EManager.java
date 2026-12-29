@@ -649,6 +649,26 @@ public class GroupE2EManager {
         editor.apply();
     }
 
+    /** Restore: lets a server resync show received messages whose keys this install does not have. */
+    public void cacheRecvPlaintexts(java.util.Map<String, String> items) {
+        if (items.isEmpty()) return;
+        SharedPreferences.Editor editor = recvCachePrefs.edit();
+        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadCacheOrder(recvCachePrefs));
+        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
+            editor.putString("pt_" + e.getKey(), e.getValue());
+            order.remove(e.getKey());
+            order.add(e.getKey());
+        }
+        java.util.Iterator<String> oldest = order.iterator();
+        while (order.size() > MAX_CACHED_PLAINTEXT && oldest.hasNext()) {
+            String id = oldest.next();
+            oldest.remove();
+            editor.remove("pt_" + id);
+        }
+        editor.putString("order", String.join(",", order));
+        editor.apply();
+    }
+
     @Nullable
     public String takeOwnPlaintext(String messageId) {
         if (messageId == null) return null;

@@ -146,16 +146,21 @@ public final class BackupEngine {
         AppDatabase db = AppDatabase.getInstance(c);
         Map<String, String> own = newest(E2EEncryptionManager.MAX_CACHED_SENT_PLAINTEXT);
         Map<String, String> ownGroup = newest(GroupE2EManager.MAX_CACHED_PLAINTEXT);
+        Map<String, String> recv = newest(E2EEncryptionManager.MAX_CACHED_RECV_PLAINTEXT);
+        Map<String, String> recvGroup = newest(GroupE2EManager.MAX_CACHED_PLAINTEXT);
         List<MessageEntity> batch = new ArrayList<>(500);
         int restored = 0;
         for (String line = in.readLine(); line != null; line = in.readLine()) {
             MessageEntity m = fromJson(new JSONObject(line));
-            if (uid().equals(m.senderId)) (Boolean.TRUE.equals(m.isGroup) ? ownGroup : own).put(m.id, m.text);
+            boolean mine = uid().equals(m.senderId), group = Boolean.TRUE.equals(m.isGroup);
+            (mine ? (group ? ownGroup : own) : (group ? recvGroup : recv)).put(m.id, m.text);
             batch.add(m);
             if (batch.size() == 500) restored += insert(db, batch);
         }
         restored += insert(db, batch);
-        // one write per cache, so a later server resync can still read our own messages
+        // one write per cache, so a later server resync can still read sent and received messages
+        E2EEncryptionManager.getInstance(c).cacheRecvPlaintexts(recv);
+        GroupE2EManager.getInstance(c).cacheRecvPlaintexts(recvGroup);
         E2EEncryptionManager.getInstance(c).cacheOwnPlaintexts(own);
         GroupE2EManager.getInstance(c).cacheOwnPlaintexts(ownGroup);
         return restored;
