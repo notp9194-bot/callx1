@@ -3037,6 +3037,15 @@ function dedupePush(req, res, next) {
   next();
 }
 
+// v1677: contact / invite card snapshot, passed through so the receiver can draw the card at once.
+function cardData(b) {
+  const out = {};
+  for (const k of ["contactName", "contactPhone", "contactPhone2", "contactPhotoUrl", "cardText"]) {
+    if (b && b[k]) out[k] = String(b[k]).slice(0, 512);
+  }
+  return out;
+}
+
 app.post("/notify", notifyAuth, dedupePush, async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });
@@ -3214,6 +3223,7 @@ app.post("/notify", notifyAuth, dedupePush, async (req, res) => {
         msgId:        String(messageId || ""),
         mediaUrl:     String(mediaUrl  || ""),
         text:         String(text      || ""),
+        ...cardData(req.body),
         permaBlocked: "0",
         blocked:      isBlocked ? "1" : "0",
         muted:        isMuted   ? "1" : "0",
@@ -3911,6 +3921,7 @@ app.post("/notify/group", dedupePush, async (req, res) => {
           msgId:        String(messageId || ""),
           mediaUrl:     String(mediaUrl  || ""),
           text:         String(text      || ""),
+          ...cardData(req.body),
           muted:        isMuted ? "1" : "0",
           mention:      mentionedUids.has(uid) ? "true" : "false",
           priority:     "false"

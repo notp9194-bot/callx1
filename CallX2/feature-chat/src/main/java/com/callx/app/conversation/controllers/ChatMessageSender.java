@@ -253,7 +253,8 @@ public class ChatMessageSender {
         PushNotify.notifyMessage(partnerUid, currentUid, delegate.getCurrentName(),
                 delegate.getChatId(), m.id, sentEncrypted ? m.e2eWireText : previewText,
                 m.type != null ? m.type : "text",
-                m.mediaUrl != null ? m.mediaUrl : "");
+                m.mediaUrl != null ? m.mediaUrl : "", false,
+                PushNotify.cardFields(m, sentEncrypted));
     }
 
     // ── Send button state ─────────────────────────────────────────────────

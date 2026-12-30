@@ -365,6 +365,7 @@ public class MessagePagingAdapter
                 }
                 boolean same = a.messageId.equals(b.messageId)
                     && safeEquals(a.text, b.text)           // Content changed
+                    && sameCard(a, b)                       // v1676: contact / invite card details
                     && safeEquals(a.type, b.type)           // Type changed (e.g. call_entry)
                     && safeEquals(a.status, b.status)       // Read/delivered ticks
                     // v876: a media bubble's preview/size can arrive AFTER the first bind (sender's local
@@ -382,21 +383,14 @@ public class MessagePagingAdapter
                     && reactionsEqual(a.reactions, b.reactions)     // Emoji reactions
                     && pollVotesEqual(a.pollVotes, b.pollVotes)     // Poll updates
                     && safeEquals(asStr(a.pollClosed), asStr(b.pollClosed));
-                // DEBUG (temporary): if this is STILL flagging unchanged
-                // messages as "different" on a plain send, this log proves
-                // it directly — with exactly which field tripped it.
-                if (!same) {
-                    com.callx.app.debug.DebugLogBuffer.d("ChatPagingDebug", "areContentsTheSame=FALSE id=" + a.messageId
-                            + " text=" + safeEquals(a.text, b.text)
-                            + " type=" + safeEquals(a.type, b.type)
-                            + " status=" + safeEquals(a.status, b.status)
-                            + " ts=" + longEquals(a.timestamp, b.timestamp)
-                            + " edited=" + boolEquals(a.edited, b.edited)
-                            + " reactions=" + reactionsEqual(a.reactions, b.reactions)
-                            + " pollVotes=" + pollVotesEqual(a.pollVotes, b.pollVotes)
-                            + " pollClosed=" + safeEquals(asStr(a.pollClosed), asStr(b.pollClosed)));
-                }
                 return same;
+            }
+
+            private boolean sameCard(Message a, Message b) {
+                return safeEquals(a.contactName, b.contactName)
+                        && safeEquals(a.contactPhone, b.contactPhone)
+                        && safeEquals(a.contactPhone2, b.contactPhone2)
+                        && safeEquals(a.contactPhotoUrl, b.contactPhotoUrl);
             }
 
             private String asStr(Boolean b) { return b == null ? "null" : b.toString(); }
@@ -463,6 +457,7 @@ public class MessagePagingAdapter
                 // self-heal) gets FLAG_TEXT -> bindTextOnly().
                 boolean structuralSame =
                         safeEquals(a.type, b.type) &&
+                        sameCard(a, b) && // v1676: card change => full rebind, never a status-only payload
                         // v876: preview/size change => never a status-only fast path (null -> full rebind)
                         safeEquals(a.thumbnailUrl, b.thumbnailUrl) &&
                         intEquals(a.mediaWidth, b.mediaWidth) &&
@@ -6698,6 +6693,10 @@ public class MessagePagingAdapter
      * new page or a full bubble bind. New/unknown ids return false so the
      * caller can request one structural Paging refresh.
      */
+    private static String keepIfEmpty(String incoming, String current) {
+        return incoming == null || incoming.isEmpty() ? current : incoming;
+    }
+
     public boolean applyRealtimeUpdate(@Nullable Message incoming) {
         if (incoming == null) return false;
         String incomingId = incoming.messageId != null
@@ -6714,8 +6713,18 @@ public class MessagePagingAdapter
                 ((incoming.thumbnailUrl == null || incoming.thumbnailUrl.isEmpty())
                         && current.thumbnailUrl != null && current.thumbnailUrl.startsWith("file://"))
                         ? current.thumbnailUrl : incoming.thumbnailUrl;
-        boolean contentChanged =
-                !java.util.Objects.equals(current.text, incoming.text)
+        // v1676: card snapshot. An update that carries none of it must not blank what is on screen.
+        final String effName = keepIfEmpty(incoming.contactName, current.contactName);
+        final String effPhone = keepIfEmpty(incoming.contactPhone, current.contactPhone);
+        final String effPhone2 = keepIfEmpty(incoming.contactPhone2, current.contactPhone2);
+        final String effPhoto = keepIfEmpty(incoming.contactPhotoUrl, current.contactPhotoUrl);
+        final boolean cardChanged =
+                !java.util.Objects.equals(current.contactName, effName)
+                || !java.util.Objects.equals(current.contactPhone, effPhone)
+                || !java.util.Objects.equals(current.contactPhone2, effPhone2)
+                || !java.util.Objects.equals(current.contactPhotoUrl, effPhoto);
+        boolean contentChanged = cardChanged
+                || !java.util.Objects.equals(current.text, incoming.text)
                 || !java.util.Objects.equals(current.type, incoming.type)
                 || !java.util.Objects.equals(current.mediaUrl, incoming.mediaUrl)
                 || !java.util.Objects.equals(current.thumbnailUrl, effThumbUrl)
@@ -6729,6 +6738,7 @@ public class MessagePagingAdapter
         // is identical) AND it's a plain canvas text bubble -> FLAG_TEXT
         // text-only rebind instead of a full notifyItemChanged(position).
         final boolean textOnlyChange = contentChanged
+                && !cardChanged
                 && java.util.Objects.equals(current.type, incoming.type)
                 && java.util.Objects.equals(current.mediaUrl, incoming.mediaUrl)
                 && java.util.Objects.equals(current.thumbnailUrl, effThumbUrl)
@@ -6767,6 +6777,11 @@ public class MessagePagingAdapter
         current.thumbnailUrl = effThumbUrl;
         current.caption = incoming.caption;
         current.deleted = incoming.deleted;
+        current.contactName = effName;
+        current.contactPhone = effPhone;
+        current.contactPhone2 = effPhone2;
+        current.contactPhotoUrl = effPhoto;
+        if (cardChanged) warmMediaBindCaches(current); // icon decode starts before the rebind
         if (incoming.viewOnceState != null) current.viewOnceState = incoming.viewOnceState;
         if (incoming.openedAt != null) current.openedAt = incoming.openedAt;
         current.edited = incoming.edited;

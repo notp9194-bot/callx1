@@ -870,7 +870,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
                     && rawText != null && rawText.startsWith("🔒"));
         if (!placeholder) {
             saveMessageToDb(msgId, chatId, fromUid, fromName, rawText, type, mediaUrl,
-                data.getOrDefault("fileName", null), false);
+                data.getOrDefault("fileName", null), false, data);
         }
 
         // FIX [P2-3]: "Delivered" status — FCM notification hamare device pe pahuncha matlab
@@ -1712,7 +1712,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
             saveMessageToDb(grpMsgId, groupId, fromUid, fromName,
                 rawText, messageTypeFromGroupType(type),
                 data.getOrDefault("mediaUrl", ""),
-                data.getOrDefault("fileName", null), true);
+                data.getOrDefault("fileName", null), true, data);
         }
 
         // ── @Mention detection ───────────────────────────────────────────────
@@ -2257,9 +2257,24 @@ public class CallxMessagingService extends FirebaseMessagingService {
                                   String senderId, String senderName,
                                   String text, String type,
                                   String mediaUrl, String fileName,
-                                  boolean isGroup) {
+                                  boolean isGroup, Map<String, String> data) {
         if (chatId == null || chatId.isEmpty()) return;
         if (msgId  == null || msgId.isEmpty())  return;
+        // v1677: store a card only when the push carries the whole of it; otherwise chat sync brings it.
+        final boolean invite = com.callx.app.utils.InviteShare.TYPE.equals(type);
+        final boolean card = invite || "contact".equals(type);
+        final String cardName  = data.get("contactName");
+        final String cardPhone = data.get("contactPhone");
+        final String cardPhoto = data.get("contactPhotoUrl");
+        final String cardText  = data.get("cardText");
+        final String body = card && cardText != null && !cardText.isEmpty() ? cardText : text;
+        if (card) {
+            // Icon download starts with the push, before the chat is opened.
+            com.callx.app.cache.ChatAvatarBinder.warmCard(getApplicationContext(), cardPhoto);
+            if (cardName == null || cardName.isEmpty()) return;                    // old sender / server
+            if (invite && (body == null || !body.contains("://"))) return;         // link not on the push
+            if (!invite && (cardPhone == null || cardPhone.isEmpty())) return;
+        }
 
         afterNotify.add(() -> {
             try {
@@ -2268,8 +2283,14 @@ public class CallxMessagingService extends FirebaseMessagingService {
                 entity.chatId     = chatId;
                 entity.senderId   = senderId;
                 entity.senderName = senderName;
-                entity.text       = text;
+                entity.text       = body;
                 entity.type       = normalizeType(type);
+                if (card) {
+                    entity.contactName     = cardName;
+                    entity.contactPhone    = cardPhone;
+                    entity.contactPhone2   = data.get("contactPhone2");
+                    entity.contactPhotoUrl = cardPhoto;
+                }
                 entity.mediaUrl   = (mediaUrl != null && !mediaUrl.isEmpty()) ? mediaUrl : null;
                 entity.fileName   = fileName;
                 entity.timestamp  = System.currentTimeMillis();
@@ -2317,6 +2338,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
             case "document":     return "file";
             case "gif":          return "gif";
             case "sticker":      return "sticker";
+            case "contact":      return "contact";
+            case "invite_share": return "invite_share";
             case "group_image":  return "image";
             case "group_video":  return "video";
             case "group_audio":  return "audio";

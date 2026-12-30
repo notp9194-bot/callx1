@@ -77,6 +77,26 @@ public class PushNotify {
     public static void notifyMessage(String toUid, String fromUid, String fromName,
                                      String chatId, String messageId, String text,
                                      String type, String mediaUrl, boolean isBroadcast) {
+        notifyMessage(toUid, fromUid, fromName, chatId, messageId, text, type, mediaUrl, isBroadcast, null);
+    }
+
+    /** v1677: contact / invite card snapshot, so the receiver can store the full card from the push. */
+    public static java.util.Map<String, String> cardFields(com.callx.app.models.Message m, boolean encrypted) {
+        if (m == null || !(InviteShare.TYPE.equals(m.type) || "contact".equals(m.type))) return null;
+        java.util.Map<String, String> c = new java.util.HashMap<>();
+        if (m.contactName != null) c.put("contactName", m.contactName);
+        if (m.contactPhone != null) c.put("contactPhone", m.contactPhone);
+        if (m.contactPhone2 != null) c.put("contactPhone2", m.contactPhone2);
+        if (m.contactPhotoUrl != null) c.put("contactPhotoUrl", m.contactPhotoUrl);
+        // Never put plaintext of an encrypted message on the push.
+        if (!encrypted && m.text != null) c.put("cardText", m.text);
+        return c;
+    }
+
+    public static void notifyMessage(String toUid, String fromUid, String fromName,
+                                     String chatId, String messageId, String text,
+                                     String type, String mediaUrl, boolean isBroadcast,
+                                     java.util.Map<String, String> card) {
         try {
             JSONObject body = new JSONObject()
                 .put("toUid",     toUid)
@@ -88,6 +108,7 @@ public class PushNotify {
                 .put("messageId", messageId == null ? "" : messageId)
                 .put("mediaUrl",  mediaUrl  == null ? "" : mediaUrl)
                 .put("broadcast", isBroadcast);
+            if (card != null) for (java.util.Map.Entry<String, String> e : card.entrySet()) body.put(e.getKey(), e.getValue());
             postAuthed(Constants.SERVER_URL + "/notify", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyMessage err: " + e.getMessage());
@@ -109,6 +130,13 @@ public class PushNotify {
     public static void notifyGroupRich(String groupId, String fromUid, String fromName,
                                        String fromPhoto, String messageId,
                                        String type, String text, String mediaUrl) {
+        notifyGroupRich(groupId, fromUid, fromName, fromPhoto, messageId, type, text, mediaUrl, null);
+    }
+
+    public static void notifyGroupRich(String groupId, String fromUid, String fromName,
+                                       String fromPhoto, String messageId,
+                                       String type, String text, String mediaUrl,
+                                       java.util.Map<String, String> card) {
         try {
             JSONObject body = new JSONObject()
                 .put("groupId",   groupId)
@@ -119,6 +147,7 @@ public class PushNotify {
                 .put("type",      type      == null ? "group_message" : type)
                 .put("text",      text      == null ? "" : text)
                 .put("mediaUrl",  mediaUrl  == null ? "" : mediaUrl);
+            if (card != null) for (java.util.Map.Entry<String, String> e : card.entrySet()) body.put(e.getKey(), e.getValue());
             postAsync(Constants.SERVER_URL + "/notify/group", body);
         } catch (Exception e) {
             Log.w("PushNotify", "notifyGroupRich err: " + e.getMessage());

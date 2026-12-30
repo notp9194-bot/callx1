@@ -4010,8 +4010,9 @@ public class GroupChatActivity extends AppCompatActivity
         upd.put("lastMessageId", key);
         FirebaseUtils.getGroupsRef().child(groupId).updateChildren(upd);
 
-        PushNotify.notifyGroupMessage(groupId, currentUid, currentName,
-                groupName, key, preview, m.type != null ? m.type : "text");
+        PushNotify.notifyGroupRich(groupId, currentUid, currentName, "", key,
+                m.type != null ? m.type : "text", preview, "",
+                PushNotify.cardFields(m, sentEncrypted));
     }
 
     /**

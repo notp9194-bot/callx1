@@ -4466,10 +4466,34 @@ public class MessageBubbleCanvasView extends View {
     private static final android.util.LruCache<String, android.graphics.RenderNode> CONTACT_NODES =
             new android.util.LruCache<>(24);
 
+    private String nodeKey, keyName, keyPhone, keyButton, keyGlyph;
+    private int keyW, keyH, keyGen, keyBg, keyText;
+    private float keyLeft, keyTop, keyDensity, keyNameSize, keyPhoneSize;
+    private boolean keyInvite, keyExpiry;
+    private Bitmap keyAvatar;
+
     /** Every input ContactRenderer bakes into the node. The other card colours derive from bg + text colour. */
     private String contactNodeKey(int w, int h) {
         final Bitmap a = contactAvatarBitmap;
-        return new StringBuilder(128)
+        final int gen = a == null ? 0 : a.getGenerationId();
+        // v1675: same inputs as the last record -> same String (no allocation, hashCode already cached).
+        if (nodeKey != null && w == keyW && h == keyH && a == keyAvatar && gen == keyGen
+                && contactCardRect.left == keyLeft && contactCardRect.top == keyTop && density == keyDensity
+                && contactNamePaint.getTextSize() == keyNameSize && contactPhonePaint.getTextSize() == keyPhoneSize
+                && contactCardBgPaint.getColor() == keyBg && contactNamePaint.getColor() == keyText
+                && isInviteCard == keyInvite && hasExpiry == keyExpiry
+                && contactName.equals(keyName) && contactPhone.equals(keyPhone)
+                && contactButtonText.equals(keyButton) && invitePlaceholderGlyph.equals(keyGlyph)) {
+            return nodeKey;
+        }
+        keyW = w; keyH = h; keyAvatar = a; keyGen = gen;
+        keyLeft = contactCardRect.left; keyTop = contactCardRect.top; keyDensity = density;
+        keyNameSize = contactNamePaint.getTextSize(); keyPhoneSize = contactPhonePaint.getTextSize();
+        keyBg = contactCardBgPaint.getColor(); keyText = contactNamePaint.getColor();
+        keyInvite = isInviteCard; keyExpiry = hasExpiry;
+        keyName = contactName; keyPhone = contactPhone;
+        keyButton = contactButtonText; keyGlyph = invitePlaceholderGlyph;
+        return nodeKey = new StringBuilder(128)
                 .append(w).append(',').append(h).append(',')
                 .append(contactCardRect.left).append(',').append(contactCardRect.top).append(',')
                 .append(density).append(',').append(contactNamePaint.getTextSize()).append(',')
@@ -4477,7 +4501,7 @@ public class MessageBubbleCanvasView extends View {
                 .append(contactCardBgPaint.getColor()).append(',').append(contactNamePaint.getColor()).append(',')
                 .append(isInviteCard ? 'I' : 'C').append(hasExpiry ? 'E' : '_')
                 .append(a == null ? 0 : System.identityHashCode(a)).append(',')
-                .append(a == null ? 0 : a.getGenerationId())
+                .append(gen)
                 .append('\u0001').append(contactName)
                 .append('\u0001').append(contactPhone)
                 .append('\u0001').append(contactButtonText)
@@ -12514,6 +12538,29 @@ public class MessageBubbleCanvasView extends View {
      * bubble whose measure pass never comes (this was gap #5's regression:
      * messages intermittently rendering blank on a same-size rebind).
      */
+    private boolean cardColorsReady;
+    private int cardColorsBg, cardColorsText;
+
+    /** Immutable, so a reader on any thread sees a matching (bg, text, accent) triple. */
+    private static final class CardAccent {
+        final int bg, text, accent;
+        CardAccent(int bg, int text, int accent) { this.bg = bg; this.text = text; this.accent = accent; }
+    }
+    /** One slot per direction: every new/recycled row reuses the contrast result. */
+    private static final CardAccent[] CARD_ACCENTS = new CardAccent[2];
+
+    private static int cardAccent(boolean isSent, int bg, int text) {
+        final int slot = isSent ? 1 : 0;
+        final CardAccent c = CARD_ACCENTS[slot];
+        if (c != null && c.bg == bg && c.text == text) return c.accent;
+        // Lazy: the on-light blue is only checked when the on-dark blue fails.
+        final int accent = com.callx.app.utils.BubbleColorStore.contrast(INVITE_ACCENT_ON_DARK, bg) >= 4.5f
+                ? INVITE_ACCENT_ON_DARK
+                : com.callx.app.utils.BubbleColorStore.ensureContrast(bg, INVITE_ACCENT_ON_LIGHT, 4.5f, text);
+        CARD_ACCENTS[slot] = new CardAccent(bg, text, accent);
+        return accent;
+    }
+
     /** Invite: colours derived from the bubble fill. Contact: the fixed dark set (paints are shared). */
     private void applyContactCardColors() {
         // v1674: contact + invite cards both follow the bubble colour / theme (contact was a fixed dark card).
@@ -12530,12 +12577,17 @@ public class MessageBubbleCanvasView extends View {
                             : com.callx.app.core.R.color.bubble_received));
         }
         final int text = themeTextColor(ctx, sent);
+        // v1675: all card colours derive from (bg, text). Same pair as last time -> paints already hold them.
+        // These paints are only written here (and once at init, before the first call).
+        if (cardColorsReady && bg == cardColorsBg && text == cardColorsText) return;
+        cardColorsReady = true;
+        cardColorsBg = bg;
+        cardColorsText = text;
         final int rgb = text & 0x00FFFFFF;
         contactCardBgPaint.setColor(bg);
         contactNamePaint.setColor(text);
         contactPhonePaint.setColor(rgb | 0xBF000000);
-        contactButtonTextPaint.setColor(com.callx.app.utils.BubbleColorStore.ensureContrast(bg, INVITE_ACCENT_ON_DARK, 4.5f,
-                com.callx.app.utils.BubbleColorStore.ensureContrast(bg, INVITE_ACCENT_ON_LIGHT, 4.5f, text)));
+        contactButtonTextPaint.setColor(cardAccent(sent, bg, text));
         contactDividerPaint.setColor(rgb | 0x26000000);
         inviteStrokePaint.setColor(rgb | 0x26000000);
         contactAvatarPlaceholderPaint.setColor(rgb | 0x1F000000);

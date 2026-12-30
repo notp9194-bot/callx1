@@ -117,6 +117,11 @@ public final class MessageMergePolicy {
         }
         // Contact / invite card snapshot: a replay that carries none of it must not blank the card we already hold.
         if (!Boolean.TRUE.equals(incoming.deleted)) {
+            // v1676: a partial "text" replay must not turn a stored card back into a link.
+            if ("text".equals(incoming.type)
+                    && ("invite_share".equals(local.type) || "contact".equals(local.type))) {
+                incoming.type = local.type;
+            }
             if (isEmpty(incoming.contactName) && notEmpty(local.contactName)) incoming.contactName = local.contactName;
             if (isEmpty(incoming.contactPhone) && notEmpty(local.contactPhone)) incoming.contactPhone = local.contactPhone;
             if (isEmpty(incoming.contactPhone2) && notEmpty(local.contactPhone2)) incoming.contactPhone2 = local.contactPhone2;
