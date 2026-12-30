@@ -216,9 +216,6 @@ public class ReelPhotoCollageView extends FrameLayout {
                 break;
             }
         }
-
-        // Divider overlay (thin gap lines)
-        addGapOverlay(gap);
     }
 
     // ── Tile helpers ──────────────────────────────────────────────────────────
@@ -344,23 +341,6 @@ public class ReelPhotoCollageView extends FrameLayout {
         ll.setOrientation(LinearLayout.VERTICAL);
         ll.setLayoutParams(new LinearLayout.LayoutParams(w, h));
         return ll;
-    }
-
-    /** Draws a thin dark hairline gap over the collage seams for a polished look. */
-    private void addGapOverlay(float gap) {
-        View gapView = new View(getContext()) {
-            @Override protected void onDraw(@NonNull Canvas canvas) {
-                if (gap <= 1f) return;
-                Paint p = new Paint();
-                p.setColor(Color.BLACK);
-                p.setAlpha(200);
-                // We just let the layout's natural spacing do the work;
-                // no explicit draw needed if tile margins handle it.
-            }
-        };
-        gapView.setBackgroundColor(Color.TRANSPARENT);
-        gapView.setClickable(false);
-        addView(gapView, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
     }
 
     private static int effectTint(String effect) {

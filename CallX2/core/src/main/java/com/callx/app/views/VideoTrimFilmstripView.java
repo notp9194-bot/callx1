@@ -147,9 +147,9 @@ public class VideoTrimFilmstripView extends View {
 
         setClickable(true);
 
-        // setShadowLayer() needs a software layer to render reliably across
-        // API levels/hardware-accelerated canvases.
-        setLayerType(LAYER_TYPE_SOFTWARE, null);
+        // Shape shadows are hardware accelerated from API 28; only older devices
+        // need the software layer for setShadowLayer().
+        if (android.os.Build.VERSION.SDK_INT < 28) setLayerType(LAYER_TYPE_SOFTWARE, null);
     }
 
     // ── Public API ──────────────────────────────────────────────────────
@@ -290,8 +290,8 @@ public class VideoTrimFilmstripView extends View {
             for (int i = 0; i < thumbnails.size(); i++) {
                 Bitmap bmp = thumbnails.get(i);
                 float left = i * tileW;
-                RectF dest = new RectF(left, 0, left + tileW + 1, h);
-                drawCenterCropped(canvas, bmp, dest);
+                tileRect.set(left, 0, left + tileW + 1, h);
+                drawCenterCropped(canvas, bmp, tileRect);
             }
         }
 
@@ -342,6 +342,9 @@ public class VideoTrimFilmstripView extends View {
     }
 
     private final android.graphics.Matrix gradientMatrix = new android.graphics.Matrix();
+    private final RectF tileRect = new RectF();
+    private final android.graphics.Rect srcRect = new android.graphics.Rect();
+    private final float[] handleRadii = new float[8];
 
     private android.graphics.Matrix scaleTranslateMatrixX(float leftX, float rightX) {
         float span = Math.max(1f, rightX - leftX);
@@ -353,9 +356,10 @@ public class VideoTrimFilmstripView extends View {
 
     private void drawHandle(Canvas canvas, float left, float right, int h, boolean isLeft, boolean pressed) {
         handleRect.set(left, 0, right, h);
-        float[] radii = isLeft
-                ? new float[]{handleCornerRadiusPx, handleCornerRadiusPx, 0, 0, 0, 0, handleCornerRadiusPx, handleCornerRadiusPx}
-                : new float[]{0, 0, handleCornerRadiusPx, handleCornerRadiusPx, handleCornerRadiusPx, handleCornerRadiusPx, 0, 0};
+        float r = handleCornerRadiusPx;
+        float[] radii = handleRadii;
+        radii[0] = radii[1] = radii[6] = radii[7] = isLeft ? r : 0;
+        radii[2] = radii[3] = radii[4] = radii[5] = isLeft ? 0 : r;
 
         // Soft outer glow — clearly signals "draggable" and brightens on touch
         // for tactile feedback, like a premium editor's active-handle state.
@@ -406,17 +410,16 @@ public class VideoTrimFilmstripView extends View {
         }
         float bmpAspect  = (float) bmp.getWidth() / bmp.getHeight();
         float destAspect = dest.width() / dest.height();
-        android.graphics.Rect src;
         if (bmpAspect > destAspect) {
             int cropW = Math.round(bmp.getHeight() * destAspect);
             int x = (bmp.getWidth() - cropW) / 2;
-            src = new android.graphics.Rect(x, 0, x + cropW, bmp.getHeight());
+            srcRect.set(x, 0, x + cropW, bmp.getHeight());
         } else {
             int cropH = Math.round(bmp.getWidth() / destAspect);
             int y = (bmp.getHeight() - cropH) / 2;
-            src = new android.graphics.Rect(0, y, bmp.getWidth(), y + cropH);
+            srcRect.set(0, y, bmp.getWidth(), y + cropH);
         }
-        canvas.drawBitmap(bmp, src, dest, null);
+        canvas.drawBitmap(bmp, srcRect, dest, null);
     }
 
     private float xForMs(long ms) {

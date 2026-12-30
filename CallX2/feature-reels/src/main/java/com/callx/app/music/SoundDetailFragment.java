@@ -447,32 +447,22 @@ public class SoundDetailFragment extends Fragment implements Player.Listener {
     // against seekIntervalMs() — same real work, same cadence, same CPU
     // cost per second as the old Handler version, just frame-synced instead
     // of timer-scheduled.
-    private ValueAnimator seekAnimator;
-    private long lastSeekTickElapsedMs = 0L;
+    private boolean seekTickerRunning;
+    private final Runnable seekTick = this::onSeekTick;
 
     private void startSeekTicker() {
-        if (seekAnimator != null && seekAnimator.isStarted()) return;
-        lastSeekTickElapsedMs = 0L; // force an immediate tick on the first frame
-        seekAnimator = ValueAnimator.ofFloat(0f, 1f);
-        seekAnimator.setDuration(16L); // one frame — INFINITE repeat below is what keeps it ticking
-        seekAnimator.setRepeatCount(ValueAnimator.INFINITE);
-        seekAnimator.addUpdateListener(a -> onSeekAnimatorFrame());
-        seekAnimator.start();
+        if (seekTickerRunning) return;
+        seekTickerRunning = true;
+        mainHandler.post(seekTick);
     }
 
     private void stopSeekTicker() {
-        if (seekAnimator != null) {
-            seekAnimator.cancel();
-            seekAnimator = null;
-        }
+        seekTickerRunning = false;
+        mainHandler.removeCallbacks(seekTick);
     }
 
-    private void onSeekAnimatorFrame() {
-        if (!isResumed()) { stopSeekTicker(); return; } // hard stop — fragment not foreground
-        if (!isPlaying) { stopSeekTicker(); return; }
-        long now = SystemClock.elapsedRealtime();
-        if (now - lastSeekTickElapsedMs < seekIntervalMs()) return; // thermal-aware throttle
-        lastSeekTickElapsedMs = now;
+    private void onSeekTick() {
+        if (!isResumed() || !isPlaying) { stopSeekTicker(); return; }
         if (exoPlayer != null && !userSeeking) {
             long pos = exoPlayer.getCurrentPosition();
             long dur = exoPlayer.getDuration();
@@ -480,6 +470,7 @@ public class SoundDetailFragment extends Fragment implements Player.Listener {
                 seekBar.setProgress((int)(100L * pos / dur));
             if (tvCurrentTime != null) tvCurrentTime.setText(formatMs((int) pos));
         }
+        mainHandler.postDelayed(seekTick, seekIntervalMs());
     }
 
     /** 300ms normally; throttled to 800ms on a HOT device — mirrors the

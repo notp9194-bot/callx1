@@ -63,6 +63,8 @@ public class SoundSearchActivity extends AppCompatActivity {
     // launched for, so a stale result arriving after the user has typed
     // something new is dropped instead of clobbering the newer search.
     private String fallbackQuery;
+    // Legacy scan snapshots, downloaded at most once per screen.
+    private DataSnapshot legacyLibrary, legacySounds;
 
     // Merged result set (prevents duplicate IDs)
     private final Map<String, SoundResult> resultMap = new LinkedHashMap<>();
@@ -92,7 +94,7 @@ public class SoundSearchActivity extends AppCompatActivity {
                 etSearch.setText("");
                 results.clear();
                 resultMap.clear();
-                adapter.notifyDataSetChanged();
+                adapter.submit(results);
                 showEmpty(false);
             });
         }
@@ -113,7 +115,7 @@ public class SoundSearchActivity extends AppCompatActivity {
                     if (pendingSearch != null) debounce.removeCallbacks(pendingSearch);
                     if (q.length() < 2) {
                         results.clear(); resultMap.clear();
-                        adapter.notifyDataSetChanged();
+                        adapter.submit(results);
                         showEmpty(false);
                         return;
                     }
@@ -126,9 +128,7 @@ public class SoundSearchActivity extends AppCompatActivity {
 
     private void runSearch(String query) {
         cancelPendingListeners();
-        resultMap.clear();
-        results.clear();
-        adapter.notifyDataSetChanged();
+        resultMap.clear(); // old rows stay visible until the new results arrive
         showLoading(true);
 
         String lo = query.toLowerCase(Locale.ROOT);
@@ -229,7 +229,7 @@ public class SoundSearchActivity extends AppCompatActivity {
         results.addAll(resultMap.values());
         // Sort: higher usage first
         results.sort((a, b) -> Long.compare(b.reelCount, a.reelCount));
-        adapter.notifyDataSetChanged();
+        adapter.submit(results);
         showEmpty(results.isEmpty());
     }
 
@@ -237,10 +237,17 @@ public class SoundSearchActivity extends AppCompatActivity {
         final String lo = fallbackQuery;
         if (lo == null || lo.isEmpty()) { showLoading(false); showEmpty(true); return; }
 
+        if (legacyLibrary != null && legacySounds != null) {
+            scanSnapshotForMatches(legacyLibrary, lo, false);
+            scanSnapshotForMatches(legacySounds, lo, true);
+            finishFallback(lo);
+            return;
+        }
         final boolean[] done = {false, false};
         FirebaseUtils.getMusicLibraryRef().limitToFirst(300)
             .addListenerForSingleValueEvent(new ValueEventListener() {
                 @Override public void onDataChange(@NonNull DataSnapshot snap) {
+                    legacyLibrary = snap;
                     if (lo.equals(fallbackQuery)) scanSnapshotForMatches(snap, lo, false);
                     done[0] = true;
                     if (done[1]) finishFallback(lo);
@@ -253,6 +260,7 @@ public class SoundSearchActivity extends AppCompatActivity {
         FirebaseUtils.db().getReference("sounds").limitToFirst(300)
             .addListenerForSingleValueEvent(new ValueEventListener() {
                 @Override public void onDataChange(@NonNull DataSnapshot snap) {
+                    legacySounds = snap;
                     if (lo.equals(fallbackQuery)) scanSnapshotForMatches(snap, lo, true);
                     done[1] = true;
                     if (done[0]) finishFallback(lo);
@@ -295,7 +303,7 @@ public class SoundSearchActivity extends AppCompatActivity {
         results.clear();
         results.addAll(resultMap.values());
         results.sort((a, b) -> Long.compare(b.reelCount, a.reelCount));
-        adapter.notifyDataSetChanged();
+        adapter.submit(results);
         showEmpty(results.isEmpty());
     }
 
@@ -373,10 +381,25 @@ public class SoundSearchActivity extends AppCompatActivity {
     // ── Adapter ───────────────────────────────────────────────────────────────
 
     static class SoundResultAdapter extends RecyclerView.Adapter<SoundResultAdapter.VH> {
-        private final List<SoundResult> items;
+        private final List<SoundResult> items = new ArrayList<>();
         private final SoundAction onTap, onUse;
         SoundResultAdapter(List<SoundResult> items, SoundAction onTap, SoundAction onUse) {
-            this.items = items; this.onTap = onTap; this.onUse = onUse;
+            this.onTap = onTap; this.onUse = onUse;
+        }
+
+        private RecyclerView attached;
+        private List<String[]> keys = new ArrayList<>();
+        @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+        @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
+        void submit(List<SoundResult> next) {
+            List<SoundResult> copy = new ArrayList<>(next);
+            List<String[]> nextKeys = new ArrayList<>(copy.size());
+            for (SoundResult it : copy) nextKeys.add(com.callx.app.feed.SignatureDiff.key(it.id, it.title, it.artist, it.coverUrl, it.audioUrl, it.genre, it.reelCount, it.bpm, it.isOriginal));
+            List<String[]> oldKeys = keys;
+            items.clear();
+            items.addAll(copy);
+            keys = nextKeys;
+            com.callx.app.feed.SignatureDiff.dispatch(this, attached, oldKeys, nextKeys, 0);
         }
 
         @NonNull @Override
@@ -399,7 +422,7 @@ public class SoundSearchActivity extends AppCompatActivity {
                     .load(r.coverUrl)
                     .placeholder(R.drawable.ic_music_note)
                     .centerCrop()
-                    .override(720, 720)
+                    .override(Math.round(48 * h.ivCover.getResources().getDisplayMetrics().density))
                     .into(h.ivCover);
             } else {
                 h.ivCover.setImageResource(R.drawable.ic_music_note);

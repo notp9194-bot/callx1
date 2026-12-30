@@ -6555,8 +6555,18 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 sv.setLayoutParams(lpVid);
                 container.addView(sv);
                 if (message.mediaUrl != null) {
+                    // Start after ~0.7s of buffered video instead of the 2.5s default. Nothing is
+                    // downloaded before the tap, so view-once privacy is unchanged.
                     final androidx.media3.exoplayer.ExoPlayer player =
-                            new androidx.media3.exoplayer.ExoPlayer.Builder(this).build();
+                            new androidx.media3.exoplayer.ExoPlayer.Builder(this)
+                                    .setLoadControl(new androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                                            .setBufferDurationsMs(
+                                                    15_000,  // min buffer
+                                                    50_000,  // max buffer
+                                                    700,     // needed to start playback
+                                                    1_500)   // needed to resume after a stall
+                                            .build())
+                                    .build();
                     exoHolder[0] = player;
                     player.addListener(new androidx.media3.common.Player.Listener() {
                         @Override public void onVideoSizeChanged(@androidx.annotation.NonNull androidx.media3.common.VideoSize vs) {

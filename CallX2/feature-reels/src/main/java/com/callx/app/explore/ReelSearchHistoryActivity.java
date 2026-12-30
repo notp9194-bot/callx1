@@ -518,9 +518,9 @@ public class ReelSearchHistoryActivity extends AppCompatActivity {
                     // Refresh whatever's already on screen now that follow
                     // state is known (rows bound before this resolved would
                     // otherwise default to "Follow" even if already followed).
-                    historyAdapter.notifyDataSetChanged();
-                    resultsAdapter.notifyDataSetChanged();
-                    suggestedAdapter.notifyDataSetChanged();
+                    historyAdapter.refresh();
+                    resultsAdapter.refresh();
+                    suggestedAdapter.refresh();
                 }
                 @Override public void onCancelled(@NonNull DatabaseError e) {}
             });
@@ -541,9 +541,9 @@ public class ReelSearchHistoryActivity extends AppCompatActivity {
             FirebaseUtils.getReelFollowsRef(myUid).child(row.uid).setValue(true);
             FirebaseUtils.getReelFollowersRef(row.uid).child(myUid).setValue(true);
         }
-        historyAdapter.notifyDataSetChanged();
-        resultsAdapter.notifyDataSetChanged();
-        suggestedAdapter.notifyDataSetChanged();
+        historyAdapter.refresh();
+        resultsAdapter.refresh();
+        suggestedAdapter.refresh();
     }
 
     // ── Suggested accounts (empty/first-run state) ───────────────────────
@@ -798,18 +798,43 @@ public class ReelSearchHistoryActivity extends AppCompatActivity {
         private String highlightQuery = "";
 
         RowAdapter(List<Row> initial, boolean showRemove) {
-            this.data = new ArrayList<>(initial);
+            this.data = new ArrayList<>();
             this.showRemove = showRemove;
+            submit(initial);
         }
 
         void setHighlightQuery(String query) {
             this.highlightQuery = query != null ? query : "";
         }
 
+        private RecyclerView attached;
+        private List<String[]> keys = new ArrayList<>();
+
+        @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+        @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
+
         void submit(List<Row> newData) {
+            List<Row> copy = new ArrayList<>(newData);
+            List<String[]> nextKeys = new ArrayList<>(copy.size());
+            for (Row r : copy) {
+                nextKeys.add(com.callx.app.feed.SignatureDiff.key(
+                    r.type + ":" + (r.uid != null ? r.uid : r.query),
+                    r.name, r.username, r.photo, r.avatarVersion, r.query, r.tagCount,
+                    highlightQuery, myFollowing.contains(r.uid)));
+            }
+            List<String[]> oldKeys = keys;
             data.clear();
-            data.addAll(newData);
-            notifyDataSetChanged();
+            data.addAll(copy);
+            keys = nextKeys;
+            com.callx.app.feed.SignatureDiff.dispatch(this, attached, oldKeys, nextKeys, 0);
+        }
+
+        /** Rebinds only rows whose follow state changed. */
+        void refresh() { submit(data); }
+
+        private Row rowAt(VH h) {
+            int p = h.getBindingAdapterPosition();
+            return p == RecyclerView.NO_POSITION ? null : data.get(p);
         }
 
         @NonNull @Override
@@ -957,14 +982,17 @@ public class ReelSearchHistoryActivity extends AppCompatActivity {
                 btnRemove     = v.findViewById(R.id.btn_remove);
 
                 itemView.setOnClickListener(v2 -> {
-                    if (boundRow != null) onRowTapped(boundRow);
+                    Row r = rowAt(this);
+                    if (r != null) onRowTapped(r);
                 });
                 btnRemove.setOnClickListener(v2 -> {
-                    if (boundRow != null) removeHistoryEntry(boundRow);
+                    Row r = rowAt(this);
+                    if (r != null) removeHistoryEntry(r);
                 });
                 if (btnFollow != null) {
                     btnFollow.setOnClickListener(v2 -> {
-                        if (boundRow != null && boundRow.type == Row.TYPE_USER) toggleFollow(boundRow);
+                        Row r = rowAt(this);
+                        if (r != null && r.type == Row.TYPE_USER) toggleFollow(r);
                     });
                 }
             }

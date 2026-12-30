@@ -8,6 +8,7 @@ import android.widget.ImageButton;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.fragment.app.FragmentActivity;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 import com.bumptech.glide.Glide;
 import com.callx.app.models.YouTubeComment;
@@ -36,9 +37,31 @@ public class YouTubeCommentAdapter
     }
 
     public void setData(List<YouTubeComment> data) {
-        this.data = data != null ? new ArrayList<>(data) : new ArrayList<>();
-        notifyDataSetChanged();
+        final List<YouTubeComment> oldList = this.data != null ? this.data : new ArrayList<>();
+        final List<YouTubeComment> newList = data != null ? new ArrayList<>(data) : new ArrayList<>();
+        DiffUtil.DiffResult result = DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override public int getOldListSize() { return oldList.size(); }
+            @Override public int getNewListSize() { return newList.size(); }
+            @Override public boolean areItemsTheSame(int o, int n) {
+                return java.util.Objects.equals(oldList.get(o).commentId, newList.get(n).commentId);
+            }
+            @Override public boolean areContentsTheSame(int o, int n) {
+                YouTubeComment a = oldList.get(o), b = newList.get(n);
+                return java.util.Objects.equals(a.commentId, b.commentId) && java.util.Objects.equals(a.videoId, b.videoId) && java.util.Objects.equals(a.authorUid, b.authorUid) && java.util.Objects.equals(a.authorName, b.authorName) && java.util.Objects.equals(a.authorPhotoUrl, b.authorPhotoUrl) && java.util.Objects.equals(a.text, b.text) && java.util.Objects.equals(a.likeCount, b.likeCount) && java.util.Objects.equals(a.replyCount, b.replyCount) && java.util.Objects.equals(a.timestamp, b.timestamp) && java.util.Objects.equals(a.parentCommentId, b.parentCommentId) && java.util.Objects.equals(a.isPinned, b.isPinned) && java.util.Objects.equals(a.isHearted, b.isHearted);
+            }
+        });
+        this.data = newList;
+        // Keep the scroll position where it was (same behaviour as a full refresh).
+        RecyclerView.LayoutManager lm = attached != null ? attached.getLayoutManager() : null;
+        android.os.Parcelable scroll = lm != null ? lm.onSaveInstanceState() : null;
+        result.dispatchUpdatesTo(this);
+        if (scroll != null) lm.onRestoreInstanceState(scroll);
     }
+
+    private RecyclerView attached;
+
+    @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+    @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
 
     public void setOnReplyClickListener(OnReplyClickListener listener) {
         this.replyListener = listener;

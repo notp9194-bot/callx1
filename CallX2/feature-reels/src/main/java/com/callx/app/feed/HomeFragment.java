@@ -3436,7 +3436,7 @@ public class HomeFragment extends Fragment
                         if (!isAdded() || getContext() == null || storiesAdapter == null) return;
                         storyEntries.clear();
                         storyEntries.addAll(collected);
-                        storiesAdapter.notifyDataSetChanged();
+                        storiesAdapter.submit(storyEntries);
                         // ★ Resurface a subset of the same stories a bit
                         // further down the feed — see addExpiringStoriesRowIfAny().
                         addExpiringStoriesRowIfAny(collected);
@@ -3495,6 +3495,32 @@ public class HomeFragment extends Fragment
      * RecyclerView decided are worth having a View for.
      */
     private final class StoriesAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+        private final List<StoryEntry> shown = new ArrayList<>();
+        private List<String[]> keys = new ArrayList<>();
+        private RecyclerView attached;
+
+        StoriesAdapter() { fill(storyEntries); }
+
+        private List<String[]> fill(List<StoryEntry> next) {
+            List<String[]> old = keys;
+            shown.clear();
+            shown.addAll(next);
+            keys = new ArrayList<>(shown.size());
+            for (StoryEntry e : shown) {
+                keys.add(SignatureDiff.key(e.uid, e.name, e.username, e.photo,
+                        e.hasUnseen, e.hasReelStory, e.avatarVersion));
+            }
+            return old;
+        }
+
+        void submit(List<StoryEntry> next) {
+            List<String[]> old = fill(next);
+            SignatureDiff.dispatch(this, attached, old, keys, 1); // row 0 = Add Story
+        }
+
+        @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+        @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
+
         @Override
         public int getItemViewType(int position) {
             return position == 0 ? STORIES_VIEW_TYPE_ADD_STORY : STORIES_VIEW_TYPE_STORY;
@@ -3502,7 +3528,7 @@ public class HomeFragment extends Fragment
 
         @Override
         public int getItemCount() {
-            return 1 + storyEntries.size();
+            return 1 + shown.size();
         }
 
         @NonNull
@@ -3533,7 +3559,7 @@ public class HomeFragment extends Fragment
             if (vh instanceof AddStoryViewHolder) {
                 bindAddStoryHolder((AddStoryViewHolder) vh);
             } else {
-                bindStoryHolder((StoryViewHolder) vh, storyEntries.get(position - 1));
+                bindStoryHolder((StoryViewHolder) vh, shown.get(position - 1));
             }
         }
 

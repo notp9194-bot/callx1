@@ -59,9 +59,9 @@ final class StatusDrawOverlayView extends View {
 
     private void init(Context context) {
         setWillNotDraw(false);
-        // Software layer: the eraser (PorterDuff.CLEAR) needs a transparent
-        // backing bitmap to punch holes in; also keeps export snapshots exact.
-        setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        // Hardware layer: an offscreen GPU buffer, so the CLEAR eraser still punches
+        // transparent holes. draw(canvas) exports are not affected by the layer type.
+        setLayerType(View.LAYER_TYPE_HARDWARE, null);
         widthPx = 6f * context.getResources().getDisplayMetrics().density;
     }
 

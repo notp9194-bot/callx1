@@ -895,9 +895,9 @@ public class MessageBubbleCanvasView extends View {
     static final float VO_WIDTH_RECEIVED_DP    = 200f;
     static final float VO_WIDTH_WAITING_DP     = 200f;
     static final float VO_WIDTH_EXPIRED_DP     = 220f;
-    static final float VO_PAD_RECEIVED_DP      = 12f;
-    static final float VO_PAD_WAITING_DP       = 10f;
-    static final float VO_PAD_EXPIRED_DP       = 10f;
+    static final float VO_PAD_RECEIVED_DP      = 9f;
+    static final float VO_PAD_WAITING_DP       = 8f;
+    static final float VO_PAD_EXPIRED_DP       = 8f;
     static final float VO_ICON_TEXT_SP         = 22f;
     static final float VO_ICON_WAITING_SP      = 18f;
     static final float VO_ICON_EXPIRED_SP      = 18f;
@@ -909,7 +909,7 @@ public class MessageBubbleCanvasView extends View {
     static final float VO_TIME_SP              = 9f;
     static final float VO_ICON_TEXT_GAP_DP     = 10f;
     static final float VO_LABEL_SUBLABEL_GAP_DP = 2f;
-    static final float VO_ROW_GAP_TOP_DP       = 8f;
+    static final float VO_ROW_GAP_TOP_DP       = 2f;
     static final float VO_OPENED_AT_GAP_DP     = 2f;
     static final int   VO_COLOR_RECEIVED       = 0xFF00897B;
     static final int   VO_COLOR_WAITING        = 0xFF1A5C4A;

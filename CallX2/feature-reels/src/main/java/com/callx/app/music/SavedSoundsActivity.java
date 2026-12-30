@@ -117,10 +117,15 @@ public class SavedSoundsActivity extends AppCompatActivity {
         loadSavedSounds();
     }
 
+    // Metadata already fetched while this screen is open (soundId -> item).
+    private final Map<String, SoundItem> metaCache = new HashMap<>();
+    private int loadGeneration;
+
     private void loadSavedSounds() {
         progressBar.setVisibility(View.VISIBLE);
         soundsListener = new ValueEventListener() {
             @Override public void onDataChange(@NonNull DataSnapshot snap) {
+                final int generation = ++loadGeneration; // ignore answers from older snapshots
                 sounds.clear();
                 allSounds.clear();
                 // sounds saved as: users/{uid}/saved_sounds/{soundId} = soundTitle (String)
@@ -129,16 +134,24 @@ public class SavedSoundsActivity extends AppCompatActivity {
                 if (childCount == 0) {
                     progressBar.setVisibility(View.GONE);
                     layoutEmpty.setVisibility(View.VISIBLE);
-                    adapter.notifyDataSetChanged();
+                    adapter.submit(sounds);
                     return;
                 }
                 final long[] loaded = {0};
                 for (DataSnapshot s : snap.getChildren()) {
                     String soundId = s.getKey();
                     if (soundId == null) { loaded[0]++; continue; }
+                    SoundItem cached = metaCache.get(soundId);
+                    if (cached != null) {
+                        sounds.add(cached);
+                        allSounds.add(cached);
+                        loaded[0]++;
+                        continue;
+                    }
                     FirebaseUtils.getMusicLibraryRef().child(soundId)
                         .addListenerForSingleValueEvent(new ValueEventListener() {
                             @Override public void onDataChange(@NonNull DataSnapshot mSnap) {
+                                if (generation != loadGeneration) return;
                                 String title    = mSnap.child("title").getValue(String.class);
                                 String artist   = mSnap.child("artist").getValue(String.class);
                                 String audioUrl = mSnap.child("audioUrl").getValue(String.class);
@@ -156,17 +169,21 @@ public class SavedSoundsActivity extends AppCompatActivity {
                                     dur      != null ? dur      : 0L
                                 );
                                 si.usageCount = usageCount != null ? usageCount : 0L;
+                                metaCache.put(soundId, si);
                                 sounds.add(si);
                                 allSounds.add(si);
                                 loaded[0]++;
                                 if (loaded[0] >= childCount) finishLoading();
                             }
                             @Override public void onCancelled(@NonNull DatabaseError e) {
+                                if (generation != loadGeneration) return;
                                 loaded[0]++;
                                 if (loaded[0] >= childCount) finishLoading();
                             }
                         });
                 }
+                // Everything came from cache (or had no id): no callback will finish it.
+                if (loaded[0] >= childCount) finishLoading();
             }
             @Override public void onCancelled(@NonNull DatabaseError e) {
                 progressBar.setVisibility(View.GONE);
@@ -209,7 +226,7 @@ public class SavedSoundsActivity extends AppCompatActivity {
         }
         layoutEmpty.setVisibility(sounds.isEmpty() ? View.VISIBLE : View.GONE);
         rvSounds.setVisibility(sounds.isEmpty() ? View.GONE : View.VISIBLE);
-        adapter.notifyDataSetChanged();
+        adapter.submit(sounds);
     }
 
     private void togglePlayback(SoundItem item) {
@@ -217,7 +234,7 @@ public class SavedSoundsActivity extends AppCompatActivity {
             // Stop current
             stopCurrentPlayer();
             item.isPlaying = false;
-            adapter.notifyDataSetChanged();
+            adapter.submit(sounds);
         } else {
             stopCurrentPlayer();
             if (item.audioUrl.isEmpty()) {
@@ -233,12 +250,12 @@ public class SavedSoundsActivity extends AppCompatActivity {
                     mp.start();
                     item.isPlaying = true;
                     currentPlayingId = item.soundId;
-                    adapter.notifyDataSetChanged();
+                    adapter.submit(sounds);
                 });
                 currentPlayer.setOnCompletionListener(mp -> {
                     item.isPlaying = false;
                     currentPlayingId = null;
-                    adapter.notifyDataSetChanged();
+                    adapter.submit(sounds);
                 });
             } catch (Exception e) {
                 Toast.makeText(this, "Cannot play preview", Toast.LENGTH_SHORT).show();
@@ -335,9 +352,24 @@ public class SavedSoundsActivity extends AppCompatActivity {
             void onOpenDetail(SoundItem item);
             void onUnsave(SoundItem item);
         }
-        private final List<SoundItem> sounds;
+        private final List<SoundItem> items = new ArrayList<>();
         private final SoundActions actions;
-        SavedSoundsAdapter(List<SoundItem> s, SoundActions a) { sounds = s; actions = a; }
+        SavedSoundsAdapter(List<SoundItem> s, SoundActions a) { items.addAll(s); actions = a; }
+
+        private RecyclerView attached;
+        private List<String[]> keys = new ArrayList<>();
+        @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+        @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
+        void submit(List<SoundItem> next) {
+            List<SoundItem> copy = new ArrayList<>(next);
+            List<String[]> nextKeys = new ArrayList<>(copy.size());
+            for (SoundItem it : copy) nextKeys.add(com.callx.app.feed.SignatureDiff.key(it.soundId, it.title, it.artist, it.coverUrl, it.audioUrl, it.durationMs, it.isPlaying));
+            List<String[]> oldKeys = keys;
+            items.clear();
+            items.addAll(copy);
+            keys = nextKeys;
+            com.callx.app.feed.SignatureDiff.dispatch(this, attached, oldKeys, nextKeys, 0);
+        }
 
         @NonNull @Override
         public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -348,7 +380,7 @@ public class SavedSoundsActivity extends AppCompatActivity {
 
         @Override
         public void onBindViewHolder(@NonNull VH h, int pos) {
-            SoundItem item = sounds.get(pos);
+            SoundItem item = items.get(pos);
             h.tvTitle.setText(item.title);
             h.tvArtist.setText(item.artist);
             if (item.durationMs > 0) {
@@ -359,7 +391,7 @@ public class SavedSoundsActivity extends AppCompatActivity {
             }
             if (!item.coverUrl.isEmpty()) {
                 com.bumptech.glide.Glide.with(h.ivCover).load(item.coverUrl)
-                    .override(720, 720)
+                    .override(Math.round(52 * h.ivCover.getResources().getDisplayMetrics().density))
                     .placeholder(R.drawable.ic_music_note).into(h.ivCover);
             } else {
                 h.ivCover.setImageResource(R.drawable.ic_music_note);
@@ -367,14 +399,16 @@ public class SavedSoundsActivity extends AppCompatActivity {
             h.btnPlayPause.setImageResource(
                 item.isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
 
-            h.btnPlayPause.setOnClickListener(v  -> actions.onPlayPause(item));
-            h.btnUseCamera.setOnClickListener(v  -> actions.onUseCamera(item));
-            h.btnUseGallery.setOnClickListener(v -> actions.onUseGallery(item));
-            h.itemView.setOnClickListener(v      -> actions.onOpenDetail(item));
-            h.itemView.setOnLongClickListener(v  -> { actions.onUnsave(item); return true; });
+            h.btnPlayPause.setOnClickListener(v  -> actions.onPlayPause(current(h)));
+            h.btnUseCamera.setOnClickListener(v  -> actions.onUseCamera(current(h)));
+            h.btnUseGallery.setOnClickListener(v -> actions.onUseGallery(current(h)));
+            h.itemView.setOnClickListener(v      -> actions.onOpenDetail(current(h)));
+            h.itemView.setOnLongClickListener(v  -> { actions.onUnsave(current(h)); return true; });
         }
 
-        @Override public int getItemCount() { return sounds.size(); }
+        private SoundItem current(VH h) { return items.get(h.getBindingAdapterPosition()); }
+
+        @Override public int getItemCount() { return items.size(); }
 
         static class VH extends RecyclerView.ViewHolder {
             ImageView ivCover;

@@ -12,6 +12,7 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.fragment.app.FragmentActivity;
 import androidx.fragment.app.FragmentManager;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 import com.bumptech.glide.Glide;
 import com.callx.app.models.YouTubeVideo;
@@ -81,9 +82,31 @@ public class YouTubeVideoAdapter
     public boolean isFeedAutoplay() { return feedAutoplay; }
 
     public void setData(List<YouTubeVideo> data) {
-        this.data = data != null ? new ArrayList<>(data) : new ArrayList<>();
-        notifyDataSetChanged();
+        final List<YouTubeVideo> oldList = this.data != null ? this.data : new ArrayList<>();
+        final List<YouTubeVideo> newList = data != null ? new ArrayList<>(data) : new ArrayList<>();
+        DiffUtil.DiffResult result = DiffUtil.calculateDiff(new DiffUtil.Callback() {
+            @Override public int getOldListSize() { return oldList.size(); }
+            @Override public int getNewListSize() { return newList.size(); }
+            @Override public boolean areItemsTheSame(int o, int n) {
+                return java.util.Objects.equals(oldList.get(o).videoId, newList.get(n).videoId);
+            }
+            @Override public boolean areContentsTheSame(int o, int n) {
+                YouTubeVideo a = oldList.get(o), b = newList.get(n);
+                return java.util.Objects.equals(a.videoId, b.videoId) && java.util.Objects.equals(a.uploaderUid, b.uploaderUid) && java.util.Objects.equals(a.uploaderName, b.uploaderName) && java.util.Objects.equals(a.uploaderPhotoUrl, b.uploaderPhotoUrl) && java.util.Objects.equals(a.title, b.title) && java.util.Objects.equals(a.description, b.description) && java.util.Objects.equals(a.videoUrl, b.videoUrl) && java.util.Objects.equals(a.thumbnailUrl, b.thumbnailUrl) && java.util.Objects.equals(a.category, b.category) && java.util.Objects.equals(a.duration, b.duration) && java.util.Objects.equals(a.viewCount, b.viewCount) && java.util.Objects.equals(a.likeCount, b.likeCount) && java.util.Objects.equals(a.commentCount, b.commentCount) && java.util.Objects.equals(a.uploadedAt, b.uploadedAt) && java.util.Objects.equals(a.isShort, b.isShort) && java.util.Objects.equals(a.isAgeRestricted, b.isAgeRestricted) && java.util.Objects.equals(a.visibility, b.visibility) && java.util.Objects.equals(a.isLive, b.isLive) && java.util.Objects.equals(a.liveStreamUrl, b.liveStreamUrl) && java.util.Objects.equals(a.tags, b.tags);
+            }
+        });
+        this.data = newList;
+        // Keep the scroll position where it was (same behaviour as a full refresh).
+        RecyclerView.LayoutManager lm = attached != null ? attached.getLayoutManager() : null;
+        android.os.Parcelable scroll = lm != null ? lm.onSaveInstanceState() : null;
+        result.dispatchUpdatesTo(this);
+        if (scroll != null) lm.onRestoreInstanceState(scroll);
     }
+
+    private RecyclerView attached;
+
+    @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+    @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
 
     public boolean isEmpty() { return data == null || data.isEmpty(); }
 
@@ -121,7 +144,7 @@ public class YouTubeVideoAdapter
 
         // Video long-click (for delete-from-history etc)
         h.itemView.setOnLongClickListener(v -> {
-            if (longClickListener != null) { longClickListener.onLongClick(video, pos); return true; }
+            if (longClickListener != null) { longClickListener.onLongClick(video, h.getBindingAdapterPosition()); return true; }
             return false;
         });
 
@@ -141,7 +164,7 @@ public class YouTubeVideoAdapter
         }
 
         // 3-dot click → open BottomSheet options
-        h.btnMore.setOnClickListener(v -> showOptionsSheet(video, pos));
+        h.btnMore.setOnClickListener(v -> showOptionsSheet(video, h.getBindingAdapterPosition()));
     }
 
     @Override public int getItemCount() { return data == null ? 0 : data.size(); }

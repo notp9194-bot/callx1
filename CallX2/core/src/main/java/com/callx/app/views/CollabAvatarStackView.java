@@ -41,6 +41,7 @@ public class CollabAvatarStackView extends View {
 
     private Bitmap compositeBitmap;
     private Canvas compositeCanvas;
+    private boolean compositeDirty = true;
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint clearPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -84,12 +85,13 @@ public class CollabAvatarStackView extends View {
         placeholderPaint.setStyle(Paint.Style.FILL);
         placeholderPaint.setColor(0xFF3A3A3A);
 
-        // Xfermode compositing (CLEAR) requires an unaccelerated layer.
-        setLayerType(LAYER_TYPE_SOFTWARE, null);
+        // CLEAR compositing happens inside compositeBitmap (its own software Canvas),
+        // so the view itself stays hardware accelerated.
     }
 
     /** Call once you know how many avatars (1-3) you're about to show. */
     public void setAvatarCount(int count) {
+        compositeDirty = true;
         int clamped = Math.max(0, Math.min(MAX_AVATARS, count));
         if (clamped != avatarCount) {
             avatarCount = clamped;
@@ -100,12 +102,14 @@ public class CollabAvatarStackView extends View {
 
     /** Feed a decoded bitmap in for the given stack position (0 = back/owner). */
     public void setAvatarBitmap(int index, Bitmap bitmap) {
+        compositeDirty = true;
         if (index < 0 || index >= MAX_AVATARS) return;
         avatarBitmaps[index] = bitmap;
         invalidate();
     }
 
     public void clearAvatars() {
+        compositeDirty = true;
         for (int i = 0; i < MAX_AVATARS; i++) avatarBitmaps[i] = null;
         avatarCount = 0;
         requestLayout();
@@ -128,12 +132,16 @@ public class CollabAvatarStackView extends View {
         if (w <= 0 || h <= 0) return;
 
         if (compositeBitmap == null || compositeBitmap.getWidth() != w || compositeBitmap.getHeight() != h) {
-            if (compositeBitmap != null) compositeBitmap.recycle();
             compositeBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             compositeCanvas = new Canvas(compositeBitmap);
-        } else {
-            compositeBitmap.eraseColor(Color.TRANSPARENT);
+            compositeDirty = true;
         }
+        if (!compositeDirty) {
+            canvas.drawBitmap(compositeBitmap, 0, 0, null);
+            return;
+        }
+        compositeBitmap.eraseColor(Color.TRANSPARENT);
+        compositeDirty = false;
 
         int radius = avatarSizePx / 2;
         int holeRadius = radius + borderWidthPx + gapPx; // avatar + border ring + transparent gap
@@ -172,7 +180,6 @@ public class CollabAvatarStackView extends View {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         if (compositeBitmap != null) {
-            compositeBitmap.recycle();
             compositeBitmap = null;
             compositeCanvas = null;
         }

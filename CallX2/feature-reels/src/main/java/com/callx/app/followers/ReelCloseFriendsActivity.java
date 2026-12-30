@@ -92,7 +92,7 @@ public class ReelCloseFriendsActivity extends AppCompatActivity {
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
                 String q = s.toString().trim();
                 if (q.length() >= 2) searchFollowers(q);
-                else { searchResults.clear(); searchAdapter.notifyDataSetChanged(); rvSearchResults.setVisibility(View.GONE); }
+                else { searchResults.clear(); searchAdapter.submit(searchResults); rvSearchResults.setVisibility(View.GONE); }
             }
         });
     }
@@ -136,7 +136,7 @@ public class ReelCloseFriendsActivity extends AppCompatActivity {
                     List<String> followerUids = new ArrayList<>();
                     for (DataSnapshot s : snap.getChildren()) followerUids.add(s.getKey());
                     if (followerUids.isEmpty()) {
-                        searchResults.clear(); searchAdapter.notifyDataSetChanged();
+                        searchResults.clear(); searchAdapter.submit(searchResults);
                         tvSearchEmpty.setVisibility(View.VISIBLE); rvSearchResults.setVisibility(View.GONE); return;
                     }
                     searchUsersByName(query, followerUids);
@@ -151,6 +151,7 @@ public class ReelCloseFriendsActivity extends AppCompatActivity {
             .addListenerForSingleValueEvent(new ValueEventListener() {
                 @Override public void onDataChange(@NonNull DataSnapshot snap) {
                     if (isFinishing() || isDestroyed()) return;
+                    if (!query.equals(etSearch.getText().toString().trim())) return; // stale
                     searchResults.clear();
                     for (DataSnapshot s : snap.getChildren()) {
                         String uid = s.getKey();
@@ -163,7 +164,7 @@ public class ReelCloseFriendsActivity extends AppCompatActivity {
                         f.photo = (_thumb != null && !_thumb.isEmpty()) ? _thumb : _photo;
                         if (f.name != null) searchResults.add(f);
                     }
-                    searchAdapter.notifyDataSetChanged();
+                    searchAdapter.submit(searchResults);
                     rvSearchResults.setVisibility(searchResults.isEmpty() ? View.GONE : View.VISIBLE);
                     tvSearchEmpty.setVisibility(searchResults.isEmpty() ? View.VISIBLE : View.GONE);
                 }
@@ -197,7 +198,22 @@ public class ReelCloseFriendsActivity extends AppCompatActivity {
         private List<Friend> items = new ArrayList<>();
         private final java.util.function.Consumer<Friend> onRemove;
         CloseFriendAdapter(List<Friend> i, java.util.function.Consumer<Friend> r) { items = i; onRemove = r; }
-        void setItems(List<Friend> i) { items = new ArrayList<>(i); notifyDataSetChanged(); }
+        void setItems(List<Friend> i) { submit(i); }
+        private RecyclerView attached;
+        private List<String[]> keys = new ArrayList<>();
+        @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+        @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
+        void submit(List<Friend> next) {
+            List<Friend> copy = new ArrayList<>(next);
+            List<String[]> nextKeys = new ArrayList<>(copy.size());
+            for (Friend it : copy) nextKeys.add(com.callx.app.feed.SignatureDiff.key(it.uid, it.name, it.photo));
+            List<String[]> oldKeys = keys;
+            items.clear();
+            items.addAll(copy);
+            keys = nextKeys;
+            com.callx.app.feed.SignatureDiff.dispatch(this, attached, oldKeys, nextKeys, 0);
+        }
+
         @NonNull @Override public VH onCreateViewHolder(@NonNull ViewGroup p, int vt) {
             return new VH(LayoutInflater.from(p.getContext()).inflate(R.layout.item_close_friend, p, false));
         }
@@ -221,11 +237,26 @@ public class ReelCloseFriendsActivity extends AppCompatActivity {
     }
 
     static class SearchAdapter extends RecyclerView.Adapter<SearchAdapter.VH> {
-        private final List<Friend> items;
+        private final List<Friend> items = new ArrayList<>();
         private final java.util.function.Consumer<Friend> onAdd;
         private Set<String> cfIds = new HashSet<>();
-        SearchAdapter(List<Friend> i, java.util.function.Consumer<Friend> a) { items = i; onAdd = a; }
-        void setCloseFriendIds(Set<String> ids) { cfIds = new HashSet<>(ids); notifyDataSetChanged(); }
+        SearchAdapter(List<Friend> i, java.util.function.Consumer<Friend> a) { items.addAll(i); onAdd = a; }
+        void setCloseFriendIds(Set<String> ids) { cfIds = new HashSet<>(ids); submit(new ArrayList<>(items)); }
+        private RecyclerView attached;
+        private List<String[]> keys = new ArrayList<>();
+        @Override public void onAttachedToRecyclerView(@NonNull RecyclerView rv) { attached = rv; }
+        @Override public void onDetachedFromRecyclerView(@NonNull RecyclerView rv) { attached = null; }
+        void submit(List<Friend> next) {
+            List<Friend> copy = new ArrayList<>(next);
+            List<String[]> nextKeys = new ArrayList<>(copy.size());
+            for (Friend it : copy) nextKeys.add(com.callx.app.feed.SignatureDiff.key(it.uid, it.name, it.photo, cfIds.contains(it.uid)));
+            List<String[]> oldKeys = keys;
+            items.clear();
+            items.addAll(copy);
+            keys = nextKeys;
+            com.callx.app.feed.SignatureDiff.dispatch(this, attached, oldKeys, nextKeys, 0);
+        }
+
         @NonNull @Override public VH onCreateViewHolder(@NonNull ViewGroup p, int vt) {
             return new VH(LayoutInflater.from(p.getContext()).inflate(R.layout.item_close_friend, p, false));
         }

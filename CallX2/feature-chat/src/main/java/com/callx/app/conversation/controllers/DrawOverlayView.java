@@ -135,10 +135,8 @@ public class DrawOverlayView extends View {
     public DrawOverlayView(Context ctx, AttributeSet a, int d) { super(ctx, a, d); init(); }
 
     private void init() {
-        // Software layer required — hardware-accelerated canvas doesn't
-        // support PorterDuff.CLEAR (or BlurMaskFilter, used by the Ink/Neon
-        // brushes) without a saved layer.
-        setLayerType(LAYER_TYPE_SOFTWARE, null);
+        // No software layer: CLEAR and BlurMaskFilter are applied to the offscreen
+        // bitmap (software Canvas); onDraw only blits that bitmap on the GPU.
     }
 
     // ═════════════════════════════════════════════════════════════════════
