@@ -47,13 +47,26 @@ public final class ChatMoreMenu {
     private static final class Row {
         final int id;
         final TextView tv;
+        Group parent;
+        boolean hidden;
+        int icon;       // loaded on first show
+        boolean danger;
         Row(int id, TextView tv) { this.id = id; this.tv = tv; }
     }
 
+    private static final class Group {
+        Group parent;
+        TextView header, back;
+        int icon;
+    }
+
+    private final ArrayList<Group> groups = new ArrayList<>(4);
+    private Group open;   // null = first level
+    private LinearLayout list;
     private final View anchor;
     private final Listener listener;
     private PopupWindow popup;
-    private final ScrollView scroll;
+    private final MenuScroll scroll;
     private final ArrayList<Row> rows = new ArrayList<>(16);
     private final int widthPx, maxHeightPx, yOffPx;
     private boolean dirty = true;
@@ -72,7 +85,7 @@ public final class ChatMoreMenu {
         final int text = ContextCompat.getColor(ctx, com.callx.app.core.R.color.sheet_text_primary);
         final int bg = ContextCompat.getColor(ctx, com.callx.app.core.R.color.sheet_grad_end);
 
-        final LinearLayout list = new LinearLayout(ctx);
+        list = new LinearLayout(ctx);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(0, Math.round(8f * d), 0, Math.round(8f * d));   // keeps ripples off the rounded corners
 
@@ -109,7 +122,7 @@ public final class ChatMoreMenu {
             rows.add(new Row(id, tv));
         }
 
-        scroll = new ScrollView(ctx);
+        scroll = new MenuScroll(ctx, () -> { if (open != null) go(open.parent, false); });
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(list, new ViewGroup.LayoutParams(
@@ -125,6 +138,104 @@ public final class ChatMoreMenu {
         popup.setOutsideTouchable(true);
         popup.setElevation(10f * d);
         popup.setAnimationStyle(android.R.style.Animation_Dialog);
+        popup.setOnDismissListener(() -> scroll.setInSubmenu(false));
+    }
+
+    /**
+     * Turns the flat rows into nested menus. A node is a row id, or a group: {title, node, node...}.
+     * Rows keep their ids, so the host's action handler does not change.
+     */
+    public void arrange(@NonNull Object[] tree) {
+        list.removeAllViews();
+        groups.clear();
+        add(tree, 0, null);
+        open(null);
+    }
+
+    private void add(Object[] nodes, int from, Group parent) {
+        for (int i = from; i < nodes.length; i++) {
+            if (nodes[i] instanceof Integer) {
+                for (Row r : rows) if (r.id == (Integer) nodes[i]) { r.parent = parent; list.addView(r.tv); }
+            } else {
+                final Object[] node = (Object[]) nodes[i];
+                final Group g = new Group();
+                g.parent = parent;
+                g.header = extra(node[0] + "  \u203A", v -> go(g, true));
+                g.back = extra("\u2039  " + node[0], v -> go(g.parent, false));
+                g.back.setTypeface(Typeface.DEFAULT_BOLD);
+                groups.add(g);
+                list.addView(g.header);
+                list.addView(g.back);
+                add(node, 1, g);
+            }
+        }
+    }
+
+    /** A group header or back row, styled like the other rows. */
+    private TextView extra(String title, View.OnClickListener click) {
+        final TextView model = rows.get(0).tv;
+        final TextView tv = new TextView(model.getContext());
+        tv.setText(title);
+        tv.setTextSize(15f);
+        tv.setTextColor(model.getTextColors());
+        tv.setGravity(Gravity.CENTER_VERTICAL);
+        tv.setPadding(model.getPaddingLeft(), model.getPaddingTop(), model.getPaddingRight(), model.getPaddingBottom());
+        tv.setMinHeight(model.getMinHeight());
+        tv.setBackground(model.getBackground().getConstantState().newDrawable());
+        tv.setOnClickListener(click);
+        return tv;
+    }
+
+    /** Icons by row id and by group title; danger rows are red. */
+    public void style(@NonNull Object[] icons, int... danger) {
+        for (int i = 0; i < icons.length; i += 2) {
+            for (Row r : rows) if (icons[i].equals(r.id)) r.icon = (Integer) icons[i + 1];
+            for (Group g : groups) {
+                if (g.header.getText().toString().startsWith(icons[i].toString())) g.icon = (Integer) icons[i + 1];
+            }
+        }
+        for (Row r : rows) for (int id : danger) if (r.id == id) r.danger = true;
+        open(open);
+    }
+
+    private void go(Group group, boolean forward) {
+        open(group);
+        scroll.setInSubmenu(group != null);
+        MenuScroll.slide(list, forward);
+    }
+
+    /** A group with nothing to show (all its rows hidden for this user) is left out. */
+    private boolean hasRows(Group group) {
+        for (Row r : rows) {
+            if (r.hidden) continue;
+            for (Group g = r.parent; g != null; g = g.parent) if (g == group) return true;
+        }
+        return false;
+    }
+
+    private void open(Group group) {
+        open = group;
+        for (Group g : groups) {
+            g.header.setVisibility(g.parent == group && hasRows(g) ? View.VISIBLE : View.GONE);
+            g.back.setVisibility(g == group ? View.VISIBLE : View.GONE);
+            if (g.parent == group && g.icon != 0) {
+                MenuScroll.style(g.header, g.icon, false);
+                g.icon = 0;
+            }
+        }
+        for (Row r : rows) {
+            r.tv.setVisibility(!r.hidden && r.parent == group ? View.VISIBLE : View.GONE);
+            if (r.parent == group && r.icon != 0) {
+                MenuScroll.style(r.tv, r.icon, r.danger);
+                r.icon = 0;
+            }
+        }
+        dirty = true;
+        if (popup != null && popup.isShowing()) {
+            remeasure();
+            scroll.scrollTo(0, 0);
+            popup.update(widthPx, popup.getHeight());
+        }
     }
 
     /** Dynamic title (e.g. Mute / Unmute). No re-measure: titles are single-line in a fixed-width row. */
@@ -143,7 +254,8 @@ public final class ChatMoreMenu {
         for (int i = 0; i < rows.size(); i++) {
             final Row r = rows.get(i);
             if (r.id == id) {
-                final int want = visible ? View.VISIBLE : View.GONE;
+                r.hidden = !visible;
+                final int want = visible && r.parent == open ? View.VISIBLE : View.GONE;
                 if (r.tv.getVisibility() != want) { r.tv.setVisibility(want); dirty = true; }
                 return;
             }
@@ -161,6 +273,7 @@ public final class ChatMoreMenu {
 
     public void show() {
         if (popup.isShowing() || !anchor.isAttachedToWindow()) return;
+        if (!groups.isEmpty()) open(null);   // also re-checks which groups have rows
         if (dirty) remeasure();
         scroll.scrollTo(0, 0);
         popup.showAsDropDown(anchor, 0, yOffPx, Gravity.END);

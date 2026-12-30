@@ -2927,6 +2927,8 @@ public class MainActivity extends AppCompatActivity
     // chats / debug / common XML so no per-item setVisible is needed; debug items only in DEBUG builds.
     private android.widget.PopupWindow popupChats, popupOther;
 
+    private interface MenuRowAdder { android.widget.TextView add(android.widget.LinearLayout page, CharSequence title, Runnable run); }   // minSdk 23: no BiConsumer
+
     // Rows are plain TextViews built once and reused (PopupMenu re-inflated them on every show).
     private android.widget.PopupWindow buildMoreMenu(boolean chatsTab) {
         androidx.appcompat.widget.PopupMenu source =
@@ -2946,7 +2948,9 @@ public class MainActivity extends AppCompatActivity
 
         android.widget.LinearLayout list = new android.widget.LinearLayout(this);
         list.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.widget.ScrollView scroller = new android.widget.ScrollView(this);
+        final Runnable[] goBack = new Runnable[1];
+        final com.callx.app.chat.ui.MenuScroll scroller =
+                new com.callx.app.chat.ui.MenuScroll(this, () -> goBack[0].run());
         scroller.addView(list);
         final android.widget.PopupWindow window = new android.widget.PopupWindow(
                 scroller, width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, true);
@@ -2956,24 +2960,104 @@ public class MainActivity extends AppCompatActivity
         android.util.TypedValue ripple = new android.util.TypedValue();
         getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
         final int textColor = androidx.core.content.ContextCompat.getColor(this, R.color.text_primary);
-        for (int i = 0; i < menu.size(); i++) {
-            final android.view.MenuItem item = menu.getItem(i);
+        Object[] tree = chatsTab ? new Object[]{
+                R.id.action_new_group, R.id.action_broadcast_list,
+                new Object[]{"Apps", R.id.action_open_x, R.id.action_open_youtube, R.id.action_open_games,
+                        R.id.action_open_voice_rooms},
+                R.id.action_payments, R.id.action_settings,
+                new Object[]{"More", R.id.action_theme, R.id.action_about, R.id.action_delete_all_chats,
+                        new Object[]{"Developer", R.id.action_performance_report, R.id.action_chats_open_log,
+                                R.id.action_ultra_diagnostics}}}
+                : new Object[]{R.id.action_theme, R.id.action_settings, R.id.action_payments};
+
+        // one row of the menu; a group swaps the rows in place and a back row returns
+        final android.util.SparseIntArray icons = new android.util.SparseIntArray();
+        icons.put(R.id.action_new_group, R.drawable.ic_group);
+        icons.put(R.id.action_broadcast_list, R.drawable.ic_broadcast);
+        icons.put(R.id.action_delete_all_chats, R.drawable.ic_delete);
+        icons.put(R.id.action_open_x, R.drawable.ic_x_logo);
+        icons.put(R.id.action_open_youtube, R.drawable.ic_youtube_logo);
+        icons.put(R.id.action_open_games, R.drawable.ic_more_apps_stack);
+        icons.put(R.id.action_open_voice_rooms, R.drawable.ic_mic);
+        icons.put(R.id.action_about, R.drawable.ic_info);
+        icons.put(R.id.action_performance_report, R.drawable.ic_schedule);
+        icons.put(R.id.action_chats_open_log, R.drawable.ic_file);
+        icons.put(R.id.action_ultra_diagnostics, R.drawable.ic_search);
+        icons.put(R.id.action_theme, R.drawable.ic_wp_palette);
+        icons.put(R.id.action_settings, R.drawable.ic_settings);
+        icons.put(R.id.action_payments, R.drawable.ic_payment);
+        final MenuRowAdder addRow = (page, title, run) -> {
             android.widget.TextView row = new android.widget.TextView(this);
-            row.setText(item.getTitle());
+            row.setText(title);
             row.setTextSize(16);
             row.setTextColor(textColor);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(Math.round(16 * d), 0, Math.round(16 * d), 0);
             row.setBackgroundResource(ripple.resourceId);
-            row.setOnClickListener(v -> {
-                window.dismiss();
-                onOptionsItemSelected(item);
-            });
-            list.addView(row, new android.widget.LinearLayout.LayoutParams(width, Math.round(48 * d)));
-        }
-        // text layout happens now (idle warm-up), not on the first tap
-        scroller.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+            row.setOnClickListener(v -> run.run());
+            page.addView(row, new android.widget.LinearLayout.LayoutParams(width, Math.round(48 * d)));
+            return row;
+        };
+        final java.util.ArrayDeque<Object[]> path = new java.util.ArrayDeque<>();
+        final Runnable[] render = new Runnable[1];
+        final java.util.IdentityHashMap<Object[], android.widget.LinearLayout> pages = new java.util.IdentityHashMap<>();
+        pages.put(tree, list);
+        final java.util.Set<Object[]> built = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<Object[], Boolean>());
+        render[0] = () -> {
+            Object[] nodes = path.isEmpty() ? tree : path.peek();
+            android.widget.LinearLayout page = pages.get(nodes);
+            if (page == null) {
+                page = new android.widget.LinearLayout(this);
+                page.setOrientation(android.widget.LinearLayout.VERTICAL);
+                pages.put(nodes, page);
+            }
+            if (page.getParent() == null) {
+                scroller.removeAllViews();
+                scroller.addView(page);
+            }
+            scroller.scrollTo(0, 0);
+            if (built.add(nodes)) {   // rows and icons are made on the first visit only
+            if (!path.isEmpty()) addRow.add(page, "\u2039  " + nodes[0], () -> goBack[0].run());
+            for (Object node : nodes) {
+                if (node instanceof Object[]) {
+                    Object[] group = (Object[]) node;
+                    android.widget.TextView header = addRow.add(page, group[0] + "  \u203A", () -> {
+                        path.push(group);
+                        render[0].run();
+                        scroller.setInSubmenu(true);
+                        com.callx.app.chat.ui.MenuScroll.slide(scroller.getChildAt(0), true);
+                    });
+                    com.callx.app.chat.ui.MenuScroll.style(header, "Apps".equals(group[0]) ? R.drawable.ic_more_apps_stack
+                            : "More".equals(group[0]) ? R.drawable.ic_more_vert : R.drawable.ic_info, false);
+                } else if (node instanceof Integer) {
+                    android.view.MenuItem item = menu.findItem((Integer) node);
+                    if (item == null) continue;
+                    android.widget.TextView row = addRow.add(page, item.getTitle(), () -> {
+                        window.dismiss();
+                        onOptionsItemSelected(item);
+                    });
+                    com.callx.app.chat.ui.MenuScroll.style(row, icons.get(item.getItemId()),
+                            item.getItemId() == R.id.action_delete_all_chats);
+                }
+            }
+            }
+            scroller.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
+            if (window.isShowing()) window.update(width, scroller.getMeasuredHeight());
+        };
+        goBack[0] = () -> {
+            path.poll();
+            render[0].run();
+            scroller.setInSubmenu(!path.isEmpty());
+            com.callx.app.chat.ui.MenuScroll.slide(scroller.getChildAt(0), false);
+        };
+        window.setOnDismissListener(() -> {
+            scroller.setInSubmenu(false);
+            path.clear();
+            binding.btnMoreToolbar.post(render[0]);   // the popup views are detached by now
+        });
+        render[0].run();
         return window;
     }
 

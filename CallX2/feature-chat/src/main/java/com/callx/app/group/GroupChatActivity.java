@@ -1650,13 +1650,40 @@ public class GroupChatActivity extends AppCompatActivity
                 R.id.menu_rename, R.id.menu_bot_settings, R.id.action_export_chat, R.id.action_chat_backup,
                 R.id.action_display_mode };
         final String[] titles = {
-                "\uD83D\uDCDE Voice Call", "\uD83C\uDFA5 Video Call",
-                "\u2139 Group Info", "\u2699 Group Settings", "\uD83D\uDD17 Invite Link",
-                "\u2B50 Starred Messages", "\uD83C\uDFA8 Chat Customization", "\u270F\uFE0F Edit Wallpaper", "\uD83D\uDEE1 Chat Privacy",
-                "\uD83D\uDC51 Admin Panel", "\u270F Rename Group", "\uD83E\uDD16 Bot Commands",
-                "\uD83D\uDCE4 Export Chat", "\uD83D\uDCBE Backup Chat", "\uD83D\uDDA5\uFE0F Display Mode" };
+                "Voice Call", "Video Call",
+                "Group Info", "Group Settings", "Invite Link",
+                "Starred Messages", "Chat Customization", "Edit Wallpaper", "Chat Privacy",
+                "Admin Panel", "Rename Group", "Bot Commands",
+                "Export Chat", "Backup Chat", "Display Mode" };
         groupMoreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.headerActions, ids, titles,
                 id -> handleGroupMenuAction(id));
+        groupMoreMenu.arrange(new Object[]{
+                R.id.menu_group_info, R.id.menu_group_settings, R.id.menu_invite, R.id.menu_starred,
+                new Object[]{"Calls", R.id.menu_group_voice_call, R.id.menu_group_video_call},
+                new Object[]{"Customize", R.id.action_chat_customization, R.id.action_edit_wallpaper,
+                        R.id.action_display_mode},
+                new Object[]{"Manage group", R.id.menu_admin_panel, R.id.menu_rename, R.id.menu_bot_settings},
+                new Object[]{"More", R.id.action_chat_privacy, R.id.action_export_chat, R.id.action_chat_backup}});
+        groupMoreMenu.style(new Object[]{
+                R.id.menu_group_voice_call, com.callx.app.chat.R.drawable.ic_phone,
+                R.id.menu_group_video_call, com.callx.app.chat.R.drawable.ic_video_call,
+                R.id.menu_group_info, com.callx.app.chat.R.drawable.ic_info,
+                R.id.menu_group_settings, com.callx.app.chat.R.drawable.ic_media_edit_adjust,
+                R.id.menu_invite, com.callx.app.chat.R.drawable.ic_group_add,
+                R.id.menu_starred, com.callx.app.chat.R.drawable.ic_star_outline,
+                R.id.action_chat_customization, com.callx.app.chat.R.drawable.ic_wp_palette,
+                R.id.action_edit_wallpaper, com.callx.app.chat.R.drawable.ic_wp_gallery,
+                R.id.action_display_mode, com.callx.app.chat.R.drawable.ic_input_expand,
+                R.id.action_chat_privacy, com.callx.app.chat.R.drawable.ic_shield,
+                R.id.menu_admin_panel, com.callx.app.chat.R.drawable.ic_admin_panel,
+                R.id.menu_rename, com.callx.app.chat.R.drawable.ic_edit,
+                R.id.menu_bot_settings, com.callx.app.chat.R.drawable.ic_bot,
+                R.id.action_export_chat, com.callx.app.chat.R.drawable.ic_share_reel,
+                R.id.action_chat_backup, com.callx.app.chat.R.drawable.ic_media_edit_download,
+                "Calls", com.callx.app.chat.R.drawable.ic_phone,
+                "Customize", com.callx.app.chat.R.drawable.ic_wp_palette,
+                "Manage group", com.callx.app.chat.R.drawable.ic_admin_panel,
+                "More", com.callx.app.chat.R.drawable.ic_more_vert});
         return groupMoreMenu;
     }
 

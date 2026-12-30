@@ -3139,7 +3139,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 startCall(true);
             } else {
                 final com.callx.app.chat.ui.ChatMoreMenu m = ensureMoreMenu();
-                m.setTitle(R.id.action_mute, isMuted ? "\uD83D\uDD14 Unmute" : "\uD83D\uDD15 Mute");
+                m.setTitle(R.id.action_mute, isMuted ? "Unmute" : "Mute");
                 // "Edit Wallpaper" only exists while a wallpaper is set; otherwise the old Wallpaper flow is all there is
                 m.setVisible(R.id.action_edit_wallpaper, themeController.hasWallpaper());
                 m.show();
@@ -3166,14 +3166,47 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 R.id.action_export_chat, R.id.action_chat_backup, R.id.action_small_window,
                 R.id.action_display_mode, R.id.action_paging_debug_log, R.id.action_bubble_perf };
         final String[] titles = {
-                "\uD83D\uDC64 View Profile", "\u270F\uFE0F Edit Profile", "\uD83D\uDD0D Search",
-                "\u2B50 Starred Messages", "\uD83C\uDFA8 Chat Customization", "\u270F\uFE0F Edit Wallpaper", "\uD83D\uDD15 Mute",
-                "\uD83D\uDEAB Block", "\uD83D\uDDD1 Clear Chat", "\uD83D\uDCC1 Media, Links & Docs",
-                "\uD83D\uDEE1 Chat Privacy", "\uD83D\uDD12 Security", "\uD83D\uDCE4 Export Chat",
-                "\uD83D\uDCBE Backup Chat", "\uD83D\uDDD4 Small window", "\uD83D\uDDA5\uFE0F Display Mode",
-                "\uD83D\uDC1E Paging Debug Log", "\uD83D\uDCCA Bubble Perf" };
+                "View Profile", "Edit Profile", "Search",
+                "Starred Messages", "Chat Customization", "Edit Wallpaper", "Mute",
+                "Block", "Clear Chat", "Media, Links & Docs",
+                "Chat Privacy", "Security", "Export Chat",
+                "Backup Chat", "Small window", "Display Mode",
+                "Paging Debug Log", "Bubble Perf" };
         moreMenu = new com.callx.app.chat.ui.ChatMoreMenu(this, binding.headerActions, ids, titles,
                 id -> handleMenuAction(id));
+        moreMenu.arrange(new Object[]{
+                R.id.action_view_profile, R.id.action_search, R.id.action_media_links_docs, R.id.action_mute,
+                new Object[]{"Customize", R.id.action_chat_customization, R.id.action_edit_wallpaper,
+                        R.id.action_display_mode},
+                new Object[]{"Privacy & security", R.id.action_chat_privacy, R.id.action_security,
+                        R.id.action_block},
+                new Object[]{"More", R.id.action_starred, R.id.action_small_window, R.id.action_export_chat,
+                        R.id.action_chat_backup, R.id.action_edit_profile, R.id.action_clear_chat,
+                        new Object[]{"Developer", R.id.action_paging_debug_log, R.id.action_bubble_perf}}});
+        moreMenu.style(new Object[]{
+                R.id.action_view_profile, com.callx.app.chat.R.drawable.ic_person,
+                R.id.action_edit_profile, com.callx.app.chat.R.drawable.ic_edit,
+                R.id.action_search, com.callx.app.chat.R.drawable.ic_search,
+                R.id.action_media_links_docs, com.callx.app.chat.R.drawable.ic_gallery,
+                R.id.action_mute, com.callx.app.chat.R.drawable.ic_volume_off,
+                R.id.action_starred, com.callx.app.chat.R.drawable.ic_star_outline,
+                R.id.action_chat_customization, com.callx.app.chat.R.drawable.ic_wp_palette,
+                R.id.action_edit_wallpaper, com.callx.app.chat.R.drawable.ic_wp_gallery,
+                R.id.action_display_mode, com.callx.app.chat.R.drawable.ic_input_expand,
+                R.id.action_chat_privacy, com.callx.app.chat.R.drawable.ic_shield,
+                R.id.action_security, com.callx.app.chat.R.drawable.ic_record_lock_closed,
+                R.id.action_block, com.callx.app.chat.R.drawable.ic_block,
+                R.id.action_export_chat, com.callx.app.chat.R.drawable.ic_share_reel,
+                R.id.action_chat_backup, com.callx.app.chat.R.drawable.ic_media_edit_download,
+                R.id.action_small_window, com.callx.app.chat.R.drawable.ic_input_collapse,
+                R.id.action_clear_chat, com.callx.app.chat.R.drawable.ic_delete,
+                R.id.action_paging_debug_log, com.callx.app.chat.R.drawable.ic_info,
+                R.id.action_bubble_perf, com.callx.app.chat.R.drawable.ic_schedule,
+                "Customize", com.callx.app.chat.R.drawable.ic_wp_palette,
+                "Privacy", com.callx.app.chat.R.drawable.ic_shield,
+                "More", com.callx.app.chat.R.drawable.ic_more_vert,
+                "Developer", com.callx.app.chat.R.drawable.ic_info},
+                R.id.action_block, R.id.action_clear_chat);
         return moreMenu;
     }
 

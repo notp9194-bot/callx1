@@ -57,6 +57,7 @@ public final class BackupEngine {
     /** Called when the Google account changes. The password key is kept. */
     static synchronized void forgetDrive(Context c, String email) throws Exception {
         Manifest.clear(c);
+        pendingFile(c).delete();
         c.getSharedPreferences("backup_sessions", Context.MODE_PRIVATE).edit().clear().apply();
         prefs(c).edit().putString("email", email).remove("last").remove("count").remove("chats").remove("used")
                 .remove("chatBytes").remove("mediaBytes").remove("mediaState").remove("error").apply();
@@ -130,27 +131,73 @@ public final class BackupEngine {
         Manifest old = Manifest.load(c);
         Set<String> urls = new LinkedHashSet<>();
         List<String> changed = new ArrayList<>();
-        Set<String> chatIds = new HashSet<>();
-        final int total = dao.countMessagesForBackup();
-        String after = "";
-        while (true) {
-            List<MessageEntity> page = dao.getTextMessagesForBackup(after, 500);
-            for (MessageEntity m : page) {
-                if (skip(m)) continue;
-                if (m.chatId != null) chatIds.add(m.chatId);
-                String hash = rowHash(c, m);
-                now.rows.put(m.id, hash);
-                collectUrls(m, urls);
-                if (old == null || !hash.equals(old.rows.get(m.id))) changed.add(m.id);
+        List<String> removed = new ArrayList<>();
+        List<String> waiting = new ArrayList<>();   // media key not known yet
+        ChangeLog log = new ChangeLog(AppDatabase.getInstance(c));
+        boolean tracked = log.ready();
+        List<String> touched = log.claim();
+        // a full read once a week repairs anything the change log could have missed
+        boolean full = !tracked || old == null
+                || System.currentTimeMillis() - settings(c).getLong("fullScanAt", 0) > TimeUnit.DAYS.toMillis(7);
+        boolean withMedia = settings(c).getBoolean("media", false);
+        String prefix = mediaPrefix(mediaKey);
+        // media not on Drive yet; null = unknown, look at every message
+        Set<String> pending = withMedia ? loadPending(c, prefix) : null;
+        if (!withMedia) pendingFile(c).delete();
+        boolean allMedia = full || pending == null;
+        if (!allMedia) urls.addAll(pending);
+        if (full) {
+            final int total = dao.countMessagesForBackup();
+            String after = "";
+            while (true) {
+                List<MessageEntity> page = dao.getTextMessagesForBackup(after, 500);
+                for (MessageEntity m : page) {
+                    if (skip(m)) continue;
+                    String hash = rowHash(c, m);
+                    now.rows.put(m.id, hash);
+                    collectUrls(m, urls);
+                    if (waitsForKey(c, m)) waiting.add(m.id);
+                    if (old == null || !hash.equals(old.rows.get(m.id))) changed.add(m.id);
+                }
+                progress.at("Badlaav dekh rahe hain", now.rows.size(), total);
+                if (page.size() < 500) break;
+                after = page.get(page.size() - 1).id;
             }
-            progress.at("Badlaav dekh rahe hain", now.rows.size(), total);
-            if (page.size() < 500) break;
-            after = page.get(page.size() - 1).id;
+            if (old != null) for (String id : old.rows.keySet()) if (!now.rows.containsKey(id)) removed.add(id);
+        } else {
+            now.rows.putAll(old.rows);
+            List<String> ids = log.included();
+            Set<String> kept = new HashSet<>();
+            for (int i = 0; i < ids.size(); i += 500) {
+                for (MessageEntity m : dao.getMessagesByIds(ids.subList(i, Math.min(i + 500, ids.size())))) {
+                    if (skip(m)) continue;
+                    kept.add(m.id);
+                    String hash = rowHash(c, m);
+                    now.rows.put(m.id, hash);
+                    if (waitsForKey(c, m)) waiting.add(m.id);
+                    if (!hash.equals(old.rows.get(m.id))) {
+                        changed.add(m.id);
+                        collectUrls(m, urls);
+                    }
+                }
+                progress.at("Badlaav dekh rahe hain", Math.min(i + 500, ids.size()), ids.size());
+            }
+            for (String id : touched) if (!kept.contains(id) && now.rows.remove(id) != null) removed.add(id);
+            if (withMedia && allMedia) {
+                try (android.database.Cursor cur = log.mediaColumns()) {
+                    MessageEntity m = new MessageEntity();
+                    while (cur.moveToNext()) {
+                        m.mediaUrl = cur.getString(0);
+                        m.voiceUrl = cur.getString(1);
+                        m.mediaItemsJson = cur.getString(2);
+                        collectUrls(m, urls);
+                    }
+                }
+            }
         }
         if (now.rows.isEmpty()) throw new IllegalStateException("Backup karne ke liye koi message nahi mila");
-        timer.step("scan", now.rows.size() + " messages, " + changed.size() + " changed");
-        List<String> removed = new ArrayList<>();
-        if (old != null) for (String id : old.rows.keySet()) if (!now.rows.containsKey(id)) removed.add(id);
+        timer.step("scan", (full ? "full, " : "changes only, ") + now.rows.size() + " messages, "
+                + changed.size() + " changed");
 
         ExecutorService side = Executors.newSingleThreadExecutor();
         Future<Integer> changeFiles = old == null ? null
@@ -173,6 +220,11 @@ public final class BackupEngine {
         }
         long sent = 0;   // bytes of the change file added by this run
         boolean nothing = delta && changed.isEmpty() && removed.isEmpty() && old.extras.equals(extrasHash);
+        if (pending != null) {
+            Set<String> wanted = new LinkedHashSet<>(pending);
+            wanted.addAll(urls);
+            savePending(c, prefix, wanted);
+        }
         if (!nothing) {
             File temp = File.createTempFile("backup", ".cxb", c.getCacheDir());
             try {
@@ -190,12 +242,12 @@ public final class BackupEngine {
                         for (String id : removed) w.write(new JSONObject().put("del", id).toString() + "\n");
                     } else {
                         int written = 0;
-                        after = "";
+                        String after = "";
                         while (true) {
                             List<MessageEntity> page = dao.getTextMessagesForBackup(after, 500);
                             writeRows(c, w, page, now);
                             written += page.size();
-                            progress.at("Messages taiyar ho rahe hain", Math.min(written, total), total);
+                            progress.at("Messages taiyar ho rahe hain", Math.min(written, now.rows.size()), now.rows.size());
                             if (page.size() < 500) break;
                             after = page.get(page.size() - 1).id;
                         }
@@ -225,17 +277,21 @@ public final class BackupEngine {
                 temp.delete();
             }
         }
-        prefs(c).edit().putInt("count", now.rows.size()).putInt("chats", chatIds.size()).apply();
+        SharedPreferences.Editor counts = prefs(c).edit().putInt("count", now.rows.size());
+        if (full || !changed.isEmpty() || !removed.isEmpty() || !prefs(c).contains("chats"))
+            counts.putInt("chats", log.chatCount());
+        counts.apply();
         // messages are safe at this point; media files follow
-        boolean withMedia = settings(c).getBoolean("media", false);
-        List<String> onPhone = new ArrayList<>();
-        if (withMedia) for (String url : urls) if (MediaCache.getCached(c, url) != null) onPhone.add(url);
-        Collections.sort(onPhone);
-        String mediaState = sha(mediaPrefix(mediaKey) + withMedia + onPhone);
+        log.finish(waiting);
+        if (full) settings(c).edit().putLong("fullScanAt", System.currentTimeMillis()).apply();
+        boolean onPhone = false;
+        if (withMedia) for (String url : urls) {
+            if (MediaCache.getCached(c, url) != null) { onPhone = true; break; }
+        }
         long chatBytes = prefs(c).getLong("chatBytes", -1), mediaBytes = prefs(c).getLong("mediaBytes", -1);
-        if (delta && chatBytes >= 0 && mediaBytes >= 0 && mediaState.equals(prefs(c).getString("mediaState", ""))) {
+        if (delta && chatBytes >= 0 && mediaBytes >= 0 && (!withMedia || (!allMedia && !onPhone))) {
             chatBytes += sent;
-            timer.step("drive list", "skipped, media unchanged");
+            timer.step("drive list", "skipped, no new media");
         } else {
             ExecutorService sizes = Executors.newSingleThreadExecutor();
             Future<Long> chats = sizes.submit(() -> drive.sizeOf("callx_" + uid()));
@@ -244,7 +300,8 @@ public final class BackupEngine {
             List<JSONObject> media = drive.files("m_" + uid() + "_");
             chatBytes = chats.get();
             AtomicLong mediaSize = new AtomicLong();
-            Set<String> there = new HashSet<>();
+            Set<String> there = Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
             for (JSONObject f : media) {
                 mediaSize.addAndGet(f.optLong("size"));
                 there.add(f.getString("name"));
@@ -252,25 +309,77 @@ public final class BackupEngine {
             timer.step("drive list", media.size() + " media files");
             if (withMedia) out.mediaFailed = uploadMedia(c, drive, mediaKey, urls, there, mediaSize, progress);
             mediaBytes = mediaSize.get();
+            if (withMedia) {   // keep only what Drive still lacks
+                Set<String> left = new LinkedHashSet<>();
+                for (String url : urls) if (!there.contains(mediaName(prefix, url))) left.add(url);
+                savePending(c, prefix, left);
+            }
         }
         // after a failure the state is not kept, so the next run checks Drive again
         prefs(c).edit().putLong("last", System.currentTimeMillis())
                 .putLong("used", chatBytes + mediaBytes)
-                .putLong("chatBytes", chatBytes).putLong("mediaBytes", mediaBytes)
-                .putString("mediaState", out.mediaFailed == 0 ? mediaState : "").apply();
+                .putLong("chatBytes", chatBytes).putLong("mediaBytes", mediaBytes).apply();
         timer.step("upload media", out.mediaFailed + " failed");
         timer.total();
         return out;
     }
 
+    private static File pendingFile(Context c) { return new File(c.getFilesDir(), "backup_media_pending"); }
+
+    /** First line: the media prefix the list belongs to. null when missing or for another key or account. */
+    private static Set<String> loadPending(Context c, String prefix) {
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                new FileInputStream(pendingFile(c)), "UTF-8"))) {
+            if (!prefix.equals(in.readLine())) return null;
+            Set<String> urls = new LinkedHashSet<>();
+            for (String line = in.readLine(); line != null; line = in.readLine()) urls.add(line);
+            return urls;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static void savePending(Context c, String prefix, Set<String> urls) throws IOException {
+        File temp = new File(c.getFilesDir(), "backup_media_pending.tmp");
+        try (Writer w = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(temp), "UTF-8"))) {
+            w.write(prefix + "\n");
+            for (String url : urls) w.write(url + "\n");
+        }
+        if (!temp.renameTo(pendingFile(c))) throw new IOException("Media list save nahi hui");
+    }
+
+    private static final ThreadLocal<MessageDigest> SHA = new ThreadLocal<MessageDigest>() {
+        @Override protected MessageDigest initialValue() {
+            try { return MessageDigest.getInstance("SHA-256"); }
+            catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        }
+    };
+
     private static String sha(String text) throws Exception {
-        return hex(MessageDigest.getInstance("SHA-256").digest(text.getBytes("UTF-8"))).substring(0, 24);
+        return hex(SHA.get().digest(text.getBytes("UTF-8"))).substring(0, 24);
+    }
+
+    /** Keys already found once: each lookup otherwise decrypts from encrypted storage. */
+    private static final Set<String> knownKeys = Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    private static boolean hasKey(Context c, String wire) {
+        if (wire == null) return false;
+        if (knownKeys.contains(wire)) return true;
+        if (KeyArchive.find(c, wire) == null) return false;
+        knownKeys.add(wire);
+        return true;
+    }
+
+    private static boolean waitsForKey(Context c, MessageEntity m) {
+        return (m.mediaKeyEnc != null && !m.mediaKeyEnc.isEmpty() && !hasKey(c, m.mediaKeyEnc))
+                || (m.voiceKeyEnc != null && !m.voiceKeyEnc.isEmpty() && !hasKey(c, m.voiceKeyEnc));
     }
 
     /** Changes when the message changes, or when its media key has become known. */
     private static String rowHash(Context c, MessageEntity m) throws Exception {
-        boolean mk = m.mediaKeyEnc != null && KeyArchive.find(c, m.mediaKeyEnc) != null;
-        boolean vk = m.voiceKeyEnc != null && KeyArchive.find(c, m.voiceKeyEnc) != null;
+        boolean mk = hasKey(c, m.mediaKeyEnc);
+        boolean vk = hasKey(c, m.voiceKeyEnc);
         return sha(toJson(m).toString() + mk + vk);
     }
 
@@ -311,6 +420,7 @@ public final class BackupEngine {
         int failed = parallel(ids, "Backup delete ho raha hai", progress, drive::delete);
         if (failed > 0) throw new IOException(failed + " files delete nahi hui, dobara try karo");
         Manifest.clear(c);
+        pendingFile(c).delete();
         c.getSharedPreferences("backup_sessions", Context.MODE_PRIVATE).edit().clear().apply();
         prefs(c).edit().remove("key").remove("salt").remove("last").remove("count").remove("used")
                 .remove("chatBytes").remove("mediaBytes").remove("mediaState")
@@ -414,6 +524,7 @@ public final class BackupEngine {
                 @Override public void save(String session) { sessions.edit().putString(name, session).apply(); }
             });
             used.addAndGet(sealed.length());
+            there.add(name);
             sealed.delete();
             sessions.edit().remove(name).apply();
         });
