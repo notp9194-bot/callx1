@@ -253,7 +253,6 @@ public class CloudBackupActivity extends AppCompatActivity {
 
     private void history(String token) throws Exception {
         DriveStore drive = new DriveStore(token);
-        if (chosen != null) { restoreFile(drive, chosen, password); return; }
         JSONArray files = drive.list(BackupEngine.fileName());
         if (files.length() == 0) { done("Is Google account me koi backup nahi mila"); return; }
         java.text.SimpleDateFormat utc = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.ROOT);
@@ -532,6 +531,7 @@ public class CloudBackupActivity extends AppCompatActivity {
 
     private void restore(String token, String password) throws Exception {
         DriveStore drive = new DriveStore(token);
+        if (chosen != null) { restoreFile(drive, chosen, password); return; }
         JSONArray files = drive.list(BackupEngine.fileName());
         if (files.length() == 0) { done("Is Google account me koi backup nahi mila"); return; }
         org.json.JSONObject newest = files.getJSONObject(0);
