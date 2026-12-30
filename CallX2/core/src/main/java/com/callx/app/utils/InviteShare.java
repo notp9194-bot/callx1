@@ -33,6 +33,18 @@ public final class InviteShare {
         return isChannelLink(link) ? "📢 Channel invite" : "👥 Group invite";
     }
 
+    /** "1 follower", "950 followers", "12.3K followers". Built once, at share time. */
+    public static String countLabel(long n, String noun) {
+        String count;
+        if (n < 1000) count = String.valueOf(n);
+        else {
+            boolean millions = n >= 1_000_000;
+            long tenths = n / (millions ? 100_000 : 100);   // truncates, never rounds up
+            count = (tenths / 10) + (tenths % 10 == 0 ? "" : "." + (tenths % 10)) + (millions ? "M" : "K");
+        }
+        return count + " " + noun + (n == 1 ? "" : "s");
+    }
+
     /** "Send in a CallX chat" or the old system share sheet. */
     public static void chooser(Context ctx, String name, String sub, String icon, String link, Runnable external) {
         new AlertDialog.Builder(ctx)

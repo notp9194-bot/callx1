@@ -81,6 +81,7 @@ public final class GroupOpenPrefetch {
                     // simply loads it itself as before (seed is synchronized, so a double load is harmless).
                     if (uid != null && !uid.isEmpty()) {
                         com.callx.app.cache.LastMessagesDiskCache.loadIntoMemory(app, uid, groupId);
+                        com.callx.app.cache.ChatAvatarBinder.warmSnapshotCards(app, groupId);
                     }
                 } finally {
                     android.os.Trace.endSection();

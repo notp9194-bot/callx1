@@ -4516,6 +4516,12 @@ public class MessagePagingAdapter
         });
     }
 
+    /** Drop this holder's pending contact / invite card avatar load. */
+    private static void cancelCardAvatarLoad(@NonNull VH h) {
+        com.callx.app.cache.AvatarBitmapPipeline.Cancelable c = h.cardAvatarLoad;
+        if (c != null) { h.cardAvatarLoad = null; c.cancel(); }
+    }
+
     /** v821: drop this holder's pending avatar callback (no-op if none / already delivered). */
     private static void cancelChatAvatarLoad(@NonNull VH h) {
         com.callx.app.cache.AvatarBitmapPipeline.Cancelable c = h.avatarLoad;
@@ -5322,6 +5328,13 @@ public class MessagePagingAdapter
         final Context ctx = sWarmAppContext;
         if (m == null || ctx == null || m.type == null) return;
         try {
+            // Contact / invite card icon: decode before the row binds, so the first record already has it.
+            if ("contact".equals(m.type) || com.callx.app.utils.InviteShare.TYPE.equals(m.type)) {
+                if (!Boolean.TRUE.equals(m.deleted)) {
+                    com.callx.app.cache.ChatAvatarBinder.warmCard(ctx, m.contactPhotoUrl);
+                }
+                return;
+            }
             final boolean image = "image".equals(m.type);
             final boolean video = "video".equals(m.type);
             // v1287: documents — fill the positive memo before bind, so a downloaded file records once with "Open"
@@ -6891,6 +6904,8 @@ public class MessagePagingAdapter
             if (h.tvMessage != null) h.tvMessage.setVisibility(View.GONE);
             return;
         }
+
+        cancelCardAvatarLoad(h);
 
         // A full rebind can happen without RecyclerView calling
         // onViewRecycled() first (for example after a realtime content
@@ -8542,6 +8557,7 @@ public class MessagePagingAdapter
                 // to the dial pad if nothing can resolve that lookup intent.
                 Message m = h.boundMessage;
                 if (m == null) return;
+                if (multiSelectMode) { onBubbleClick(); return; } // v1671: whole card is tappable - select, don't open
                 Context ctx = h.itemView.getContext();
                 String type = m.type != null ? m.type : "text";
                 if (com.callx.app.utils.InviteShare.TYPE.equals(type)) { com.callx.app.utils.InviteShare.open(ctx, m.text); return; }
@@ -10197,9 +10213,16 @@ public class MessagePagingAdapter
             final String contactPhotoUrl = m.contactPhotoUrl;
             // Cache hit: hand the bitmap straight to bindContact(), no callback allocation on rebind.
             final android.graphics.Bitmap contactHit = contactPhotoUrl == null || contactPhotoUrl.isEmpty()
-                    ? null : com.callx.app.cache.ChatAvatarBinder.peekInline(ctx, contactPhotoUrl);
-            cv.bindContact(contactHit, m.contactName, m.contactPhone, sent);
-            if (com.callx.app.utils.InviteShare.TYPE.equals(m.type)) cv.setContactButtonText(com.callx.app.utils.InviteShare.buttonText(m.text));
+                    ? null : com.callx.app.cache.ChatAvatarBinder.peekCard(ctx, contactPhotoUrl);
+            if (com.callx.app.utils.InviteShare.TYPE.equals(m.type)) {
+                cv.bindInvite(contactHit, m.contactName, m.contactPhone, sent,
+                        com.callx.app.utils.InviteShare.buttonText(m.text),
+                        com.callx.app.utils.InviteShare.isChannelLink(m.text),
+                        timeStr, isRead, isDelivered);
+            } else {
+                cv.bindContact(contactHit, m.contactName, m.contactPhone, sent,
+                        timeStr, isRead, isDelivered);
+            }
             cv.setDeletedStyle(false);
 
             if (contactHit == null && contactPhotoUrl != null && !contactPhotoUrl.isEmpty()) {
@@ -10211,7 +10234,7 @@ public class MessagePagingAdapter
                 // reel-share avatar above already uses). No avatarVersion
                 // tracked for a shared-contact photo, so unversioned (0L)
                 // like the reel-share fallback path above.
-                com.callx.app.cache.ChatAvatarBinder.bindBitmap(ctx, contactPhotoUrl, 0L, resource -> {
+                h.cardAvatarLoad = com.callx.app.cache.ChatAvatarBinder.bindCard(ctx, contactPhotoUrl, resource -> {
                     if (h.canvasBindToken != myToken) return;
                     cv.setContactAvatarBitmap(resource);
                 });
@@ -10229,7 +10252,7 @@ public class MessagePagingAdapter
             final String addr = (m.locationAddress != null && !m.locationAddress.isEmpty())
                     ? m.locationAddress
                     : String.format(java.util.Locale.getDefault(), "%.5f, %.5f", lat, lng);
-            cv.bindLocation(null, addr, sent);
+            cv.bindLocation(null, addr, sent, timeStr, isRead, isDelivered);
             cv.setDeletedStyle(false);
 
             String mapsKey = com.callx.app.conversation.controllers.ChatLocationShareController.getMapsApiKey();
@@ -15302,6 +15325,7 @@ public class MessagePagingAdapter
         if (holder.fileAutoDlRunnable != null) { holder.itemView.removeCallbacks(holder.fileAutoDlRunnable); holder.fileAdlUrl = null; holder.fileAdlMsg = null; }   // v1294
         // v821: cancel this row's pending chat-avatar load (see loadChatAvatar).
         cancelChatAvatarLoad(holder);
+        cancelCardAvatarLoad(holder);
         // v426 PERF: this row was scrolled away — if its auto-download is
         // still WAITING in the queue (not started), drop it so a fast fling
         // through 100 photos doesn't queue 100 downloads for rows nobody is
@@ -16579,6 +16603,7 @@ public class MessagePagingAdapter
         volatile int canvasBindToken = 0;
         /** v821: pending chat-avatar load for this holder's run-tail circle (null when none). */
         com.callx.app.cache.AvatarBitmapPipeline.Cancelable avatarLoad;
+        com.callx.app.cache.AvatarBitmapPipeline.Cancelable cardAvatarLoad;
         // PERF ULTRA: reusable Glide target for the single-image (isImage,
         // non-group) bind path — previously a fresh anonymous
         // CustomTarget<Bitmap> was allocated on EVERY bind that fired a

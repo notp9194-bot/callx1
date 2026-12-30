@@ -833,17 +833,17 @@ public class MessageBubbleCanvasView extends View {
     // thin divider, and a "View Contact" action row below. No timestamp/
     // tick footer at all — item_msg_contact.xml has none, unlike the reel
     // card's always-shown pill. ──
-    static final float CONTACT_CARD_WIDTH_DP    = 165f;
-    static final float CONTACT_TOP_HEIGHT_DP    = 88f;
+    static final float CONTACT_CARD_WIDTH_DP    = 160f;
+    static final float CONTACT_TOP_HEIGHT_DP    = 38f;
     static final float CONTACT_DIVIDER_HEIGHT_DP = 0.5f;
-    static final float CONTACT_BUTTON_HEIGHT_DP = 32f;
+    static final float CONTACT_BUTTON_HEIGHT_DP = 24f;
     static final float CONTACT_CORNER_RADIUS_DP = 12f;
-    static final float CONTACT_AVATAR_SIZE_DP   = 38f;
-    static final float CONTACT_PAD_H_DP         = 10f;
-    static final float CONTACT_TEXT_GAP_DP      = 8f;
+    static final float CONTACT_AVATAR_SIZE_DP   = 32f;
+    static final float CONTACT_PAD_H_DP         = 8f;
+    static final float CONTACT_TEXT_GAP_DP      = 6f;
     static final float CONTACT_NAME_TEXT_SP     = 12f;
     static final float CONTACT_PHONE_TEXT_SP    = 10f;
-    static final float CONTACT_PHONE_GAP_DP     = 2f;
+    static final float CONTACT_PHONE_GAP_DP     = 0f;
     static final float CONTACT_BUTTON_TEXT_SP   = 11f;
     static final int   CONTACT_BG_COLOR         = 0xFF1C1C1E;
     static final int   CONTACT_DIVIDER_COLOR    = 0x33FFFFFF;
@@ -854,6 +854,24 @@ public class MessageBubbleCanvasView extends View {
     static final int   CONTACT_TEXT_SHADOW_COLOR = 0xAA000000; // matches shadowColor on tvContactName/tvContactPhone
     static final String CONTACT_DEFAULT_NAME     = "Contact";
     static final String CONTACT_BUTTON_TEXT      = "View Contact";
+
+    // v1671: the invite card keeps its own avatar/padding - the compact values above are contact-only.
+    static final float INVITE_AVATAR_SIZE_DP   = 38f;
+    static final float INVITE_PAD_H_DP         = 10f;
+    static final float INVITE_TEXT_GAP_DP      = 8f;
+
+    // ── Group/channel invite: same card, wider and as short as the content allows (avatar size unchanged).
+    // Name + subtitle on top; button label left, time + tick right, sharing one row.
+    static final float INVITE_CARD_WIDTH_DP    = 240f;
+    static final float INVITE_TOP_HEIGHT_DP    = 44f;   // 38dp avatar + 3dp above/below
+    static final float INVITE_BUTTON_HEIGHT_DP = 28f;
+    static final float INVITE_NAME_TEXT_SP     = 14f;
+    static final float INVITE_SUB_TEXT_SP      = 11.5f;
+    static final float INVITE_BUTTON_TEXT_SP   = 12.5f;
+    static final float INVITE_EXPIRY_RESERVE_DP = 52f;
+    // Invite colours follow the bubble (theme / custom colour); these are only the preferred button blues.
+    static final int   INVITE_ACCENT_ON_DARK   = 0xFF4FC3F7;
+    static final int   INVITE_ACCENT_ON_LIGHT  = 0xFF01579B;
 
     // ── Location-share card — mirrors item_msg_location.xml exactly: same
     // bubbleless 165dp-wide card shape family as the contact card, but with
@@ -3467,6 +3485,13 @@ public class MessageBubbleCanvasView extends View {
     // ── Contact-share card state — entirely separate mode from isMedia/
     // isMediaGroup/isReelShare/isAudio (see CONTACT_* constants doc above). ──
     boolean isContact = false;
+    /** Only meaningful while isContact: the card is a group/channel invite. */
+    boolean isInviteCard = false;
+    String invitePlaceholderGlyph = "";
+    /** Time colour on the invite card (resolved with the other invite colours, never in draw). */
+    int inviteFooterColor;
+    final Paint inviteStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    final TextPaint inviteGlyphPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     String contactName = "";
     /** Card action label; "View Contact" or an invite card's constant label. */
     String contactButtonText = CONTACT_BUTTON_TEXT;
@@ -3843,7 +3868,8 @@ public class MessageBubbleCanvasView extends View {
     private static final java.util.LinkedHashMap<SharedKey, android.graphics.RenderNode> SHARED_NODES =
             new java.util.LinkedHashMap<SharedKey, android.graphics.RenderNode>(256, 0.75f, true);
     /** Call from Application.onTrimMemory(>= TRIM_MEMORY_BACKGROUND) / theme change. */
-    public static void clearSharedBubbleNodes() { SHARED_NODES.clear(); AUDIO_NODES.clear(); MEDIA_NODES.clear(); sSharedWeight = 0; MediaRenderer.clearShaderCache(); }
+    public static void clearSharedBubbleNodes() { SHARED_NODES.clear(); AUDIO_NODES.clear(); CONTACT_NODES.evictAll();
+        MEDIA_NODES.clear(); sSharedWeight = 0; MediaRenderer.clearShaderCache(); }
 
     /** Main thread only: publish a node, then evict LRU entries until under both budgets. */
     private static void putSharedNode(SharedKey key, android.graphics.RenderNode n) {
@@ -3867,7 +3893,7 @@ public class MessageBubbleCanvasView extends View {
     private static void trimSharedNodesOnMain(final boolean all) {
         Runnable r = () -> {
             if (all) clearSharedBubbleNodes();
-            else { trimSharedNodes(sSharedNodeMax / 4, sSharedNodeMaxWeight / 4, null); if (AUDIO_NODES.size() > 16) AUDIO_NODES.clear(); MEDIA_NODES.clear(); MediaRenderer.clearShaderCache(); }
+            else { trimSharedNodes(sSharedNodeMax / 4, sSharedNodeMaxWeight / 4, null); if (AUDIO_NODES.size() > 16) AUDIO_NODES.clear(); MEDIA_NODES.clear(); CONTACT_NODES.evictAll(); MediaRenderer.clearShaderCache(); }
         };
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) r.run();
         else new android.os.Handler(android.os.Looper.getMainLooper()).post(r);
@@ -4436,10 +4462,56 @@ public class MessageBubbleCanvasView extends View {
         }
     }
 
+    /** Contact / invite cards: recorded once per content, reused across chat reopen and recycled rows. */
+    private static final android.util.LruCache<String, android.graphics.RenderNode> CONTACT_NODES =
+            new android.util.LruCache<>(24);
+
+    /** Every input ContactRenderer bakes into the node. The other card colours derive from bg + text colour. */
+    private String contactNodeKey(int w, int h) {
+        final Bitmap a = contactAvatarBitmap;
+        return new StringBuilder(128)
+                .append(w).append(',').append(h).append(',')
+                .append(contactCardRect.left).append(',').append(contactCardRect.top).append(',')
+                .append(density).append(',').append(contactNamePaint.getTextSize()).append(',')
+                .append(contactPhonePaint.getTextSize()).append(',')
+                .append(contactCardBgPaint.getColor()).append(',').append(contactNamePaint.getColor()).append(',')
+                .append(isInviteCard ? 'I' : 'C').append(hasExpiry ? 'E' : '_')
+                .append(a == null ? 0 : System.identityHashCode(a)).append(',')
+                .append(a == null ? 0 : a.getGenerationId())
+                .append('\u0001').append(contactName)
+                .append('\u0001').append(contactPhone)
+                .append('\u0001').append(contactButtonText)
+                .append('\u0001').append(invitePlaceholderGlyph)
+                .toString();
+    }
+
+    private void drawSharedContactCard(Canvas canvas, int w, int h) {
+        final String key = contactNodeKey(w, h);
+        android.graphics.RenderNode n = CONTACT_NODES.get(key);
+        if (n == null || !n.hasDisplayList()) {   // HWUI can discard display lists on trim
+            if (n == null) n = new android.graphics.RenderNode("contact");
+            n.setPosition(0, 0, w, h);
+            android.graphics.RecordingCanvas rc = n.beginRecording();
+            try {
+                contactRenderer.draw(rc);
+            } finally {
+                n.endRecording();
+            }
+            CONTACT_NODES.put(key, n);
+        }
+        canvas.drawRenderNode(n);
+    }
+
     /** Records the card body into its own child node and replays it into {@code canvas}. */
     private void drawCardInChild(Canvas canvas, int kind) {
         final int w = getWidth(), h = getHeight();
         if (!sharedRecording && SUPPORTS_RENDER_NODE && canvas.isHardwareAccelerated() && w > 0 && h > 0) {
+            if (kind == CARD_CONTACT) {
+                // Shared node is never re-recorded by a view, so bitmap swaps go through a normal invalidate().
+                cardInnerInOuter = false;
+                drawSharedContactCard(canvas, w, h);
+                return;
+            }
             if (cardNode == null) cardNode = new android.graphics.RenderNode("card");
             cardNode.setPosition(0, 0, w, h);
             android.graphics.RecordingCanvas rc = cardNode.beginRecording();
@@ -5036,6 +5108,10 @@ public class MessageBubbleCanvasView extends View {
         contactCardBgPaint.setColor(CONTACT_BG_COLOR);
         contactDividerPaint.setColor(CONTACT_DIVIDER_COLOR);
         contactAvatarPlaceholderPaint.setColor(CONTACT_AVATAR_PLACEHOLDER_COLOR);
+        inviteStrokePaint.setStyle(Paint.Style.STROKE);
+        inviteStrokePaint.setStrokeWidth(density);
+        inviteGlyphPaint.setTextAlign(Paint.Align.CENTER);
+        inviteGlyphPaint.setTextSize(18f * density);
         contactNamePaint.setColor(CONTACT_NAME_COLOR);
         contactNamePaint.setFakeBoldText(true);
         contactNamePaint.setTextSize(CONTACT_NAME_TEXT_SP * density);
@@ -5044,7 +5120,7 @@ public class MessageBubbleCanvasView extends View {
         contactButtonTextPaint.setColor(CONTACT_BUTTON_TEXT_COLOR);
         contactButtonTextPaint.setFakeBoldText(true);
         contactButtonTextPaint.setTextSize(CONTACT_BUTTON_TEXT_SP * density);
-        contactButtonTextPaint.setTextAlign(Paint.Align.CENTER);
+        contactButtonTextPaint.setTextAlign(Paint.Align.LEFT);
 
         locationMapBgPaint.setAntiAlias(true);
         locationMapBgPaint.setColor(LOCATION_MAP_BG_COLOR);
@@ -7108,7 +7184,34 @@ public class MessageBubbleCanvasView extends View {
      *                resolves it, same async pattern as bindMedia().
      */
     public void bindContact(@Nullable Bitmap avatar, @Nullable String name, @Nullable String phone,
-                             boolean isSent) {
+                             boolean isSent, String timeText, boolean isRead, boolean isDelivered) {
+        bindContactCard(avatar, name, phone, isSent, false, CONTACT_BUTTON_TEXT, "",
+                timeText, isRead, isDelivered);
+    }
+
+    /** Group/channel invite card. */
+    public void bindInvite(@Nullable Bitmap avatar, @Nullable String name, @Nullable String subtitle,
+                           boolean isSent, @NonNull String buttonLabel, boolean isChannel,
+                           String timeText, boolean isRead, boolean isDelivered) {
+        bindContactCard(avatar, name, subtitle, isSent, true, buttonLabel,
+                isChannel ? "\uD83D\uDCE2" : "\uD83D\uDC65", timeText, isRead, isDelivered);
+    }
+
+    private void bindContactCard(@Nullable Bitmap avatar, @Nullable String name, @Nullable String phone,
+                                 boolean isSent, boolean invite, @NonNull String buttonLabel,
+                                 @NonNull String glyph, String timeText, boolean isRead,
+                                 boolean isDelivered) {
+        final String newName = (name != null && !name.isEmpty()) ? name : CONTACT_DEFAULT_NAME;
+        final String newPhone = phone != null ? phone : "";
+        final String newTime = timeText != null ? timeText : "";
+        // v1672: identical rebind of the same card -> no invalidate(). Compared before the fields are overwritten.
+        final boolean sameData = isContact && isInviteCard == invite && sent == isSent
+                && contactAvatarBitmap == avatar && read == isRead && delivered == isDelivered
+                && newName.equals(contactName) && newPhone.equals(contactPhone)
+                && buttonLabel.equals(contactButtonText) && glyph.equals(invitePlaceholderGlyph)
+                && newTime.equals(footerTimeText);
+        final int oldBg = contactCardBgPaint.getColor();
+        final int oldText = contactNamePaint.getColor();
         isFileBubble = false;   // v1284
         lastBindWasPlainText = false;
         this.isMedia = false;
@@ -7117,6 +7220,13 @@ public class MessageBubbleCanvasView extends View {
         this.isVideoMedia = false;
         this.isAudio = false;
         this.isContact = true;
+        // Set before requestLayoutIfSizeChanged(): the two variants differ in size.
+        this.isInviteCard = invite;
+        this.invitePlaceholderGlyph = glyph;
+        contactNamePaint.setTextSize((invite ? INVITE_NAME_TEXT_SP : CONTACT_NAME_TEXT_SP) * density);
+        contactPhonePaint.setTextSize((invite ? INVITE_SUB_TEXT_SP : CONTACT_PHONE_TEXT_SP) * density);
+        contactButtonTextPaint.setTextSize((invite ? INVITE_BUTTON_TEXT_SP : CONTACT_BUTTON_TEXT_SP) * density);
+        contactButtonTextPaint.setTextAlign(Paint.Align.LEFT); // v1671: time + tick share this row
         this.isLocation = false;
         this.isPoll = false;
         this.isViewOnce = false;
@@ -7126,19 +7236,23 @@ public class MessageBubbleCanvasView extends View {
         this.mediaGated = false;
         this.mediaDownloading = false;
         this.contactAvatarBitmap = avatar;
-        this.contactName = (name != null && !name.isEmpty()) ? name : CONTACT_DEFAULT_NAME;
-        this.contactPhone = phone != null ? phone : "";
-        this.contactButtonText = CONTACT_BUTTON_TEXT;
+        this.contactName = newName;
+        this.contactPhone = newPhone;
+        this.contactButtonText = buttonLabel;
         this.sent = isSent;
+        // v1672: time + tick were never bound here, so a recycled view kept the previous row's values.
+        this.footerTimeText = newTime;
+        this.read = isRead;
+        this.delivered = isDelivered;
+        tickPaint.setColor(ChatThemeManager.getTickColor(isRead));
+        applyContactCardColors();
 
-        requestLayoutIfSizeChanged();
-        invalidate();
-    }
-
-    /** Call right after bindContact(), before the next draw. */
-    public void setContactButtonText(@NonNull String label) {
-        this.contactButtonText = label;
-        invalidate();
+        final boolean relayout = requestLayoutIfSizeChanged();
+        // Theme change -> colours differ -> repaint.
+        if (!sameData || relayout || oldBg != contactCardBgPaint.getColor()
+                || oldText != contactNamePaint.getColor()) {
+            invalidate();
+        }
     }
 
     /** Swap in a decoded contact-photo Bitmap once Glide finishes — no re-measure needed, same fixed card size. */
@@ -7349,7 +7463,8 @@ public class MessageBubbleCanvasView extends View {
         invalidate();
     }
 
-    public void bindLocation(@Nullable Bitmap mapThumb, @Nullable String address, boolean isSent) {
+    public void bindLocation(@Nullable Bitmap mapThumb, @Nullable String address, boolean isSent,
+                             String timeText, boolean isRead, boolean isDelivered) {
         isFileBubble = false;   // v1284
         lastBindWasPlainText = false;
         this.isMedia = false;
@@ -7369,6 +7484,11 @@ public class MessageBubbleCanvasView extends View {
         this.locationMapBitmap = mapThumb;
         this.locationAddress = (address != null && !address.isEmpty()) ? address : LOCATION_DEFAULT_ADDRESS;
         this.sent = isSent;
+        // v1673: time + tick were never bound here, so a recycled view kept the previous row's values.
+        this.footerTimeText = timeText != null ? timeText : "";
+        this.read = isRead;
+        this.delivered = isDelivered;
+        tickPaint.setColor(ChatThemeManager.getTickColor(isRead));
 
         if (requestLayoutIfSizeChanged()) {
             locationAddressLayout = null; // recomputed in onMeasure
@@ -8471,6 +8591,7 @@ public class MessageBubbleCanvasView extends View {
 
     public void refreshThemeColors() {
         Context ctx = getContext();
+        if (isContact) applyContactCardColors();
         textPaint.setColor(themeTextColor(ctx, sent));
         if (isFileBubble) {   // v1346: file card draws with fileTextColor (name/meta/action/ring) - was left on the old theme after a refresh
             fileTextColor = textPaint.getColor();
@@ -9913,9 +10034,9 @@ public class MessageBubbleCanvasView extends View {
             // Height = top section + divider + button row, exactly like
             // item_msg_contact.xml's stacked LinearLayout — no vPad, no
             // footer row (no timestamp/tick at all for this type).
-            int cardW = Math.round(CONTACT_CARD_WIDTH_DP * density);
-            int cardH = Math.round((CONTACT_TOP_HEIGHT_DP + CONTACT_DIVIDER_HEIGHT_DP
-                    + CONTACT_BUTTON_HEIGHT_DP) * density);
+            int cardW = Math.round(contactCardWidthDp() * density);
+            int cardH = Math.round((contactTopHeightDp() + CONTACT_DIVIDER_HEIGHT_DP
+                    + contactButtonHeightDp()) * density);
 
             bubbleContentWidth = Math.max(cardW - hPad * 2, replyBoxContentWidth);
             bubbleHeight = headH + replyGap + cardH;
@@ -10842,18 +10963,18 @@ public class MessageBubbleCanvasView extends View {
         }
 
         if (isContact) {
-            int cardW = Math.round(CONTACT_CARD_WIDTH_DP * density);
-            float topH = CONTACT_TOP_HEIGHT_DP * density;
+            int cardW = Math.round(contactCardWidthDp() * density);
+            float topH = contactTopHeightDp() * density;
             float dividerH = CONTACT_DIVIDER_HEIGHT_DP * density;
-            float btnH = CONTACT_BUTTON_HEIGHT_DP * density;
+            float btnH = contactButtonHeightDp() * density;
             float cardTop = bubbleTop + headH + replyGap;
             // Left-aligned to the bubble's own left edge, same precedent
             // as the reel-share card (regardless of a reply box widening
             // bubbleWidth beyond cardW).
             contactCardRect.set(bubbleLeft, cardTop, bubbleLeft + cardW, cardTop + topH + dividerH + btnH);
 
-            float avatarSize = CONTACT_AVATAR_SIZE_DP * density;
-            float padH = CONTACT_PAD_H_DP * density;
+            float avatarSize = contactAvatarSizeDp() * density;
+            float padH = contactPadHDp() * density;
             float avatarTop = contactCardRect.top + (topH - avatarSize) / 2f;
             contactAvatarRect.set(
                     contactCardRect.left + padH, avatarTop,
@@ -11792,7 +11913,8 @@ public class MessageBubbleCanvasView extends View {
         if (footerLiveValid) drawFooterLive(canvas);
         if (isContact) { // v1301: time + tick, bottom-right of the card's top section (dark card -> white text, no pill)
             drawCardFooterLive(canvas, contactCardRect.right - 8f * density,
-                    contactCardRect.top + CONTACT_TOP_HEIGHT_DP * density - 6f * density, false);
+                    isInviteCard ? contactButtonRect.bottom - 9.5f * density
+                            : contactButtonRect.bottom - 5.5f * density, false); // v1671: in the button row
         } else if (isLocation) { // v1301: time + tick, glass pill at the map header's bottom-right
             drawCardFooterLive(canvas, locationMapRect.right - 6f * density,
                     locationMapRect.bottom - 6f * density, true);
@@ -12332,7 +12454,7 @@ public class MessageBubbleCanvasView extends View {
         } else if (isReelShare) {
             sb.append("|RE").append(reelHasCaption ? reelCaptionText : "");
         } else if (isContact) {
-            sb.append("|C");
+            sb.append(isInviteCard ? "|CI" : "|C");
         } else if (isLocation) {
             sb.append("|L").append(locationAddress);
         } else if (isViewOnce) {
@@ -12392,6 +12514,61 @@ public class MessageBubbleCanvasView extends View {
      * bubble whose measure pass never comes (this was gap #5's regression:
      * messages intermittently rendering blank on a same-size rebind).
      */
+    /** Invite: colours derived from the bubble fill. Contact: the fixed dark set (paints are shared). */
+    private void applyContactCardColors() {
+        // v1674: contact + invite cards both follow the bubble colour / theme (contact was a fixed dark card).
+        final Context ctx = getContext();
+        com.callx.app.utils.BubbleColorStore.ensureLoaded(ctx);
+        final int bg;
+        if (channelStyle) {
+            ensureChannelColors(ctx);
+            bg = sChannelBubbleColor;
+        } else {
+            bg = com.callx.app.utils.BubbleColorStore.bubbleColor(sent,
+                    androidx.core.content.ContextCompat.getColor(ctx, sent
+                            ? com.callx.app.core.R.color.bubble_sent
+                            : com.callx.app.core.R.color.bubble_received));
+        }
+        final int text = themeTextColor(ctx, sent);
+        final int rgb = text & 0x00FFFFFF;
+        contactCardBgPaint.setColor(bg);
+        contactNamePaint.setColor(text);
+        contactPhonePaint.setColor(rgb | 0xBF000000);
+        contactButtonTextPaint.setColor(com.callx.app.utils.BubbleColorStore.ensureContrast(bg, INVITE_ACCENT_ON_DARK, 4.5f,
+                com.callx.app.utils.BubbleColorStore.ensureContrast(bg, INVITE_ACCENT_ON_LIGHT, 4.5f, text)));
+        contactDividerPaint.setColor(rgb | 0x26000000);
+        inviteStrokePaint.setColor(rgb | 0x26000000);
+        contactAvatarPlaceholderPaint.setColor(rgb | 0x1F000000);
+        inviteGlyphPaint.setColor(text);
+        inviteFooterColor = rgb | 0x99000000;
+    }
+
+    float contactCardWidthDp() {
+        if (isInviteCard) return INVITE_CARD_WIDTH_DP;
+        // Time text follows the system font scale; widen a little so it never hits "View Contact".
+        return CONTACT_CARD_WIDTH_DP + Math.max(0f, spToPx(1f) / density - 1f) * 60f;
+    }
+
+    float contactAvatarSizeDp() {
+        return isInviteCard ? INVITE_AVATAR_SIZE_DP : CONTACT_AVATAR_SIZE_DP;
+    }
+
+    float contactPadHDp() {
+        return isInviteCard ? INVITE_PAD_H_DP : CONTACT_PAD_H_DP;
+    }
+
+    float contactTextGapDp() {
+        return isInviteCard ? INVITE_TEXT_GAP_DP : CONTACT_TEXT_GAP_DP;
+    }
+
+    float contactTopHeightDp() {
+        return isInviteCard ? INVITE_TOP_HEIGHT_DP : CONTACT_TOP_HEIGHT_DP;
+    }
+
+    float contactButtonHeightDp() {
+        return isInviteCard ? INVITE_BUTTON_HEIGHT_DP : CONTACT_BUTTON_HEIGHT_DP;
+    }
+
     private boolean requestLayoutIfSizeChanged() {
         long sig = computeSizeSignature();
         boolean changed = !hasLastSig || getMeasuredWidth() == 0 || lastSizeSig != sig;
@@ -12503,9 +12680,14 @@ public class MessageBubbleCanvasView extends View {
             final float rr = stickerFooterRect.height() / 2f;
             canvas.drawRoundRect(stickerFooterRect, rr, rr, mediaPillBgPaint);
         }
+        // Contact/invite cards sit on the bubble colour: recolour the time and use the on-bubble tick.
+        final boolean onInvite = isContact;   // v1674: both card types sit on the bubble colour
+        final int pillColor = mediaPillTextPaint.getColor();
+        if (onInvite) mediaPillTextPaint.setColor(inviteFooterColor);
         canvas.drawText(footerTimeText, timeX, baseline, mediaPillTextPaint);
+        if (onInvite) mediaPillTextPaint.setColor(pillColor);
         if (tickReserve > 0f) {
-            drawTick(canvas, rightX - (pill ? padH : 0f) - TICK_SIZE_DP * density, baseline);   // bitmap blit: no paint colour involved
+            drawTick(canvas, rightX - (pill ? padH : 0f) - TICK_SIZE_DP * density, baseline, false, onInvite);   // bitmap blit: no paint colour involved
         }
     }
 
@@ -13494,13 +13676,12 @@ public class MessageBubbleCanvasView extends View {
             if (clickListener != null) clickListener.onReelPeekPreview(MessageBubbleCanvasView.this);
             return true;
         }
+        // Contact / invite cards are compact, so the whole card is the tap target
+        // (a long-press release is excluded).
         if (isContact && event.getActionMasked() == MotionEvent.ACTION_UP
-                && contactButtonRect.contains(event.getX(), event.getY())) {
-            // Only the "View Contact" row is clickable — mirrors the
-            // legacy btnViewContact.setOnClickListener; the rest of the
-            // card (ll_contact_card itself) has no click listener in the
-            // legacy path either, just long-press for the action sheet
-            // (handled below by gestureDetector, same as every other mode).
+                && contactCardRect.contains(event.getX(), event.getY())
+                && event.getEventTime() - event.getDownTime()
+                        < android.view.ViewConfiguration.getLongPressTimeout()) {
             cancelPendingLongPress(event);
             if (clickListener != null) clickListener.onContactViewClick();
             return true;

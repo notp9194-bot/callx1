@@ -115,6 +115,13 @@ public final class MessageMergePolicy {
         if (!Boolean.TRUE.equals(incoming.deleted) && isEmpty(incoming.thumbInlineData) && notEmpty(local.thumbInlineData)) {
             incoming.thumbInlineData = local.thumbInlineData;
         }
+        // Contact / invite card snapshot: a replay that carries none of it must not blank the card we already hold.
+        if (!Boolean.TRUE.equals(incoming.deleted)) {
+            if (isEmpty(incoming.contactName) && notEmpty(local.contactName)) incoming.contactName = local.contactName;
+            if (isEmpty(incoming.contactPhone) && notEmpty(local.contactPhone)) incoming.contactPhone = local.contactPhone;
+            if (isEmpty(incoming.contactPhone2) && notEmpty(local.contactPhone2)) incoming.contactPhone2 = local.contactPhone2;
+            if (isEmpty(incoming.contactPhotoUrl) && notEmpty(local.contactPhotoUrl)) incoming.contactPhotoUrl = local.contactPhotoUrl;
+        }
         incoming.retryCount = Math.max(local.retryCount, incoming.retryCount);
         incoming.nextRetryAt = Math.max(local.nextRetryAt, incoming.nextRetryAt);
         if (incoming.lastError == null) incoming.lastError = local.lastError;

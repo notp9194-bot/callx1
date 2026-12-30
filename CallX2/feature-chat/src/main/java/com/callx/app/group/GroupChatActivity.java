@@ -839,6 +839,7 @@ public class GroupChatActivity extends AppCompatActivity
         // Restore the last known group window synchronously after process
         // death. Room/Firebase still reconcile it silently in the background.
         LastMessagesDiskCache.loadIntoMemory(this, currentUid, groupId);
+        com.callx.app.cache.ChatAvatarBinder.warmSnapshotCards(this, groupId);
 
         // GROUP E2EE (Sender Keys): safe/cheap to call every time the group
         // opens — detects membership changes since we last checked (rotates

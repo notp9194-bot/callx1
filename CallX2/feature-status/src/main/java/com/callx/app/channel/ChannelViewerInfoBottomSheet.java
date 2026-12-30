@@ -171,7 +171,7 @@ public class ChannelViewerInfoBottomSheet extends BottomSheetDialogFragment {
                 final android.content.Context ctx = requireContext();
                 final String link = inviteLink != null && !inviteLink.isEmpty()
                         ? inviteLink : "https://callx.app/channel/" + channelId;
-                com.callx.app.utils.InviteShare.chooser(ctx, channelName, "Channel · " + followerCount + " followers",
+                com.callx.app.utils.InviteShare.chooser(ctx, channelName, "Channel · " + com.callx.app.utils.InviteShare.countLabel(followerCount, "follower"),
                         args.getString(ARG_CHANNEL_ICON), link,
                         () -> ChannelShareHelper.shareChannelViaAndroid(ctx, channelId, channelName, inviteLink));
                 dismiss();

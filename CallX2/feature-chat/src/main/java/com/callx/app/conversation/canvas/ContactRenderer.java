@@ -6,12 +6,11 @@ import android.text.TextUtils;
 
 /**
  * Draws the contact-share card — mirrors item_msg_contact.xml: one rounded
- * 165dp-wide card (single #1C1C1E background covers both the "top section"
- * and the "View Contact" row, since they share the same color in the
- * legacy layout — only the divider line is visually distinct), a circular
+ * 160dp-wide card (one bubble-coloured background covers both the "top section"
+ * and the "View Contact" row — only the divider line is visually distinct), a circular
  * avatar (placeholder ic_person glyph if no photo), name + phone stacked
- * beside it, and the "View Contact" label centered in its own row below a
- * thin divider.
+ * beside it, and the "View Contact" label (left) sharing a row with the time + tick
+ * below a thin divider.
  *
  * Moved verbatim out of MessageBubbleCanvasView (feature-based file split,
  * no behavior change) — bind/measure/touch logic for the contact card
@@ -61,6 +60,9 @@ final class ContactRenderer {
         // button row sit inset from the corners, so nothing paints outside the rounded shape.
         canvas.drawRoundRect(host.contactCardRect, r, r, host.contactCardBgPaint);
 
+        // Hairline edge so the card separates from the chat background (v1674: contact card too).
+        canvas.drawRoundRect(host.contactCardRect, r, r, host.inviteStrokePaint);
+
         // ── Avatar (photo or placeholder) ──
         if (host.contactAvatarBitmap != null) {
             float scale = Math.max(host.contactAvatarRect.width() / host.contactAvatarBitmap.getWidth(),
@@ -85,11 +87,18 @@ final class ContactRenderer {
             canvas.drawOval(host.contactAvatarRect, host.contactAvatarPaint);
         } else {
             canvas.drawOval(host.contactAvatarRect, host.contactAvatarPlaceholderPaint);
+            if (host.isInviteCard) {
+                canvas.drawText(host.invitePlaceholderGlyph, host.contactAvatarRect.centerX(),
+                        host.contactAvatarRect.centerY() + 6.5f * host.density, host.inviteGlyphPaint);
+            }
         }
 
         // ── Name / phone column beside the avatar ──
-        float textX = host.contactAvatarRect.right + MessageBubbleCanvasView.CONTACT_TEXT_GAP_DP * host.density;
-        float textMaxW = host.contactCardRect.right - MessageBubbleCanvasView.CONTACT_PAD_H_DP * host.density - textX;
+        float textX = host.contactAvatarRect.right + host.contactTextGapDp() * host.density;
+        float textMaxW = host.contactCardRect.right - host.contactPadHDp() * host.density - textX;
+        if (host.hasExpiry) {   // keep clear of the corner countdown pill
+            textMaxW -= MessageBubbleCanvasView.INVITE_EXPIRY_RESERVE_DP * host.density;
+        }
         float safeMaxW = Math.max(1, textMaxW);
         String nameToDraw;
         if (cachedNameDisplay != null && host.contactName.equals(lastNameRaw) && safeMaxW == lastNameMaxW) {
@@ -128,7 +137,7 @@ final class ContactRenderer {
         }
 
         // ── Divider ──
-        float dividerTop = host.contactCardRect.top + MessageBubbleCanvasView.CONTACT_TOP_HEIGHT_DP * host.density;
+        float dividerTop = host.contactCardRect.top + host.contactTopHeightDp() * host.density;
         canvas.drawRect(host.contactCardRect.left, dividerTop, host.contactCardRect.right,
                 dividerTop + MessageBubbleCanvasView.CONTACT_DIVIDER_HEIGHT_DP * host.density, host.contactDividerPaint);
 
@@ -136,7 +145,8 @@ final class ContactRenderer {
         host.contactButtonTextPaint.getFontMetrics(buttonFm);
         Paint.FontMetrics bfm = buttonFm;
         float btnBaselineY = host.contactButtonRect.centerY() - (bfm.ascent + bfm.descent) / 2f;
-        canvas.drawText(host.contactButtonText, host.contactButtonRect.centerX(), btnBaselineY, host.contactButtonTextPaint);
+        float btnTextX = host.contactButtonRect.left + host.contactPadHDp() * host.density;
+        canvas.drawText(host.contactButtonText, btnTextX, btnBaselineY, host.contactButtonTextPaint);
 
         // ── Disappearing-message countdown — this card has no regular
         // timestamp/tick row (matches item_msg_contact.xml having none), so

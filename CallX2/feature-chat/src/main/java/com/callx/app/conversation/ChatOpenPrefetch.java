@@ -89,6 +89,7 @@ public final class ChatOpenPrefetch {
                                 || LastMessagesCache.getInstance().has(chatId);
                     }
                     if (ready) {
+                        com.callx.app.cache.ChatAvatarBinder.warmSnapshotCards(app, chatId);
                         final List<Message> cached = LastMessagesCache.getInstance().get(chatId);
                         if (cached != null) {
                             for (Message m : new java.util.ArrayList<>(cached)) ChatActivity.precomputeBindWork(m);

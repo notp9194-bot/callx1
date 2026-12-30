@@ -993,7 +993,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             // seedInstantRenderFromCache() (cold process: IO contended by Keystore warm-ups), we no
             // longer block main for up to 250ms; the seed is applied here when the load finishes.
             lastMsgDiskLoad = new java.util.concurrent.FutureTask<Boolean>(
-                    () -> LastMessagesDiskCache.loadIntoMemory(diskCtx, diskUid, diskChat)) {
+                    () -> {
+                        final boolean loaded = LastMessagesDiskCache.loadIntoMemory(diskCtx, diskUid, diskChat);
+                        com.callx.app.cache.ChatAvatarBinder.warmSnapshotCards(diskCtx, diskChat);
+                        return loaded;
+                    }) {
                 @Override protected void done() {
                     try { runOnUiThread(() -> seedFromCacheIfStillEmpty()); }
                     catch (Throwable ignored) { }

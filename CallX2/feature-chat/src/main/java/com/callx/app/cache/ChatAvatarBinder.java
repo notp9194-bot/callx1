@@ -203,6 +203,58 @@ public final class ChatAvatarBinder {
         return url == null ? null : PIPELINE.peek(ctx, url);
     }
 
+    // ── Contact / invite card avatar (38dp): SMALL tier, so it is not upscaled from the 24dp inline bitmap.
+    // warmCard / peekCard / bindCard all resolve the same url + px, so a warm is a real cache hit.
+    private static final java.util.concurrent.ConcurrentHashMap<String, ResolvedUrl> CARD_URL_MEMO =
+            new java.util.concurrent.ConcurrentHashMap<>(16);
+
+    private static String cardUrl(Context ctx, String photo) {
+        if (photo == null || photo.isEmpty()) return null;
+        final long sig = urlSignature(ctx);
+        final ResolvedUrl hit = CARD_URL_MEMO.get(photo);
+        if (hit != null && hit.sig == sig) return hit.url;
+        final String url = AvatarUrlBuilder.buildResponsive(ctx, photo, AvatarSizeTier.SMALL, 0L);
+        if (url == null) return null;
+        if (CARD_URL_MEMO.size() >= 128) CARD_URL_MEMO.clear();
+        CARD_URL_MEMO.put(photo, new ResolvedUrl(sig, url));
+        return url;
+    }
+
+    public static Bitmap peekCard(Context ctx, String photo) {
+        final String url = cardUrl(ctx, photo);
+        return url == null ? null : PIPELINE.peek(ctx, url);
+    }
+
+    public static AvatarBitmapPipeline.Cancelable bindCard(Context ctx, String photo, BitmapCallback callback) {
+        final String url = cardUrl(ctx, photo);
+        if (url == null) return AvatarBitmapPipeline.NOOP;
+        return PIPELINE.bind(ctx, url, cdnPx(ctx, AvatarSizeTier.SMALL), Priority.HIGH, callback);
+    }
+
+    /** Safe from any thread (same contract as warmRow); a cached hit is a no-op. */
+    public static void warmCard(Context ctx, String photo) {
+        if (ctx == null) return;
+        final Context app = ctx.getApplicationContext();
+        final String url = cardUrl(app, photo);
+        if (url == null) return;
+        PIPELINE.bind(app, url, cdnPx(app, AvatarSizeTier.SMALL), Priority.NORMAL, WARM_CB);
+    }
+
+    /**
+     * Warms the card icons of a chat's restored last-messages snapshot. Snapshot messages skip entity mapping, and
+     * warmMediaBindCaches() has no context before the first adapter attaches, so a cold start needs this.
+     */
+    public static void warmSnapshotCards(Context ctx, String chatId) {
+        final java.util.List<com.callx.app.models.Message> list = LastMessagesCache.getInstance().get(chatId);
+        if (list == null) return;
+        for (com.callx.app.models.Message m : list) {
+            if (m == null || Boolean.TRUE.equals(m.deleted)) continue;
+            if ("contact".equals(m.type) || com.callx.app.utils.InviteShare.TYPE.equals(m.type)) {
+                warmCard(ctx, m.contactPhotoUrl);
+            }
+        }
+    }
+
     // ── v1122: resolved-URL variants for canvas strips (resolve ONCE per memoized bind, not per slot per bind) ──
     /** Resolved 24dp inline URL for {@code photo} (memoized); null when there is no photo. */
     public static String inlineUrl(Context ctx, String photo) {

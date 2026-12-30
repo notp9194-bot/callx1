@@ -780,7 +780,7 @@ public class ChannelViewerActivity extends AppCompatActivity
         Intent share = new Intent(Intent.ACTION_SEND);
         share.setType("text/plain");
         share.putExtra(Intent.EXTRA_TEXT, "Follow " + channelName + " on CallX: " + link);
-        final String sub = channelEntity != null ? "Channel · " + channelEntity.followers + " followers" : "Channel";
+        final String sub = channelEntity != null ? "Channel · " + com.callx.app.utils.InviteShare.countLabel(channelEntity.followers, "follower") : "Channel";
         com.callx.app.utils.InviteShare.chooser(this, channelName, sub, channelEntity != null ? channelEntity.iconUrl : null, link,
                 () -> startActivity(Intent.createChooser(share, "Share channel")));
     }
