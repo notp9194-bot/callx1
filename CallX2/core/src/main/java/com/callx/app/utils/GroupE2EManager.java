@@ -114,6 +114,18 @@ public class GroupE2EManager {
     private final java.util.Set<String> markedCheckpoints =
             java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
+    // v1685: parsed key states, so a message no longer costs an encrypted-prefs read + JSON parse.
+    private final java.util.concurrent.ConcurrentHashMap<String, SenderKeyState> ownStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, SenderKeyState> recvStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** v1685: where the non-committing (topic) decrypt got to, so it does not re-walk the chain each time. */
+    private final java.util.concurrent.ConcurrentHashMap<String, SenderKeyState> peekStates =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** v1685: deliveries in progress, so overlapping syncs do not seal and write the same key twice. */
+    private final java.util.Set<String> sending =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
     private Object lockFor(String groupId) {
         return groupLocks.computeIfAbsent(groupId, k -> new Object());
     }
@@ -294,9 +306,11 @@ public class GroupE2EManager {
         for (String memberUid : members) {
             if (memberUid == null || memberUid.equals(currentUid)) continue;
             if (alreadySent.contains(memberUid)) continue;
+            final String flight = groupId + "|" + own.keyId + "|" + memberUid;
+            if (!sending.add(flight)) continue;
 
             e2e.ensureSession(currentUid, memberUid, ok -> {
-                if (!ok) return; // will retry next time ensureGroupCrypto runs (e.g. next chat open)
+                if (!ok) { sending.remove(flight); return; } // will retry next time ensureGroupCrypto runs (e.g. next chat open)
                 try {
                     JSONObject payload = new JSONObject();
                     payload.put("kid", own.keyId);
@@ -315,9 +329,16 @@ public class GroupE2EManager {
                     FirebaseUtils.getGroupSenderKeysRef(groupId)
                             .child(memberUid).child(currentUid)
                             .setValue(sealed)
-                            .addOnSuccessListener(v -> markDistributedTo(groupId, own.keyId, memberUid))
-                            .addOnFailureListener(err -> Log.w(TAG, "Sender key write refused: " + err.getMessage()));
+                            .addOnSuccessListener(v -> {
+                                markDistributedTo(groupId, own.keyId, memberUid);
+                                sending.remove(flight);
+                            })
+                            .addOnFailureListener(err -> {
+                                sending.remove(flight);
+                                Log.w(TAG, "Sender key write refused: " + err.getMessage());
+                            });
                 } catch (Exception e) {
+                    sending.remove(flight);
                     Log.w(TAG, "distributeOwnSenderKey: seal/send failed for " + memberUid + ": " + e.getMessage());
                 }
             });
@@ -613,6 +634,20 @@ public class GroupE2EManager {
         }
     }
 
+    /** v1685: batch form for the membership watcher. True if anyone was not known before. */
+    public boolean noteMembersAdded(String groupId, java.util.Collection<String> uids) {
+        synchronized (lockFor(groupId)) {
+            List<String> known = loadKnownMembers(groupId);
+            boolean added = false;
+            for (String uid : uids) {
+                if (known.contains(uid)) continue;
+                noteMemberAdded(groupId, uid);
+                added = true;
+            }
+            return added;
+        }
+    }
+
     /** Removes a single member from a keyId's "already sent" record — the opposite of {@link #markDistributedTo}. */
     private void removeDistributedTo(String groupId, String keyId, String memberUid) {
         List<String> list = loadDistributedTo(groupId, keyId);
@@ -682,7 +717,21 @@ public class GroupE2EManager {
         return plain;
     }
 
+    /**
+     * v1684: decrypt for a screen that sees only SOME of a sender's messages (topic chat). The plaintext is
+     * cached by id, but the receive chain is not advanced: otherwise every main-chat message skipped over
+     * would have to fit in the 200-key skip cache, and the older ones would be lost for good.
+     */
+    public String peekGroupMessage(String maybeEnvelope, String groupId, String senderUid, String messageId) {
+        return decryptInner(maybeEnvelope, groupId, senderUid, messageId, false);
+    }
+
     private String decryptInner(String maybeEnvelope, String groupId, String senderUid, @Nullable String messageId) {
+        return decryptInner(maybeEnvelope, groupId, senderUid, messageId, true);
+    }
+
+    private String decryptInner(String maybeEnvelope, String groupId, String senderUid, @Nullable String messageId,
+                                boolean commit) {
         if (!isEncrypted(maybeEnvelope)) return maybeEnvelope;
 
         synchronized (lockFor(groupId)) {
@@ -691,7 +740,7 @@ public class GroupE2EManager {
                 if (cached != null) return cached;
             }
 
-            String plaintext = decryptEnvelope(maybeEnvelope, groupId, senderUid);
+            String plaintext = decryptEnvelope(maybeEnvelope, groupId, senderUid, commit);
 
             if (messageId != null
                     && !DECRYPT_FAILED_MARKER.equals(plaintext)
@@ -705,13 +754,21 @@ public class GroupE2EManager {
         }
     }
 
-    private String decryptEnvelope(String maybeEnvelope, String groupId, String senderUid) {
+    private String decryptEnvelope(String maybeEnvelope, String groupId, String senderUid, boolean commit) {
         try {
             JSONObject env = new JSONObject(maybeEnvelope.substring(ENC_PREFIX.length()));
             String kid = env.getString("kid");
             int n = env.getInt("n");
 
             SenderKeyState s = loadRecvState(groupId, senderUid);
+            final String peekKey = groupId + "_" + senderUid;
+            if (!commit && s != null) {
+                SenderKeyState p = peekStates.get(peekKey);
+                if (p != null && p.keyId.equals(s.keyId) && p.n > s.n
+                        && (n >= p.n || p.skippedKeys.containsKey(kid + "|" + n))) {
+                    s = p.copy();
+                }
+            }
             if (s == null || !s.keyId.equals(kid)) {
                 // Either we haven't received this sender's key yet, or they
                 // rotated and we haven't picked up the new one — trigger an
@@ -759,7 +816,8 @@ public class GroupE2EManager {
             byte[] iv = Base64.decode(env.getString("iv"), Base64.NO_WRAP);
             byte[] ct = Base64.decode(env.getString("ct"), Base64.NO_WRAP);
             byte[] padded = aesGcmDecrypt(messageKey, iv, ct);
-            saveRecvState(groupId, senderUid, s); // only after a successful decrypt: a failure must not burn keys
+            if (!commit) peekStates.put(peekKey, s);
+            if (commit) saveRecvState(groupId, senderUid, s); // only after a successful decrypt: a failure must not burn keys
 
             return new String(unpadPlaintext(padded), StandardCharsets.UTF_8);
         } catch (Exception e) {
@@ -820,6 +878,9 @@ public class GroupE2EManager {
     public void clearAllKeys() {
         ownKeyPrefs.edit().clear().apply();
         recvKeyPrefs.edit().clear().apply();
+        ownStates.clear();
+        recvStates.clear();
+        peekStates.clear();
         membersPrefs.edit().clear().apply();
         sentOrder().clear();
         recvOrder().clear();
@@ -834,6 +895,16 @@ public class GroupE2EManager {
         byte[] chainKey;
         int n;
         Map<String, byte[]> skippedKeys = new LinkedHashMap<>();
+
+        /** Callers mutate what they load, so the cache only hands out copies (byte[] are never edited). */
+        SenderKeyState copy() {
+            SenderKeyState c = new SenderKeyState();
+            c.keyId = keyId;
+            c.chainKey = chainKey;
+            c.n = n;
+            c.skippedKeys.putAll(skippedKeys);
+            return c;
+        }
     }
 
     private SenderKeyState getOrCreateOwnSenderKey(String groupId) throws Exception {
@@ -849,6 +920,8 @@ public class GroupE2EManager {
 
     @Nullable
     private SenderKeyState loadOwnState(String groupId) {
+        SenderKeyState hit = ownStates.get(groupId);
+        if (hit != null) return hit.copy();
         String raw = ownKeyPrefs.getString("own_" + groupId, null);
         if (raw == null) return null;
         try {
@@ -857,6 +930,7 @@ public class GroupE2EManager {
             s.keyId = o.getString("kid");
             s.chainKey = Base64.decode(o.getString("ck"), Base64.NO_WRAP);
             s.n = o.getInt("n");
+            ownStates.put(groupId, s.copy());
             return s;
         } catch (Exception e) {
             return null;
@@ -869,10 +943,13 @@ public class GroupE2EManager {
         o.put("ck", b64(s.chainKey));
         o.put("n", s.n);
         ownKeyPrefs.edit().putString("own_" + groupId, o.toString()).apply();
+        ownStates.put(groupId, s.copy());
     }
 
     @Nullable
     private SenderKeyState loadRecvState(String groupId, String senderUid) {
+        SenderKeyState hit = recvStates.get(groupId + "_" + senderUid);
+        if (hit != null) return hit.copy();
         String raw = recvKeyPrefs.getString("recv_" + groupId + "_" + senderUid, null);
         if (raw == null) return null;
         try {
@@ -889,6 +966,7 @@ public class GroupE2EManager {
                     s.skippedKeys.put(k, Base64.decode(skip.getString(k), Base64.NO_WRAP));
                 }
             }
+            recvStates.put(groupId + "_" + senderUid, s.copy());
             return s;
         } catch (Exception e) {
             return null;
@@ -904,6 +982,7 @@ public class GroupE2EManager {
         for (Map.Entry<String, byte[]> e : s.skippedKeys.entrySet()) skip.put(e.getKey(), b64(e.getValue()));
         o.put("skip", skip);
         recvKeyPrefs.edit().putString("recv_" + groupId + "_" + senderUid, o.toString()).apply();
+        recvStates.put(groupId + "_" + senderUid, s.copy());
     }
 
     private List<String> loadKnownMembers(String groupId) {

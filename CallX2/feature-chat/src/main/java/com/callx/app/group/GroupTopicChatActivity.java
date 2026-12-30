@@ -14,7 +14,9 @@ import com.callx.app.chat.R;
 import com.callx.app.db.AppDatabase;
 import com.callx.app.db.entity.MessageEntity;
 import com.callx.app.models.Message;
+import com.callx.app.utils.E2eeDecryptExecutor;
 import com.callx.app.utils.FirebaseUtils;
+import com.callx.app.utils.GroupE2EManager;
 import com.callx.app.utils.PushNotify;
 import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.google.firebase.auth.FirebaseAuth;
@@ -68,6 +70,21 @@ public class GroupTopicChatActivity extends AppCompatActivity {
     private ChildEventListener msgListener;
     private AppDatabase db;
     private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
+    // v1685: sending never waits behind database inserts.
+    private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
+    // v1685: received messages are applied in batches (one DB transaction, one UI pass). Main thread only.
+    private final Map<String, Message> pending = new java.util.LinkedHashMap<>();
+    private boolean pendingScroll;
+    private final Runnable flush = this::flushPending;
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    // v1684: topic text uses the SAME group Sender Key as the main group chat.
+    private GroupE2EManager e2e;
+    private Runnable stopKeyListener;
+    private GroupE2EManager.SenderKeyHealedListener healedListener;
+    /** Messages still waiting for a key: id -> {senderId, envelope}. */
+    private final Map<String, String[]> waiting = new java.util.concurrent.ConcurrentHashMap<>();
+    private long myJoinedAt; // 0 = original member / unknown
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -115,7 +132,8 @@ public class GroupTopicChatActivity extends AppCompatActivity {
         loadAnonymousSetting();
         setupSendButton();
         restoreTopicDraft();
-        listenMessages();
+        setupE2E();
+        loadJoinedAtThenListen();
         updateClosedBanner();
     }
 
@@ -170,6 +188,112 @@ public class GroupTopicChatActivity extends AppCompatActivity {
         });
     }
 
+    /** Keys first: distribute ours, import others, and retry stuck rows when a key arrives. */
+    private void setupE2E() {
+        e2e = GroupE2EManager.getInstance(this);
+        e2e.ensureGroupCrypto(groupId, currentUid, null);
+        healedListener = (gid, fromUid) -> {
+            if (!groupId.equals(gid)) return;
+            for (Map.Entry<String, String[]> entry : waiting.entrySet()) {
+                if (fromUid.equals(entry.getValue()[0])) retryDecrypt(entry.getKey(), entry.getValue());
+            }
+        };
+        e2e.addSenderKeyHealedListener(healedListener);
+        stopKeyListener = e2e.listenForIncomingSenderKeys(groupId, currentUid);
+    }
+
+    private void retryDecrypt(String id, String[] info) {
+        E2eeDecryptExecutor.execute(info[0], () -> {
+            String plain = e2e.peekGroupMessage(info[1], groupId, info[0], id);
+            if (GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(plain)) return;
+            waiting.remove(id);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                dbExecutor.execute(() -> db.messageDao().updateTextSilently(id, plain));
+                int i = findMessage(id);
+                if (i >= 0) {
+                    messages.get(i).text = plain;
+                    adapter.notifyItemChanged(i);
+                }
+            });
+        });
+    }
+
+    /** Same pre-join rule (and cached value) as GroupChatActivity. */
+    private void loadJoinedAtThenListen() {
+        final android.content.SharedPreferences prefs = getSharedPreferences("group_joined_at", MODE_PRIVATE);
+        final String key = currentUid + "_" + groupId;
+        final long cached = prefs.getLong(key, -1L);
+        if (cached >= 0) { myJoinedAt = cached; listenMessages(); return; }
+        FirebaseUtils.getGroupMembersRef(groupId).child(currentUid)
+                .addListenerForSingleValueEvent(new ValueEventListener() {
+                    @Override public void onDataChange(DataSnapshot snap) {
+                        if (isDestroyed()) return;
+                        Object v = snap.child("joinedAt").getValue();
+                        if (v == null) v = snap.child("addedAt").getValue();
+                        myJoinedAt = v instanceof Number ? ((Number) v).longValue() : 0L;
+                        prefs.edit().putLong(key, myJoinedAt).apply();
+                        listenMessages();
+                    }
+                    @Override public void onCancelled(DatabaseError e) {
+                        if (!isDestroyed()) listenMessages();
+                    }
+                });
+    }
+
+    /** Decrypts off the main thread (in sender order), then stores and shows the plain message. */
+    private void receive(Message m, boolean scrollToEnd) {
+        E2eeDecryptExecutor.execute(m.senderId, () -> {
+            if (GroupE2EManager.isEncrypted(m.text)) {
+                final String wire = m.text;
+                if (currentUid.equals(m.senderId)) {
+                    String own = e2e.takeOwnPlaintext(m.id);
+                    m.text = own != null ? own : "🔒 Sent message";
+                } else {
+                    m.text = e2e.peekGroupMessage(wire, groupId, m.senderId, m.id);
+                    boolean stuck = GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(m.text);
+                    boolean unreadable = stuck || GroupE2EManager.DECRYPT_FAILED_MARKER.equals(m.text);
+                    // sent before we joined and cannot be opened: do not show it (60s clock skew)
+                    if (unreadable && myJoinedAt > 0 && m.timestamp != null
+                            && m.timestamp < myJoinedAt - 60_000L) return;
+                    if (stuck) waiting.put(m.id, new String[]{m.senderId, wire});
+                }
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                if (pending.isEmpty()) uiHandler.postDelayed(flush, 60);
+                pending.put(m.id, m); // a newer snapshot of the same message replaces the older one
+                pendingScroll |= scrollToEnd;
+            });
+        });
+    }
+
+    private void flushPending() {
+        if (isDestroyed() || pending.isEmpty()) return;
+        final List<Message> batch = new ArrayList<>(pending.values());
+        final boolean scroll = pendingScroll;
+        pending.clear();
+        pendingScroll = false;
+
+        dbExecutor.execute(() -> db.runInTransaction(() -> {
+            for (Message m : batch) {
+                db.messageDao().insertMessage(com.callx.app.utils.MessageEntityMapper.fromModel(m, groupId));
+            }
+        }));
+
+        if (batch.size() == 1) {
+            upsertMessage(batch.get(0), scroll);
+            return;
+        }
+        for (Message m : batch) {
+            int i = findMessage(m.id);
+            if (i >= 0) messages.set(i, m);
+            else messages.add(insertionIndex(m), m);
+        }
+        adapter.notifyDataSetChanged();
+        if (scroll) rv.scrollToPosition(messages.size() - 1);
+    }
+
     private void listenMessages() {
         loadCachedMessages();
         msgListener = new ChildEventListener() {
@@ -179,8 +303,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
                 if (m.id == null) m.id = snap.getKey();
                 if (topicId.equals(m.topicId)) {
                     m.isGroup = true;
-                    persistMessage(m);
-                    upsertMessage(m, true);
+                    receive(m, true);
                 }
             }
             @Override public void onChildChanged(DataSnapshot snap, String prev) {
@@ -189,12 +312,12 @@ public class GroupTopicChatActivity extends AppCompatActivity {
                 if (m.id == null) m.id = snap.getKey();
                 if (!topicId.equals(m.topicId)) return;
                 m.isGroup = true;
-                persistMessage(m);
-                upsertMessage(m, false);
+                receive(m, false);
             }
             @Override public void onChildRemoved(DataSnapshot snap) {
                 String messageId = snap.getKey();
                 if (messageId == null) return;
+                flushPending(); // so a waiting copy cannot bring the deleted message back
                 dbExecutor.execute(() -> db.messageDao().softDelete(messageId));
                 int index = findMessage(messageId);
                 if (index >= 0) {
@@ -302,13 +425,43 @@ public class GroupTopicChatActivity extends AppCompatActivity {
 
         DatabaseReference ref = groupMsgRef.push();
         m.id = m.messageId = ref.getKey();
-        persistMessage(m);
-        upsertMessage(m, true);
-        ref.setValue(m);
+        // Encrypt on the background thread. On failure nothing is sent in plaintext: the text goes back
+        // into the box and the reason is shown.
+        sendExecutor.execute(() -> {
+            String wire = null;
+            String error = null;
+            try {
+                wire = e2e.encryptGroupMessage(text, groupId);
+                e2e.cacheOwnPlaintext(m.id, text); // before setValue: the local echo arrives at once
+            } catch (Exception ex) {
+                error = String.valueOf(ex);
+            }
+            final String sealed = wire;
+            final String reason = error;
+            runOnUiThread(() -> {
+                if (sealed == null) {
+                    if (isFinishing() || isDestroyed()) return;
+                    etMessage.setText(text);
+                    new AlertDialog.Builder(this).setTitle("Encryption failed")
+                            .setMessage(reason).setPositiveButton("OK", null).show();
+                    return;
+                }
+                m.text = sealed;          // only ciphertext goes to Firebase
+                ref.setValue(m);
+                m.text = text;            // Room and the bubble keep plaintext
+                if (isDestroyed()) return;
+                persistMessage(m);
+                upsertMessage(m, true);
+                updateTopicSummary(m);
+            });
+        });
+    }
+
+    private void updateTopicSummary(Message m) {
 
         // Bump topic's lastMessage + messageCount
         Map<String, Object> topicUpdates = new HashMap<>();
-        topicUpdates.put("lastMessage", text.length() > 50 ? text.substring(0, 50) + "…" : text);
+        topicUpdates.put("lastMessage", "🔒 Message"); // v1684: the preview must not leak the plaintext
         topicUpdates.put("lastMessageAt", m.timestamp);
         topicUpdates.put("lastSenderName", m.senderName);
         FirebaseUtils.getGroupsRef().child(groupId).child("topics")
@@ -338,6 +491,10 @@ public class GroupTopicChatActivity extends AppCompatActivity {
         saveTopicDraft();
         if (draftController != null) draftController.release();
         if (msgListener != null) groupMsgRef.removeEventListener(msgListener);
+        if (stopKeyListener != null) stopKeyListener.run();
+        if (healedListener != null) e2e.removeSenderKeyHealedListener(healedListener);
+        uiHandler.removeCallbacks(flush);
+        sendExecutor.shutdown();
         dbExecutor.shutdown();
     }
 

@@ -2674,17 +2674,34 @@ public class GroupChatActivity extends AppCompatActivity
         final com.callx.app.utils.GroupE2EManager keys =
                 com.callx.app.utils.GroupE2EManager.getInstance(this);
         final String gid = groupId;
+        // v1685: Firebase replays every member on attach. Collect the burst and do ONE sync, not one per member.
+        final java.util.Set<String> joined = new java.util.HashSet<>(); // main thread only
+        final boolean[] left = { false };
+        final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable sync = () -> {
+            final java.util.List<String> batch = new ArrayList<>(joined);
+            final boolean someoneLeft = left[0];
+            joined.clear();
+            left[0] = false;
+            ioExecutor.execute(() -> {
+                boolean added = keys.noteMembersAdded(gid, batch);
+                if (added || someoneLeft) keys.ensureGroupCrypto(gid, currentUid, null);
+            });
+        };
         membersKeyListener = new com.google.firebase.database.ChildEventListener() {
+            private void schedule() {
+                handler.removeCallbacks(sync);
+                handler.postDelayed(sync, 300);
+            }
             @Override public void onChildAdded(DataSnapshot s, String prev) {
                 final String uid = s.getKey();
                 if (uid == null || uid.equals(currentUid)) return;
-                ioExecutor.execute(() -> {
-                    keys.noteMemberAdded(gid, uid);
-                    keys.ensureGroupCrypto(gid, currentUid, null);
-                });
+                joined.add(uid);
+                schedule();
             }
             @Override public void onChildRemoved(DataSnapshot s) {
-                keys.ensureGroupCrypto(gid, currentUid, null); // rotates our key
+                left[0] = true; // rotates our key
+                schedule();
             }
             @Override public void onChildChanged(DataSnapshot s, String p) {}
             @Override public void onChildMoved(DataSnapshot s, String p) {}
