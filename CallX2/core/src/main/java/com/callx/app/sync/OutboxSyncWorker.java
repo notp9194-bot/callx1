@@ -186,8 +186,54 @@ public class OutboxSyncWorker extends Worker {
             message.text = plainText;
             VideoInlineThumb.restoreAfterWire(message, thumbBackup);
         }
-        if (success) db.messageDao().updateStatus(entity.id, "sent");
+        if (success) {
+            db.messageDao().updateStatus(entity.id, "sent");
+            if (op.isGroup == null || !op.isGroup) updateContactRows(entity);
+        }
         return success;
+    }
+
+    /**
+     * 1:1 chat-list row (preview + tick) for a message this worker delivered. Skipped when the row
+     * already holds this message or a newer one, so the foreground send is never counted twice.
+     * Best effort: a failure here must not re-send the message.
+     */
+    private static void updateContactRows(MessageEntity e) throws InterruptedException {
+        if (e.chatId == null || e.senderId == null || e.timestamp == null) return;
+        String[] ids = e.chatId.split("_", 2);
+        if (ids.length != 2) return;
+        String partner = e.senderId.equals(ids[0]) ? ids[1] : ids[0];
+        try {
+            com.google.firebase.database.DataSnapshot at = com.google.android.gms.tasks.Tasks.await(
+                    FirebaseUtils.getContactsRef(e.senderId).child(partner).child("lastMessageAt").get(),
+                    15, TimeUnit.SECONDS);
+            Long last = at.getValue(Long.class);
+            if (last != null && last >= e.timestamp) return;
+            Map<String, Object> row = new HashMap<>();
+            row.put("lastMessage", rowPreview(e));
+            row.put("lastMessageAt", e.timestamp);
+            row.put("lastMessageType", e.type != null ? e.type : "text");
+            row.put("lastMessageSenderUid", e.senderId);
+            row.put("lastMessageStatus", "sent");
+            row.put("lastMessageId", e.id);
+            FirebaseUtils.pushContactRows(e.senderId, partner, row, true);
+        } catch (java.util.concurrent.ExecutionException
+                | java.util.concurrent.TimeoutException ex) {
+            Log.w(TAG, "Chat row update skipped: " + e.id, ex);
+        }
+    }
+
+    private static String rowPreview(MessageEntity e) {
+        if (e.wireText != null && !e.wireText.isEmpty()) return "\uD83D\uDD12 Message";
+        if (Boolean.TRUE.equals(e.viewOnce)) return "View once message";
+        String type = e.type != null ? e.type : "text";
+        switch (type) {
+            case "text":  return e.text != null ? e.text : "";
+            case "image": return "\uD83D\uDCF7 Photo";
+            case "video": return "\uD83C\uDFAC Video";
+            case "audio": return "\uD83C\uDFA4 Voice message";
+            default:      return "Attachment";
+        }
     }
 
     private static boolean isDelivered(String status) {

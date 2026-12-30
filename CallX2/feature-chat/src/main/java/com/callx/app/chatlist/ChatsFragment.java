@@ -2175,9 +2175,12 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
 
         specialRequestsListener = new ValueEventListener() {
             @Override public void onDataChange(DataSnapshot snap) {
-                specialRequestUids.clear();
+                java.util.Set<String> next = new java.util.HashSet<>();
                 for (DataSnapshot c : snap.getChildren())
-                    if (c.getKey() != null) specialRequestUids.add(c.getKey());
+                    if (c.getKey() != null) next.add(c.getKey());
+                if (next.equals(specialRequestUids)) return;   // same senders: no re-sort, no diff
+                specialRequestUids.clear();
+                specialRequestUids.addAll(next);
                 if (adapter != null) {
                     adapter.setSpecialRequestSenders(specialRequestUids);
                     sortByLatestMessage();

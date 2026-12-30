@@ -164,6 +164,10 @@ public class NotificationReplyWorker extends Worker {
                     Map<String, Object> rowUpd = new HashMap<>(4);
                     rowUpd.put("lastMessage",   preview);
                     rowUpd.put("lastMessageAt", entity.timestamp);
+                    rowUpd.put("lastMessageType", "text");
+                    rowUpd.put("lastMessageSenderUid", myUid);
+                    rowUpd.put("lastMessageStatus", "sent");
+                    rowUpd.put("lastMessageId", msgKey);
                     FirebaseUtils.pushContactRows(myUid, partnerUid, rowUpd, true, true);
 
                     // Partner ko notify karo

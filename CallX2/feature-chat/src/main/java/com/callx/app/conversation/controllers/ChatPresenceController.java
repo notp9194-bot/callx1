@@ -1275,7 +1275,8 @@ public class ChatPresenceController {
         String myUid = delegate.getCurrentUid();
         if (senderUid == null || myUid == null) return;
         DatabaseReference row = FirebaseUtils.getContactsRef(senderUid).child(myUid);
-        row.child("lastMessageId").addListenerForSingleValueEvent(new ValueEventListener() {
+        // My own row carries the same id (rows are written together); the sender's is not readable to me.
+        FirebaseUtils.getContactsRef(myUid).child(senderUid).child("lastMessageId").addListenerForSingleValueEvent(new ValueEventListener() {
             @Override public void onDataChange(@NonNull DataSnapshot snap) {
                 String lastId = snap.getValue(String.class);
                 if (lastId == null) return;

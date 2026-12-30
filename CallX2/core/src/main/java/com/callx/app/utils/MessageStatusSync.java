@@ -114,10 +114,34 @@ public final class MessageStatusSync {
                     msgRef.child("readAt").setValue(ServerValue.TIMESTAMP);
                 }
 
+                updateSenderChatRow(msgRef, msgId, targetStatus);
+
                 // delivered or read confirmed client-side → server fallback no longer needed.
                 if (rank(targetStatus) >= rank("delivered")) {
                     FirebaseUtils.getDeliveryPendingRef().child(msgId).removeValue();
                 }
+            }
+        });
+    }
+
+    /**
+     * Mirrors a 1:1 delivered/read onto the sender's chat-list row, only while that row still
+     * shows this message. The id is read from MY row: both rows are written together, and only mine is readable to me.
+     */
+    private static void updateSenderChatRow(DatabaseReference msgRef, String msgId, String status) {
+        if (!"delivered".equals(status) && !"read".equals(status)) return;
+        DatabaseReference chat = msgRef.getParent();
+        if (chat == null || chat.getParent() == null || chat.getKey() == null
+                || !"messages".equals(chat.getParent().getKey())) return;   // 1:1 only
+        String me = FirebaseUtils.getCurrentUid();
+        String[] ids = chat.getKey().split("_", 2);
+        if (me == null || ids.length != 2) return;
+        String sender = me.equals(ids[0]) ? ids[1] : ids[0];
+        if (sender.equals(me)) return;
+        DatabaseReference row = FirebaseUtils.getContactsRef(sender).child(me);
+        FirebaseUtils.getContactsRef(me).child(sender).child("lastMessageId").get().addOnSuccessListener(snap -> {
+            if (msgId.equals(snap.getValue(String.class))) {
+                row.child("lastMessageStatus").setValue(status);
             }
         });
     }
