@@ -46,6 +46,8 @@ public class ChatListLastMessageView extends View {
     public static final int TICK_SENT      = 1;
     public static final int TICK_DELIVERED = 2;
     public static final int TICK_READ      = 3;
+    public static final int TICK_PENDING   = 4;   // clock
+    public static final int TICK_FAILED    = 5;   // (!)
 
     private static final float TEXT_SIZE_SP = 14f;
     private static final float TICK_SIZE_DP = 12f;
@@ -141,7 +143,7 @@ public class ChatListLastMessageView extends View {
 
     private float computeTickReservedWidth() {
         if (tickState == TICK_NONE) return 0f;
-        float span = (tickState == TICK_SENT) ? tickSizePx : tickSizePx * 1.4f;
+        float span = (tickState == TICK_SENT || tickState >= TICK_PENDING) ? tickSizePx : tickSizePx * 1.4f;
         return span + tickGapPx;
     }
 
@@ -191,6 +193,18 @@ public class ChatListLastMessageView extends View {
 
     private void drawTicks(Canvas canvas, float x, float baselineY) {
         float size = tickSizePx;
+        if (tickState >= TICK_PENDING) {
+            final float r = size * 0.45f, cx = x + size / 2f, cy = baselineY - size * 0.4f;
+            canvas.drawCircle(cx, cy, r, tickPaint);
+            if (tickState == TICK_PENDING) {
+                canvas.drawLine(cx, cy, cx, cy - r * 0.6f, tickPaint);
+                canvas.drawLine(cx, cy, cx + r * 0.5f, cy, tickPaint);
+            } else {
+                canvas.drawLine(cx, cy - r * 0.55f, cx, cy + r * 0.1f, tickPaint);
+                canvas.drawPoint(cx, cy + r * 0.5f, tickPaint);
+            }
+            return;
+        }
         boolean isDouble = tickState == TICK_DELIVERED || tickState == TICK_READ;
         float pad = MessageBubbleCanvasView.listTickPad(size);
         canvas.drawBitmap(MessageBubbleCanvasView.listTickGlyph(size, isDouble, tickColor),

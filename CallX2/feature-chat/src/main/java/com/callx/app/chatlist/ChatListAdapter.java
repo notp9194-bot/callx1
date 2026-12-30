@@ -1288,7 +1288,11 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         }
         // v389: cached colors — see ensureColorsResolved(). No Context/
         // Resources lookup needed here anymore.
-        if ("read".equals(u.lastMessageStatus)) {
+        if ("pending".equals(u.lastMessageStatus)) {
+            h.lastMessageView.setTicks(ChatListLastMessageView.TICK_PENDING, colorTextMuted);
+        } else if ("failed".equals(u.lastMessageStatus)) {
+            h.lastMessageView.setTicks(ChatListLastMessageView.TICK_FAILED, 0xFFDC2626);
+        } else if ("read".equals(u.lastMessageStatus)) {
             h.lastMessageView.setTicks(ChatListLastMessageView.TICK_READ, readTickColor(h.itemView.getContext()));
         } else if ("delivered".equals(u.lastMessageStatus)) {
             h.lastMessageView.setTicks(ChatListLastMessageView.TICK_DELIVERED, colorTextMuted);

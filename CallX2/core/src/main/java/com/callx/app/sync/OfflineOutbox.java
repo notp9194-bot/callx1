@@ -202,6 +202,19 @@ public final class OfflineOutbox {
         scheduleNow(app, true);
     }
 
+    /** Share to several chats: already-encrypted text messages, written in one transaction. Off main thread. */
+    public static void enqueueSharedSends(Context context, java.util.List<MessageEntity> messages) {
+        final Context app = context.getApplicationContext();
+        final AppDatabase db = AppDatabase.getInstance(app);
+        db.runInTransaction(() -> {
+            for (MessageEntity m : messages) {
+                db.messageDao().insertMessage(m);
+                db.outboxOperationDao().upsert(base("send:" + m.chatId + ":" + m.id, m, OP_SEND));
+            }
+        });
+        scheduleNow(app, true);
+    }
+
     public static void enqueueEdit(Context context, String chatId, String messageId,
                                    String text, long editedAt, String historyJson,
                                    boolean isGroup) {

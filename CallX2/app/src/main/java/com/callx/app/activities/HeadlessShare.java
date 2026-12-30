@@ -5,8 +5,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
 
 import com.callx.app.db.entity.MessageEntity;
@@ -30,6 +28,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -45,11 +44,8 @@ import java.util.concurrent.TimeUnit;
 final class HeadlessShare {
     private static final String TAG = "ShareTiming";
 
-    /**
-     * @param queuedFiles how many files (from the start of the list) are safely queued for the 1:1 chats.
-     * @param groupsLeft  groups that got nothing and still need their chat screen.
-     */
-    interface Done { void onDone(int queuedFiles, List<Group> groupsLeft); }
+    /** Saves progress so a resumed job does not queue a file twice. */
+    interface Progress { void queued(String uri); }
 
     private static final long CHECK_TTL_MS = 60_000;
     private static final java.util.Map<String, Check> CHECKS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -81,56 +77,333 @@ final class HeadlessShare {
 
     private HeadlessShare() {}
 
-    /** Main thread. */
-    static boolean eligible(Context ctx, int chatCount, List<String> uris, String caption) {
-        if (chatCount < 2 || uris == null || uris.isEmpty()) return false;
-        for (int i = 0; i < uris.size(); i++) {
-            String mime = mime(ctx, Uri.parse(uris.get(i)));
-            // A caption is only attached to a first photo or video; otherwise it is a separate text message.
-            if (i == 0 && !caption.isEmpty() && !isPhoto(mime) && !mime.startsWith("video/")) return false;
+    /** 2+ chats never open chat screens, whatever is shared. */
+    static boolean eligible(int chatCount) {
+        return chatCount >= 2;
+    }
+
+    /**
+     * One attempt at a share job. Blocking, background thread.
+     * @return true when nothing is left to do; false = some chats could not be checked, try again later.
+     */
+    static boolean run(Context app, ShareJobs.Job job) {
+        final String me = FirebaseUtils.getCurrentUid();
+        if (me == null || !me.equals(job.me)) return false;
+        for (User u : job.users) prefetch(app, u.uid);     // all reads in flight before the first wait
+        for (Group g : job.groups) prefetchGroup(g.id);
+        // One contact: bubbles go into the open chat now; the checks run behind them.
+        final Thread bubbles = job.users.size() == 1 && job.groups.isEmpty() && job.hasFiles
+                ? showBubbles(app, job) : null;
+
+        final boolean oneContact = job.users.size() == 1 && job.groups.isEmpty();
+        final List<User> users = new ArrayList<>();
+        final List<User> laterUsers = new ArrayList<>();
+        final long deadline = android.os.SystemClock.elapsedRealtime() + 8000;
+        for (User u : job.users) {
+            final String problem = userProblem(app, me, u.uid, deadline);
+            if (problem == null) {
+                users.add(u);
+            } else {
+                Log.w(TAG, "share check, user " + u.uid + ": " + problem);
+                if ("blocked".equals(problem)) {
+                    com.callx.app.utils.ShareRowState.failed(me, u.uid);
+                    join(bubbles);
+                    failBubbles(app, job);
+                }
+                else laterUsers.add(u);
+                // Say why the bubble is waiting or failed.
+                if (oneContact) ShareJobs.toast(app, "blocked".equals(problem)
+                        ? "Bheja nahi gaya: chat blocked hai"
+                        : "Abhi nahi bheja ja saka, thodi der me dobara try hoga");
+            }
+        }
+        final List<Group> groups = new ArrayList<>();
+        final List<Group> laterGroups = new ArrayList<>();
+        for (Group g : job.groups) {
+            final Boolean may = mayPost(g.id);
+            if (may == null) laterGroups.add(g);
+            else if (may) groups.add(g);
+            else com.callx.app.utils.PendingGroupShares.failed(app, g.id);
+        }
+        if (users.isEmpty() && groups.isEmpty()) {
+            join(bubbles);
+            if (!job.awaitFiles(app)) return ShareJobs.giveUp(app, job);   // keep the copy for the retry
+            job.users.retainAll(laterUsers);
+            job.groups.retainAll(laterGroups);
+            return laterUsers.isEmpty() && laterGroups.isEmpty();
+        }
+        Log.i(TAG, "send->checks done=" + (System.currentTimeMillis() - job.at) + "ms");
+        // Chats that could not be checked get their own job, so progress below stays per batch.
+        if (!laterUsers.isEmpty() || !laterGroups.isEmpty()) {
+            if (!job.awaitFiles(app)) return ShareJobs.giveUp(app, job);
+            ShareJobs.split(app, job, laterUsers, laterGroups);
+        }
+        job.users.retainAll(users);
+        job.groups.retainAll(groups);
+        job.save(app);
+
+        // Fixed before the copy ends: files sit after the text whether or not it becomes a caption.
+        final long filesAt = job.at + (job.text.isEmpty() ? 0 : 1);
+        if (job.files == null && job.hasFiles) queueAsCopied(app, job, users, filesAt, bubbles);
+        final boolean copied = job.awaitFiles(app);
+        join(bubbles);   // every bubble is written before its real row replaces it
+        if (!copied) return ShareJobs.giveUp(app, job);
+        final List<String> files = job.files != null ? job.files : new ArrayList<>();
+        // A caption rides on a first photo/video; otherwise the text is its own message, sent first.
+        final boolean separateText = !job.text.isEmpty() && (files.isEmpty() || !canCaption(app, files.get(0)));
+        final String caption = separateText ? "" : job.text;
+        try {
+            if (separateText && !job.textDone) {
+                queueText(app, me, users, groups, job.text, job.at);
+                job.textDone = true;
+                job.save(app);
+            }
+            if (!files.isEmpty()) {
+                // v1708: contacts + groups: each photo is compressed once, the URI tag shares the output.
+                final String photoJob = users.isEmpty() || groups.isEmpty() ? null : UUID.randomUUID().toString();
+                final Exception[] groupProblem = {null};
+                Thread groupThread = null;
+                if (!groups.isEmpty() && !job.groupsDone) {
+                    groupThread = new Thread(() -> {
+                        try {
+                            queueGroups(app, groups, files, caption, photoJob, filesAt);
+                            job.groupsDone = true;
+                        } catch (Exception e) {
+                            groupProblem[0] = e;
+                        }
+                    }, "share-groups");
+                    groupThread.start();
+                }
+                try {
+                    if (!users.isEmpty()) {
+                        queue(app, users, files, caption, photoJob, filesAt, job.ids, job.sent, uri -> {
+                            job.sent.add(uri);
+                            job.save(app);
+                        });
+                    }
+                } finally {
+                    if (groupThread != null) groupThread.join();
+                }
+                if (groupProblem[0] != null) throw groupProblem[0];
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "share not queued, will retry", e);
+            return false;
         }
         return true;
     }
 
-    static void send(Context context, List<User> users, List<Group> groups, List<String> uris, String caption,
-                     Done done) {
-        final Context app = context.getApplicationContext();
-        final List<User> targets = new ArrayList<>(users);
-        final List<String> files = new ArrayList<>(uris);
-        final List<Group> groupsLeft = new ArrayList<>(groups);
-        new Thread(() -> {
-            final int[] queued = {0};
-            // v1708: contacts + groups: each photo is compressed once, the URI tag shares the output.
-            final String photoJob = targets.isEmpty() || groupsLeft.isEmpty() ? null
-                    : UUID.randomUUID().toString();
-            // v1708: groups queue beside the contacts, their uploads do not wait for the 1:1 preparation.
-            Thread groupThread = null;
-            if (!groupsLeft.isEmpty()) {
-                groupThread = new Thread(() -> {
-                    try {
-                        queueGroups(app, groupsLeft, files, caption, photoJob);
-                    } catch (Exception e) {
-                        Log.w(TAG, "headless group share failed, using chat screens", e);
-                    }
-                }, "share-groups");
-                groupThread.start();
+    /**
+     * Contacts get each photo / file as soon as its own copy ends, so one big video holds nothing back.
+     * Videos start uploading here and are queued afterwards. Groups wait: their album needs every file.
+     */
+    private static void queueAsCopied(Context app, ShareJobs.Job job, List<User> users, long filesAt,
+                                      Thread bubbles) {
+        if (job.copy == null || job.arrivals == null) return;
+        int videos = 0;
+        try {
+            // With bubbles, arrivals come through their thread, so wait for it rather than for the copy.
+            while ((bubbles != null ? bubbles.isAlive() : !job.copy.isDone()) || !job.arrivals.isEmpty()) {
+                final String s = job.arrivals.poll(100, TimeUnit.MILLISECONDS);
+                if (s == null) continue;
+                if (mime(app, Uri.parse(s)).startsWith("video/")) {
+                    if (++videos <= 2) com.callx.app.sync.SharedVideoUpload.preUpload(app, s);
+                    continue;
+                }
+                // The first file may carry the caption, which is decided once all copies are in.
+                if (users.isEmpty() || job.sent.contains(s) || (!job.text.isEmpty() && position(s, 0) == 0)) continue;
+                queue(app, users, java.util.Collections.singletonList(s), "", null, filesAt, job.ids, job.sent, uri -> {
+                    job.sent.add(uri);
+                    job.save(app);
+                });
             }
+        } catch (Exception e) {
+            Log.w(TAG, "early queue failed, queued after the copy", e);
+        }
+    }
+
+    /**
+     * A bubble per file as soon as its copy exists, before the block / session checks. Files already copied are
+     * written here; the rest on a thread as they arrive, then passed on to {@link #queueAsCopied}.
+     */
+    private static Thread showBubbles(Context app, ShareJobs.Job job) {
+        if (job.files != null) {
+            for (String s : job.files) showBubble(app, job, s);
+            job.save(app);
+            return null;
+        }
+        if (job.copy == null || job.arrivals == null) return null;
+        final java.util.concurrent.BlockingQueue<String> in = job.arrivals;
+        final java.util.concurrent.BlockingQueue<String> out = new java.util.concurrent.LinkedBlockingQueue<>();
+        job.arrivals = out;
+        final Thread t = new Thread(() -> {
             try {
-                if (targets.isEmpty()) queued[0] = files.size();
-                else queue(app, targets, files, caption, queued, photoJob);
-            } catch (Exception e) {
-                Log.w(TAG, "headless share failed, using chat screens", e);
+                while (!job.copy.isDone() || !in.isEmpty()) {
+                    final String s = in.poll(50, TimeUnit.MILLISECONDS);
+                    if (s == null) continue;
+                    showBubble(app, job, s);
+                    job.save(app);
+                    out.add(s);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-            if (groupThread != null) {
-                try {
-                    groupThread.join();   // groupsLeft is read after this
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+        }, "share-bubbles");
+        t.start();
+        return t;
+    }
+
+    /** Room only, no outbox entry: queue() later replaces this row (same id). */
+    private static void showBubble(Context app, ShareJobs.Job job, String s) {
+        if (job.sent.contains(s)) return;
+        try {
+            final User u = job.users.get(0);
+            final String chatId = FirebaseUtils.getChatId(job.me, u.uid);
+            String id = job.ids.get(s);
+            if (id == null) {
+                id = FirebaseUtils.getMessagesRef(chatId).push().getKey();
+                if (id == null) return;
+                job.ids.put(s, id);
+            }
+            final com.callx.app.db.dao.MessageDao dao =
+                    com.callx.app.db.AppDatabase.getInstance(app).messageDao();
+            if (dao.getMessageById(id) != null) return;   // a retry: the row is already there
+
+            final Uri uri = Uri.parse(s);
+            final String mime = mime(app, uri);
+            final boolean video = mime.startsWith("video/");
+            final String type = isPhoto(mime) ? "image" : video ? "video"
+                    : mime.startsWith("audio/") ? "audio" : "file";
+            final int position = position(s, 0);
+            final Message m = new Message();
+            m.id = id;
+            m.messageId = id;
+            m.senderId = job.me;
+            m.senderName = FirebaseUtils.getCurrentName();
+            m.timestamp = job.at + (job.text.isEmpty() ? 0 : 1) + position;
+            m.status = "uploading";
+            m.type = type;
+            if (!"image".equals(type) && !video) m.fileName = FileUtils.fileName(app, uri);
+            final long size = FileUtils.fileSize(app, uri);
+            if (size > 0) m.fileSize = size;
+            if (video) {
+                final int[] box = videoSize(app, uri);
+                if (box[0] > 0 && box[1] > 0) {
+                    m.mediaWidth = box[0];
+                    m.mediaHeight = box[1];
                 }
             }
-            final int result = queued[0];
-            new Handler(Looper.getMainLooper()).post(() -> done.onDone(result, groupsLeft));
-        }, "share-headless").start();
+            if (position == 0 && !job.text.isEmpty() && (isPhoto(mime) || video)) {
+                m.caption = job.text;
+                m.text = job.text;
+            }
+            m.mediaLocalPath = s;
+            m.mediaResourceType = "image".equals(type) ? "image" : video ? "video" : "raw";
+            final long disappear = new ChatPrivacyManager(app, chatId, false).getDisappearingMs();
+            if (disappear > 0) m.expiresAt = m.timestamp + disappear;
+
+            final MessageEntity e = MessageEntityMapper.fromModel(m, chatId);
+            e.status = "uploading";
+            e.isGroup = false;
+            // Without this, opening the chat would mark the row failed as an interrupted upload.
+            OfflineOutbox.markForegroundUpload(id);
+            dao.insertMessage(e);
+            Log.i(TAG, "send->bubble=" + (System.currentTimeMillis() - job.at) + "ms");
+        } catch (Exception e) {
+            Log.w(TAG, "early bubble failed", e);
+        }
+    }
+
+    /** The job will never queue these: show tap-to-retry instead of a spinner. */
+    static void failBubbles(Context app, ShareJobs.Job job) {
+        for (Map.Entry<String, String> e : job.ids.entrySet()) {
+            if (job.sent.contains(e.getKey())) continue;
+            OfflineOutbox.unmarkForegroundUpload(e.getValue());
+            com.callx.app.db.AppDatabase.getInstance(app).messageDao().updateStatus(e.getValue(), "failed");
+        }
+    }
+
+    private static void join(Thread t) {
+        if (t == null) return;
+        try {
+            t.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Pick order of a staged copy: .../shared_in/<job>/<index>/<name>. */
+    private static int position(String uri, int fallback) {
+        final List<String> path = Uri.parse(uri).getPathSegments();
+        try {
+            return Integer.parseInt(path.get(path.size() - 2));
+        } catch (RuntimeException e) {
+            return fallback;
+        }
+    }
+
+    private static boolean canCaption(Context app, String uri) {
+        final String mime = mime(app, Uri.parse(uri));
+        return isPhoto(mime) || mime.startsWith("video/");
+    }
+
+    private static void queueText(Context app, String me, List<User> users, List<Group> groups, String text,
+                                  long now) throws Exception {
+        final List<MessageEntity> rows = new ArrayList<>();
+        final String myName = FirebaseUtils.getCurrentName();
+        final E2EEncryptionManager e2e = E2EEncryptionManager.getInstance(app);
+        Exception problem = null;
+        for (User u : users) {
+            try {
+                final String chatId = FirebaseUtils.getChatId(me, u.uid);
+                final MessageEntity row = textRow(app, me, myName, chatId,
+                        FirebaseUtils.getMessagesRef(chatId).push().getKey(), text, now, false);
+                row.wireText = e2e.encrypt(text, u.uid);
+                rows.add(row);
+            } catch (Exception e) {
+                problem = e;
+                com.callx.app.utils.ShareRowState.failed(me, u.uid);
+            }
+        }
+        final com.callx.app.utils.GroupE2EManager keys = com.callx.app.utils.GroupE2EManager.getInstance(app);
+        for (Group g : groups) {
+            try {
+                final CountDownLatch ready = new CountDownLatch(1);
+                keys.ensureGroupCrypto(g.id, me, rotated -> ready.countDown());
+                if (!ready.await(8, TimeUnit.SECONDS)) throw new IllegalStateException("group keys timeout");
+                final MessageEntity row = textRow(app, me, myName, g.id,
+                        FirebaseUtils.getGroupMessagesRef(g.id).push().getKey(), text, now, true);
+                row.wireText = keys.encryptGroupMessage(text, g.id);   // never falls back to plain text
+                keys.cacheOwnPlaintext(row.id, text);
+                rows.add(row);
+            } catch (Exception e) {
+                problem = e;
+                com.callx.app.utils.PendingGroupShares.failed(app, g.id);
+            }
+        }
+        if (!rows.isEmpty()) OfflineOutbox.enqueueSharedSends(app, rows);
+        // Not thrown: a retry would send the text again to the chats that already have it.
+        if (problem != null) Log.w(TAG, "share text skipped for some chats", problem);
+    }
+
+    private static MessageEntity textRow(Context app, String me, String myName, String chatId, String id,
+                                         String text, long now, boolean group) {
+        if (id == null) throw new IllegalStateException("no message id");
+        final Message m = new Message();
+        m.id = id;
+        m.messageId = id;
+        m.senderId = me;
+        m.senderName = myName;
+        m.timestamp = now;
+        m.status = "pending";
+        m.type = "text";
+        m.text = text;
+        final long disappear = new ChatPrivacyManager(app, chatId, group).getDisappearingMs();
+        if (disappear > 0) m.expiresAt = now + disappear;
+        final MessageEntity e = MessageEntityMapper.fromModel(m, chatId);
+        e.status = "pending";
+        e.isGroup = group;
+        return e;
     }
 
     private static Uri tagged(Uri uri, String photoJob) {
@@ -140,28 +413,36 @@ final class HeadlessShare {
                 .build();
     }
 
-    private static void queue(Context app, List<User> users, List<String> uris, String caption, int[] queued,
-                              String photoJob) throws Exception {
+    private static void queue(Context app, List<User> users, List<String> uris, String caption,
+                              String photoJob, long now, Map<String, String> fixedIds, Set<String> sent,
+                              Progress progress) throws Exception {
         final long t0 = android.os.SystemClock.elapsedRealtime();
         final String me = FirebaseUtils.getCurrentUid();
-        if (me == null || me.isEmpty() || !allChecksPass(app, users)) return;
+        if (me == null || me.isEmpty()) throw new IllegalStateException("not logged in");
 
         final String myName = FirebaseUtils.getCurrentName();
         final E2EEncryptionManager e2e = E2EEncryptionManager.getInstance(app);
-        final long now = System.currentTimeMillis();
         // v1707: photos compress side by side; sealing and queueing stay in pick order.
         final ExecutorService prep = Executors.newFixedThreadPool(
                 Runtime.getRuntime().availableProcessors() >= 6 ? 3 : 2);
         try {
         final Map<Integer, Future<ImageCompressor.Result>> photos = new java.util.HashMap<>();
+        // Videos go last: everything else reaches the chats first.
+        final List<Integer> order = new ArrayList<>();
+        final List<Integer> videosLast = new ArrayList<>();
         for (int f = 0; f < uris.size(); f++) {
+            if (sent.contains(uris.get(f))) continue;
+            (mime(app, Uri.parse(uris.get(f))).startsWith("video/") ? videosLast : order).add(f);
+        }
+        order.addAll(videosLast);
+        for (int f : order) {
             final Uri uri = Uri.parse(uris.get(f));
             if (isPhoto(mime(app, uri))) {
                 final Uri source = tagged(uri, photoJob);
                 photos.put(f, prep.submit(() -> ImageCompressor.compressSync(app, source, false)));
             }
         }
-        for (int f = 0; f < uris.size(); f++) {
+        for (int f : order) {
             final List<File> temps = new ArrayList<>();
             final String sealedId = "share_" + UUID.randomUUID();
             boolean written = false;
@@ -179,7 +460,10 @@ final class HeadlessShare {
                 String thumbHash = null;
                 int width = 0, height = 0;
                 if ("image".equals(type)) {
+                    final long waitFrom = android.os.SystemClock.elapsedRealtime();
                     ImageCompressor.Result c = photos.get(f).get();
+                    Log.i(TAG, "photo compress wait="
+                            + (android.os.SystemClock.elapsedRealtime() - waitFrom) + "ms");
                     plain = Uri.fromFile(c.fullFile);
                     width = c.fullWidth;
                     height = c.fullHeight;
@@ -200,6 +484,7 @@ final class HeadlessShare {
                     height = box[1];
                 }
 
+                final long sealFrom = android.os.SystemClock.elapsedRealtime();
                 OutboxAudioE2E.Prepared sealed = null;
                 final List<MessageEntity> group = new ArrayList<>();
                 for (User u : users) {
@@ -213,15 +498,16 @@ final class HeadlessShare {
                         keyEnc = e2e.encrypt(sealed.envelopeJson, u.uid);
                     }
                     final String chatId = FirebaseUtils.getChatId(me, u.uid);
-                    final String id = FirebaseUtils.getMessagesRef(chatId).push().getKey();
-                    if (id == null) return;
+                    final String early = users.size() == 1 ? fixedIds.get(uris.get(f)) : null;
+                    final String id = early != null ? early : FirebaseUtils.getMessagesRef(chatId).push().getKey();
+                    if (id == null) throw new IllegalStateException("no message id");
 
                     Message m = new Message();
                     m.id = id;
                     m.messageId = id;
                     m.senderId = me;
                     m.senderName = myName;
-                    m.timestamp = now + f;
+                    m.timestamp = now + position(uris.get(f), f);
                     m.status = "uploading";
                     m.type = type;
                     m.fileName = name;
@@ -246,16 +532,21 @@ final class HeadlessShare {
                     e.isGroup = false;
                     group.add(e);
                 }
+                Log.i(TAG, type + " " + size + " bytes, encrypt + rows="
+                        + (android.os.SystemClock.elapsedRealtime() - sealFrom) + "ms");
                 final org.json.JSONArray ids = new org.json.JSONArray();
                 for (MessageEntity e : group) ids.put(e.id);
                 final String payload = new org.json.JSONObject()
                         .put(video ? "shareVideo" : "shareEnc", sealedId).put("ids", ids).toString();
                 final List<String> payloads = new ArrayList<>();
                 for (int i = 0; i < group.size(); i++) payloads.add(payload);
+                // The outbox skips foreground ids: release the early bubble's id first.
+                for (MessageEntity e : group) OfflineOutbox.unmarkForegroundUpload(e.id);
                 // v1702: this file starts uploading while the next one is prepared.
                 OfflineOutbox.enqueueSharedUploads(app, group, payloads);
                 written = true;
-                queued[0] = f + 1;
+                Log.i(TAG, "send->queued=" + (System.currentTimeMillis() - (now - 1)) + "ms");
+                progress.queued(uris.get(f));
             } finally {
                 if (!written) OutboxAudioE2E.delete(app, sealedId);
                 // On failure the compressed files stay: the chat screens may still pick them up.
@@ -269,15 +560,11 @@ final class HeadlessShare {
                 + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
     }
 
-    /** Removes from {@code groups} every group that was queued. All queued rows are written in one go. */
+    /** Groups already passed the posting check. All queued rows are written in one go. */
     private static void queueGroups(Context app, List<Group> groups, List<String> uris, String caption,
-                                    String photoJob) throws Exception {
+                                    String photoJob, long now) throws Exception {
         final String me = FirebaseUtils.getCurrentUid();
-        if (me == null || me.isEmpty()) return;
-        final List<Group> open = new ArrayList<>();
-        for (Group g : groups) prefetchGroup(g.id);   // all reads in flight before the first wait
-        for (Group g : groups) if (mayPost(g.id)) open.add(g);
-        if (open.isEmpty()) return;
+        if (me == null || me.isEmpty()) throw new IllegalStateException("not logged in");
 
         // Same split as the chat screen: 2+ photos/videos are one album, the rest one message each.
         final List<String> visuals = new ArrayList<>();
@@ -292,7 +579,6 @@ final class HeadlessShare {
         final boolean album = visuals.size() > 1;
 
         final String myName = FirebaseUtils.getCurrentName();
-        final long now = System.currentTimeMillis();
         final List<MessageEntity> rows = new ArrayList<>();
         final List<String> payloads = new ArrayList<>();
         final int count = singles.size() + (album ? 1 : 0);
@@ -308,9 +594,9 @@ final class HeadlessShare {
             final int[] box = "video".equals(type) ? videoSize(app, uri) : new int[]{0, 0};
 
             final List<MessageEntity> copies = new ArrayList<>();
-            for (Group g : open) {
+            for (Group g : groups) {
                 final String id = FirebaseUtils.getGroupMessagesRef(g.id).push().getKey();
-                if (id == null) return;
+                if (id == null) throw new IllegalStateException("no message id");
                 Message m = new Message();
                 m.id = id;
                 m.messageId = id;
@@ -365,7 +651,6 @@ final class HeadlessShare {
             }
         }
         OfflineOutbox.enqueueSharedUploads(app, rows, payloads);
-        groups.removeAll(open);
     }
 
     private static final Map<String, GroupCheck> GROUP_CHECKS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -388,8 +673,8 @@ final class HeadlessShare {
         return c;
     }
 
-    /** false = not a member, restricted (admins only / slow mode) or not checkable: the chat screen decides. */
-    private static boolean mayPost(String groupId) {
+    /** false = not a member or restricted; null = could not check (retry later). */
+    private static Boolean mayPost(String groupId) {
         try {
             final GroupCheck c = prefetchGroup(groupId);
             Tasks.await(Tasks.whenAll(c.member, c.settings), 4, TimeUnit.SECONDS);
@@ -403,30 +688,29 @@ final class HeadlessShare {
         } catch (Exception e) {
             Log.w(TAG, "group check failed", e);
             GROUP_CHECKS.clear();
-            return false;
+            return null;
         }
     }
 
-    /** false = blocked (either way), no session, or not checkable: the chat screen decides. */
-    private static boolean allChecksPass(Context app, List<User> users) throws Exception {
-        final List<Check> checks = new ArrayList<>();
-        for (User u : users) checks.add(prefetch(app, u.uid));
-        final long deadline = android.os.SystemClock.elapsedRealtime() + 8000;
-        boolean pass = false;
+    /** null = fine to send, else a short reason for the user. */
+    private static String userProblem(Context app, String me, String uid, long deadline) {
+        final Check c = prefetch(app, uid);
+        String problem = null;
         try {
-            for (Check c : checks) {
-                Tasks.await(Tasks.whenAll(c.blocks), 4, TimeUnit.SECONDS);
-                for (Task<DataSnapshot> t : c.blocks) {
-                    if (Boolean.TRUE.equals(t.getResult().getValue(Boolean.class))) return false;
-                }
-                long left = Math.max(0, deadline - android.os.SystemClock.elapsedRealtime());
-                if (!c.session.await(left, TimeUnit.MILLISECONDS) || !c.sessionOk) return false;
+            Tasks.await(Tasks.whenAll(c.blocks), 4, TimeUnit.SECONDS);
+            for (Task<DataSnapshot> t : c.blocks) {
+                if (Boolean.TRUE.equals(t.getResult().getValue(Boolean.class))) problem = "blocked";
             }
-            pass = true;
-            return true;
-        } finally {
-            if (!pass) CHECKS.clear();   // check again next time
+            if (problem == null) {
+                final long left = Math.max(0, deadline - android.os.SystemClock.elapsedRealtime());
+                if (!c.session.await(left, TimeUnit.MILLISECONDS) || !c.sessionOk) problem = "secure session nahi bana";
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "share check failed", e);
+            problem = "network check fail";
         }
+        if (problem != null) CHECKS.remove(me + "|" + uid);   // check again next time
+        return problem;
     }
 
     private static boolean isPhoto(String mime) {

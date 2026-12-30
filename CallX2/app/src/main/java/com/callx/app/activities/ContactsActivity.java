@@ -1,5 +1,6 @@
 package com.callx.app.activities;
 
+import android.content.ClipData;
 import android.content.Intent;
 import android.os.Bundle;
 import android.text.Editable;
@@ -122,6 +123,10 @@ public class ContactsActivity extends AppCompatActivity {
     private ArrayList<android.net.Uri> shareSources;   // non-null = files (copied in the background)
     private boolean sendWhenReady;   // Send tapped while files were still copying
     private boolean shareSent;
+    private String directKey;   // chat tapped in the system share sheet: no list, just preview + Send
+    private java.util.concurrent.FutureTask<ArrayList<String>> copyTask;
+    private final java.util.concurrent.LinkedBlockingQueue<String> copyArrivals =
+            new java.util.concurrent.LinkedBlockingQueue<>();
     private final List<android.net.Uri> preVideos =
             java.util.Collections.synchronizedList(new ArrayList<>());
     private static final java.util.concurrent.ExecutorService SHORTCUTS = Executors.newSingleThreadExecutor();
@@ -190,6 +195,7 @@ public class ContactsActivity extends AppCompatActivity {
         isShare = ShareDispatch.isShare(getIntent()) || getIntent().hasExtra(ShareDispatch.EXTRA_SOURCES);
         if (isShare) setUpShare(savedInstanceState);
 
+        if (directKey != null) enterDirectShare();
         rv.setLayoutManager(new LinearLayoutManager(this));
         rv.setItemAnimator(null);   // v1377: no insert/move animation cost for list (re)fills and filtering
         rv.setHasFixedSize(true);   // v1379: rv is 0dp+weight (size never depends on content) -> item changes skip requestLayout
@@ -228,6 +234,11 @@ public class ContactsActivity extends AppCompatActivity {
 
         // v1376: process-level cache -> the list is there on the first frame (no Room/Firebase wait, no flicker).
         ensureCacheOwner(FirebaseAuth.getInstance().getCurrentUser() != null ? FirebaseUtils.getCurrentUid() : "");
+        if (directKey != null) loadDirectTarget();   // one chat needed: no list, no Firebase
+        else loadList();
+    }
+
+    private void loadList() {
         final List<User> cu = sUserCache;
         final List<Group> cg = sGroupCache;
         if (cu != null) {
@@ -240,6 +251,50 @@ public class ContactsActivity extends AppCompatActivity {
         }
         if (cg == null) loadGroupsFromRoom();
         loadFromFirebase();
+    }
+
+    /** Direct Share: reads only the tapped chat from Room. Not stored locally -> normal list load. */
+    private void loadDirectTarget() {
+        final android.content.Context app = getApplicationContext();
+        final String key = directKey;
+        new Thread(() -> {   // not IO: a queued prewarm must not delay this
+            User user = null;
+            Group group = null;
+            try {
+                if (key.startsWith("u:")) {
+                    com.callx.app.db.entity.UserEntity e =
+                            AppDatabase.getInstance(app).userDao().getUser(key.substring(2));
+                    if (e != null) {
+                        user = new User();
+                        user.uid           = e.uid;
+                        user.name          = e.name;
+                        user.photoUrl      = e.photoUrl;
+                        user.thumbUrl      = e.thumbUrl;
+                        user.avatarVersion = e.avatarVersion;
+                    }
+                } else if (key.startsWith("g:")) {
+                    com.callx.app.db.entity.GroupEntity e =
+                            AppDatabase.getInstance(app).groupDao().getGroup(key.substring(2));
+                    if (e != null) {
+                        group = new Group();
+                        group.id      = e.id;
+                        group.name    = e.name;
+                        group.iconUrl = e.iconUrl;
+                    }
+                }
+            } catch (Exception ex) {
+                android.util.Log.w("ContactsActivity", "direct target lookup failed", ex);
+            }
+            final User u = user;
+            final Group g = group;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || directKey == null) return;
+                if (u != null) userList.add(u);
+                else if (g != null) groupList.add(g);
+                else { loadList(); return; }
+                rebuildAllContacts();
+            });
+        }, "share-target").start();
     }
 
     /** Cold start: show the locally cached groups at once; Firebase corrects the list when it answers. */
@@ -476,7 +531,12 @@ public class ContactsActivity extends AppCompatActivity {
         if (getSupportActionBar() != null) getSupportActionBar().setTitle("Send to…");
 
         String preselect = getIntent().getStringExtra(ShareDispatch.EXTRA_PRESELECT);
-        if (preselect != null) selectedUids.add(preselect);
+        if (preselect != null) {
+            selectedUids.add(preselect);
+            directKey = preselect;
+            // Block + session checks start now, same as a tap in the list.
+            if (preselect.startsWith("u:")) HeadlessShare.prefetch(this, preselect.substring(2));
+        }
 
         findViewById(R.id.ll_share_bar).setVisibility(View.VISIBLE);
         etShareCaption = findViewById(R.id.et_share_caption);
@@ -507,7 +567,8 @@ public class ContactsActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 summary.setText(total == 1 ? name : name + " + " + (total - 1) + " more");
-                if (visual) Glide.with(this).load(first).centerCrop().into(thumb);
+                if (visual && directKey != null) Glide.with(this).load(first).fitCenter().into(thumb);
+                else if (visual) Glide.with(this).load(first).centerCrop().into(thumb);
                 else thumb.setImageResource(android.R.drawable.ic_menu_save);
             });
         }, "share-meta").start();
@@ -552,12 +613,12 @@ public class ContactsActivity extends AppCompatActivity {
         final android.content.Context app = getApplicationContext();
         final ArrayList<android.net.Uri> sources = shareSources;
         final String hint = getIntent().getStringExtra(ShareDispatch.EXTRA_TYPE);
-        new Thread(() -> {
-            final long t0 = android.os.SystemClock.elapsedRealtime();
+        copyTask = new java.util.concurrent.FutureTask<>(() -> {
             final java.util.concurrent.atomic.AtomicInteger videos =
                     new java.util.concurrent.atomic.AtomicInteger();
             // Each file starts compressing as soon as ITS copy ends (a big video no longer blocks photos).
-            final ArrayList<String> copied = ShareStaging.copyAll(app, sources, hint, u -> {
+            return ShareStaging.copyAll(app, sources, hint, u -> {
+                copyArrivals.add(u.toString());
                 String type = app.getContentResolver().getType(u);
                 if (type == null) return;
                 if (type.startsWith("image/") && !"image/gif".equals(type)) {
@@ -568,6 +629,18 @@ public class ContactsActivity extends AppCompatActivity {
                             com.callx.app.utils.VideoQualityPreferences.Quality.STANDARD);
                 }
             });
+        });
+        final java.util.concurrent.FutureTask<ArrayList<String>> task = copyTask;
+        new Thread(() -> {
+            final long t0 = android.os.SystemClock.elapsedRealtime();
+            task.run();
+            final ArrayList<String> copied;
+            try {
+                copied = task.get();
+            } catch (Exception e) {
+                android.util.Log.w("ShareTiming", "copy failed", e);
+                return;
+            }
             android.util.Log.i("ShareTiming", "copy " + copied.size() + " file(s)="
                     + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
             runOnUiThread(() -> {
@@ -593,12 +666,14 @@ public class ContactsActivity extends AppCompatActivity {
     private static final boolean PRE_UPLOAD_VIDEO = true;
 
     /**
-     * Videos start uploading while the user is still on this screen: only with 2+ chats selected (those are sent
-     * by the outbox, which reuses the upload) and only on an unmetered network. Main thread.
+     * Videos start uploading while the user is still on this screen: with 2+ chats or one contact selected (those
+     * are sent by the outbox, which reuses the upload) and only on an unmetered network. Main thread.
      */
     private void updatePreUpload() {
         if (!PRE_UPLOAD_VIDEO || shareSent || shareUris == null) return;
-        if (selectedUids.size() < 2) {
+        final boolean outbox = selectedUids.size() >= 2
+                || (selectedUids.size() == 1 && selectedUids.iterator().next().startsWith("u:"));
+        if (!outbox) {
             cancelPreUpload();
         } else if (com.callx.app.sync.SharedVideoUpload.isUnmetered(this)) {
             for (String u : videoUris()) com.callx.app.sync.SharedVideoUpload.preUpload(this, u);
@@ -649,50 +724,96 @@ public class ContactsActivity extends AppCompatActivity {
         }
         final String typed = etShareCaption.getText().toString().trim();
         final ArrayList<String> uris = shareUris;
-        if (shareSources != null && uris == null) {   // still copying: remember the tap
+        // Files for one contact take the same service path, so the chat opens without waiting for the copy.
+        // Offline or a single group: the chat screen sends, as before.
+        final boolean oneContact = shareSources != null && users.size() == 1 && groups.isEmpty() && isOnline();
+        final boolean background = oneContact || HeadlessShare.eligible(targets.size());
+        // The service never waits for the copy: it finishes it.
+        if (shareSources != null && uris == null && !background) {
             sendWhenReady = true;
             updateSendButton();
             return;
         }
-        if (uris == null && typed.isEmpty()) {
+        if (shareSources == null && typed.isEmpty()) {
             Toast.makeText(this, "Message khali hai", Toast.LENGTH_SHORT).show();
             return;
         }
         btnSend.setEnabled(false);
         shareSent = true;
-        // v1701: several chats -> queue in the background, no chat screens. v1706: groups too.
-        if (HeadlessShare.eligible(this, users.size() + groups.size(), uris, typed)) {
-            Toast.makeText(this, "Bhej rahe hain\u2026", Toast.LENGTH_SHORT).show();
-            final android.content.Context app = getApplicationContext();
-            // A rotation here would rebuild the picker with Send enabled and allow a second send.
-            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
-            HeadlessShare.send(app, users, groups, uris, typed, (queued, left) -> {
-                final boolean allQueued = queued == uris.size();
-                if (allQueued) {
-                    final List<Object> done = new ArrayList<>(users);
-                    done.addAll(groups);
-                    done.removeAll(left);
-                    publishShareShortcuts(app, done);
-                }
-                if (allQueued && left.isEmpty()) {
-                    finish();
-                } else if (isFinishing() || isDestroyed()) {
-                    Toast.makeText(app, allQueued ? "Group me nahi gaya, dobara bhejo"
-                            : "Share poora nahi hua, dobara bhejo", Toast.LENGTH_LONG).show();
-                } else if (allQueued) {
-                    openChatsToSend(new ArrayList<>(left), uris, typed, uris, typed);
-                } else {
-                    // Contacts get only what is not queued yet (the caption went with file 1); groups not queued get all.
-                    final List<Object> rest = new ArrayList<>(users);
-                    rest.addAll(left);
-                    openChatsToSend(rest, uris, typed,
-                            new ArrayList<>(uris.subList(queued, uris.size())), queued > 0 ? "" : typed);
-                }
-            });
+        // 2+ chats: save the job, show clocks, open Chats. Checks, copy and queueing run behind it.
+        if (background) {
+            startShareJob(users, groups, typed);
+            publishShareShortcuts(getApplicationContext(), targets);
+            if (oneContact) openChat(shareIntentFor(users.get(0)));
+            else openChatsTab();
             return;
         }
-        cancelPreUpload();   // chat screens upload their own copy
+        cancelPreUpload();   // the chat screen uploads its own copy
         openChatsToSend(targets, uris, typed, uris, typed);
+    }
+
+    private void startShareJob(List<User> users, List<Group> groups, String typed) {
+        final android.content.Context app = getApplicationContext();
+        final ShareJobs.Job job = new ShareJobs.Job();
+        job.id = java.util.UUID.randomUUID().toString();
+        job.me = FirebaseUtils.getCurrentUid();
+        job.text = typed;
+        job.at = System.currentTimeMillis();
+        job.hasFiles = shareSources != null;
+        job.files = shareUris;
+        job.users.addAll(users);
+        job.groups.addAll(groups);
+        if (job.hasFiles && job.files == null) ShareJobs.expectCopy(job.id, copyTask, copyArrivals);
+        job.save(app);
+
+        // Type from the share intent: asking the sender's provider here could block the tap.
+        final String hint = getIntent().getStringExtra(ShareDispatch.EXTRA_TYPE);
+        final String type = !job.hasFiles ? "text" : hint == null ? "file" : hint.startsWith("image/") ? "image"
+                : hint.startsWith("video/") ? "video" : hint.startsWith("audio/") ? "audio" : "file";
+        final String preview = "text".equals(type) ? "\uD83D\uDD12 Message"
+                : "image".equals(type) ? "\uD83D\uDCF7 Photo" : "video".equals(type) ? "\uD83C\uDFAC Video"
+                : "audio".equals(type) ? "\uD83C\uDFA4 Voice message" : "Attachment";
+        for (User u : users) com.callx.app.utils.ShareRowState.pending(job.me, u.uid, preview, type, job.at);
+        for (Group g : groups) {
+            com.callx.app.utils.PendingGroupShares.pending(app, g.id, job.at, type, preview);
+        }
+
+        final Intent service = new Intent(this, ShareSendService.class).putExtra(ShareSendService.EXTRA_JOB, job.id);
+        if (shareSources != null && job.files == null) {   // hand the read permission to the service
+            ClipData clip = ClipData.newRawUri(null, shareSources.get(0));
+            for (int k = 1; k < shareSources.size(); k++) clip.addItem(new ClipData.Item(shareSources.get(k)));
+            service.setClipData(clip);
+            service.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        ShareJobs.scheduleRetry(app, job.id);
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(this, service);
+        } catch (RuntimeException e) {
+            android.util.Log.w("ShareTiming", "service not started", e);
+            new Thread(() -> ShareJobs.run(app, job.id), "share-job").start();
+        }
+    }
+
+    private boolean isOnline() {
+        final android.net.ConnectivityManager cm =
+                (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        return cm != null && cm.getActiveNetwork() != null;
+    }
+
+    private void openChat(Intent chat) {
+        if (isTaskRoot()) {   // Back should land on the chat list
+            startActivities(new Intent[]{new Intent(this, MainActivity.class), chat});
+        } else {
+            startActivity(chat);
+        }
+        finish();
+    }
+
+    private void openChatsTab() {
+        startActivity(new Intent(this, MainActivity.class)
+                .putExtra("open_tab", "chats")
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
     }
 
     private void openChatsToSend(List<Object> targets, ArrayList<String> uris, String typed,
@@ -1103,7 +1224,76 @@ public class ContactsActivity extends AppCompatActivity {
         updateEmpty();
     }
 
+    private void enterDirectShare() {
+        ((View) etSearch.getParent()).setVisibility(View.GONE);
+        rv.setVisibility(View.GONE);
+        if (getSupportActionBar() != null) getSupportActionBar().setTitle("\u2026");
+
+        // The preview takes the space of the list: large thumbnail on top, caption below.
+        final android.widget.LinearLayout bar = findViewById(R.id.ll_share_bar);
+        bar.setOrientation(android.widget.LinearLayout.VERTICAL);
+        final android.widget.LinearLayout.LayoutParams barLp =
+                (android.widget.LinearLayout.LayoutParams) bar.getLayoutParams();
+        barLp.height = 0;
+        barLp.weight = 1;
+        bar.setLayoutParams(barLp);
+        final View thumb = findViewById(R.id.iv_share_thumb);
+        ((ImageView) thumb).setScaleType(ImageView.ScaleType.FIT_CENTER);
+        thumb.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        final View captionBox = (View) etShareCaption.getParent();
+        captionBox.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT));
+        updateSendButton();
+        // Deleted or unknown chat: fall back to the list.
+        rv.postDelayed(() -> {
+            if (directKey != null && directTarget() == null) leaveDirectShare();
+        }, 5000);
+    }
+
+    private Object directTarget() {
+        for (Object t : allContacts) if (directKey.equals(keyOf(t))) return t;
+        return null;
+    }
+
+    /** Called whenever the contact list changes. */
+    private void showDirectTarget() {
+        final Object t = directTarget();
+        if (t == null) return;
+        if (getSupportActionBar() != null) {
+            getSupportActionBar().setTitle(t instanceof User ? ((User) t).name : ((Group) t).name);
+        }
+        // Text / link needs no preview: straight to the chat with the text typed in.
+        if (shareSources == null && !shareSent && !isFinishing()) {
+            shareSent = true;
+            final Intent chat = shareIntentFor(t)
+                    .putExtra(ShareDispatch.EXTRA_DRAFT, etShareCaption.getText().toString());
+            if (isTaskRoot()) {
+                startActivities(new Intent[]{new Intent(this, MainActivity.class), chat});
+            } else {
+                startActivity(chat);
+            }
+            finish();
+        }
+    }
+
+    private void leaveDirectShare() {
+        if (isFinishing() || isDestroyed() || shareSent) return;
+        Toast.makeText(this, "Chat nahi mila, list se chuno", Toast.LENGTH_LONG).show();
+        selectedUids.remove(directKey);
+        directKey = null;
+        getIntent().removeExtra(ShareDispatch.EXTRA_PRESELECT);
+        recreate();
+    }
+
     private void updateEmpty() {
+        if (directKey != null) {
+            tvEmpty.setVisibility(View.GONE);
+            rv.setVisibility(View.GONE);
+            showDirectTarget();
+            return;
+        }
         tvEmpty.setVisibility(filtered.isEmpty() ? View.VISIBLE : View.GONE);
         rv.setVisibility(filtered.isEmpty() ? View.GONE : View.VISIBLE);
     }

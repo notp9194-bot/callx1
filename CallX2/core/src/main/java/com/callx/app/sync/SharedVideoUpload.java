@@ -12,11 +12,14 @@ import com.callx.app.utils.VideoQualityPreferences;
 import com.callx.app.utils.VideoUploader;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -111,44 +114,89 @@ public final class SharedVideoUpload {
             Video v = DONE.get(key);
             if (v != null) return v;
             if (stop.stopped()) return null;
-            final Uri source = Uri.parse(localPath);
-            final VideoCompressor.Result vr;
-            try {
-                vr = VideoCompressor.compressSync(app, source, hd ? VideoQualityPreferences.Quality.HD
-                        : VideoQualityPreferences.Quality.STANDARD, null);
-            } catch (Exception e) {
-                throw new CompressFailed(e);
+            // Compressed video + details stay on disk until uploaded, so a retry continues the same bytes.
+            final File dir = new File(app.getFilesDir(), "share_resume");
+            deleteOld(dir);
+            final String name = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString();
+            File video = new File(dir, name + ".mp4");
+            File thumb = new File(dir, name + ".jpg");
+            final File meta = new File(dir, name + ".meta");
+            final File state = new File(dir, name + ".upload");
+            int[] info = readMeta(meta);
+            boolean keep = true;
+            if (info == null || !video.isFile()) {
+                final VideoCompressor.Result vr;
+                try {
+                    vr = VideoCompressor.compressSync(app, Uri.parse(localPath), hd ? VideoQualityPreferences.Quality.HD
+                            : VideoQualityPreferences.Quality.STANDARD, null);
+                } catch (Exception e) {
+                    throw new CompressFailed(e);
+                }
+                info = new int[]{vr.width, vr.height, vr.durationMs};
+                state.delete();
+                dir.mkdirs();
+                keep = localPath.contains("/shared_in/") && vr.videoFile.renameTo(video);
+                if (!keep) video = vr.videoFile;
+                if (!keep || vr.thumbFile == null || !vr.thumbFile.renameTo(thumb)) thumb = vr.thumbFile;
+                if (keep) writeMeta(meta, info);
             }
             boolean cached = false;
             try {
                 if (stop.stopped()) return null;
-                final String url = VideoUploader.uploadBlocking(vr.videoFile, new VideoUploader.Monitor() {
+                final String url = VideoUploader.uploadBlocking(video, new VideoUploader.Monitor() {
                     @Override public void onProgress(int percent) {
                         final Progress p = WATCHERS.get(key);
                         if (p != null) p.onProgress(percent);
                     }
                     @Override public boolean stopped() { return stop.stopped(); }
-                });
+                }, keep ? state : null);
                 if (url == null || url.isEmpty()) throw new IOException("no url");
                 v = new Video();
                 v.url = url;
-                v.width = vr.width;
-                v.height = vr.height;
-                v.durationMs = vr.durationMs;
-                v.bytes = vr.videoFile.length();
-                v.poster = VideoInlineThumb.buildTinyE2eJpegB64(vr.thumbFile);
-                v.thumbJpeg = readBytes(vr.thumbFile);
+                v.width = info[0];
+                v.height = info[1];
+                v.durationMs = info[2];
+                v.bytes = video.length();
+                v.poster = VideoInlineThumb.buildTinyE2eJpegB64(thumb);
+                v.thumbJpeg = readBytes(thumb);
                 // Own bubble plays from the plaintext under the new URL.
-                final File out = vr.videoFile;
+                final File out = video;
                 MediaCache.put(app, url, Uri.fromFile(out), () -> VideoCompressor.safeDelete(out));
                 cached = true;
+                meta.delete();
                 // Only share-sheet copies: their path is unique to one share.
                 if (localPath.contains("/shared_in/")) DONE.put(key, v);
                 return v;
             } finally {
-                if (!cached) VideoCompressor.safeDelete(vr.videoFile);
-                VideoCompressor.safeDelete(vr.thumbFile);
+                if (!cached && !keep) VideoCompressor.safeDelete(video);
+                if (cached || !keep) VideoCompressor.safeDelete(thumb);
             }
+        }
+    }
+
+    private static void deleteOld(File dir) {
+        final File[] all = dir.listFiles();
+        if (all == null) return;
+        final long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+        for (File f : all) if (f.lastModified() < cutoff) f.delete();
+    }
+
+    private static int[] readMeta(File f) {
+        final byte[] b = readBytes(f);
+        if (b == null) return null;
+        try {
+            final String[] p = new String(b, StandardCharsets.UTF_8).split(",");
+            return new int[]{Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])};
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void writeMeta(File f, int[] info) {
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write((info[0] + "," + info[1] + "," + info[2]).getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.w(TAG, "video details not saved", e);
         }
     }
 

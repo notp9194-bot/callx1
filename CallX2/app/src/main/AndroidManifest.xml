@@ -427,9 +427,13 @@
         <activity android:name=".activities.ContactsActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize"/>
 
+        <service android:name=".activities.ShareSendService" android:exported="false"
+            android:foregroundServiceType="dataSync"/>
+
         <!-- System share sheet: text, photo, video, audio, any file; one or many. -->
         <activity android:name=".activities.ShareReceiverActivity" android:exported="true"
-            android:label="CallX" android:excludeFromRecents="true">
+            android:label="CallX" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
                 <action android:name="android.intent.action.SEND_MULTIPLE"/>

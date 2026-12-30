@@ -1005,6 +1005,12 @@ public class GroupChatActivity extends AppCompatActivity
         String fwdMediaItemsJson = i.getStringExtra("forwardMediaItemsJson");
         String fwdCaption        = i.getStringExtra("forwardCaption");
 
+        final String shareDraft = i.getStringExtra(com.callx.app.utils.ShareDispatch.EXTRA_DRAFT);
+        if (shareDraft != null) {
+            i.removeExtra(com.callx.app.utils.ShareDispatch.EXTRA_DRAFT);   // only once
+            // Posted: runs after the saved chat draft is restored.
+            binding.getRoot().post(() -> binding.etMessage.setText(shareDraft));
+        }
         if (forwardAlreadyDone) {
             android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
         } else if (com.callx.app.utils.ShareDispatch.isShare(i)) {

@@ -15,6 +15,8 @@ public final class ShareDispatch {
     public static final String EXTRA_URIS = "shareUris";
     public static final String EXTRA_TEXT = "shareText";
     public static final String EXTRA_CAPTION = "shareCaption";
+    /** Text put in the chat's input box; the user taps send there. */
+    public static final String EXTRA_DRAFT = "shareDraft";
     /** Receiver -> picker: the sender's original streams (not yet copied) and their MIME hint. */
     public static final String EXTRA_SOURCES = "shareSources";
     public static final String EXTRA_TYPE = "shareType";

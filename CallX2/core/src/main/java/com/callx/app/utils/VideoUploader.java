@@ -126,7 +126,13 @@ public class VideoUploader {
      * {@code stopped()} is honoured between chunks. Plain video only, no thumbnail, no HLS.
      */
     public static String uploadBlocking(File file, Monitor monitor) throws Exception {
+        return uploadBlocking(file, monitor, null);
+    }
+
+    /** @param resume if not null, progress is kept there and a later call continues from the last chunk. */
+    public static String uploadBlocking(File file, Monitor monitor, File resume) throws Exception {
         final VideoUploader u = new VideoUploader();
+        u.resumeState = resume;
         if (monitor.stopped()) throw new IOException("Upload cancelled");
         return u.uploadVideoChunked(file, "callx/videos/file", null, percent -> {
             monitor.onProgress(percent);
@@ -419,6 +425,34 @@ public class VideoUploader {
      * matches how thumbnails/photos/chat media (which never request eager)
      * already upload successfully on this same account.
      */
+    private File resumeState;
+
+    private JSONObject readResume(long size) {
+        if (resumeState == null || !resumeState.isFile()) return null;
+        try (FileInputStream in = new FileInputStream(resumeState)) {
+            final byte[] buf = new byte[(int) resumeState.length()];
+            for (int off = 0, n; off < buf.length && (n = in.read(buf, off, buf.length - off)) != -1; off += n) { }
+            final JSONObject j = new JSONObject(new String(buf, java.nio.charset.StandardCharsets.UTF_8));
+            final boolean usable = j.getLong("size") == size
+                    && System.currentTimeMillis() - j.getLong("startedAt") < 50L * 60 * 1000;
+            return usable ? j : null;
+        } catch (Exception e) {
+            Log.w(TAG, "resume state unreadable", e);
+            return null;
+        }
+    }
+
+    private void writeResume(JSONObject sign, String uploadId, long startedAt, long offset, long size) {
+        if (resumeState == null) return;
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(resumeState)) {
+            out.write(new JSONObject().put("sign", sign).put("uploadId", uploadId).put("startedAt", startedAt)
+                    .put("offset", offset).put("size", size).toString()
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.w(TAG, "resume state not saved", e);
+        }
+    }
+
     private String uploadVideoChunked(File file, String folder, String eager,
                                       ProgressListener progress, JSONObject[] outLastResponseJson)
             throws Exception {
@@ -454,24 +488,29 @@ public class VideoUploader {
         JSONObject payload = new JSONObject()
             .put("folder", folder).put("resource_type", "video");
         if (eager != null && !eager.isEmpty()) payload.put("eager", eager);
-        JSONObject s = sign(payload);
+        // Resume: the same upload id and signature, inside the signature's one-hour life.
+        final JSONObject saved = readResume(file.length());
+        JSONObject s = saved != null ? saved.getJSONObject("sign") : sign(payload);
 
         String apiKey  = s.getString("api_key");
         String sig     = s.getString("signature");
         String ts      = s.getString("timestamp");
         String cloud   = s.optString("cloud_name", Constants.CLOUDINARY_CLOUD_NAME);
         String f       = s.optString("folder", folder);
-        String uploadId = UUID.randomUUID().toString().replace("-", "");
+        String uploadId = saved != null ? saved.getString("uploadId")
+                : UUID.randomUUID().toString().replace("-", "");
+        final long startedAt = saved != null ? saved.getLong("startedAt") : System.currentTimeMillis();
         String upUrl   = "https://api.cloudinary.com/v1_1/" + cloud + "/video/upload";
 
         long   fileSize    = file.length();
-        long   offset      = 0;
-        int    chunkNum    = 0;
+        long   offset      = saved != null ? saved.getLong("offset") : 0;
+        int    chunkNum    = (int) (offset / CHUNK_SIZE);
         int    totalChunks = (int) Math.ceil((double) fileSize / CHUNK_SIZE);
         String lastUrl     = null;
 
         try (FileInputStream fis = new FileInputStream(file)) {
             byte[] chunkBuf = new byte[(int) CHUNK_SIZE];
+            if (offset > 0) fis.getChannel().position(offset);
             while (offset < fileSize) {
                 // Pause support
                 while (paused && !cancelled) {
@@ -531,6 +570,8 @@ public class VideoUploader {
                             Thread.sleep(500L * chunkTry);
                             continue;
                         } else {
+                            // Rejected: the next attempt starts a fresh upload.
+                            if (code < 500 && resumeState != null) resumeState.delete();
                             throw new IOException("Chunk " + chunkNum + " failed ("
                                 + code + "): " + resBody);
                         }
@@ -545,11 +586,14 @@ public class VideoUploader {
 
                 offset += bytesRead;
                 chunkNum++;
+                // The last chunk is not recorded: its reply carries the URL.
+                if (offset < fileSize) writeResume(s, uploadId, startedAt, offset, fileSize);
             }
         }
 
         if (lastUrl == null || lastUrl.isEmpty())
             throw new IOException("No URL returned after chunked upload");
+        if (resumeState != null) resumeState.delete();
         if (progress != null) progress.onProgress(100);
         Log.d(TAG, "Chunked upload done: " + lastUrl);
         return lastUrl;

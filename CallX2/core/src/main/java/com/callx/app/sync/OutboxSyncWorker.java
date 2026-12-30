@@ -381,7 +381,13 @@ public class OutboxSyncWorker extends Worker {
 
     private boolean process(OutboxOperationEntity op, AppDatabase db) throws Exception {
         if (OfflineOutbox.OP_MEDIA_UPLOAD.equals(op.operationType)) {
-            return uploadMedia(op, db);
+            final long from = android.os.SystemClock.elapsedRealtime();
+            final boolean ok = uploadMedia(op, db);
+            if (op.mediaLocalPath != null && op.mediaLocalPath.contains("/shared_in/")) {
+                Log.i("ShareTiming", "compress + upload + send=" + (android.os.SystemClock.elapsedRealtime() - from)
+                        + "ms ok=" + ok);
+            }
+            return ok;
         }
         MessageEntity entity = db.messageDao().getMessageById(op.messageId);
         if (OfflineOutbox.OP_SEND.equals(op.operationType)) {
@@ -457,10 +463,14 @@ public class OutboxSyncWorker extends Worker {
         String partner = e.senderId.equals(ids[0]) ? ids[1] : ids[0];
         try {
             com.google.firebase.database.DataSnapshot at = com.google.android.gms.tasks.Tasks.await(
-                    FirebaseUtils.getContactsRef(e.senderId).child(partner).child("lastMessageAt").get(),
+                    FirebaseUtils.getContactsRef(e.senderId).child(partner).get(),
                     15, TimeUnit.SECONDS);
-            Long last = at.getValue(Long.class);
-            if (last != null && last >= e.timestamp) return;
+            Long last = at.child("lastMessageAt").getValue(Long.class);
+            final String state = at.child("lastMessageStatus").getValue(String.class);
+            // Same time + clock/failed = the placeholder row of this very message: replace it.
+            final boolean placeholder = com.callx.app.utils.ShareRowState.PENDING.equals(state)
+                    || com.callx.app.utils.ShareRowState.FAILED.equals(state);
+            if (last != null && (last > e.timestamp || (last.equals(e.timestamp) && !placeholder))) return;
             Map<String, Object> row = new HashMap<>();
             row.put("lastMessage", rowPreview(e));
             row.put("lastMessageAt", e.timestamp);
@@ -581,6 +591,10 @@ public class OutboxSyncWorker extends Worker {
             MediaFailureReasons.set(entity.id, MediaFailureReasons.FILE_MISSING);
             db.messageDao().updateStatus(entity.id, "failed");
             return true; // permanent local-file loss; manual send is required
+        }
+        if (op.mediaLocalPath != null && op.mediaLocalPath.contains("/shared_in/")) {
+            android.util.Log.i("ShareTiming", "queued->upload start="
+                    + (System.currentTimeMillis() - op.createdAt) + "ms");
         }
         if (op.payloadJson != null && op.payloadJson.contains("\"shareEnc\"")) {
             Boolean shared = uploadShared(op, entity, db);
@@ -1191,6 +1205,18 @@ public class OutboxSyncWorker extends Worker {
         return ok[0];
     }
 
+    private static void markRowFailed(Context context, OutboxOperationEntity op, AppDatabase db) {
+        if (Boolean.TRUE.equals(op.isGroup)) {
+            com.callx.app.utils.PendingGroupShares.failed(context, op.chatId);
+            return;
+        }
+        final MessageEntity m = db.messageDao().getMessageById(op.messageId);
+        if (m == null || m.chatId == null || m.senderId == null) return;
+        final String[] ids = m.chatId.split("_", 2);
+        if (ids.length != 2) return;
+        com.callx.app.utils.ShareRowState.failed(m.senderId, m.senderId.equals(ids[0]) ? ids[1] : ids[0]);
+    }
+
     private void fail(OutboxOperationEntity op, int attempt, String error,
                              AppDatabase db) {
         long exponent = Math.min(8, Math.max(0, attempt - 1));
@@ -1206,6 +1232,7 @@ public class OutboxSyncWorker extends Worker {
             MediaFailureReasons.set(op.messageId, MediaFailureReasons.classify(error));
             db.messageDao().updateStatus(op.messageId, "failed");
             OutboxNotifier.failed(getApplicationContext(), op.messageId);
+            markRowFailed(getApplicationContext(), op, db);
         }
     }
 }

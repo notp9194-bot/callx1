@@ -1,13 +1,17 @@
 package com.callx.app.activities;
 
+import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AppCompatActivity;
-
+import com.callx.app.conversation.ChatActivity;
+import com.callx.app.db.AppDatabase;
+import com.callx.app.group.GroupChatActivity;
 import com.callx.app.utils.ShareDispatch;
 import com.google.firebase.auth.FirebaseAuth;
 
@@ -19,20 +23,20 @@ import java.util.UUID;
  * it passes the streams (with read grant) straight to the chat picker, which copies them while
  * the user is choosing.
  */
-public class ShareReceiverActivity extends AppCompatActivity {
+public class ShareReceiverActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        forward();
-        finish();
+        if (forward()) finish();
     }
 
-    private void forward() {
+    /** false = still looking up the chat; it finishes itself. */
+    private boolean forward() {
         if (FirebaseAuth.getInstance().getCurrentUser() == null) {
             toast("Pehle CallX me login karo");
             startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            return;
+            return true;
         }
         final Intent in = getIntent();
         final ArrayList<Uri> sources = new ArrayList<>();
@@ -40,8 +44,20 @@ public class ShareReceiverActivity extends AppCompatActivity {
         final CharSequence cs = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
         String text = cs != null ? cs.toString().trim() : "";
         if (text.length() > ShareDispatch.MAX_TEXT) text = text.substring(0, ShareDispatch.MAX_TEXT);
-        if (sources.isEmpty() && text.isEmpty()) { toast("Share karne ke liye kuch nahi mila"); return; }
+        if (sources.isEmpty() && text.isEmpty()) { toast("Share karne ke liye kuch nahi mila"); return true; }
 
+        final String preselect = preselect(in.getStringExtra("android.intent.extra.shortcut.ID"));
+        // Text / link to a chat tapped in the share sheet: open that chat, no picker in between.
+        if (sources.isEmpty() && preselect != null) {
+            openDraft(preselect, text);
+            return false;
+        }
+        openPicker(sources, text, preselect);
+        return true;
+    }
+
+    private void openPicker(ArrayList<Uri> sources, String text, String preselect) {
+        final Intent in = getIntent();
         Intent i = new Intent(this, ContactsActivity.class)
                 .setAction("com.callx.app.SHARE." + UUID.randomUUID())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -54,13 +70,64 @@ public class ShareReceiverActivity extends AppCompatActivity {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         }
         if (!text.isEmpty()) i.putExtra(ShareDispatch.EXTRA_TEXT, text);
-        String preselect = preselect(in.getStringExtra("android.intent.extra.shortcut.ID"));
         if (preselect != null) i.putExtra(ShareDispatch.EXTRA_PRESELECT, preselect);
         try {
             startActivity(i);
         } catch (SecurityException e) {
             toast("Is app ne file padhne ki permission nahi di");
         }
+    }
+
+    /** Reads the chat from Room off the main thread. Not stored locally -> picker. */
+    private void openDraft(String key, String text) {
+        final Context app = getApplicationContext();
+        new Thread(() -> {
+            Intent found = null;
+            try {
+                final String id = key.substring(2);
+                if (key.startsWith("u:")) {
+                    com.callx.app.db.entity.UserEntity u = AppDatabase.getInstance(app).userDao().getUser(id);
+                    if (u != null) found = new Intent(app, ChatActivity.class)
+                            .putExtra("partnerUid",   id)
+                            .putExtra("partnerName",  u.name     != null ? u.name     : "")
+                            .putExtra("partnerPhoto", u.photoUrl != null ? u.photoUrl : "")
+                            .putExtra("partnerThumb", u.thumbUrl != null ? u.thumbUrl : "");
+                } else {
+                    com.callx.app.db.entity.GroupEntity g = AppDatabase.getInstance(app).groupDao().getGroup(id);
+                    if (g != null) found = new Intent(app, GroupChatActivity.class)
+                            .putExtra("groupId",    id)
+                            .putExtra("groupName",  g.name    != null ? g.name    : "")
+                            .putExtra("groupPhoto", g.iconUrl != null ? g.iconUrl : "");
+                }
+            } catch (Exception e) {
+                android.util.Log.w("ShareReceiver", "chat lookup failed", e);
+            }
+            final Intent chat = found;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (chat == null) {
+                    openPicker(new ArrayList<>(), text, key);
+                } else {
+                    chat.putExtra(ShareDispatch.EXTRA_DRAFT, text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (hasMainTask()) startActivity(chat);
+                    else startActivities(new Intent[]{   // cold start: Back lands on the chat list
+                            new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), chat});
+                }
+                finish();
+            });
+        }, "share-draft").start();
+    }
+
+    private boolean hasMainTask() {
+        final ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        for (ActivityManager.AppTask task : am.getAppTasks()) {
+            try {
+                final Intent base = task.getTaskInfo().baseIntent;
+                if (base.getComponent() != null
+                        && MainActivity.class.getName().equals(base.getComponent().getClassName())) return true;
+            } catch (IllegalArgumentException ignored) { }   // task just went away
+        }
+        return false;
     }
 
     private void toast(String msg) {

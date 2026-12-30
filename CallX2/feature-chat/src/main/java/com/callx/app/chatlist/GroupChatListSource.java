@@ -104,6 +104,9 @@ public final class GroupChatListSource {
     private final Runnable emitRunnable = this::emitNow;
     private boolean emitScheduled;
 
+    // Field on purpose: SharedPreferences holds its listeners weakly.
+    private final SharedPreferences.OnSharedPreferenceChangeListener pendingListener = (p, key) -> scheduleEmit();
+
     public GroupChatListSource(@NonNull Context context, @NonNull Listener listener) {
         this.appContext = context.getApplicationContext();
         this.listener = listener;
@@ -121,6 +124,8 @@ public final class GroupChatListSource {
         if (uid == null || uid.isEmpty()) return;
         started = true;
         loadFromRoom();
+        com.callx.app.utils.PendingGroupShares.prefs(appContext)
+                .registerOnSharedPreferenceChangeListener(pendingListener);
         attachMetaListener(uid);          // v1143: before membership, so its burst lands first
         attachMembershipListener(uid);
     }
@@ -128,6 +133,8 @@ public final class GroupChatListSource {
     public void stop() {
         stopped = true;
         started = false;
+        com.callx.app.utils.PendingGroupShares.prefs(appContext)
+                .unregisterOnSharedPreferenceChangeListener(pendingListener);
         hasEmitted = false;
         main.removeCallbacks(emitRunnable);
         emitScheduled = false;
@@ -691,6 +698,26 @@ public final class GroupChatListSource {
         }
     }
 
+    /** Clock / failed overlay until the group's own row reaches the shared message. */
+    private void applyPendingShare(User u, Group g, String me) {
+        final SharedPreferences pending = com.callx.app.utils.PendingGroupShares.prefs(appContext);
+        final String v = pending.getString(g.id, null);
+        if (v == null) return;
+        final String[] p = v.split("\\|", 4);
+        final long at = Long.parseLong(p[1]);
+        if ((g.lastMessageAt != null && g.lastMessageAt >= at)
+                || System.currentTimeMillis() - at > 24L * 60 * 60 * 1000) {
+            pending.edit().remove(g.id).apply();
+            return;
+        }
+        u.lastMessageStatus = p[0];
+        u.lastMessageAt = at;
+        u.lastMessageType = p[2];
+        u.lastMessage = p[3];
+        u.lastMessageSenderUid = me;
+        u.lastSenderName = null;
+    }
+
     private List<User> buildRows() {
         persistMutedIds();
         Set<String> pinned = prefs.getStringSet(KEY_PINNED, Collections.emptySet());
@@ -722,6 +749,7 @@ public final class GroupChatListSource {
             u.localMuted = g.localMuted;
             // Archived groups are filtered by the caller via isArchived(); keep
             // a marker in `emoji` is avoided on purpose — see isArchived().
+            applyPendingShare(u, g, me);
             rows.add(u);
         }
         return rows;
