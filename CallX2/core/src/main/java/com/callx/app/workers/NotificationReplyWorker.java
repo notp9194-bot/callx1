@@ -90,7 +90,7 @@ public class NotificationReplyWorker extends Worker {
                 wire = encrypt(isGroup, myUid, partnerUid, chatId, text);
                 if (wire != null) {
                     pending.edit().putString(job + ":wire", wire).apply();
-                } else if (getRunAttemptCount() < 3) {
+                } else if (isGroup || getRunAttemptCount() < 3) { // v1686: a group reply is never sent in clear
                     return Result.retry();
                 }
                 // Still no key after 3 tries: send as the chat screen does when encryption fails.

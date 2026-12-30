@@ -148,6 +148,12 @@ public class JoinGroupActivity extends AppCompatActivity {
                 if (r.groupName != null && !r.groupName.isEmpty()) groupName = r.groupName;
                 if (r.groupPhoto != null && !r.groupPhoto.isEmpty()) groupPhoto = r.groupPhoto;
                 if ("joined".equals(r.status)) {
+                    // v1687: seed the join time so the first open need not wait for it. 5 minutes early to
+                    // be safe against a wrong phone clock; GroupChatActivity replaces it with the server value.
+                    getSharedPreferences("group_joined_at", MODE_PRIVATE).edit()
+                            .putLong(com.callx.app.utils.FirebaseUtils.getCurrentUid() + "_" + groupId,
+                                    System.currentTimeMillis() - 5 * 60_000L)
+                            .apply();
                     toast("Joined '" + groupName + "'! 🎉", false);
                     openGroup();
                 } else if ("already_member".equals(r.status)) {

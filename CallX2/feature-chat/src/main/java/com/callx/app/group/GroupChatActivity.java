@@ -137,6 +137,7 @@ public class GroupChatActivity extends AppCompatActivity
     // Registered in onCreate(), removed in onDestroy().
     private com.callx.app.utils.GroupE2EManager.SenderKeyHealedListener senderKeyHealedListener;
     private Runnable stopSenderKeyListener;
+    private com.callx.app.utils.GroupPerfProbe probe; // v1687 temporary timing
     // v1683: when we joined this group (0 = unknown / original member) and the live membership watcher.
     private volatile long myJoinedAt;
     private com.google.firebase.database.ChildEventListener membersKeyListener;
@@ -845,6 +846,9 @@ public class GroupChatActivity extends AppCompatActivity
         // death. Room/Firebase still reconcile it silently in the background.
         LastMessagesDiskCache.loadIntoMemory(this, currentUid, groupId);
         com.callx.app.cache.ChatAvatarBinder.warmSnapshotCards(this, groupId);
+
+        probe = new com.callx.app.utils.GroupPerfProbe(this, "Group open");
+        binding.getRoot().post(() -> probe.mark("First frame"));
 
         // GROUP E2EE (Sender Keys): safe/cheap to call every time the group
         // opens — detects membership changes since we last checked (rotates
@@ -2711,6 +2715,7 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     private void attachMessageListeners(MessageCursor cursor) {
+        if (probe != null) probe.mark("Listener attached");
         com.callx.app.db.CardRepair.run(this, groupId, groupMessagesRef);
         if (messageQuery != null && messageListener != null) {
             messageQuery.removeEventListener(messageListener);
@@ -2744,7 +2749,9 @@ public class GroupChatActivity extends AppCompatActivity
                     // PERF FIX (v_jank3): decryptIncomingGroupTextIfNeeded() does real crypto (Sender Key decrypt);
                     // runs here, off the UI thread. Also prewarms the Linkify cache so bindMessage() never has to run
                     // link-regex on the UI thread.
+                    final long t0 = System.nanoTime();
                     decryptIncomingGroupTextIfNeeded(m);
+                    if (probe != null) { probe.decrypted(t0); probe.mark("First server message"); }
                     if (isUnreadablePreJoin(m)) return; // v1683: sent before we joined
                     com.callx.app.conversation.MessagePagingAdapter.prewarmLinkifyCache(m);
                     // New rows must keep their structural-refresh semantics;
@@ -3027,7 +3034,10 @@ public class GroupChatActivity extends AppCompatActivity
                 if (messageId == null) continue;
                 final com.callx.app.utils.GroupE2EManager keys =
                         com.callx.app.utils.GroupE2EManager.getInstance(GroupChatActivity.this);
-                if (keys.isStillBlocked(messageId, groupId, fromUid)) continue;   // its key is not here yet
+                if (keys.isStillBlocked(messageId, groupId, fromUid)) {
+                    keys.requestKeyAgain(groupId, fromUid); // v1686: the first request may have been lost
+                    continue;
+                }
                 FirebaseUtils.getGroupMessagesRef(groupId).child(messageId)
                         .addListenerForSingleValueEvent(new ValueEventListener() {
                             @Override public void onDataChange(DataSnapshot snap) {
@@ -3913,7 +3923,17 @@ public class GroupChatActivity extends AppCompatActivity
                 fm.e2eWireText = com.callx.app.utils.GroupE2EManager.getInstance(getApplicationContext())
                         .encryptGroupMessage(plain, groupId);
             } catch (Exception e) {
-                android.util.Log.w("GroupChatActivity", "Group E2E: encrypt failed, sending plaintext: " + e.getMessage());
+                // v1686: never fall back to plaintext. Give the text back and show why.
+                final String reason = String.valueOf(e);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (binding.etMessage.length() == 0) binding.etMessage.setText(plain);
+                    new androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle("Message not sent: encryption failed")
+                            .setMessage(reason + "\n\n" + plain)
+                            .setPositiveButton("OK", null).show();
+                });
+                return;
             }
             // Our own message will echo back down the group message listener as
             // ciphertext (chat resync, reconnect, reopening later) — cache the

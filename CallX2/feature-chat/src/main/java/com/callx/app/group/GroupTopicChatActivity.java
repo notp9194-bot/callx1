@@ -81,6 +81,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
     // v1684: topic text uses the SAME group Sender Key as the main group chat.
     private GroupE2EManager e2e;
     private Runnable stopKeyListener;
+    private com.callx.app.utils.GroupPerfProbe probe; // v1687 temporary timing
     private GroupE2EManager.SenderKeyHealedListener healedListener;
     /** Messages still waiting for a key: id -> {senderId, envelope}. */
     private final Map<String, String[]> waiting = new java.util.concurrent.ConcurrentHashMap<>();
@@ -132,6 +133,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
         loadAnonymousSetting();
         setupSendButton();
         restoreTopicDraft();
+        probe = new com.callx.app.utils.GroupPerfProbe(this, "Topic open");
         setupE2E();
         loadJoinedAtThenListen();
         updateClosedBanner();
@@ -244,6 +246,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
     /** Decrypts off the main thread (in sender order), then stores and shows the plain message. */
     private void receive(Message m, boolean scrollToEnd) {
         E2eeDecryptExecutor.execute(m.senderId, () -> {
+            final long t0 = System.nanoTime();
             if (GroupE2EManager.isEncrypted(m.text)) {
                 final String wire = m.text;
                 if (currentUid.equals(m.senderId)) {
@@ -259,6 +262,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
                     if (stuck) waiting.put(m.id, new String[]{m.senderId, wire});
                 }
             }
+            probe.decrypted(t0);
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 if (pending.isEmpty()) uiHandler.postDelayed(flush, 60);
@@ -274,6 +278,7 @@ public class GroupTopicChatActivity extends AppCompatActivity {
         final boolean scroll = pendingScroll;
         pending.clear();
         pendingScroll = false;
+        probe.mark("First batch shown");
 
         dbExecutor.execute(() -> db.runInTransaction(() -> {
             for (Message m : batch) {

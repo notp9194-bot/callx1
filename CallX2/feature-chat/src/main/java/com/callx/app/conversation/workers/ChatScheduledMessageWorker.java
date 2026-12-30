@@ -88,7 +88,7 @@ public class ChatScheduledMessageWorker extends Worker {
                 latch.countDown();
             } else {
                 // GROUP E2EE: same Sender Key envelope a live group send uses (see GroupChatActivity#sendText).
-                // Done here on the worker thread. Encrypt failure falls back to plaintext, exactly like a live send.
+                // Done here on the worker thread. v1686: no plaintext fallback, retry instead.
                 String wire = null;
                 try {
                     com.callx.app.utils.GroupE2EManager gm =
@@ -96,7 +96,12 @@ public class ChatScheduledMessageWorker extends Worker {
                     wire = gm.encryptGroupMessage(sm.text, chatId);
                     if (wire != null) gm.cacheOwnPlaintext(scheduleId, sm.text);
                 } catch (Exception ignored) { wire = null; }
-                fire(chatId, scheduleId, sm, true, wire, outcome, fired, latch);
+                if (wire == null) {
+                    outcome[0] = Result.retry(); // stays scheduled
+                    latch.countDown();
+                } else {
+                    fire(chatId, scheduleId, sm, true, wire, outcome, fired, latch);
+                }
             }
         } else {
             FirebaseUtils.getScheduledMessagesRef(chatId).child(scheduleId)

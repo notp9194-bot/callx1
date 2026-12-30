@@ -124,7 +124,21 @@ public class SyncWorker extends Worker {
                         m.put("id",         pe.id);
                         m.put("senderId",   pe.senderId);
                         m.put("senderName", pe.senderName);
-                        m.put("text",       pe.text);
+                        String outText = pe.text;
+                        // v1686: this retry wrote group text in clear. Encrypt it, or leave it pending.
+                        if (isGroup && outText != null && !outText.isEmpty()
+                                && (pe.type == null || "text".equals(pe.type))) {
+                            try {
+                                com.callx.app.utils.GroupE2EManager g = com.callx.app.utils.GroupE2EManager
+                                        .getInstance(getApplicationContext());
+                                outText = g.encryptGroupMessage(pe.text, pe.chatId);
+                                g.cacheOwnPlaintext(pe.id, pe.text);
+                            } catch (Exception e) {
+                                Log.w(TAG, "group retry not sent, encrypt failed: " + e.getMessage());
+                                continue;
+                            }
+                        }
+                        m.put("text",       outText);
                         m.put("type",       pe.type != null ? pe.type : "text");
                         m.put("timestamp",  pe.timestamp);
                         final String finalMsgId = pe.id;

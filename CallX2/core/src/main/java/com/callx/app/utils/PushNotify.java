@@ -502,7 +502,7 @@ public class PushNotify {
                   .put("groupName",     groupName     != null ? groupName : "")
                   .put("newMemberName", newMemberName != null ? newMemberName : "")
                   .put("type", "group_member_joined");
-              postAsync(Constants.SERVER_URL + "/notify/group_join", body);
+              postAuthed(Constants.SERVER_URL + "/notify/group_join", body);
           } catch (Exception e) {
               Log.w("PushNotify", "notifyGroupMemberJoined err: " + e.getMessage());
           }
@@ -524,7 +524,7 @@ public class PushNotify {
               JSONObject body = new JSONObject()
                   .put("groupId",    groupId    != null ? groupId : "")
                   .put("excludeUid", excludeUid != null ? excludeUid : "");
-              postAsync(Constants.SERVER_URL + "/notify/group_key_rotate", body);
+              postAuthed(Constants.SERVER_URL + "/notify/group_key_rotate", body);
           } catch (Exception e) {
               Log.w("PushNotify", "notifyGroupKeyRotate err: " + e.getMessage());
           }

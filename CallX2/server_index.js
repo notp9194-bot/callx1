@@ -4515,7 +4515,7 @@ app.post("/group/join", verifyFirebaseAuth, async (req, res) => {
 // Payload: groupId, groupName, newMemberName
 // Android: type="group_member_joined" → CallxMessagingService
 // ══════════════════════════════════════════════════════════════════════════════
-app.post("/notify/group_join", async (req, res) => {
+app.post("/notify/group_join", verifyFirebaseAuth, async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });
 
@@ -4527,6 +4527,8 @@ app.post("/notify/group_join", async (req, res) => {
     const gSnap = await db.ref("groups/" + groupId).once("value");
     const g     = gSnap.val();
     if (!g) return res.status(404).json({ error: "group not found" });
+    // v1686: only a member may push to the group.
+    if (!(g.members || {})[req.uid]) return res.status(403).json({ error: "not a member" });
 
     const memberUids = Object.keys(g.members || {});
     if (!memberUids.length) return res.json({ ok: true, sent: 0 });
@@ -4589,7 +4591,7 @@ app.post("/notify/group_join", async (req, res) => {
 // (data-only push, no visible notification) — this was previously a no-op
 // gap; the client wiring is done as of the WhatsApp-level decrypt-self-heal fix.
 // ══════════════════════════════════════════════════════════════════════════════
-app.post("/notify/group_key_rotate", async (req, res) => {
+app.post("/notify/group_key_rotate", verifyFirebaseAuth, async (req, res) => {
   if (!firebaseReady)
     return res.status(503).json({ error: "Firebase not configured" });
 
@@ -4601,6 +4603,17 @@ app.post("/notify/group_key_rotate", async (req, res) => {
     const gSnap = await db.ref("groups/" + groupId).once("value");
     const g     = gSnap.val();
     if (!g) return res.status(404).json({ error: "group not found" });
+
+    // v1686: members only. Someone who has just left may announce their own exit: a Sender Key
+    // they once delivered (only members can write one) proves they belonged.
+    if (!(g.members || {})[req.uid]) {
+      let leaver = false;
+      if (excludeUid === req.uid) {
+        const keys = (await db.ref("groupSenderKeys/" + groupId).once("value")).val() || {};
+        leaver = Object.values(keys).some(box => box && box[req.uid]);
+      }
+      if (!leaver) return res.status(403).json({ error: "not a member" });
+    }
 
     const memberUids = Object.keys(g.members || {}).filter(uid => uid !== excludeUid);
     if (!memberUids.length) return res.json({ ok: true, sent: 0 });

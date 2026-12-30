@@ -496,6 +496,11 @@ public class GroupE2EManager {
     private static final String GROUP_KEY_REQUEST_COOLDOWN_PREFIX = "keyreq_sent_";
     private static final long GROUP_KEY_REQUEST_COOLDOWN_MS = 5 * 60 * 1000L; // avoid spamming per-message
 
+    /** v1686: asks again for a key we are still missing (same 5-minute cooldown per group and sender). */
+    public void requestKeyAgain(String groupId, String fromUid) {
+        requestSenderKeyResend(groupId, fromUid);
+    }
+
     /**
      * Fire-and-forget: tells {@code fromUid}'s device(s) that we don't have
      * their current Sender Key for {@code groupId} and they should
