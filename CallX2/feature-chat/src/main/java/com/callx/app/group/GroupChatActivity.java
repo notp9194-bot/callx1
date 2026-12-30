@@ -137,6 +137,11 @@ public class GroupChatActivity extends AppCompatActivity
     // Registered in onCreate(), removed in onDestroy().
     private com.callx.app.utils.GroupE2EManager.SenderKeyHealedListener senderKeyHealedListener;
     private Runnable stopSenderKeyListener;
+    // v1683: when we joined this group (0 = unknown / original member) and the live membership watcher.
+    private volatile long myJoinedAt;
+    private com.google.firebase.database.ChildEventListener membersKeyListener;
+    /** Message time is the sender's clock, joinedAt is the server's: leave room for skew. */
+    private static final long JOIN_CLOCK_SKEW_MS = 60_000L;
 
     // ── Paging 3 (FIX #7) ─────────────────────────────────────────────────
     private MessagePagingAdapter pagingAdapter;
@@ -850,6 +855,7 @@ public class GroupChatActivity extends AppCompatActivity
         // protocol writeup.
         com.callx.app.utils.GroupE2EManager.getInstance(this)
                 .ensureGroupCrypto(groupId, currentUid, null);
+        watchMembersForKeys();
 
         // WHATSAPP-LEVEL SELF-HEAL: when a member's Sender Key heals (new/
         // replaced key just imported), retry every one of their messages in
@@ -1293,6 +1299,9 @@ public class GroupChatActivity extends AppCompatActivity
         if (historyQuery != null && historyListener != null)
             historyQuery.removeEventListener(historyListener);
         if (stopSenderKeyListener != null) stopSenderKeyListener.run();
+        if (membersKeyListener != null) {
+            FirebaseUtils.getGroupMembersRef(groupId).removeEventListener(membersKeyListener);
+        }
         if (senderKeyHealedListener != null) {
             com.callx.app.utils.GroupE2EManager.getInstance(this)
                     .removeSenderKeyHealedListener(senderKeyHealedListener);
@@ -2597,7 +2606,94 @@ public class GroupChatActivity extends AppCompatActivity
         });
     }
 
+    /**
+     * v1683: reads members/{me}/joinedAt BEFORE any message is processed, so history from before the join is
+     * recognised. The value is cached, so later opens (and offline opens) do not wait.
+     */
     private void attachFirebaseListener(MessageCursor cursor) {
+        final android.content.SharedPreferences prefs = getSharedPreferences("group_joined_at", MODE_PRIVATE);
+        final String prefKey = currentUid + "_" + groupId;
+        final long cached = prefs.getLong(prefKey, -1L);
+        if (cached >= 0) {
+            myJoinedAt = cached;
+            attachMessageListeners(cursor);
+        }
+        FirebaseUtils.getGroupMembersRef(groupId).child(currentUid)
+                .addListenerForSingleValueEvent(new ValueEventListener() {
+                    @Override public void onDataChange(DataSnapshot s) {
+                        Object v = s.child("joinedAt").getValue();
+                        if (v == null) v = s.child("addedAt").getValue(); // members added by older builds
+                        myJoinedAt = v instanceof Number ? ((Number) v).longValue() : 0L;
+                        prefs.edit().putLong(prefKey, myJoinedAt).apply();
+                        if (isFinishing() || isDestroyed()) return;
+                        if (cached < 0) attachMessageListeners(cursor);
+                        purgePreJoinPlaceholders();
+                    }
+                    @Override public void onCancelled(DatabaseError e) {
+                        if (cached < 0 && !isFinishing() && !isDestroyed()) attachMessageListeners(cursor);
+                    }
+                });
+    }
+
+    /** True for a message sent before we joined that we cannot open: WhatsApp does not show these either. */
+    private boolean isUnreadablePreJoin(Message m) {
+        if (myJoinedAt <= 0 || m.timestamp == null
+                || m.timestamp >= myJoinedAt - JOIN_CLOCK_SKEW_MS) return false;
+        return com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(m.text)
+                || com.callx.app.utils.GroupE2EManager.DECRYPT_FAILED_MARKER.equals(m.text);
+    }
+
+    /** Removes placeholders already saved by earlier builds. Readable history is never touched. */
+    private void purgePreJoinPlaceholders() {
+        if (db == null || myJoinedAt <= 0) return;
+        final long before = myJoinedAt - JOIN_CLOCK_SKEW_MS;
+        ioExecutor.execute(() -> {
+            try {
+                java.util.List<String> ids = db.messageDao().getMarkerIdsBefore(groupId, before,
+                        java.util.Arrays.asList(
+                                com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER,
+                                com.callx.app.utils.GroupE2EManager.DECRYPT_FAILED_MARKER));
+                if (ids.isEmpty()) return;
+                if (ids.size() > 500) ids = ids.subList(0, 500); // SQLite bind limit; rest go next open
+                db.messageDao().deleteByIdList(ids);
+                LastMessagesCache warm = LastMessagesCache.getInstance();
+                for (String id : ids) warm.removeMessage(groupId, id);
+                scheduleDiskSnapshot();
+            } catch (Exception e) {
+                android.util.Log.w(TAG, "purgePreJoinPlaceholders failed", e);
+            }
+        });
+    }
+
+    /**
+     * v1683: keeps Sender Keys in step with membership while the chat is open. Before this, someone who joined
+     * while we had the group open got our key only when we reopened it.
+     */
+    private void watchMembersForKeys() {
+        if (membersKeyListener != null) return;
+        final com.callx.app.utils.GroupE2EManager keys =
+                com.callx.app.utils.GroupE2EManager.getInstance(this);
+        final String gid = groupId;
+        membersKeyListener = new com.google.firebase.database.ChildEventListener() {
+            @Override public void onChildAdded(DataSnapshot s, String prev) {
+                final String uid = s.getKey();
+                if (uid == null || uid.equals(currentUid)) return;
+                ioExecutor.execute(() -> {
+                    keys.noteMemberAdded(gid, uid);
+                    keys.ensureGroupCrypto(gid, currentUid, null);
+                });
+            }
+            @Override public void onChildRemoved(DataSnapshot s) {
+                keys.ensureGroupCrypto(gid, currentUid, null); // rotates our key
+            }
+            @Override public void onChildChanged(DataSnapshot s, String p) {}
+            @Override public void onChildMoved(DataSnapshot s, String p) {}
+            @Override public void onCancelled(DatabaseError e) {}
+        };
+        FirebaseUtils.getGroupMembersRef(gid).addChildEventListener(membersKeyListener);
+    }
+
+    private void attachMessageListeners(MessageCursor cursor) {
         com.callx.app.db.CardRepair.run(this, groupId, groupMessagesRef);
         if (messageQuery != null && messageListener != null) {
             messageQuery.removeEventListener(messageListener);
@@ -2632,6 +2728,7 @@ public class GroupChatActivity extends AppCompatActivity
                     // runs here, off the UI thread. Also prewarms the Linkify cache so bindMessage() never has to run
                     // link-regex on the UI thread.
                     decryptIncomingGroupTextIfNeeded(m);
+                    if (isUnreadablePreJoin(m)) return; // v1683: sent before we joined
                     com.callx.app.conversation.MessagePagingAdapter.prewarmLinkifyCache(m);
                     // New rows must keep their structural-refresh semantics;
                     // only subsequent updates for the same ID are keyed.
@@ -2805,6 +2902,8 @@ public class GroupChatActivity extends AppCompatActivity
     /** v1132: body of the old onChildChanged decrypt hop. Runs on the sender's decrypt shard (off main). */
     private void processChangedMessage(Message m) {
         decryptIncomingGroupTextIfNeeded(m);
+        // v1683: a tick/reaction change on a pre-join message must not bring its placeholder back
+        if (isUnreadablePreJoin(m)) return;
         com.callx.app.conversation.MessagePagingAdapter.prewarmLinkifyCache(m);
         // PERF (edit path): warm canvas text layout/spans off the UI thread.
         if ("text".equals(m.type)) {

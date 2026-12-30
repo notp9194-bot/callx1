@@ -195,6 +195,7 @@ public class AddGroupMembersBottomSheet extends BottomSheetDialogFragment {
             memberData.put("name", addedNames.get(i));
             memberData.put("role", "member");
             memberData.put("addedAt", now);
+            memberData.put("joinedAt", now); // v1683: same field as invite join and request approval
             updates.put("groups/" + groupId + "/members/" + uid, memberData);
             updates.put("userGroups/" + uid + "/" + groupId, true);
         }

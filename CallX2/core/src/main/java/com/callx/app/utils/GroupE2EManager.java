@@ -558,15 +558,59 @@ public class GroupE2EManager {
      * re-acquire a key they were deliberately cut off from by rotation.
      */
     private void forceRedistributeSenderKeyTo(String groupId, String currentUid, String memberUid) throws Exception {
+        boolean known;
         synchronized (lockFor(groupId)) {
-            if (!loadKnownMembers(groupId).contains(memberUid)) {
-                Log.w(TAG, "Ignoring group key resend request from non-member " + memberUid + " in " + groupId);
-                return;
-            }
+            known = loadKnownMembers(groupId).contains(memberUid);
+        }
+        if (!known) {
+            // v1683: our local list is only refreshed when the group is opened, so someone who has just
+            // joined by invite link looks like a stranger here. Ask the server before refusing: a
+            // genuinely removed member has no members/{uid} node, so revocation still holds.
+            FirebaseUtils.getGroupMembersRef(groupId).child(memberUid)
+                    .addListenerForSingleValueEvent(new ValueEventListener() {
+                        @Override public void onDataChange(DataSnapshot snap) {
+                            Object v = snap.getValue();
+                            if (v == null || Boolean.FALSE.equals(v)) return;
+                            executor.execute(() -> {
+                                try {
+                                    noteMemberAdded(groupId, memberUid);
+                                    forceRedistributeSenderKeyTo(groupId, currentUid, memberUid);
+                                } catch (Exception e) {
+                                    Log.w(TAG, "Resend to new member failed: " + e.getMessage());
+                                }
+                            });
+                        }
+                        @Override public void onCancelled(DatabaseError error) {}
+                    });
+            return;
+        }
+        synchronized (lockFor(groupId)) {
             SenderKeyState own = getOrCreateOwnSenderKey(groupId);
             removeDistributedTo(groupId, own.keyId, memberUid);
         }
         distributeOwnSenderKey(groupId, currentUid, java.util.Collections.singletonList(memberUid));
+    }
+
+    /**
+     * v1683: call as soon as a member appears. Adds them to the known list and pins their checkpoint at the
+     * CURRENT chain position, so everything we send from now on stays readable for them even if the sealed
+     * key only reaches them later. Without this the checkpoint was taken at delivery time, and messages sent
+     * in between showed "Waiting for encryption key…" forever.
+     */
+    public void noteMemberAdded(String groupId, String memberUid) {
+        synchronized (lockFor(groupId)) {
+            List<String> known = loadKnownMembers(groupId);
+            if (!known.contains(memberUid)) {
+                known.add(memberUid);
+                saveKnownMembers(groupId, known);
+            }
+            SenderKeyState own = loadOwnState(groupId);
+            if (own == null) return; // no key yet: a fresh key starts at 0 for everyone
+            String cpKey = checkpointKey(groupId, own.keyId, memberUid);
+            if (!membersPrefs.contains(cpKey)) {
+                membersPrefs.edit().putString(cpKey, own.n + ":" + b64(own.chainKey)).apply();
+            }
+        }
     }
 
     /** Removes a single member from a keyId's "already sent" record — the opposite of {@link #markDistributedTo}. */

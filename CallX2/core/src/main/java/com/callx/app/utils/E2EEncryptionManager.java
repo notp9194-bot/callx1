@@ -387,6 +387,14 @@ public class E2EEncryptionManager {
         });
     }
 
+    /**
+     * v1683: publishes our prekey bundle ahead of time (no-op if fresh). A new group member needs this on
+     * the server BEFORE joining, otherwise the others cannot seal their Sender Key to them.
+     */
+    public void publishBundle() {
+        executor.execute(this::maybeUploadOurBundle);
+    }
+
     private void maybeUploadOurBundle() {
         long last = identityPrefs.getLong("bundle_uploaded_ts", 0);
         if (System.currentTimeMillis() - last < BUNDLE_REFRESH_MS

@@ -734,6 +734,15 @@ public interface MessageDao {
     @Query("UPDATE messages SET text = :newText WHERE id = :messageId")
     void updateTextSilently(String messageId, String newText);
 
+    /** v1683: placeholder rows from before we joined a group; they can never be decrypted. */
+    @WorkerThread
+    @Query("SELECT id FROM messages WHERE chatId = :chatId AND timestamp < :before AND text IN (:markers)")
+    List<String> getMarkerIdsBefore(String chatId, long before, List<String> markers);
+
+    @WorkerThread
+    @Query("DELETE FROM messages WHERE id IN (:ids)")
+    void deleteByIdList(List<String> ids);
+
     /** Edit message text AND append the pre-edit version to the history
      *  JSON blob in one write — used by MessageEditHistoryController so a
      *  message edited more than once keeps every prior version.

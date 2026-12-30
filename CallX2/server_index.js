@@ -4462,12 +4462,14 @@ app.post("/group/join", verifyFirebaseAuth, async (req, res) => {
     }
 
     // Open group: ONE atomic multi-path write.
-    const msgKey  = g.child("messages").push().key;
+    // v1683: clients read group messages from groupMessages/{groupId}, NOT groups/{groupId}/messages —
+    // the "X joined" row written to the old path was never shown to anyone.
+    const msgKey  = db.ref("groupMessages/" + groupId).push().key;
     const updates = {};
     updates["groups/" + groupId + "/members/" + uid]      = { name: userName, role: "member", joinedAt: TS };
     updates["userGroups/" + uid + "/" + groupId]          = true;
     updates["groups/" + groupId + "/joinRequests/" + uid] = null;
-    updates["groups/" + groupId + "/messages/" + msgKey]  = {
+    updates["groupMessages/" + groupId + "/" + msgKey]    = {
       id: msgKey, senderId: "system", senderName: "System",
       text: userName + " joined using this group's invite link",
       type: "system", timestamp: TS, eventUid: uid,

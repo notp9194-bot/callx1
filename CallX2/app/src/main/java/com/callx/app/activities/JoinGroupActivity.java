@@ -80,6 +80,10 @@ public class JoinGroupActivity extends AppCompatActivity {
         findViewById(R.id.jg_cancel).setOnClickListener(v -> finish());
         btnJoin.setOnClickListener(v -> doJoin());
 
+        // v1683: publish our prekey bundle while the preview is on screen, so members can seal their
+        // Sender Key to us the moment the join push reaches them.
+        com.callx.app.utils.E2EEncryptionManager.getInstance(this).publishBundle();
+
         // Step 1 — preview only. No membership change happens here.
         GroupInviteClient.preview(groupId, token, r -> {
             if (isFinishing() || isDestroyed()) return;
@@ -192,6 +196,11 @@ public class JoinGroupActivity extends AppCompatActivity {
     }
 
     private void openGroup() {
+        // v1683: after a join, hand our Sender Key to the others and pick up theirs right away.
+        String me = com.callx.app.utils.FirebaseUtils.getCurrentUid();
+        if (me != null && groupId != null) {
+            com.callx.app.utils.GroupE2EManager.getInstance(this).ensureGroupCrypto(groupId, me, null);
+        }
         Intent i = new Intent(this, GroupChatActivity.class);
         i.putExtra("groupId", groupId);
         i.putExtra("groupName", groupName != null ? groupName : "Group");
