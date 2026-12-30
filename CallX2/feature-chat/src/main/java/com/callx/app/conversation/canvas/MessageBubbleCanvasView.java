@@ -13001,6 +13001,30 @@ public class MessageBubbleCanvasView extends View {
         // Matches tickPaint's own density*1.2f stroke width, expressed
         // relative to `size` (= TICK_SIZE_DP * density) so the cache key
         // only needs one axis (size) instead of tracking density separately.
+        Bitmap bmp = renderTickGlyph(size, variant, isDouble, color);
+
+        TICK_BITMAP_CACHE.put(key, bmp);
+        if (_tp != 0L) com.callx.app.debug.BubblePerfStats.colorTick(System.nanoTime() - _tp);
+        return bmp;
+    }
+
+    private static final android.util.LruCache<Long, Bitmap> LIST_TICKS = new android.util.LruCache<>(12);
+
+    /** Chat-screen tick glyph in any colour, for the Chats tab row. Cached: rows share the bitmaps. */
+    public static Bitmap listTickGlyph(float size, boolean isDouble, int color) {
+        final long key = ((long) color << 32) | ((long) Math.round(size * 10f) << 1) | (isDouble ? 1 : 0);
+        Bitmap b = LIST_TICKS.get(key);
+        if (b == null) {
+            b = renderTickGlyph(size, isDouble ? TICK_VARIANT_DOUBLE_GRAY : TICK_VARIANT_SINGLE, isDouble, color);
+            LIST_TICKS.put(key, b);
+        }
+        return b;
+    }
+
+    /** Padding around the glyph inside the bitmap returned above. */
+    public static float listTickPad(float size) { return size * TICK_STROKE; }
+
+    private static Bitmap renderTickGlyph(float size, int variant, boolean isDouble, int color) {
         float strokeWidth = size * TICK_STROKE;
         float pad = strokeWidth; // headroom for the round stroke caps
         float glyphWidth = isDouble ? size * (1f + TICK_OVERLAP_STEP) : size;
@@ -13036,8 +13060,6 @@ public class MessageBubbleCanvasView extends View {
             }
         }
 
-        TICK_BITMAP_CACHE.put(key, bmp);
-        if (_tp != 0L) com.callx.app.debug.BubblePerfStats.colorTick(System.nanoTime() - _tp);
         return bmp;
     }
 

@@ -2,6 +2,7 @@ package com.callx.app.chatlist.canvas;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import com.callx.app.conversation.canvas.MessageBubbleCanvasView;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.text.TextPaint;
@@ -190,17 +191,9 @@ public class ChatListLastMessageView extends View {
 
     private void drawTicks(Canvas canvas, float x, float baselineY) {
         float size = tickSizePx;
-        float y    = baselineY - size * 0.4f;
-        drawSingleTick(canvas, x, y, size);
-        if (tickState == TICK_DELIVERED || tickState == TICK_READ) {
-            drawSingleTick(canvas, x + size * 0.4f, y, size);
-        }
-    }
-
-    private void drawSingleTick(Canvas canvas, float x, float y, float size) {
-        canvas.drawLine(x,              y + size * 0.5f,
-                        x + size * 0.35f, y + size * 0.8f, tickPaint);
-        canvas.drawLine(x + size * 0.35f, y + size * 0.8f,
-                        x + size,          y + size * 0.1f, tickPaint);
+        boolean isDouble = tickState == TICK_DELIVERED || tickState == TICK_READ;
+        float pad = MessageBubbleCanvasView.listTickPad(size);
+        canvas.drawBitmap(MessageBubbleCanvasView.listTickGlyph(size, isDouble, tickColor),
+                x, baselineY - size * 0.78f - pad, null);
     }
 }

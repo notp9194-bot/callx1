@@ -1255,6 +1255,29 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         h.boundUser = null;
     }
 
+    /**
+     * "Read" colour as the chat screen shows it (follows a custom sent-bubble colour). That colour is
+     * picked against the bubble, so fall back to the list default when it is faint on the row.
+     */
+    private int readTickColor(Context ctx) {
+        com.callx.app.utils.BubbleColorStore.ensureLoaded(ctx);
+        final int chat = com.callx.app.utils.BubbleColorStore.tickColor(true, colorTickReadBlue);
+        if (chat == colorTickReadBlue) return chat;
+        final int rowBg = com.callx.app.ui.NeonTheme.ON
+                || com.callx.app.utils.ChatThemeManager.isDarkMode(ctx) ? 0xFF000000 : 0xFFFFFFFF;
+        // Contrast maths once per colour pair, not on every "read" row bind.
+        if (chat != tickMemoChat || rowBg != tickMemoBg) {
+            tickMemoChat = chat;
+            tickMemoBg = rowBg;
+            tickMemoReadable =
+                    androidx.core.graphics.ColorUtils.calculateContrast(chat | 0xFF000000, rowBg) >= 2.0;
+        }
+        return tickMemoReadable ? chat : colorTickReadBlue;
+    }
+
+    private int tickMemoChat, tickMemoBg;   // rowBg is never 0, so the first call always computes
+    private boolean tickMemoReadable;
+
     private void updateReadStatusTicks(VH h, User u, boolean isSelecting, boolean isSpecial) {
         boolean iAmLastSender = myUid != null && u.uid != null
                 && myUid.equals(u.lastMessageSenderUid);
@@ -1266,7 +1289,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         // v389: cached colors — see ensureColorsResolved(). No Context/
         // Resources lookup needed here anymore.
         if ("read".equals(u.lastMessageStatus)) {
-            h.lastMessageView.setTicks(ChatListLastMessageView.TICK_READ, colorTickReadBlue);
+            h.lastMessageView.setTicks(ChatListLastMessageView.TICK_READ, readTickColor(h.itemView.getContext()));
         } else if ("delivered".equals(u.lastMessageStatus)) {
             h.lastMessageView.setTicks(ChatListLastMessageView.TICK_DELIVERED, colorTextMuted);
         } else {
