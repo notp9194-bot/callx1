@@ -74,6 +74,12 @@ public final class OutboxAudioE2E {
      * @throws Exception          IO / crypto failure (partial output is deleted)
      */
     public static Prepared prepare(Context ctx, String messageId, Uri plain, String partnerUid) throws Exception {
+        return prepare(ctx, messageId, plain, partnerUid, null);
+    }
+
+    /** @param thumbHash optional photo placeholder carried inside the envelope. */
+    public static Prepared prepare(Context ctx, String messageId, Uri plain, String partnerUid,
+                                   @Nullable String thumbHash) throws Exception {
         final Context app = ctx.getApplicationContext();
         final File out = encFile(app, messageId);
         final byte[] masterKey = MediaE2ECrypto.generateKey();
@@ -87,7 +93,7 @@ public final class OutboxAudioE2E {
             out.delete();
             throw e;
         }
-        final String envelopeJson = MediaE2ECrypto.buildKeyEnvelopeJson(masterKey, null, digest, null);
+        final String envelopeJson = MediaE2ECrypto.buildKeyEnvelopeJson(masterKey, thumbHash, digest, null);
         final String keyEnc;
         try {
             keyEnc = E2EEncryptionManager.getInstance(app).encrypt(envelopeJson, partnerUid);

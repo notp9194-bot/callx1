@@ -358,6 +358,15 @@ public interface MessageDao {
             "ORDER BY timestamp ASC")
     List<MessageEntity> getRetryableMessages(String chatId);
 
+    /** v1696: share-sheet media still "uploading" from an earlier process. */
+    @WorkerThread
+    @Query("SELECT * FROM messages WHERE status = 'uploading' AND senderId = :myUid " +
+            "AND timestamp >= :since AND timestamp < :before " +
+            "AND (mediaUrl IS NULL OR mediaUrl = '') AND (deleted IS NULL OR deleted = 0) " +
+            "AND mediaLocalPath LIKE '%/shared_in/%' " +
+            "AND (type IN ('image','file','audio') OR (type = 'multi_media' AND isGroup = 1))")
+    List<MessageEntity> getInterruptedShares(String myUid, long since, long before);
+
     /** v18 IMPROVEMENT 5: Single message by id — media upload retry ke liye. */
     @WorkerThread
     @Query("SELECT * FROM messages WHERE id = :messageId LIMIT 1")

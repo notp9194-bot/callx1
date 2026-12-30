@@ -250,6 +250,7 @@ public class ChatMessageSender {
 
         // v1590: sender's own mute must not stop the partner's push (server checks the receiver's mute).
         // v1586: push carries the same E2E envelope as Firebase (receiver decrypts, cached by msgId).
+        if (com.callx.app.sync.OfflineOutbox.claimPush(m.id))
         PushNotify.notifyMessage(partnerUid, currentUid, delegate.getCurrentName(),
                 delegate.getChatId(), m.id, sentEncrypted ? m.e2eWireText : previewText,
                 m.type != null ? m.type : "text",

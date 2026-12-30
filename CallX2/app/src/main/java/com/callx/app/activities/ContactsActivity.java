@@ -357,6 +357,8 @@ public class ContactsActivity extends AppCompatActivity {
             Toast.makeText(this, "Ek baar me max " + ShareDispatch.MAX_TARGETS + " chats", Toast.LENGTH_SHORT).show();
         } else {
             selectedUids.add(key);
+            // v1702: block + session checks start now, so Send does not wait for them.
+            if (isShare && target instanceof User) HeadlessShare.prefetch(this, ((User) target).uid);
         }
         // PERF: only the tapped row changed — rebinding the whole list (avatars included) on every tap is wasted work.
         int pos = (hintPos >= 0 && hintPos < filtered.size() && filtered.get(hintPos) == target)
@@ -532,6 +534,11 @@ public class ContactsActivity extends AppCompatActivity {
             synchronized (preVideos) {
                 for (android.net.Uri u : preVideos) com.callx.app.utils.VideoCompressor.discardPrecompressed(u);
             }
+            if (shareSources != null && shareUris != null) {   // v1696: drop unused photo pre-compress files too
+                for (String u : shareUris) {
+                    com.callx.app.utils.ImageCompressor.discardPrecompressed(android.net.Uri.parse(u), false);
+                }
+            }
         }
     }
 
@@ -618,16 +625,48 @@ public class ContactsActivity extends AppCompatActivity {
         }
         btnSend.setEnabled(false);
         shareSent = true;
+        // v1701: several 1:1 chats -> queue in the background, no chat screens. v1705: also with groups selected.
+        if (HeadlessShare.eligible(this, users.size(), uris, typed)) {
+            Toast.makeText(this, "Bhej rahe hain\u2026", Toast.LENGTH_SHORT).show();
+            final android.content.Context app = getApplicationContext();
+            // A rotation here would rebuild the picker with Send enabled and allow a second send.
+            setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+            HeadlessShare.send(app, users, uris, typed, queued -> {
+                final boolean allQueued = queued == uris.size();
+                if (allQueued) publishShareShortcuts(app, new ArrayList<>(users));
+                if (allQueued && groups.isEmpty()) {
+                    finish();
+                } else if (isFinishing() || isDestroyed()) {
+                    Toast.makeText(app, allQueued ? "Group me nahi gaya, dobara bhejo"
+                            : "Share poora nahi hua, dobara bhejo", Toast.LENGTH_LONG).show();
+                } else if (allQueued) {
+                    openChatsToSend(new ArrayList<>(groups), uris, typed, uris, typed);
+                } else {
+                    // Contacts get only what is not queued yet (the caption went with file 1); groups get all.
+                    openChatsToSend(targets, uris, typed,
+                            new ArrayList<>(uris.subList(queued, uris.size())), queued > 0 ? "" : typed);
+                }
+            });
+            return;
+        }
+        openChatsToSend(targets, uris, typed, uris, typed);
+    }
+
+    private void openChatsToSend(List<Object> targets, ArrayList<String> uris, String typed,
+                                 ArrayList<String> userUris, String userCaption) {
         final List<Intent> intents = new ArrayList<>();
         final String job = java.util.UUID.randomUUID().toString();
         for (Object target : targets) {
             Intent i = shareIntentFor(target);
-            if (uris == null) {
-                i.putExtra(ShareDispatch.EXTRA_TEXT, typed);
+            final boolean person = target instanceof User;
+            final ArrayList<String> files = person ? userUris : uris;
+            final String text = person ? userCaption : typed;
+            if (files == null) {
+                i.putExtra(ShareDispatch.EXTRA_TEXT, text);
             } else {
                 i.putStringArrayListExtra(ShareDispatch.EXTRA_URIS,
-                        targets.size() == 1 ? uris : tagged(uris, job, targets.size()));
-                if (!typed.isEmpty()) i.putExtra(ShareDispatch.EXTRA_CAPTION, typed);
+                        targets.size() == 1 ? files : tagged(files, job, targets.size()));
+                if (!text.isEmpty()) i.putExtra(ShareDispatch.EXTRA_CAPTION, text);
             }
             intents.add(i);
         }

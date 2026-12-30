@@ -214,7 +214,7 @@ public class ChatMediaController {
     public void destroy() {
         voice.release();
         if (attachSheet != null) { attachSheet.release(); attachSheet = null; }
-        if (uploadQueue != null) uploadQueue.destroy();
+        if (uploadQueue != null) uploadQueue.destroyWhenIdle();   // v1697: do not drop queued uploads
         synchronized (this) {
             if (mediaQueryExecutorRef != null) mediaQueryExecutorRef.shutdownNow();
         }
@@ -1641,6 +1641,14 @@ public class ChatMediaController {
         }
     }
 
+    /** v1697: one document queue for all chats, so a 30-file share does not start 30 uploads at once. */
+    private static MediaUploadQueue fileQueue;
+
+    private MediaUploadQueue getFileQueue() {   // main thread only
+        if (fileQueue == null) fileQueue = new MediaUploadQueue(activity.getApplicationContext());
+        return fileQueue;
+    }
+
     /** Uploads and finalizes the SAME row. Also used by retry. 1:1 documents go up end-to-end encrypted. */
     private void startFileUpload(final Uri uri, final Message pending) {
         final String msgId = pending.messageId != null ? pending.messageId : pending.id;
@@ -1678,12 +1686,15 @@ public class ChatMediaController {
 
     private void uploadSealedFile(final Uri uri, final Message pending, final String msgId,
                                   final String partnerUid, final String shareKey) {
-        FilePrep.EXEC.execute(() -> {
+        final MediaUploadQueue queue = getFileQueue();
+        // Empty cancel set on purpose: other chats of a share wait for this upload, so it must always run.
+        queue.enqueue(msgId, java.util.Collections.emptySet(), () -> FilePrep.EXEC.execute(() -> {
             final com.callx.app.sync.OutboxAudioE2E.Prepared prep;
             try {
                 prep = com.callx.app.sync.OutboxAudioE2E.prepare(activity, msgId, uri, partnerUid);
             } catch (com.callx.app.sync.OutboxAudioE2E.NoSessionException noSession) {
                 activity.runOnUiThread(() -> {
+                    queue.markComplete(msgId);
                     if (shareKey != null) com.callx.app.utils.ShareUploadOnce.failed(shareKey);
                     // Same rule as text / voice without a session. A share-sheet file never goes out in the clear.
                     if (isExternalShare(uri)) fileUploadFailed(msgId, "Encryption session nahi hai, file nahi bheji gayi");
@@ -1693,6 +1704,7 @@ public class ChatMediaController {
             } catch (Exception e) {
                 android.util.Log.w("ChatMediaController", "File E2E encrypt failed: " + e.getMessage());
                 activity.runOnUiThread(() -> {
+                    queue.markComplete(msgId);
                     if (shareKey != null) com.callx.app.utils.ShareUploadOnce.failed(shareKey);
                     fileUploadFailed(msgId, "File encrypt nahi ho payi, tap karke retry karein");
                 });
@@ -1703,18 +1715,20 @@ public class ChatMediaController {
             CloudinaryUploader.upload(activity, Uri.fromFile(prep.encFile), "callx/e2e_file", "raw", name,
                     false, true, new CloudinaryUploader.UploadCallback() {
                         @Override public void onSuccess(CloudinaryUploader.Result r) {
+                            queue.markComplete(msgId);
                             com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
                             finishSealedFile(uri, pending, msgId, r.secureUrl, prep.keyEnc);
                             if (shareKey != null) com.callx.app.utils.ShareUploadOnce.succeeded(
                                     shareKey, new String[]{r.secureUrl, prep.envelopeJson});
                         }
                         @Override public void onError(String err) {
+                            queue.markComplete(msgId);
                             com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
                             fileUploadFailed(msgId, err);
                             if (shareKey != null) com.callx.app.utils.ShareUploadOnce.failed(shareKey);
                         }
                     });
-        });
+        }));
     }
 
     private void finishSealedFile(Uri uri, Message pending, String msgId, String url, String keyEnc) {
@@ -1744,9 +1758,12 @@ public class ChatMediaController {
     private void uploadPlainFile(final Uri uri, final Message pending, final String msgId) {
         final String resource = pending.mediaResourceType != null && !pending.mediaResourceType.isEmpty()
                 ? pending.mediaResourceType : "raw";
+        final MediaUploadQueue queue = getFileQueue();
+        queue.enqueue(msgId, java.util.Collections.emptySet(), () -> MEDIA_MAIN.post(() ->
         CloudinaryUploader.upload(activity, uri, "callx/file", resource, null,
                 new CloudinaryUploader.UploadCallback() {
                     @Override public void onSuccess(CloudinaryUploader.Result r) {
+                        queue.markComplete(msgId);
                         com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
                         delegate.getBinding().uploadProgress.setVisibility(View.GONE);
                         if (cancelledIds.contains(msgId)) return;   // deleted while uploading
@@ -1757,8 +1774,11 @@ public class ChatMediaController {
                         if (!persistOriginal(uri)) com.callx.app.utils.MediaCache.put(activity, r.secureUrl, uri);
                         delegate.finalizeMediaMessage(pending, mediaPreview("file", pending.fileName));
                     }
-                    @Override public void onError(String err) { fileUploadFailed(msgId, err); }
-                });
+                    @Override public void onError(String err) {
+                        queue.markComplete(msgId);
+                        fileUploadFailed(msgId, err);
+                    }
+                })));
     }
 
     /** The user removed these rows: a still-running upload must not finalize (and send) them. */

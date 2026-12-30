@@ -52,7 +52,20 @@ public class MediaUploadQueue {
      */
     private static final long COMPLETION_TIMEOUT_MS = 3 * 60 * 1000L; // 3 min safety net
 
-    private final Semaphore semaphore;
+    private static final int UNMETERED_MAX_CONCURRENT = 4;
+
+    /** v1697: reducePermits() is protected, so the lane count can shrink again on mobile data. */
+    private static final class Lanes extends Semaphore {
+        Lanes(int permits) { super(permits, true /* fair */); }
+        void shrink(int by) { reducePermits(by); }
+    }
+
+    private final Lanes semaphore;
+    private int lanes;
+    private final boolean adaptive;
+    private final java.util.concurrent.atomic.AtomicInteger pending =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private volatile boolean destroyWhenIdle;
     private volatile boolean paused = false;
     private final Object pauseLock = new Object();
     private final ExecutorService pool = Executors.newCachedThreadPool(
@@ -63,11 +76,17 @@ public class MediaUploadQueue {
     private final ConnectivityManager cm;
 
     public MediaUploadQueue(Context ctx) {
-        this(ctx, DEFAULT_MAX_CONCURRENT);
+        this(ctx, DEFAULT_MAX_CONCURRENT, true);
     }
 
     public MediaUploadQueue(Context ctx, int maxConcurrent) {
-        this.semaphore = new Semaphore(maxConcurrent, true /* fair */);
+        this(ctx, maxConcurrent, false);
+    }
+
+    private MediaUploadQueue(Context ctx, int maxConcurrent, boolean adaptive) {
+        this.semaphore = new Lanes(maxConcurrent);
+        this.lanes = maxConcurrent;
+        this.adaptive = adaptive;
 
         cm = (ConnectivityManager) ctx.getApplicationContext()
                 .getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -121,7 +140,10 @@ public class MediaUploadQueue {
      *                   point must call it exactly once).
      */
     public void enqueue(String messageId, Set<String> cancelledIds, Runnable uploadTask) {
+        pending.incrementAndGet();
         pool.execute(() -> {
+          try {
+            resizeForNetwork();
             // ── 1. Wait while offline ──────────────────────────────────────
             synchronized (pauseLock) {
                 while (paused) {
@@ -165,7 +187,29 @@ public class MediaUploadQueue {
                 inFlight.remove(messageId);
                 semaphore.release();
             }
+          } finally {
+            if (pending.decrementAndGet() == 0 && destroyWhenIdle) destroy();
+          }
         });
+    }
+
+    private synchronized void resizeForNetwork() {
+        if (!adaptive || cm == null) return;
+        int target;
+        try {
+            target = cm.isActiveNetworkMetered() ? DEFAULT_MAX_CONCURRENT : UNMETERED_MAX_CONCURRENT;
+        } catch (Exception e) {
+            return;
+        }
+        if (target > lanes) semaphore.release(target - lanes);
+        else if (target < lanes) semaphore.shrink(lanes - target);
+        lanes = target;
+    }
+
+    /** v1697: the screen closed. Queued uploads still run; shut down after the last one. */
+    public void destroyWhenIdle() {
+        destroyWhenIdle = true;
+        if (pending.get() == 0) destroy();
     }
 
     /**

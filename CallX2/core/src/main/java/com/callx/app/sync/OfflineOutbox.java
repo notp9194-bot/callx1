@@ -53,6 +53,14 @@ public final class OfflineOutbox {
         if (messageId != null) FOREGROUND_UPLOADS.remove(messageId);
     }
 
+    /** v1698: one push per message, whether the chat screen or the worker gets there first. */
+    private static final java.util.Set<String> PUSHED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    public static boolean claimPush(String messageId) {
+        return messageId != null && PUSHED.add(messageId);
+    }
+
     public static boolean isForegroundUpload(String messageId) {
         return messageId != null && FOREGROUND_UPLOADS.contains(messageId);
     }
@@ -105,12 +113,44 @@ public final class OfflineOutbox {
         wm.enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.REPLACE, request);
     }
 
+    /**
+     * v1696: share-sheet uploads cut off by a process death have no journal row (online sends upload from the
+     * chat screen). Hand them to the worker. {@code processStart} keeps this run's own uploads out, so nothing
+     * is uploaded twice. 1:1 video is left to tap-to-retry (the worker does not do its thumbnail E2E).
+     */
+    public static void recoverSharedUploads(Context context, String myUid, long processStart) {
+        if (myUid == null || myUid.isEmpty()) return;
+        final Context app = context.getApplicationContext();
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            try {
+                for (MessageEntity m : AppDatabase.getInstance(app).messageDao().getInterruptedShares(
+                        myUid, processStart - TimeUnit.DAYS.toMillis(1), processStart)) {
+                    if (isForegroundUpload(m.id)) continue;
+                    // HD is never used by share-sheet sends, so the default tier is correct.
+                    enqueueMediaUpload(app, m);
+                }
+            } catch (Exception e) {
+                android.util.Log.w("OfflineOutbox", "share recovery failed", e);
+            }
+        });
+    }
+
     public static void enqueueSend(Context context, MessageEntity message) {
         if (message == null || message.id == null || message.chatId == null) return;
         OutboxOperationEntity op = base(
                 "send:" + message.chatId + ":" + message.id,
                 message, OP_SEND);
         upsertAndSchedule(context, op);
+    }
+
+    /**
+     * v1700: for the worker itself. Writes the send row before returning, so the same run sees it.
+     * The async version could land after the run had finished, leaving the message unsent until a later trigger.
+     */
+    static void enqueueSendFromWorker(Context context, MessageEntity message) {
+        if (message == null || message.id == null || message.chatId == null) return;
+        AppDatabase.getInstance(context.getApplicationContext()).outboxOperationDao()
+                .upsert(base("send:" + message.chatId + ":" + message.id, message, OP_SEND));
     }
 
     public static void enqueueMediaUpload(Context context, MessageEntity message) {
@@ -129,6 +169,29 @@ public final class OfflineOutbox {
         op.mediaFileName = message.fileName;
         if (hd) op.payloadJson = "{\"hd\":true}";
         upsertAndSchedule(context, op);
+    }
+
+    /**
+     * v1701: several chats sharing one encrypted file. Call off the main thread. Rows and journal entries
+     * are written in one transaction, then the worker is scheduled once.
+     */
+    public static void enqueueSharedUploads(Context context, java.util.List<MessageEntity> messages,
+                                            java.util.List<String> payloads) {
+        final Context app = context.getApplicationContext();
+        final AppDatabase db = AppDatabase.getInstance(app);
+        db.runInTransaction(() -> {
+            for (int i = 0; i < messages.size(); i++) {
+                MessageEntity m = messages.get(i);
+                OutboxOperationEntity op = base("media:" + m.chatId + ":" + m.id, m, OP_MEDIA_UPLOAD);
+                op.mediaLocalPath = m.mediaLocalPath;
+                op.mediaResourceType = m.mediaResourceType;
+                op.mediaFileName = m.fileName;
+                op.payloadJson = payloads.get(i);
+                db.messageDao().insertMessage(m);
+                db.outboxOperationDao().upsert(op);
+            }
+        });
+        scheduleNow(app);
     }
 
     public static void enqueueEdit(Context context, String chatId, String messageId,
@@ -233,8 +296,15 @@ public final class OfflineOutbox {
 
     private static void upsertAndSchedule(Context context, OutboxOperationEntity op) {
         com.callx.app.utils.AppBgExecutor.execute(() -> {
-            AppDatabase.getInstance(context.getApplicationContext())
-                    .outboxOperationDao().upsert(op);
+            com.callx.app.db.dao.OutboxOperationDao dao =
+                    AppDatabase.getInstance(context.getApplicationContext()).outboxOperationDao();
+            // v1701: a re-queue (app restart recovery, chat retry) must not drop the shared-file info,
+            // else every chat would upload its own copy again.
+            if (OP_MEDIA_UPLOAD.equals(op.operationType) && op.payloadJson == null) {
+                OutboxOperationEntity old = dao.get(op.id);
+                if (old != null) op.payloadJson = old.payloadJson;
+            }
+            dao.upsert(op);
             scheduleNow(context.getApplicationContext());
         });
     }

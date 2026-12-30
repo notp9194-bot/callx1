@@ -65,6 +65,21 @@ public class OutboxSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        // v1700: drain in one run. Result.retry() waits 30 s or more, which a send queued by an upload
+        // should not have to sit through. Stops on failure, or when a pass completes nothing.
+        Result result;
+        int passes = 0;
+        do {
+            runAgain = false;
+            result = runBatch();
+        } while (runAgain && !isStopped() && ++passes < 50);
+        return result;
+    }
+
+    private boolean runAgain;
+    private static final int UPLOAD_LANES = 3;
+
+    private Result runBatch() {
         AppDatabase db = AppDatabase.getInstance(getApplicationContext());
         long now = System.currentTimeMillis();
         OutboxAudioE2E.sweepOrphans(getApplicationContext());   // week-old ciphertext nobody will upload
@@ -75,8 +90,46 @@ public class OutboxSyncWorker extends Worker {
         if (operations == null || operations.isEmpty()) return Result.success();
 
         boolean hadFailure = false;
+        int completed = 0;
+        final java.util.Set<String> handled = new java.util.HashSet<>();
+        final ExecutorService pool = Executors.newFixedThreadPool(UPLOAD_LANES);
+        final java.util.concurrent.CompletionService<Boolean> lanes =
+                new java.util.concurrent.ExecutorCompletionService<>(pool);
+        try {
+            int running = submitUploads(operations, db, lanes, handled);
+            int finished = 0;
+            if (running > 0) showProgress(0, running);
+            while (running > 0) {
+                java.util.concurrent.Future<Boolean> f = lanes.poll(300, TimeUnit.MILLISECONDS);
+                if (f != null) {
+                    running--;
+                    finished++;
+                    if (running > 0) showProgress(finished, finished + running);
+                    if (f.get()) completed++; else hadFailure = true;
+                }
+                // v1702: the share screen queues file by file; a later file must not wait for this one.
+                if (!isStopped()) {
+                    running += submitUploads(db.outboxOperationDao()
+                            .getDue(System.currentTimeMillis(), BATCH_SIZE), db, lanes, handled);
+                }
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return Result.retry();
+        } catch (java.util.concurrent.ExecutionException ee) {
+            Log.w(TAG, "Parallel upload failed", ee);
+            hadFailure = true;
+        } finally {
+            pool.shutdownNow();
+        }
+        // v1702: different chats send side by side; inside one chat the order stays.
+        final int[] sent = sendAcrossChats(operations, db, handled);
+        completed += sent[0];
+        if (sent[1] > 0) hadFailure = true;
         for (OutboxOperationEntity op : operations) {
             if (isStopped()) return Result.retry();
+            if (handled.contains(op.id)) continue;
+            if (sent[1] > 0 && !OfflineOutbox.OP_MEDIA_UPLOAD.equals(op.operationType)) continue;
             // The foreground send path deletes the journal row once Firebase acked it; re-check so we
             // never replay a send that already succeeded in the meantime.
             if (db.outboxOperationDao().get(op.id) == null) continue;
@@ -94,6 +147,8 @@ public class OutboxSyncWorker extends Worker {
                     && OfflineOutbox.isForegroundUpload(op.messageId)) {
                 continue;
             }
+            // v1704: a video compress + upload can outlast the background time limit.
+            if (OfflineOutbox.OP_MEDIA_UPLOAD.equals(op.operationType)) showProgress(0, 1);
             int attempt = op.attemptCount + 1;
             db.outboxOperationDao().updateAttempt(
                     op.id, "processing", attempt, Long.MAX_VALUE,
@@ -102,6 +157,7 @@ public class OutboxSyncWorker extends Worker {
                 boolean success = process(op, db);
                 if (success) {
                     db.outboxOperationDao().delete(op.id);
+                    completed++;
                 } else {
                     fail(op, attempt, "network operation did not complete", db);
                     hadFailure = true;
@@ -126,8 +182,125 @@ public class OutboxSyncWorker extends Worker {
         // Ops enqueued while this run was busy were skipped by OfflineOutbox.scheduleNow() (worker RUNNING);
         // pick them up here instead of leaving them parked until the next app start / enqueue.
         boolean moreDue = db.outboxOperationDao().countDue(System.currentTimeMillis()) > 0;
+        runAgain = moreDue && !hadFailure && completed > 0;
         return hadFailure || operations.size() == BATCH_SIZE || moreDue
                 ? Result.retry() : Result.success();
+    }
+
+    /** Keeps the upload alive as a foreground job. If Android refuses, it simply stays a normal job. */
+    private void showProgress(int done, int total) {
+        try {
+            setForegroundAsync(OutboxNotifier.progress(getApplicationContext(), done, total));
+        } catch (Exception e) {
+            Log.w(TAG, "No foreground for upload", e);
+        }
+    }
+
+    /** Photo / audio / file uploads not yet taken. The first op of each shared file goes ahead of its copies. */
+    private int submitUploads(List<OutboxOperationEntity> due, AppDatabase db,
+                              java.util.concurrent.CompletionService<Boolean> lanes,
+                              java.util.Set<String> handled) {
+        if (due == null) return 0;
+        final List<OutboxOperationEntity> first = new ArrayList<>();
+        final List<OutboxOperationEntity> copies = new ArrayList<>();
+        final java.util.Set<String> files = new java.util.HashSet<>();
+        for (OutboxOperationEntity op : due) {
+            if (!OfflineOutbox.OP_MEDIA_UPLOAD.equals(op.operationType) || handled.contains(op.id)
+                    || OfflineOutbox.isForegroundUpload(op.messageId)) continue;
+            MessageEntity m = db.messageDao().getMessageById(op.messageId);
+            // Video stays serial (one encoder at a time); albums already upload 3 cells at once.
+            if (m == null || !("image".equals(m.type) || "file".equals(m.type) || "audio".equals(m.type))) continue;
+            handled.add(op.id);
+            // Ops of one shared file carry the same payload.
+            boolean copy = op.payloadJson != null && op.payloadJson.contains("\"shareEnc\"")
+                    && !files.add(op.payloadJson);
+            (copy ? copies : first).add(op);
+        }
+        first.addAll(copies);
+        for (OutboxOperationEntity op : first) lanes.submit(() -> runUpload(op, db) && sendNow(op, db));
+        return first.size();
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object> CHAT_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * v1703: send a message as soon as its own upload is done, without waiting for the other uploads.
+     * Arrival order may differ from pick order; chats sort by timestamp, so it shows in the right place.
+     * One send at a time per chat, so the chat-list row is not overwritten by an older message.
+     * false = the send failed and stays queued for the retry.
+     */
+    private boolean sendNow(OutboxOperationEntity upload, AppDatabase db) {
+        if (isStopped() || upload.chatId == null) return true;   // the next pass picks it up
+        Object fresh = new Object();
+        Object lock = CHAT_LOCKS.putIfAbsent(upload.chatId, fresh);
+        if (lock == null) lock = fresh;
+        synchronized (lock) {
+            OutboxOperationEntity send = db.outboxOperationDao()
+                    .get("send:" + upload.chatId + ":" + upload.messageId);
+            if (send == null || !"pending".equals(send.state)
+                    || send.nextAttemptAt > System.currentTimeMillis()) return true;
+            return runUpload(send, db);
+        }
+    }
+
+    /** @return {sent, failed}. Does nothing unless sends for 2+ chats are waiting. */
+    private int[] sendAcrossChats(List<OutboxOperationEntity> operations, AppDatabase db,
+                                  java.util.Set<String> handled) {
+        final Map<String, List<OutboxOperationEntity>> chats = new java.util.LinkedHashMap<>();
+        for (OutboxOperationEntity op : operations) {
+            if (!OfflineOutbox.OP_SEND.equals(op.operationType) || op.chatId == null) continue;
+            List<OutboxOperationEntity> list = chats.get(op.chatId);
+            if (list == null) chats.put(op.chatId, list = new ArrayList<>());
+            list.add(op);
+        }
+        if (chats.size() < 2) return new int[]{0, 0};
+        final java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger bad = new java.util.concurrent.atomic.AtomicInteger();
+        final List<Callable<Void>> jobs = new ArrayList<>();
+        for (List<OutboxOperationEntity> list : chats.values()) {
+            for (OutboxOperationEntity op : list) handled.add(op.id);
+            jobs.add(() -> {
+                for (OutboxOperationEntity op : list) {
+                    // One timeout means a bad connection: the rest stay pending for the retry.
+                    if (isStopped() || bad.get() > 0) break;
+                    if (db.outboxOperationDao().get(op.id) == null) continue;
+                    if (runUpload(op, db)) ok.incrementAndGet(); else bad.incrementAndGet();
+                }
+                return null;
+            });
+        }
+        final ExecutorService pool = Executors.newFixedThreadPool(Math.min(5, jobs.size()));
+        try {
+            pool.invokeAll(jobs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdownNow();
+        }
+        return new int[]{ok.get(), bad.get()};
+    }
+
+    /** One media or send op on a lane; same bookkeeping as the serial loop. false = failed. */
+    private boolean runUpload(OutboxOperationEntity op, AppDatabase db) {
+        if (db.outboxOperationDao().get(op.id) == null) return true;
+        final int attempt = op.attemptCount + 1;
+        db.outboxOperationDao().updateAttempt(
+                op.id, "processing", attempt, Long.MAX_VALUE, System.currentTimeMillis(), null);
+        try {
+            if (process(op, db)) {
+                db.outboxOperationDao().delete(op.id);
+                return true;
+            }
+            fail(op, attempt, "network operation did not complete", db);
+        } catch (InterruptedException ie) {
+            db.outboxOperationDao().updateAttempt(op.id, "pending", op.attemptCount,
+                    System.currentTimeMillis(), System.currentTimeMillis(), null);
+        } catch (Exception e) {
+            Log.w(TAG, "Operation failed: " + op.id, e);
+            fail(op, attempt, e.getMessage(), db);
+        }
+        return false;
     }
 
     private boolean process(OutboxOperationEntity op, AppDatabase db) throws Exception {
@@ -171,6 +344,7 @@ public class OutboxSyncWorker extends Worker {
         // only way to preserve the existing encrypted wire format here.
         if (wireText != null && !wireText.isEmpty()) message.text = wireText;
         boolean success;
+        final boolean[] created = {false};   // v1698: true only if this run wrote the node
         // v873: same wire hygiene as ChatMessageSender#firebasePushMessage.
         final String[] thumbBackup = VideoInlineThumb.stripForWire(message);
         // The reply-quote thumbnail is encrypted per-send by ChatMessageSender (needs the partner
@@ -180,7 +354,7 @@ public class OutboxSyncWorker extends Worker {
             message.replyToThumbBase64 = null;
         }
         try {
-            success = createIfAbsent(messageRef(op), message);
+            success = createIfAbsent(messageRef(op), message, created);
         } finally {
             message.replyToThumbBase64 = replyThumb;
             message.text = plainText;
@@ -188,7 +362,9 @@ public class OutboxSyncWorker extends Worker {
         }
         if (success) {
             db.messageDao().updateStatus(entity.id, "sent");
-            if (op.isGroup == null || !op.isGroup) updateContactRows(entity);
+            final boolean group = op.isGroup != null && op.isGroup;
+            if (!group) updateContactRows(entity);
+            if (created[0]) notifyRecipients(entity, message, wireText, group);
         }
         return success;
     }
@@ -223,6 +399,50 @@ public class OutboxSyncWorker extends Worker {
         }
     }
 
+    /**
+     * v1698: a message sent from here used to reach the chat with no push (and, for groups, no list row).
+     * The push carries only the wire envelope or the same lock label as the row, never plaintext of an
+     * encrypted message. Best effort: a failure must not re-send the message.
+     */
+    private void notifyRecipients(MessageEntity e, Message message, String wireText, boolean group) {
+        try {
+            if (e.chatId == null || e.senderId == null || !OfflineOutbox.claimPush(e.id)) return;
+            final String type = e.type != null ? e.type : "text";
+            final String name = FirebaseUtils.getCurrentName();
+            final boolean encrypted = wireText != null && !wireText.isEmpty();
+            final String preview = rowPreview(e);
+            if (group) {
+                if (e.timestamp != null) {
+                    Map<String, Object> row = new HashMap<>();
+                    row.put("lastMessage", preview);
+                    row.put("lastMessageAt", e.timestamp);
+                    row.put("lastMessageType", type);
+                    row.put("lastMessageSenderUid", e.senderId);
+                    row.put("lastMessageStatus", "sent");
+                    row.put("lastMessageId", e.id);
+                    com.google.firebase.database.DataSnapshot at = com.google.android.gms.tasks.Tasks.await(
+                            FirebaseUtils.getGroupsRef().child(e.chatId).child("lastMessageAt").get(),
+                            15, TimeUnit.SECONDS);
+                    Long last = at.getValue(Long.class);
+                    if (last == null || last < e.timestamp) {
+                        FirebaseUtils.getGroupsRef().child(e.chatId).updateChildren(row);
+                    }
+                }
+                com.callx.app.utils.PushNotify.notifyGroupRich(e.chatId, e.senderId, name, "", e.id,
+                        type, preview, "", com.callx.app.utils.PushNotify.cardFields(message, encrypted));
+                return;
+            }
+            String[] ids = e.chatId.split("_", 2);
+            if (ids.length != 2) return;
+            String partner = e.senderId.equals(ids[0]) ? ids[1] : ids[0];
+            com.callx.app.utils.PushNotify.notifyMessage(partner, e.senderId, name, e.chatId, e.id,
+                    encrypted ? wireText : preview, type, e.mediaUrl != null ? e.mediaUrl : "", false,
+                    com.callx.app.utils.PushNotify.cardFields(message, encrypted));
+        } catch (Exception ex) {
+            Log.w(TAG, "Push after background send skipped: " + e.id, ex);
+        }
+    }
+
     private static String rowPreview(MessageEntity e) {
         if (e.wireText != null && !e.wireText.isEmpty()) return "\uD83D\uDD12 Message";
         if (Boolean.TRUE.equals(e.viewOnce)) return "View once message";
@@ -247,7 +467,7 @@ public class OutboxSyncWorker extends Worker {
      * and this worker both go out for the same message id. If the node exists, the send already
      * happened, which counts as success.
      */
-    private static boolean createIfAbsent(DatabaseReference ref, Message message)
+    private static boolean createIfAbsent(DatabaseReference ref, Message message, boolean[] created)
             throws InterruptedException {
         final CountDownLatch latch = new CountDownLatch(1);
         final boolean[] exists = {false};
@@ -270,6 +490,7 @@ public class OutboxSyncWorker extends Worker {
             }
         }, false);
         latch.await(45, TimeUnit.SECONDS);
+        created[0] = ok[0] && !exists[0];
         return ok[0];
     }
 
@@ -284,6 +505,11 @@ public class OutboxSyncWorker extends Worker {
             db.messageDao().updateStatus(entity.id, "failed");
             return true; // permanent local-file loss; manual send is required
         }
+        if (op.payloadJson != null && op.payloadJson.contains("\"shareEnc\"")) {
+            Boolean shared = uploadShared(op, entity, db);
+            if (shared != null) return shared;
+            // shared ciphertext is gone: fall through, the normal path encrypts again with a fresh key
+        }
         final boolean needMain = entity.mediaUrl == null || entity.mediaUrl.isEmpty();
         final boolean needVoice = entity.voiceLocalPath != null && !entity.voiceLocalPath.isEmpty()
                 && (entity.voiceUrl == null || entity.voiceUrl.isEmpty());
@@ -293,7 +519,11 @@ public class OutboxSyncWorker extends Worker {
                 db.messageDao().updateStatus(entity.id, "uploading");
                 entity.status = "uploading";
             }
-            if (needMain) {
+            // v1699: 1:1 video is compressed and sealed like on the chat screen.
+            if (needMain && "video".equals(entity.type) && !Boolean.TRUE.equals(op.isGroup)) {
+                if (!uploadDirectVideo(op, entity, db, localPath)) return false;
+                if (isCancelled(op, db)) return true;
+            } else if (needMain) {
                 Uri uploadUri = Uri.parse(localPath);
                 String uploadName = op.mediaFileName;
                 boolean encryptedUpload = false;
@@ -328,6 +558,8 @@ public class OutboxSyncWorker extends Worker {
                             enc = prep.encFile;
                             haveKey = true;
                         } catch (OutboxAudioE2E.NoSessionException noSession) {
+                            // v1696: a share-sheet file never goes out in the clear (same rule as the chat screen).
+                            if (localPath.contains("/shared_in/")) return false;
                             // Same rule as 1:1 text: no ratchet session yet -> clear (never silently dropped).
                             Log.w(TAG, "Audio E2E: no session yet, uploading plaintext: " + noSession.getMessage());
                             entity.mediaKeyEnc = null;
@@ -433,8 +665,178 @@ public class OutboxSyncWorker extends Worker {
         if (isCancelled(op, db)) return true;
         entity.status = "pending";
         db.messageDao().insertMessage(entity);
-        OfflineOutbox.enqueueSend(getApplicationContext(), entity);
+        OfflineOutbox.enqueueSendFromWorker(getApplicationContext(), entity);
         return true;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object> SHARE_LOCKS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * v1701: one ciphertext for several chats. The first op uploads it; the others wait on the lock and copy
+     * the URL. null = cannot be handled here (ciphertext missing).
+     */
+    private Boolean uploadShared(OutboxOperationEntity op, MessageEntity entity, AppDatabase db) throws Exception {
+        final Context app = getApplicationContext();
+        final org.json.JSONObject info = new org.json.JSONObject(op.payloadJson);
+        final String sealedId = info.getString("shareEnc");
+        final org.json.JSONArray ids = info.getJSONArray("ids");
+        Object fresh = new Object();
+        Object lock = SHARE_LOCKS.putIfAbsent(sealedId, fresh);
+        if (lock == null) lock = fresh;
+        synchronized (lock) {
+            if (entity.mediaUrl == null || entity.mediaUrl.isEmpty()) {
+                String url = null;
+                for (int i = 0; i < ids.length() && url == null; i++) {
+                    MessageEntity other = db.messageDao().getMessageById(ids.getString(i));
+                    if (other != null && other.mediaUrl != null && !other.mediaUrl.isEmpty()) url = other.mediaUrl;
+                }
+                if (url == null) {
+                    final File enc = OutboxAudioE2E.encFile(app, sealedId);
+                    if (!enc.isFile() || enc.length() == 0) return null;
+                    db.messageDao().updateStatus(entity.id, "uploading");
+                    final boolean audio = "audio".equals(entity.type);
+                    final String name = "image".equals(entity.type) ? "photo.jpg"
+                            : audio ? audioFileName(op.mediaFileName, Uri.parse(entity.mediaLocalPath))
+                            : entity.fileName != null && entity.fileName.lastIndexOf('.') >= 0 ? entity.fileName
+                            : (entity.fileName != null ? entity.fileName : "document") + ".txt";
+                    final String kind = "image".equals(entity.type) ? "e2e_image" : audio ? "audio" : "e2e_file";
+                    final String messageId = entity.id;
+                    try {
+                        CloudinaryUploader.Result r = uploadFile(Uri.fromFile(enc), kind, "raw", name,
+                                messageId, true, percent -> OutboxProgressBus.publish(messageId, percent));
+                        if (r == null || r.secureUrl == null) return false;
+                        url = r.secureUrl;
+                    } finally {
+                        OutboxProgressBus.finish(messageId);
+                    }
+                    // Own bubbles read the plaintext under the new URL.
+                    try {
+                        MediaCache.put(app, url, Uri.parse(entity.mediaLocalPath));
+                    } catch (Exception ignored) {}
+                }
+                if (isCancelled(op, db)) return true;
+                entity.mediaUrl = url;
+                entity.blurHash = null;
+            }
+            if (isCancelled(op, db)) return true;
+            entity.status = "pending";
+            db.messageDao().insertMessage(entity);
+            OfflineOutbox.enqueueSendFromWorker(app, entity);
+            boolean allDone = true;
+            for (int i = 0; i < ids.length(); i++) {
+                MessageEntity other = db.messageDao().getMessageById(ids.getString(i));
+                if (other != null && (other.mediaUrl == null || other.mediaUrl.isEmpty())) allDone = false;
+            }
+            if (allDone) OutboxAudioE2E.delete(app, sealedId);
+        }
+        return true;
+    }
+
+    /**
+     * v1699: 1:1 video from the background path. It used to upload the original file, and a circular video note
+     * went up unencrypted although the chat screen seals it. A note has no plaintext fallback here (no partner or
+     * session = retry later). A normal video stays plaintext (same as the chat screen) and gets the sealed poster.
+     */
+    private boolean uploadDirectVideo(OutboxOperationEntity op, MessageEntity entity, AppDatabase db,
+                                      String localPath) throws Exception {
+        final android.content.Context app = getApplicationContext();
+        final boolean note = com.callx.app.utils.VideoNote.MARKER.equals(entity.fileName);
+        final String partner = OutboxAudioE2E.partnerFromChatId(entity.chatId, entity.senderId);
+        if (note && partner == null) return false;
+        db.messageDao().updateStatus(entity.id, "uploading");
+        final Uri source = Uri.parse(localPath);
+        // Notes are recorded small already; other videos get the same tier the share picker pre-compresses.
+        final com.callx.app.utils.VideoCompressor.Result vr = com.callx.app.utils.VideoCompressor.compressSync(
+                app, source, note ? com.callx.app.utils.VideoQualityPreferences.Quality.ORIGINAL
+                        : com.callx.app.utils.VideoQualityPreferences.Quality.STANDARD, null);
+        File sealed = null;
+        try {
+            final String poster = com.callx.app.utils.VideoInlineThumb.buildTinyE2eJpegB64(vr.thumbFile);
+            String keyEnc = null;
+            Uri uploadUri = Uri.fromFile(vr.videoFile);
+            if (note) {
+                if (poster == null) return false;
+                final byte[] master = com.callx.app.utils.MediaE2ECrypto.generateKey();
+                sealed = new File(vr.videoFile.getParentFile(), vr.videoFile.getName() + ".e2e");
+                com.callx.app.utils.MediaE2ECrypto.encryptFile(vr.videoFile, sealed,
+                        com.callx.app.utils.MediaE2ECrypto.deriveKey(
+                                master, com.callx.app.utils.MediaE2ECrypto.PURPOSE_FULL));
+                keyEnc = sealEnvelope(com.callx.app.utils.MediaE2ECrypto.buildKeyEnvelopeJsonInlineJpeg(
+                        master, null, poster, com.callx.app.utils.MediaE2ECrypto.sha256File(sealed)), partner);
+                if (keyEnc == null) return false;
+                uploadUri = Uri.fromFile(sealed);
+            } else if (partner != null && poster != null) {
+                try {
+                    keyEnc = sealEnvelope(com.callx.app.utils.MediaE2ECrypto.buildKeyEnvelopeJsonInlineJpeg(
+                            com.callx.app.utils.MediaE2ECrypto.generateKey(), null, poster), partner);
+                } catch (Exception noSession) {
+                    Log.w(TAG, "Video poster not sealed, sending without it", noSession);
+                }
+            }
+            final String id = entity.id;
+            CloudinaryUploader.Result r = uploadFile(uploadUri, note ? "e2e_file" : "video",
+                    note ? "raw" : "video", note ? "note.txt" : null, id, note,
+                    percent -> OutboxProgressBus.publish(id, percent));
+            if (r == null || r.secureUrl == null) return false;
+            if (isCancelled(op, db)) return true;
+            entity.mediaUrl = r.secureUrl;
+            entity.mediaKeyEnc = keyEnc;
+            entity.blurHash = null;
+            if (vr.width > 0 && vr.height > 0) {
+                entity.mediaWidth = vr.width;
+                entity.mediaHeight = vr.height;
+            }
+            if (vr.durationMs > 0 && entity.duration == null) entity.duration = (long) vr.durationMs;
+            // Own bubble plays from the plaintext under the new URL.
+            MediaCache.put(app, r.secureUrl, Uri.fromFile(vr.videoFile),
+                    () -> com.callx.app.utils.VideoCompressor.safeDelete(vr.videoFile));
+            db.messageDao().insertMessage(entity);
+            if (!note) fillSharedVideo(op, entity, db, poster);
+            return true;
+        } finally {
+            if (sealed != null) sealed.delete();
+            com.callx.app.utils.VideoCompressor.safeDelete(vr.thumbFile);
+        }
+    }
+
+    /** v1704: the other chats of a shared video reuse this upload; their own ops then only send. */
+    private void fillSharedVideo(OutboxOperationEntity op, MessageEntity done, AppDatabase db, String poster) {
+        if (op.payloadJson == null || !op.payloadJson.contains("\"shareVideo\"")) return;
+        try {
+            final org.json.JSONArray ids = new org.json.JSONObject(op.payloadJson).getJSONArray("ids");
+            for (int i = 0; i < ids.length(); i++) {
+                final MessageEntity other = db.messageDao().getMessageById(ids.getString(i));
+                if (other == null || other.id.equals(done.id)
+                        || (other.mediaUrl != null && !other.mediaUrl.isEmpty())
+                        || db.outboxOperationDao().get("media:" + other.chatId + ":" + other.id) == null) continue;
+                final String partner = OutboxAudioE2E.partnerFromChatId(other.chatId, other.senderId);
+                if (partner != null && poster != null) {
+                    try {
+                        other.mediaKeyEnc = sealEnvelope(com.callx.app.utils.MediaE2ECrypto
+                                .buildKeyEnvelopeJsonInlineJpeg(
+                                        com.callx.app.utils.MediaE2ECrypto.generateKey(), null, poster), partner);
+                    } catch (Exception noSession) {
+                        Log.w(TAG, "Video poster not sealed, sending without it", noSession);
+                    }
+                }
+                other.mediaUrl = done.mediaUrl;
+                other.mediaWidth = done.mediaWidth;
+                other.mediaHeight = done.mediaHeight;
+                other.duration = done.duration;
+                db.messageDao().insertMessage(other);
+            }
+        } catch (org.json.JSONException e) {
+            Log.w(TAG, "Bad shared video info", e);   // each chat then uploads its own copy
+        }
+    }
+
+    /** Double Ratchet wrap; null if it does not fit the 4000-char database rule. */
+    private String sealEnvelope(String json, String partner) throws Exception {
+        String out = com.callx.app.utils.E2EEncryptionManager.getInstance(getApplicationContext())
+                .encrypt(json, partner);
+        return out != null && out.length() <= com.callx.app.utils.VideoInlineThumb.MAX_E2E_ENVELOPE_CHARS
+                ? out : null;
     }
 
     private interface ProgressSink {
@@ -537,7 +939,7 @@ public class OutboxSyncWorker extends Worker {
         entity.mediaUrl = (String) items.get(0).get("url");
         entity.status = "pending";
         db.messageDao().insertMessage(entity);
-        OfflineOutbox.enqueueSend(getApplicationContext(), entity);
+        OfflineOutbox.enqueueSendFromWorker(getApplicationContext(), entity);
         return true;
     }
 
@@ -625,7 +1027,7 @@ public class OutboxSyncWorker extends Worker {
         return ok[0];
     }
 
-    private static void fail(OutboxOperationEntity op, int attempt, String error,
+    private void fail(OutboxOperationEntity op, int attempt, String error,
                              AppDatabase db) {
         long exponent = Math.min(8, Math.max(0, attempt - 1));
         long delay = Math.min(TimeUnit.HOURS.toMillis(6),
@@ -639,6 +1041,7 @@ public class OutboxSyncWorker extends Worker {
         if (op.messageId != null && "failed".equals(state)) {
             MediaFailureReasons.set(op.messageId, MediaFailureReasons.classify(error));
             db.messageDao().updateStatus(op.messageId, "failed");
+            OutboxNotifier.failed(getApplicationContext(), op.messageId);
         }
     }
 }

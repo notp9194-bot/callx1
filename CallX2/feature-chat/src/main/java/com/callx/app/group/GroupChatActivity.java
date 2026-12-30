@@ -4233,6 +4233,7 @@ public class GroupChatActivity extends AppCompatActivity
         upd.put("lastMessageId", key);
         FirebaseUtils.getGroupsRef().child(groupId).updateChildren(upd);
 
+        if (com.callx.app.sync.OfflineOutbox.claimPush(key))
         PushNotify.notifyGroupRich(groupId, currentUid, currentName, "", key,
                 m.type != null ? m.type : "text", preview, "",
                 PushNotify.cardFields(m, sentEncrypted));

@@ -51,6 +51,15 @@ public interface OutboxOperationDao {
     int countPendingSendFor(String messageId);
 
     @WorkerThread
+    @Query("SELECT * FROM outbox_operations WHERE operationType = 'media_upload'")
+    java.util.List<OutboxOperationEntity> getMediaUploads();
+
+    @WorkerThread
+    @Query("UPDATE outbox_operations SET state = 'pending', attemptCount = 0, nextAttemptAt = 0 " +
+            "WHERE messageId = :messageId AND state = 'failed'")
+    void reviveFailed(String messageId);
+
+    @WorkerThread
     /** Local files still owned by queued/failed media uploads (used to protect them from cache cleanup). */
     @Query("SELECT mediaLocalPath FROM outbox_operations " +
             "WHERE operationType = 'media_upload' AND mediaLocalPath IS NOT NULL")

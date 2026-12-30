@@ -18,5 +18,6 @@
             tools:node="merge"
             xmlns:tools="http://schemas.android.com/tools">
         </provider>
+        <receiver android:name="com.callx.app.sync.OutboxActionReceiver" android:exported="false"/>
     </application>
 </manifest>

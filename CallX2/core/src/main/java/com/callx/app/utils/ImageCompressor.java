@@ -236,9 +236,10 @@ public class ImageCompressor {
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Pre> PRE =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private static final int  PRE_MAX    = 8;
+    private static final int  PRE_MAX    = 30;   // v1696: = max items of one share
     private static final long PRE_TTL_MS = 5 * 60_000L;
-    private static final ExecutorService PRE_EXEC = Executors.newSingleThreadExecutor(r -> {
+    private static final ExecutorService PRE_EXEC = Executors.newFixedThreadPool(
+            Runtime.getRuntime().availableProcessors() >= 6 ? 2 : 1, r -> {
         Thread t = new Thread(r, "ImagePrecompress");
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY + 1);

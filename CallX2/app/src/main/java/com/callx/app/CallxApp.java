@@ -48,6 +48,8 @@ import androidx.work.Configuration;
 // is the only piece needed to actually move that cost there too.
 public class CallxApp extends Application implements Configuration.Provider {
 
+    private static final long PROCESS_STARTED_AT = System.currentTimeMillis();
+
     private static final String TAG = "CallxApp";
     private static int    sActivityRefs = 0;
     private static String sMyPhotoUrl   = "";
@@ -1046,6 +1048,10 @@ public class CallxApp extends Application implements Configuration.Provider {
             // screen. Schedule the network-constrained outbox on every
             // process start so force-stop/app-kill recovery is automatic.
             com.callx.app.sync.OfflineOutbox.schedule(this);
+            if (FirebaseAuth.getInstance().getCurrentUser() != null) {
+                com.callx.app.sync.OfflineOutbox.recoverSharedUploads(
+                        this, FirebaseUtils.getCurrentUid(), PROCESS_STARTED_AT);
+            }
             registerOutboxNetworkKick();
 
             // Start global status cache — ek baar Firebase read, pure app mein reuse
