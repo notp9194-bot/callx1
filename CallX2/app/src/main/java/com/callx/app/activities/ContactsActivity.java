@@ -359,7 +359,9 @@ public class ContactsActivity extends AppCompatActivity {
             selectedUids.add(key);
             // v1702: block + session checks start now, so Send does not wait for them.
             if (isShare && target instanceof User) HeadlessShare.prefetch(this, ((User) target).uid);
+            if (isShare && target instanceof Group) HeadlessShare.prefetchGroup(((Group) target).id);
         }
+        if (isShare) updatePreUpload();
         // PERF: only the tapped row changed — rebinding the whole list (avatars included) on every tap is wasted work.
         int pos = (hintPos >= 0 && hintPos < filtered.size() && filtered.get(hintPos) == target)
                 ? hintPos : filtered.indexOf(target);   // v1377: O(1) in the normal case
@@ -531,6 +533,7 @@ public class ContactsActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         if (isFinishing() && !shareSent) {   // picker closed without sending
+            cancelPreUpload();
             synchronized (preVideos) {
                 for (android.net.Uri u : preVideos) com.callx.app.utils.VideoCompressor.discardPrecompressed(u);
             }
@@ -578,11 +581,43 @@ public class ContactsActivity extends AppCompatActivity {
                 int skipped = sources.size() - copied.size();
                 if (skipped > 0) Toast.makeText(app, skipped + " item skip hue", Toast.LENGTH_LONG).show();
                 shareUris = copied;
+                updatePreUpload();
                 updateSendButton();
                 sendIfWaiting();
             });
             ShareStaging.cleanOld(app);   // after the result, so it never delays Send
         }, "share-copy").start();
+    }
+
+    /** v1709: set false to upload nothing before Send is tapped. */
+    private static final boolean PRE_UPLOAD_VIDEO = true;
+
+    /**
+     * Videos start uploading while the user is still on this screen: only with 2+ chats selected (those are sent
+     * by the outbox, which reuses the upload) and only on an unmetered network. Main thread.
+     */
+    private void updatePreUpload() {
+        if (!PRE_UPLOAD_VIDEO || shareSent || shareUris == null) return;
+        if (selectedUids.size() < 2) {
+            cancelPreUpload();
+        } else if (com.callx.app.sync.SharedVideoUpload.isUnmetered(this)) {
+            for (String u : videoUris()) com.callx.app.sync.SharedVideoUpload.preUpload(this, u);
+        }
+    }
+
+    private void cancelPreUpload() {
+        for (String u : videoUris()) com.callx.app.sync.SharedVideoUpload.cancel(u);
+    }
+
+    /** At most 2, like the pre-compress. */
+    private List<String> videoUris() {
+        final List<String> out = new ArrayList<>();
+        if (shareUris == null) return out;
+        for (String u : shareUris) {
+            final String type = getContentResolver().getType(android.net.Uri.parse(u));
+            if (type != null && type.startsWith("video/") && out.size() < 2) out.add(u);
+        }
+        return out;
     }
 
     private Intent shareIntentFor(Object target) {
@@ -625,30 +660,38 @@ public class ContactsActivity extends AppCompatActivity {
         }
         btnSend.setEnabled(false);
         shareSent = true;
-        // v1701: several 1:1 chats -> queue in the background, no chat screens. v1705: also with groups selected.
-        if (HeadlessShare.eligible(this, users.size(), uris, typed)) {
+        // v1701: several chats -> queue in the background, no chat screens. v1706: groups too.
+        if (HeadlessShare.eligible(this, users.size() + groups.size(), uris, typed)) {
             Toast.makeText(this, "Bhej rahe hain\u2026", Toast.LENGTH_SHORT).show();
             final android.content.Context app = getApplicationContext();
             // A rotation here would rebuild the picker with Send enabled and allow a second send.
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
-            HeadlessShare.send(app, users, uris, typed, queued -> {
+            HeadlessShare.send(app, users, groups, uris, typed, (queued, left) -> {
                 final boolean allQueued = queued == uris.size();
-                if (allQueued) publishShareShortcuts(app, new ArrayList<>(users));
-                if (allQueued && groups.isEmpty()) {
+                if (allQueued) {
+                    final List<Object> done = new ArrayList<>(users);
+                    done.addAll(groups);
+                    done.removeAll(left);
+                    publishShareShortcuts(app, done);
+                }
+                if (allQueued && left.isEmpty()) {
                     finish();
                 } else if (isFinishing() || isDestroyed()) {
                     Toast.makeText(app, allQueued ? "Group me nahi gaya, dobara bhejo"
                             : "Share poora nahi hua, dobara bhejo", Toast.LENGTH_LONG).show();
                 } else if (allQueued) {
-                    openChatsToSend(new ArrayList<>(groups), uris, typed, uris, typed);
+                    openChatsToSend(new ArrayList<>(left), uris, typed, uris, typed);
                 } else {
-                    // Contacts get only what is not queued yet (the caption went with file 1); groups get all.
-                    openChatsToSend(targets, uris, typed,
+                    // Contacts get only what is not queued yet (the caption went with file 1); groups not queued get all.
+                    final List<Object> rest = new ArrayList<>(users);
+                    rest.addAll(left);
+                    openChatsToSend(rest, uris, typed,
                             new ArrayList<>(uris.subList(queued, uris.size())), queued > 0 ? "" : typed);
                 }
             });
             return;
         }
+        cancelPreUpload();   // chat screens upload their own copy
         openChatsToSend(targets, uris, typed, uris, typed);
     }
 

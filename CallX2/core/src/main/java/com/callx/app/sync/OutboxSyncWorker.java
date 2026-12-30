@@ -62,6 +62,13 @@ public class OutboxSyncWorker extends Worker {
         super(context, params);
     }
 
+    /** v1708: needed for expedited work below Android 12. */
+    @NonNull
+    @Override
+    public androidx.work.ForegroundInfo getForegroundInfo() {
+        return OutboxNotifier.progress(getApplicationContext(), 0, 1);
+    }
+
     @NonNull
     @Override
     public Result doWork() {
@@ -77,7 +84,7 @@ public class OutboxSyncWorker extends Worker {
     }
 
     private boolean runAgain;
-    private static final int UPLOAD_LANES = 3;
+    // v1709: more lanes on unmetered networks. CloudinaryUploader itself runs at most 4 uploads at once.
 
     private Result runBatch() {
         AppDatabase db = AppDatabase.getInstance(getApplicationContext());
@@ -92,11 +99,18 @@ public class OutboxSyncWorker extends Worker {
         boolean hadFailure = false;
         int completed = 0;
         final java.util.Set<String> handled = new java.util.HashSet<>();
-        final ExecutorService pool = Executors.newFixedThreadPool(UPLOAD_LANES);
+        final boolean unmetered = SharedVideoUpload.isUnmetered(getApplicationContext());
+        final ExecutorService pool = Executors.newFixedThreadPool(unmetered ? 4 : 3);
+        final ExecutorService videoPool = Executors.newFixedThreadPool(unmetered ? 3 : 2);
+        // Both pools report into one queue.
+        final java.util.concurrent.BlockingQueue<java.util.concurrent.Future<Boolean>> results =
+                new java.util.concurrent.LinkedBlockingQueue<>();
         final java.util.concurrent.CompletionService<Boolean> lanes =
-                new java.util.concurrent.ExecutorCompletionService<>(pool);
+                new java.util.concurrent.ExecutorCompletionService<>(pool, results);
+        final java.util.concurrent.CompletionService<Boolean> videoLanes =
+                new java.util.concurrent.ExecutorCompletionService<>(videoPool, results);
         try {
-            int running = submitUploads(operations, db, lanes, handled);
+            int running = submitUploads(operations, db, lanes, videoLanes, handled);
             int finished = 0;
             if (running > 0) showProgress(0, running);
             while (running > 0) {
@@ -110,7 +124,7 @@ public class OutboxSyncWorker extends Worker {
                 // v1702: the share screen queues file by file; a later file must not wait for this one.
                 if (!isStopped()) {
                     running += submitUploads(db.outboxOperationDao()
-                            .getDue(System.currentTimeMillis(), BATCH_SIZE), db, lanes, handled);
+                            .getDue(System.currentTimeMillis(), BATCH_SIZE), db, lanes, videoLanes, handled);
                 }
             }
         } catch (InterruptedException ie) {
@@ -121,6 +135,7 @@ public class OutboxSyncWorker extends Worker {
             hadFailure = true;
         } finally {
             pool.shutdownNow();
+            videoPool.shutdownNow();
         }
         // v1702: different chats send side by side; inside one chat the order stays.
         final int[] sent = sendAcrossChats(operations, db, handled);
@@ -196,29 +211,90 @@ public class OutboxSyncWorker extends Worker {
         }
     }
 
-    /** Photo / audio / file uploads not yet taken. The first op of each shared file goes ahead of its copies. */
+    /**
+     * Media uploads not yet taken. The first op of each shared file goes ahead of its copies.
+     * @return number of jobs submitted.
+     */
     private int submitUploads(List<OutboxOperationEntity> due, AppDatabase db,
                               java.util.concurrent.CompletionService<Boolean> lanes,
+                              java.util.concurrent.CompletionService<Boolean> videoLanes,
                               java.util.Set<String> handled) {
         if (due == null) return 0;
         final List<OutboxOperationEntity> first = new ArrayList<>();
         final List<OutboxOperationEntity> copies = new ArrayList<>();
         final java.util.Set<String> files = new java.util.HashSet<>();
+        // Copies of one shared video / group file run as one job, after the op that uploads it.
+        final Map<String, List<OutboxOperationEntity>> jobs = new java.util.LinkedHashMap<>();
+        final java.util.Set<String> videoJobs = new java.util.HashSet<>();
         for (OutboxOperationEntity op : due) {
             if (!OfflineOutbox.OP_MEDIA_UPLOAD.equals(op.operationType) || handled.contains(op.id)
                     || OfflineOutbox.isForegroundUpload(op.messageId)) continue;
             MessageEntity m = db.messageDao().getMessageById(op.messageId);
-            // Video stays serial (one encoder at a time); albums already upload 3 cells at once.
-            if (m == null || !("image".equals(m.type) || "file".equals(m.type) || "audio".equals(m.type))) continue;
+            if (m == null) continue;
+            final boolean video = "video".equals(m.type);
+            final boolean album = "multi_media".equals(m.type) && Boolean.TRUE.equals(op.isGroup);
+            if (!(video || album || "image".equals(m.type) || "file".equals(m.type)
+                    || "audio".equals(m.type))) continue;
             handled.add(op.id);
             // Ops of one shared file carry the same payload.
+            final boolean reuse = op.payloadJson != null && (op.payloadJson.contains("\"shareVideo\"")
+                    || op.payloadJson.contains("\"shareRaw\""));
+            if (video || reuse) {
+                final String key = reuse ? op.payloadJson : op.id;
+                List<OutboxOperationEntity> list = jobs.get(key);
+                if (list == null) jobs.put(key, list = new ArrayList<>());
+                list.add(op);
+                if (video) videoJobs.add(key);
+                continue;
+            }
             boolean copy = op.payloadJson != null && op.payloadJson.contains("\"shareEnc\"")
                     && !files.add(op.payloadJson);
             (copy ? copies : first).add(op);
         }
         first.addAll(copies);
         for (OutboxOperationEntity op : first) lanes.submit(() -> runUpload(op, db) && sendNow(op, db));
-        return first.size();
+        for (Map.Entry<String, List<OutboxOperationEntity>> job : jobs.entrySet()) {
+            final String key = job.getKey();
+            final List<OutboxOperationEntity> ops = job.getValue();
+            (videoJobs.contains(key) ? videoLanes : lanes).submit(() -> {
+                Object fresh = new Object();
+                Object lock = SHARE_LOCKS.putIfAbsent(key, fresh);
+                if (lock == null) lock = fresh;
+                // A batch limit can split the copies over two jobs: the second waits, then reuses the URL.
+                synchronized (lock) {
+                    for (OutboxOperationEntity op : ops) {
+                        // Failed: the other copies stay pending for the retry.
+                        if (!runUpload(op, db) || !sendNow(op, db)) return false;
+                    }
+                }
+                return true;
+            });
+        }
+        return first.size() + jobs.size();
+    }
+
+    /** v1706: the other groups sharing this file take the finished upload; their own ops then only send. */
+    private void fillSharedRaw(OutboxOperationEntity op, MessageEntity done, AppDatabase db) {
+        if (op.payloadJson == null || !op.payloadJson.contains("\"shareRaw\"")) return;
+        try {
+            final org.json.JSONArray ids = new org.json.JSONObject(op.payloadJson).getJSONArray("ids");
+            for (int i = 0; i < ids.length(); i++) {
+                final MessageEntity other = db.messageDao().getMessageById(ids.getString(i));
+                if (other == null || other.id.equals(done.id)
+                        || (other.mediaUrl != null && !other.mediaUrl.isEmpty())
+                        || db.outboxOperationDao().get("media:" + other.chatId + ":" + other.id) == null) continue;
+                other.mediaUrl = done.mediaUrl;
+                other.thumbnailUrl = done.thumbnailUrl;
+                other.mediaItemsJson = done.mediaItemsJson;
+                other.mediaWidth = done.mediaWidth;
+                other.mediaHeight = done.mediaHeight;
+                other.duration = done.duration;
+                other.fileSize = done.fileSize;
+                db.messageDao().insertMessage(other);
+            }
+        } catch (org.json.JSONException e) {
+            Log.w(TAG, "Bad shared file info", e);   // each group then uploads its own copy
+        }
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Object> CHAT_LOCKS =
@@ -451,6 +527,7 @@ public class OutboxSyncWorker extends Worker {
             case "text":  return e.text != null ? e.text : "";
             case "image": return "\uD83D\uDCF7 Photo";
             case "video": return "\uD83C\uDFAC Video";
+            case "multi_media": return "\uD83D\uDCF7 Photos";
             case "audio": return "\uD83C\uDFA4 Voice message";
             default:      return "Attachment";
         }
@@ -519,8 +596,8 @@ public class OutboxSyncWorker extends Worker {
                 db.messageDao().updateStatus(entity.id, "uploading");
                 entity.status = "uploading";
             }
-            // v1699: 1:1 video is compressed and sealed like on the chat screen.
-            if (needMain && "video".equals(entity.type) && !Boolean.TRUE.equals(op.isGroup)) {
+            // v1699: video is compressed like on the chat screen (1:1 also sealed). v1706: groups too.
+            if (needMain && "video".equals(entity.type)) {
                 if (!uploadDirectVideo(op, entity, db, localPath)) return false;
                 if (isCancelled(op, db)) return true;
             } else if (needMain) {
@@ -665,6 +742,7 @@ public class OutboxSyncWorker extends Worker {
         if (isCancelled(op, db)) return true;
         entity.status = "pending";
         db.messageDao().insertMessage(entity);
+        fillSharedRaw(op, entity, db);
         OfflineOutbox.enqueueSendFromWorker(getApplicationContext(), entity);
         return true;
     }
@@ -733,50 +811,91 @@ public class OutboxSyncWorker extends Worker {
         return true;
     }
 
+    /** Group members need a plain poster; uploaded on first use only. A failure does not fail the video. */
+    private String groupPoster(SharedVideoUpload.Video v, String messageId) throws InterruptedException {
+        synchronized (v) {
+            if (v.groupThumb != null || v.thumbJpeg == null) {
+                return v.groupThumb != null ? v.groupThumb : v.cloudThumb;
+            }
+            final File tmp = new File(getApplicationContext().getCacheDir(), "poster_" + messageId + ".jpg");
+            try (java.io.FileOutputStream os = new java.io.FileOutputStream(tmp)) {
+                os.write(v.thumbJpeg);
+            } catch (java.io.IOException e) {
+                return v.cloudThumb;
+            }
+            final CloudinaryUploader.Result thumb = uploadFile(Uri.fromFile(tmp), "image", "image", null,
+                    messageId, false, percent -> { });
+            tmp.delete();
+            if (thumb != null) v.groupThumb = thumb.secureUrl;
+            return v.groupThumb != null ? v.groupThumb : v.cloudThumb;
+        }
+    }
+
     /**
-     * v1699: 1:1 video from the background path. It used to upload the original file, and a circular video note
-     * went up unencrypted although the chat screen seals it. A note has no plaintext fallback here (no partner or
-     * session = retry later). A normal video stays plaintext (same as the chat screen) and gets the sealed poster.
+     * v1699: 1:1 video from the background path. A circular video note is sealed and has no plaintext fallback
+     * (no partner or session = retry later). A normal video stays plaintext (same as the chat screen) and gets
+     * the sealed poster. v1706: group videos come here too.
      */
     private boolean uploadDirectVideo(OutboxOperationEntity op, MessageEntity entity, AppDatabase db,
                                       String localPath) throws Exception {
-        final android.content.Context app = getApplicationContext();
-        final boolean note = com.callx.app.utils.VideoNote.MARKER.equals(entity.fileName);
-        final String partner = OutboxAudioE2E.partnerFromChatId(entity.chatId, entity.senderId);
-        if (note && partner == null) return false;
+        if (com.callx.app.utils.VideoNote.MARKER.equals(entity.fileName)
+                && !Boolean.TRUE.equals(op.isGroup)) {
+            return uploadVideoNote(op, entity, db, localPath);
+        }
+        final boolean group = Boolean.TRUE.equals(op.isGroup);   // group media is not E2E
+        final String partner = group ? null : OutboxAudioE2E.partnerFromChatId(entity.chatId, entity.senderId);
         db.messageDao().updateStatus(entity.id, "uploading");
-        final Uri source = Uri.parse(localPath);
-        // Notes are recorded small already; other videos get the same tier the share picker pre-compresses.
+        final String id = entity.id;
+        final SharedVideoUpload.Video v = SharedVideoUpload.get(getApplicationContext(), localPath, isHd(op),
+                percent -> OutboxProgressBus.publish(id, percent), this::isStopped);
+        if (v == null) return false;
+        if (isCancelled(op, db)) return true;
+        String keyEnc = null;
+        if (partner != null && v.poster != null) {
+            try {
+                keyEnc = sealEnvelope(com.callx.app.utils.MediaE2ECrypto.buildKeyEnvelopeJsonInlineJpeg(
+                        com.callx.app.utils.MediaE2ECrypto.generateKey(), null, v.poster), partner);
+            } catch (Exception noSession) {
+                Log.w(TAG, "Video poster not sealed, sending without it", noSession);
+            }
+        }
+        if (group) entity.thumbnailUrl = groupPoster(v, id);
+        entity.mediaUrl = v.url;
+        entity.mediaKeyEnc = keyEnc;
+        entity.blurHash = null;
+        if (v.width > 0 && v.height > 0) {
+            entity.mediaWidth = v.width;
+            entity.mediaHeight = v.height;
+        }
+        if (v.durationMs > 0 && entity.duration == null) entity.duration = (long) v.durationMs;
+        db.messageDao().insertMessage(entity);
+        fillSharedVideo(op, entity, db, v.poster);
+        return true;
+    }
+
+    private boolean uploadVideoNote(OutboxOperationEntity op, MessageEntity entity, AppDatabase db,
+                                    String localPath) throws Exception {
+        final android.content.Context app = getApplicationContext();
+        final String partner = OutboxAudioE2E.partnerFromChatId(entity.chatId, entity.senderId);
+        if (partner == null) return false;
+        db.messageDao().updateStatus(entity.id, "uploading");
+        // Notes are recorded small already.
         final com.callx.app.utils.VideoCompressor.Result vr = com.callx.app.utils.VideoCompressor.compressSync(
-                app, source, note ? com.callx.app.utils.VideoQualityPreferences.Quality.ORIGINAL
-                        : com.callx.app.utils.VideoQualityPreferences.Quality.STANDARD, null);
+                app, Uri.parse(localPath), com.callx.app.utils.VideoQualityPreferences.Quality.ORIGINAL, null);
         File sealed = null;
         try {
             final String poster = com.callx.app.utils.VideoInlineThumb.buildTinyE2eJpegB64(vr.thumbFile);
-            String keyEnc = null;
-            Uri uploadUri = Uri.fromFile(vr.videoFile);
-            if (note) {
-                if (poster == null) return false;
-                final byte[] master = com.callx.app.utils.MediaE2ECrypto.generateKey();
-                sealed = new File(vr.videoFile.getParentFile(), vr.videoFile.getName() + ".e2e");
-                com.callx.app.utils.MediaE2ECrypto.encryptFile(vr.videoFile, sealed,
-                        com.callx.app.utils.MediaE2ECrypto.deriveKey(
-                                master, com.callx.app.utils.MediaE2ECrypto.PURPOSE_FULL));
-                keyEnc = sealEnvelope(com.callx.app.utils.MediaE2ECrypto.buildKeyEnvelopeJsonInlineJpeg(
-                        master, null, poster, com.callx.app.utils.MediaE2ECrypto.sha256File(sealed)), partner);
-                if (keyEnc == null) return false;
-                uploadUri = Uri.fromFile(sealed);
-            } else if (partner != null && poster != null) {
-                try {
-                    keyEnc = sealEnvelope(com.callx.app.utils.MediaE2ECrypto.buildKeyEnvelopeJsonInlineJpeg(
-                            com.callx.app.utils.MediaE2ECrypto.generateKey(), null, poster), partner);
-                } catch (Exception noSession) {
-                    Log.w(TAG, "Video poster not sealed, sending without it", noSession);
-                }
-            }
+            if (poster == null) return false;
+            final byte[] master = com.callx.app.utils.MediaE2ECrypto.generateKey();
+            sealed = new File(vr.videoFile.getParentFile(), vr.videoFile.getName() + ".e2e");
+            com.callx.app.utils.MediaE2ECrypto.encryptFile(vr.videoFile, sealed,
+                    com.callx.app.utils.MediaE2ECrypto.deriveKey(
+                            master, com.callx.app.utils.MediaE2ECrypto.PURPOSE_FULL));
+            final String keyEnc = sealEnvelope(com.callx.app.utils.MediaE2ECrypto.buildKeyEnvelopeJsonInlineJpeg(
+                    master, null, poster, com.callx.app.utils.MediaE2ECrypto.sha256File(sealed)), partner);
+            if (keyEnc == null) return false;
             final String id = entity.id;
-            CloudinaryUploader.Result r = uploadFile(uploadUri, note ? "e2e_file" : "video",
-                    note ? "raw" : "video", note ? "note.txt" : null, id, note,
+            CloudinaryUploader.Result r = uploadFile(Uri.fromFile(sealed), "e2e_file", "raw", "note.txt", id, true,
                     percent -> OutboxProgressBus.publish(id, percent));
             if (r == null || r.secureUrl == null) return false;
             if (isCancelled(op, db)) return true;
@@ -788,11 +907,9 @@ public class OutboxSyncWorker extends Worker {
                 entity.mediaHeight = vr.height;
             }
             if (vr.durationMs > 0 && entity.duration == null) entity.duration = (long) vr.durationMs;
-            // Own bubble plays from the plaintext under the new URL.
             MediaCache.put(app, r.secureUrl, Uri.fromFile(vr.videoFile),
                     () -> com.callx.app.utils.VideoCompressor.safeDelete(vr.videoFile));
             db.messageDao().insertMessage(entity);
-            if (!note) fillSharedVideo(op, entity, db, poster);
             return true;
         } finally {
             if (sealed != null) sealed.delete();
@@ -890,11 +1007,57 @@ public class OutboxSyncWorker extends Worker {
                     Object local = cell.get("localPath");
                     if (!(local instanceof String) || isStopped() || isCancelled(op, db)) return false;
                     boolean video = "video".equals(cell.get("mediaType"));
+                    if (video) {
+                        final ProgressSink cellProgress = percent -> {
+                            percents.set(slot, percent);
+                            int sum = 0;
+                            for (int k = 0; k < total; k++) sum += percents.get(k);
+                            OutboxProgressBus.publish(entity.id, sum / total);
+                        };
+                        SharedVideoUpload.Video v;
+                        try {
+                            v = SharedVideoUpload.get(getApplicationContext(), (String) local, hd,
+                                    cellProgress::onProgress, this::isStopped);
+                        } catch (SharedVideoUpload.CompressFailed e) {
+                            // Same as the chat screen: send the original.
+                            Log.w(TAG, "Video compress failed, uploading original", e);
+                            final CloudinaryUploader.Result raw = uploadFile(Uri.parse((String) local), "video",
+                                    "video", null, entity.id, false, cellProgress);
+                            if (raw == null || raw.secureUrl == null) return false;
+                            v = new SharedVideoUpload.Video();
+                            v.url = raw.secureUrl;
+                            v.cloudThumb = raw.thumbnailUrl;
+                            if (raw.bytes != null) v.bytes = raw.bytes;
+                            if (raw.durationMs != null) v.durationMs = (int) raw.durationMs.longValue();
+                        }
+                        if (v == null) return false;
+                        final String poster = groupPoster(v, entity.id + "_" + slot);
+                        percents.set(slot, 100);
+                        synchronized (lock) {
+                            cell.put("url", v.url);
+                            cell.remove("thumbUrl");
+                            cell.remove("uploading");
+                            cell.remove("failed");
+                            if (poster != null && !poster.isEmpty()) cell.put("thumbUrl", poster);
+                            if (v.bytes > 0) cell.put("fileSize", v.bytes);
+                            if (v.durationMs > 0) {
+                                cell.put("durationMs", (long) v.durationMs);
+                                long sec = v.durationMs / 1000;
+                                cell.put("duration", String.format(Locale.US, "%d:%02d", sec / 60, sec % 60));
+                            }
+                            if (v.width > 0 && v.height > 0) {
+                                cell.put("width", v.width);
+                                cell.put("height", v.height);
+                            }
+                            db.messageDao().updateMediaItemsJson(entity.id,
+                                    MediaItemsJsonUtil.mediaItemsToJson(items));
+                        }
+                        return true;
+                    }
                     Uri uri = Uri.parse((String) local);
-                    ImageCompressor.Result c = video ? null : compressImage(uri, hd);
+                    ImageCompressor.Result c = compressImage(uri, hd);
                     if (c != null) uri = Uri.fromFile(c.fullFile);
-                    String kind = video ? "video" : "image";
-                    CloudinaryUploader.Result r = uploadFile(uri, kind, kind, null, entity.id, false, percent -> {
+                    CloudinaryUploader.Result r = uploadFile(uri, "image", "image", null, entity.id, false, percent -> {
                         percents.set(slot, percent);
                         int sum = 0;
                         for (int k = 0; k < total; k++) sum += percents.get(k);
@@ -939,6 +1102,7 @@ public class OutboxSyncWorker extends Worker {
         entity.mediaUrl = (String) items.get(0).get("url");
         entity.status = "pending";
         db.messageDao().insertMessage(entity);
+        fillSharedRaw(op, entity, db);
         OfflineOutbox.enqueueSendFromWorker(getApplicationContext(), entity);
         return true;
     }

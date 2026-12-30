@@ -115,6 +115,25 @@ public class VideoUploader {
 
     private static VideoUploader activeUploader;
 
+    /** Progress and stop signal for {@link #uploadBlocking}. */
+    public interface Monitor {
+        void onProgress(int percent);
+        boolean stopped();
+    }
+
+    /**
+     * Chunked upload on the calling thread (background send and share). A failed chunk is re-sent on its own;
+     * {@code stopped()} is honoured between chunks. Plain video only, no thumbnail, no HLS.
+     */
+    public static String uploadBlocking(File file, Monitor monitor) throws Exception {
+        final VideoUploader u = new VideoUploader();
+        if (monitor.stopped()) throw new IOException("Upload cancelled");
+        return u.uploadVideoChunked(file, "callx/videos/file", null, percent -> {
+            monitor.onProgress(percent);
+            if (monitor.stopped()) u.cancelled = true;
+        }, null);
+    }
+
     /** Start upload. Returns the uploader instance for pause/cancel control. */
     public static VideoUploader upload(Context ctx, VideoCompressor.Result compressed,
                                        UploadCallback callback) {

@@ -92,6 +92,11 @@ public final class OfflineOutbox {
      *    never stuck behind an old exponential backoff (the old ExistingWorkPolicy.KEEP did exactly that).
      */
     private static void scheduleNow(Context app) {
+        scheduleNow(app, false);
+    }
+
+    /** @param expedited the user just shared media: ask Android to start now (normal job if over quota). */
+    private static synchronized void scheduleNow(Context app, boolean expedited) {
         WorkManager wm = WorkManager.getInstance(app);
         try {
             java.util.List<androidx.work.WorkInfo> infos =
@@ -105,11 +110,14 @@ public final class OfflineOutbox {
         Constraints constraints = new Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build();
-        OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(OutboxSyncWorker.class)
+        OneTimeWorkRequest.Builder builder = new OneTimeWorkRequest.Builder(OutboxSyncWorker.class)
                 .setConstraints(constraints)
                 .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .addTag(UNIQUE_WORK)
-                .build();
+                .addTag(UNIQUE_WORK);
+        if (expedited) {
+            builder.setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST);
+        }
+        OneTimeWorkRequest request = builder.build();
         wm.enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.REPLACE, request);
     }
 
@@ -191,7 +199,7 @@ public final class OfflineOutbox {
                 db.outboxOperationDao().upsert(op);
             }
         });
-        scheduleNow(app);
+        scheduleNow(app, true);
     }
 
     public static void enqueueEdit(Context context, String chatId, String messageId,
