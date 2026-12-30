@@ -100,17 +100,17 @@ public class ChatCustomizationBottomSheet extends BottomSheetDialogFragment {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         hp2.setMargins(dp(20), 0, dp(20), dp(16));
         header.setLayoutParams(hp2);
-        header.setText("🎨  Chat Customization");
+        header.setText("Chat Customization");
         header.setTextSize(17f);
         header.setTextColor(cText);
         header.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         root.addView(header);
 
-        addRow(ctx, root, "🖼️", "Change Wallpaper", "Pick an image from gallery",
+        addRow(ctx, root, com.callx.app.chat.R.drawable.ic_gallery, "Change Wallpaper", "Pick an image from gallery",
                 dp(16), OPTION_WALLPAPER);
-        addRow(ctx, root, "🎨", "Solid Color", "Fast — low CPU/GPU, no image decode",
+        addRow(ctx, root, com.callx.app.chat.R.drawable.ic_wp_palette, "Solid Color", "Fast — low CPU/GPU, no image decode",
                 dp(16), OPTION_SOLID_COLOR);
-        addRow(ctx, root, "❌", "Remove Wallpaper", "Back to default chat background",
+        addRow(ctx, root, com.callx.app.chat.R.drawable.ic_delete, "Remove Wallpaper", "Back to default chat background",
                 dp(16), OPTION_REMOVE);
         addBubbleColourRow(ctx, root);
         addAvatarToggleRow(ctx, root);
@@ -118,7 +118,7 @@ public class ChatCustomizationBottomSheet extends BottomSheetDialogFragment {
         return root;
     }
 
-    private void addRow(Context ctx, LinearLayout root, String icon, String title,
+    private void addRow(Context ctx, LinearLayout root, int icon, String title,
                          String desc, int bottomMarginPx, int option) {
         LinearLayout card = buildRow(ctx, icon, title, desc);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
@@ -135,7 +135,7 @@ public class ChatCustomizationBottomSheet extends BottomSheetDialogFragment {
 
     /** v927: opens the bubble-colour picker (screen 1 of 2). */
     private void addBubbleColourRow(Context ctx, LinearLayout root) {
-        LinearLayout card = buildRow(ctx, "\uD83D\uDCAC", "Bubble colour", "Choose send / receive bubble colours");
+        LinearLayout card = buildRow(ctx, com.callx.app.chat.R.drawable.ic_message_notification, "Bubble colour", "Choose send / receive bubble colours");
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -151,7 +151,7 @@ public class ChatCustomizationBottomSheet extends BottomSheetDialogFragment {
 
     /** v810: "Show avatars" switch. Off = no avatar beside bubbles and no reserved column. */
     private void addAvatarToggleRow(Context ctx, LinearLayout root) {
-        LinearLayout card = buildRow(ctx, "👤", "Show avatars",
+        LinearLayout card = buildRow(ctx, com.callx.app.chat.R.drawable.ic_person, "Show avatars",
                 "Profile photo beside bubbles. Turn off for wider bubbles");
         card.removeViewAt(card.getChildCount() - 1); // drop the "›" arrow, a switch replaces it
         final androidx.appcompat.widget.SwitchCompat sw = new androidx.appcompat.widget.SwitchCompat(ctx);
@@ -185,7 +185,7 @@ public class ChatCustomizationBottomSheet extends BottomSheetDialogFragment {
         }
     }
 
-    private LinearLayout buildRow(Context ctx, String icon, String title, String desc) {
+    private LinearLayout buildRow(Context ctx, int icon, String title, String desc) {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
@@ -218,11 +218,12 @@ public class ChatCustomizationBottomSheet extends BottomSheetDialogFragment {
 
         TextView iconTv = new TextView(ctx);
         FrameLayout.LayoutParams itLp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT);
+                dp(24),
+                dp(24));
         itLp.gravity = Gravity.CENTER;
         iconTv.setLayoutParams(itLp);
-        iconTv.setText(icon);
+        iconTv.setTextColor(0xFFFFFFFF);
+        MenuScroll.center(iconTv, icon);
         iconTv.setTextSize(22f);
         iconFrame.addView(iconTv);
 

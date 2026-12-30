@@ -197,7 +197,10 @@
                     android:layout_width="0dp"
                     android:layout_height="48dp"
                     android:layout_weight="1"
-                    android:text="▶ Preview clip"
+                    android:text="Preview clip"
+        android:drawableStart="@drawable/ic_play"
+        android:drawableTint="#CCCCCC"
+        android:drawablePadding="6dp"
                     android:textColor="#CCCCCC"
                     android:textSize="14sp"/>
 

@@ -104,7 +104,10 @@
                     android:id="@+id/btn_add_media"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="📷 Add Media"
+                    android:text="Add Media"
+        android:drawableStart="@drawable/ic_camera"
+        android:drawableTint="@color/colorPrimary"
+        android:drawablePadding="6dp"
                     android:textColor="@color/colorPrimary"
                     style="?attr/borderlessButtonStyle"/>
 
@@ -112,7 +115,10 @@
                     android:id="@+id/btn_add_poll"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="📊 Add Poll"
+                    android:text="Add Poll"
+        android:drawableStart="@drawable/ic_poll"
+        android:drawableTint="@color/colorPrimary"
+        android:drawablePadding="6dp"
                     android:textColor="@color/colorPrimary"
                     style="?attr/borderlessButtonStyle"/>
 

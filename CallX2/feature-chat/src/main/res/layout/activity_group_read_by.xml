@@ -42,7 +42,11 @@
                 android:gravity="center_vertical"
                 android:padding="12dp">
                 <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="💬" android:textSize="20sp" android:layout_marginEnd="10dp"/>
+                    android:foreground="@drawable/ic_message_notification"
+        android:foregroundGravity="center"
+        android:foregroundTint="?android:attr/textColorPrimary"
+        android:minWidth="24dp"
+        android:minHeight="24dp" android:textSize="20sp" android:layout_marginEnd="10dp"/>
                 <TextView
                     android:id="@+id/tv_msg_preview"
                     android:layout_width="0dp" android:layout_weight="1"

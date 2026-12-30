@@ -103,7 +103,7 @@ public class StatusScheduledActivity extends AppCompatActivity {
             if (s.scheduledAt > 0) {
                 String fmt = new SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
                     .format(new Date(s.scheduledAt));
-                h.tvScheduledAt.setText("📅 " + fmt);
+                com.callx.app.chat.ui.MenuScroll.label(h.tvScheduledAt, fmt, com.callx.app.chat.R.drawable.ic_event);
                 long remaining = s.scheduledAt - System.currentTimeMillis();
                 if (remaining > 0) {
                     h.tvTimeRemaining.setText(formatRemaining(remaining));

@@ -162,14 +162,22 @@ public class ChatThemeController {
         ChatPrivacyManager pm = new ChatPrivacyManager(delegate.getActivity(), delegate.getChatId(), false);
 
         String[] options = {
-                "⏳ Disappearing Messages  [" + pm.getDisappearingLabel() + "]",
-                "⏱ Message Timer  [" + pm.getMsgTimerLabel() + "]",
-                "🗑 Auto-Delete Old Messages  [" + pm.getAutoDeleteLabel() + "]"
+                "Disappearing Messages  [" + pm.getDisappearingLabel() + "]",
+                "Message Timer  [" + pm.getMsgTimerLabel() + "]",
+                "Auto-Delete Old Messages  [" + pm.getAutoDeleteLabel() + "]"
         };
         com.callx.app.utils.AlertDialogStyler.showRounded(
             new AlertDialog.Builder(delegate.getActivity())
-                .setTitle("🛡 Chat Privacy — " + displayName)
-                .setItems(options, (d, which) -> {
+                .setTitle("Chat Privacy — " + displayName)
+                .setAdapter(new android.widget.ArrayAdapter<String>(delegate.getActivity(),
+                        android.R.layout.simple_list_item_1, options) {
+                    @Override public android.view.View getView(int i, android.view.View old, android.view.ViewGroup parent) {
+                        android.widget.TextView row = (android.widget.TextView) super.getView(i, old, parent);
+                        com.callx.app.chat.ui.MenuScroll.style(row, i == 0 ? com.callx.app.chat.R.drawable.ic_timer
+                                : i == 1 ? com.callx.app.chat.R.drawable.ic_schedule : com.callx.app.chat.R.drawable.ic_delete, false);
+                        return row;
+                    }
+                }, (d, which) -> {
                     if (which == 0) showDisappearingDialog(pm);
                     else if (which == 1) showMsgTimerDialog(pm);
                     else showAutoDeleteDialog(pm);
@@ -192,7 +200,7 @@ public class ChatThemeController {
         final int[] sel = {checked};
         com.callx.app.utils.AlertDialogStyler.showRounded(
             new AlertDialog.Builder(delegate.getActivity())
-                .setTitle("⏳ Disappearing Messages")
+                .setTitle("Disappearing Messages")
                 .setSingleChoiceItems(labels, checked, (d, w) -> sel[0] = w)
                 .setPositiveButton("Set", (d, w) -> {
                     pm.setDisappearingMs(values[sel[0]]);
@@ -219,7 +227,7 @@ public class ChatThemeController {
         final int[] sel = {checked};
         com.callx.app.utils.AlertDialogStyler.showRounded(
             new AlertDialog.Builder(delegate.getActivity())
-                .setTitle("⏱ Message Timer")
+                .setTitle("Message Timer")
                 .setSingleChoiceItems(labels, checked, (d, w) -> sel[0] = w)
                 .setPositiveButton("Set", (d, w) -> {
                     pm.setMsgTimerMs(values[sel[0]]);
@@ -245,7 +253,7 @@ public class ChatThemeController {
         final int[] sel = {checked};
         com.callx.app.utils.AlertDialogStyler.showRounded(
             new AlertDialog.Builder(delegate.getActivity())
-                .setTitle("🗑 Auto-Delete Old Messages")
+                .setTitle("Auto-Delete Old Messages")
                 .setSingleChoiceItems(labels, checked, (d, w) -> sel[0] = w)
                 .setPositiveButton("Set", (d, w) -> {
                     pm.setAutoDeleteDays(values[sel[0]]);

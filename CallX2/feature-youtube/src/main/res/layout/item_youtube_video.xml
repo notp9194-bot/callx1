@@ -26,7 +26,11 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|start"
             android:layout_margin="8dp"
-            android:text="📥"
+            android:foreground="@drawable/ic_media_edit_download"
+        android:foregroundGravity="center"
+        android:foregroundTint="?android:attr/textColorPrimary"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
             android:textSize="14sp"
             android:visibility="gone"/>
 

@@ -391,7 +391,9 @@
                             <TextView
                                 android:layout_width="64dp"
                                 android:layout_height="64dp"
-                                android:text="🖼️"
+                                android:foreground="@drawable/ic_gallery"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
                                 android:textSize="40sp"
                                 android:gravity="center"/>
 
@@ -467,7 +469,10 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="💡 Tap = caption  •  Long-press = reorder / remove  •  ★ = set cover"
+                            android:text="Tap = caption  •  Long-press = reorder / remove  •  ★ = set cover"
+        android:drawableStart="@drawable/ic_info"
+        android:drawableTint="@color/text_secondary"
+        android:drawablePadding="6dp"
                             android:textColor="@color/text_secondary"
                             android:textSize="11sp"
                             android:gravity="center"
@@ -506,7 +511,10 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="⏱ Duration per photo"
+                                android:text="Duration per photo"
+        android:drawableStart="@drawable/ic_timer"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp"
                                 android:textColor="@color/text_primary"
                                 android:textSize="13sp"
                                 android:fontFamily="sans-serif-medium"/>
@@ -598,7 +606,10 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="✨ Transition style"
+                                android:text="Transition style"
+        android:drawableStart="@drawable/ic_star_outline"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp"
                                 android:textColor="@color/text_primary"
                                 android:textSize="13sp"
                                 android:fontFamily="sans-serif-medium"/>
@@ -676,7 +687,10 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="🎨 Photo filter"
+                                android:text="Photo filter"
+        android:drawableStart="@drawable/ic_wp_palette"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp"
                                 android:textColor="@color/text_primary"
                                 android:textSize="13sp"
                                 android:fontFamily="sans-serif-medium"/>
@@ -768,7 +782,10 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="🔄  Auto-loop slideshow"
+                                android:text="Auto-loop slideshow"
+        android:drawableStart="@drawable/ic_preview_loop"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp"
                                 android:textColor="@color/text_primary"
                                 android:textSize="13sp"/>
 

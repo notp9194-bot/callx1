@@ -91,7 +91,10 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="❤️  Likes" android:textColor="@color/text_primary" android:textSize="14sp"/>
+                        android:text="Likes"
+        android:drawableStart="@drawable/ic_heart"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="14sp"/>
                     <TextView android:id="@+id/tv_da_likes" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_primary" android:textSize="14sp" android:fontFamily="sans-serif-medium"/>
                 </LinearLayout>
@@ -99,7 +102,10 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="💬  Comments" android:textColor="@color/text_primary" android:textSize="14sp"/>
+                        android:text="Comments"
+        android:drawableStart="@drawable/ic_message_notification"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="14sp"/>
                     <TextView android:id="@+id/tv_da_comments" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_primary" android:textSize="14sp" android:fontFamily="sans-serif-medium"/>
                 </LinearLayout>
@@ -107,7 +113,10 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="📤  Shares" android:textColor="@color/text_primary" android:textSize="14sp"/>
+                        android:text="Shares"
+        android:drawableStart="@drawable/ic_share_reel"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="14sp"/>
                     <TextView android:id="@+id/tv_da_shares" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_primary" android:textSize="14sp" android:fontFamily="sans-serif-medium"/>
                 </LinearLayout>
@@ -115,7 +124,10 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="🔖  Saves" android:textColor="@color/text_primary" android:textSize="14sp"/>
+                        android:text="Saves"
+        android:drawableStart="@drawable/ic_bookmark"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="14sp"/>
                     <TextView android:id="@+id/tv_da_saves" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_primary" android:textSize="14sp" android:fontFamily="sans-serif-medium"/>
                 </LinearLayout>
@@ -123,7 +135,10 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="📊  Engagement Rate" android:textColor="@color/text_primary" android:textSize="14sp"/>
+                        android:text="Engagement Rate"
+        android:drawableStart="@drawable/ic_poll"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="14sp"/>
                     <TextView android:id="@+id/tv_da_engagement" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/brand_primary" android:textSize="14sp" android:fontFamily="sans-serif-medium"/>
                 </LinearLayout>
@@ -131,7 +146,10 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="52dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="⏱  Avg Watch %" android:textColor="@color/text_primary" android:textSize="14sp"/>
+                        android:text="Avg Watch %"
+        android:drawableStart="@drawable/ic_timer"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="14sp"/>
                     <TextView android:id="@+id/tv_da_avg_watch" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/brand_accent" android:textSize="14sp" android:fontFamily="sans-serif-medium"/>
                 </LinearLayout>
@@ -201,14 +219,20 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="🏠  Home Feed" android:textColor="@color/text_primary" android:textSize="13sp"/>
+                        android:text="Home Feed"
+        android:drawableStart="@drawable/ic_home"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="13sp"/>
                     <TextView android:id="@+id/tv_da_source_home" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_secondary" android:textSize="13sp"/>
                 </LinearLayout>
                 <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="👤  Profile" android:textColor="@color/text_primary" android:textSize="13sp"/>
+                        android:text="Profile"
+        android:drawableStart="@drawable/ic_person"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="13sp"/>
                     <TextView android:id="@+id/tv_da_source_profile" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_secondary" android:textSize="13sp"/>
                 </LinearLayout>
@@ -222,14 +246,20 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="🎵  Sound" android:textColor="@color/text_primary" android:textSize="13sp"/>
+                        android:text="Sound"
+        android:drawableStart="@drawable/ic_music_note"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="13sp"/>
                     <TextView android:id="@+id/tv_da_source_sound" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_secondary" android:textSize="13sp"/>
                 </LinearLayout>
                 <LinearLayout android:layout_width="match_parent" android:layout_height="44dp"
                     android:orientation="horizontal" android:gravity="center_vertical">
                     <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                        android:text="🔍  Explore" android:textColor="@color/text_primary" android:textSize="13sp"/>
+                        android:text="Explore"
+        android:drawableStart="@drawable/ic_search"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp" android:textColor="@color/text_primary" android:textSize="13sp"/>
                     <TextView android:id="@+id/tv_da_source_explore" android:layout_width="wrap_content" android:layout_height="wrap_content"
                         android:text="—" android:textColor="@color/text_secondary" android:textSize="13sp"/>
                 </LinearLayout>

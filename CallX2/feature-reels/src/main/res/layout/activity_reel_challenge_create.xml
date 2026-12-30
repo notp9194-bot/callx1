@@ -98,7 +98,10 @@
                     android:layout_height="48dp" android:layout_weight="1" android:text="Preview"
                     android:backgroundTint="#333333" android:textColor="#FFFFFF" android:layout_marginEnd="8dp"/>
                 <Button android:id="@+id/btn_challenge_submit" android:layout_width="0dp"
-                    android:layout_height="48dp" android:layout_weight="2" android:text="🚀 Launch Challenge"
+                    android:layout_height="48dp" android:layout_weight="2" android:text="Launch Challenge"
+        android:drawableStart="@drawable/ic_send"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp"
                     android:backgroundTint="#FF3B5C" android:textColor="#FFFFFF"/>
             </LinearLayout>
 

@@ -110,68 +110,101 @@
 
                     <!-- Stats rows -->
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="👁  Total Views" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Total Views"
+        android:drawableStart="@drawable/ic_eye"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_views_count" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium" android:textColor="?attr/colorPrimary"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="❤️  Likes" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Likes"
+        android:drawableStart="@drawable/ic_heart"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_likes_count" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="💬  Comments" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Comments"
+        android:drawableStart="@drawable/ic_message_notification"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_comments_count" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📤  Shares" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Shares"
+        android:drawableStart="@drawable/ic_share_reel"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_shares_count" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="🔖  Saves" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Saves"
+        android:drawableStart="@drawable/ic_bookmark"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_saves_count" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <!-- ADDED: Reposts count row -->
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="🔁  Reposts" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Reposts"
+        android:drawableStart="@drawable/ic_repost"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_reposts_count" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium" android:textColor="#4CAF50"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="⏱  Est. Watch Time" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Est. Watch Time"
+        android:drawableStart="@drawable/ic_timer"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_watch_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📊  Engagement Rate" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Engagement Rate"
+        android:drawableStart="@drawable/ic_poll"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_engagement_rate" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="16sp" android:fontFamily="sans-serif-medium" android:textColor="@color/brand_accent"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="👥  Audience" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Audience"
+        android:drawableStart="@drawable/ic_group"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_audience_type" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="14sp"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📅  Posted" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Posted"
+        android:drawableStart="@drawable/ic_event"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_posted_at" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="12sp" android:textColor="?attr/colorOnSurfaceVariant"/>
                     </LinearLayout>
                     <View android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/divider"/>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:orientation="horizontal" android:gravity="center_vertical">
-                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="🕐  Age" android:textSize="14sp"/>
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Age"
+        android:drawableStart="@drawable/ic_schedule"
+        android:drawableTint="#FFFFFFFF"
+        android:drawablePadding="6dp" android:textSize="14sp"/>
                         <TextView android:id="@+id/tv_reel_age" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="—" android:textSize="14sp"/>
                     </LinearLayout>
                 </LinearLayout>

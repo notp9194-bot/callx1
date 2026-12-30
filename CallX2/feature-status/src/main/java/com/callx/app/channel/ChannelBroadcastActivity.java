@@ -152,15 +152,15 @@ public class ChannelBroadcastActivity extends AppCompatActivity {
         if (tvPreviewBadge != null) {
             switch (priority) {
                 case "urgent":
-                    tvPreviewBadge.setText("🚨 URGENT");
+                    com.callx.app.chat.ui.MenuScroll.label(tvPreviewBadge, "URGENT", com.callx.app.chat.R.drawable.ic_info);
                     tvPreviewBadge.setBackgroundColor(0xFFFF3B30);
                     break;
                 case "important":
-                    tvPreviewBadge.setText("⚠️ IMPORTANT");
+                    com.callx.app.chat.ui.MenuScroll.label(tvPreviewBadge, "IMPORTANT", com.callx.app.chat.R.drawable.ic_info);
                     tvPreviewBadge.setBackgroundColor(0xFFFF9500);
                     break;
                 default:
-                    tvPreviewBadge.setText("📢 Broadcast");
+                    com.callx.app.chat.ui.MenuScroll.label(tvPreviewBadge, "Broadcast", com.callx.app.chat.R.drawable.ic_message_notification);
                     tvPreviewBadge.setBackgroundColor(0xFF25D366);
             }
         }
@@ -179,7 +179,7 @@ public class ChannelBroadcastActivity extends AppCompatActivity {
                     Toast.makeText(this, "Choose a future time.", Toast.LENGTH_SHORT).show();
                     scheduledTime = null; return;
                 }
-                if (tvScheduleLabel    != null) tvScheduleLabel.setText("📅 " + formatCalendar(scheduledTime));
+                if (tvScheduleLabel    != null) com.callx.app.chat.ui.MenuScroll.label(tvScheduleLabel, formatCalendar(scheduledTime), com.callx.app.chat.R.drawable.ic_event);
                 if (layoutScheduleInfo != null) layoutScheduleInfo.setVisibility(View.VISIBLE);
                 if (btnSend != null) btnSend.setText("Schedule");
             }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), true).show(),

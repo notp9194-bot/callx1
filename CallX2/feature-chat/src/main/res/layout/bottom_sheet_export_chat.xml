@@ -35,14 +35,20 @@
     <TextView android:id="@+id/action_export_with_media"
         android:layout_width="match_parent" android:layout_height="52dp"
         android:gravity="center_vertical" android:paddingStart="20dp"
-        android:text="📎  Include media (attach files)"
+        android:text="Include media (attach files)"
+        android:drawableStart="@drawable/ic_attach"
+        android:drawableTint="@color/sheet_text_primary"
+        android:drawablePadding="6dp"
         android:textSize="15sp" android:textColor="@color/sheet_text_primary"
         android:background="?attr/selectableItemBackground"/>
 
     <TextView android:id="@+id/action_export_without_media"
         android:layout_width="match_parent" android:layout_height="52dp"
         android:gravity="center_vertical" android:paddingStart="20dp"
-        android:text="📄  Without media (text only)"
+        android:text="Without media (text only)"
+        android:drawableStart="@drawable/ic_file"
+        android:drawableTint="@color/sheet_text_primary"
+        android:drawablePadding="6dp"
         android:textSize="15sp" android:textColor="@color/sheet_text_primary"
         android:background="?attr/selectableItemBackground"/>
 
@@ -53,7 +59,10 @@
     <TextView android:id="@+id/action_export_cancel"
         android:layout_width="match_parent" android:layout_height="52dp"
         android:gravity="center_vertical" android:paddingStart="20dp"
-        android:text="✕  Cancel"
+        android:text="Cancel"
+        android:drawableStart="@drawable/ic_close"
+        android:drawableTint="@color/sheet_text_secondary"
+        android:drawablePadding="6dp"
         android:textSize="15sp" android:textColor="@color/sheet_text_secondary"
         android:background="?attr/selectableItemBackground"/>
 

@@ -12,7 +12,10 @@
                   android:src="@drawable/ic_arrow_back" android:background="?attr/selectableItemBackgroundBorderless"
                   android:tint="#FFFFFF"/>
               <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
-                  android:text="🏆 Create Duet Challenge" android:textColor="#FFFFFF"
+                  android:text="Create Duet Challenge"
+        android:drawableStart="@drawable/ic_star_outline"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp" android:textColor="#FFFFFF"
                   android:textSize="17sp" android:textStyle="bold" android:layout_marginStart="8dp"/>
           </LinearLayout>
 
@@ -64,7 +67,10 @@
               android:layout_gravity="center" android:visibility="gone"/>
           <Button android:id="@+id/btn_create_challenge"
               android:layout_width="match_parent" android:layout_height="52dp"
-              android:layout_marginTop="24dp" android:text="🚀 Launch Challenge"
+              android:layout_marginTop="24dp" android:text="Launch Challenge"
+        android:drawableStart="@drawable/ic_send"
+        android:drawableTint="#000000"
+        android:drawablePadding="6dp"
               android:textColor="#000000" android:backgroundTint="#FFD700"
               android:textSize="16sp" android:textStyle="bold"/>
       </LinearLayout>

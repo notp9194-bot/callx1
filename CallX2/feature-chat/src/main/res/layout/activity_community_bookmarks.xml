@@ -46,7 +46,11 @@
             android:visibility="gone">
 
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="📌" android:textSize="48sp"/>
+                android:foreground="@drawable/ic_bookmark"
+        android:foregroundGravity="center"
+        android:foregroundTint="?android:attr/textColorPrimary"
+        android:minWidth="24dp"
+        android:minHeight="24dp" android:textSize="48sp"/>
 
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"

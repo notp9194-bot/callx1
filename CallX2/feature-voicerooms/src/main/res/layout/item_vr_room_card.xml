@@ -21,7 +21,11 @@
             android:layout_gravity="end|center_vertical"
             android:layout_marginEnd="18dp"
             android:alpha="0.18"
-            android:text="🎙"
+            android:foreground="@drawable/ic_mic"
+        android:foregroundGravity="center"
+        android:foregroundTint="?android:attr/textColorPrimary"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
             android:textSize="76sp"/>
 
         <LinearLayout

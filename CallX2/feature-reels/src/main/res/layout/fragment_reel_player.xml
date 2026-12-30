@@ -97,7 +97,9 @@
         android:layout_width="88dp"
         android:layout_height="88dp"
         android:layout_gravity="center"
-        android:text="⏸"
+        android:foreground="@drawable/ic_pause"
+        android:foregroundGravity="center"
+        android:foregroundTint="#EEFFFFFF"
         android:textSize="30sp"
         android:textColor="#EEFFFFFF"
         android:gravity="center"
@@ -1038,7 +1040,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|end"
-                android:text="&#x2764;&#xFE0F;"
+                android:foreground="@drawable/ic_heart"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
                 android:textSize="14sp"
                 android:elevation="4dp"
                 android:visibility="gone"/>
@@ -1072,7 +1078,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|end"
-                android:text="&#x2764;&#xFE0F;"
+                android:foreground="@drawable/ic_heart"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
                 android:textSize="14sp"
                 android:elevation="4dp"
                 android:visibility="gone"/>
@@ -1106,7 +1116,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|end"
-                android:text="&#x2764;&#xFE0F;"
+                android:foreground="@drawable/ic_heart"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
                 android:textSize="14sp"
                 android:elevation="4dp"
                 android:visibility="gone"/>
@@ -1206,7 +1220,9 @@
         android:visibility="gone">
 
         <TextView android:id="@+id/react_fire"  android:layout_width="40dp" android:layout_height="40dp" android:text="🔥" android:textSize="22sp" android:gravity="center"/>
-        <TextView android:id="@+id/react_heart" android:layout_width="40dp" android:layout_height="40dp" android:text="❤️" android:textSize="22sp" android:gravity="center"/>
+        <TextView android:id="@+id/react_heart" android:layout_width="40dp" android:layout_height="40dp" android:foreground="@drawable/ic_heart"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF" android:textSize="22sp" android:gravity="center"/>
         <TextView android:id="@+id/react_wow"   android:layout_width="40dp" android:layout_height="40dp" android:text="😮" android:textSize="22sp" android:gravity="center"/>
         <TextView android:id="@+id/react_laugh" android:layout_width="40dp" android:layout_height="40dp" android:text="😂" android:textSize="22sp" android:gravity="center"/>
         <TextView android:id="@+id/react_sad"   android:layout_width="40dp" android:layout_height="40dp" android:text="😢" android:textSize="22sp" android:gravity="center"/>
@@ -1237,7 +1253,11 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="&#x1F501;"
+            android:foreground="@drawable/ic_repost"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
             android:textSize="14sp"
             android:layout_marginEnd="8dp"/>
 
@@ -1305,7 +1325,11 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="&#x1F501;"
+            android:foreground="@drawable/ic_repost"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
             android:textSize="13sp"
             android:layout_marginEnd="4dp"/>
 
@@ -1342,7 +1366,11 @@
           <TextView
               android:layout_width="wrap_content"
               android:layout_height="wrap_content"
-              android:text="🎬"
+              android:foreground="@drawable/ic_video"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
               android:textSize="14sp"
               android:layout_marginEnd="5dp"/>
 

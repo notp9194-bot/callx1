@@ -43,7 +43,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:text="🎵 Waveform Preview"
+            android:text="Waveform Preview"
+        android:drawableStart="@drawable/ic_music_note"
+        android:drawableTint="#444444"
+        android:drawablePadding="6dp"
             android:textColor="#444444"
             android:textSize="13sp"/>
     </FrameLayout>

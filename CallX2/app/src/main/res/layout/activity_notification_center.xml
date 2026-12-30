@@ -27,7 +27,10 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="🔔 Notification Center"
+            android:text="Notification Center"
+        android:drawableStart="@drawable/ic_notifications"
+        android:drawableTint="?android:attr/textColorPrimary"
+        android:drawablePadding="6dp"
             android:textSize="17sp"
             android:fontFamily="sans-serif-medium"
             android:paddingStart="8dp"/>

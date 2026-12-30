@@ -26,7 +26,10 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="⏱ Scheduled"
+            android:text="Scheduled"
+        android:drawableStart="@drawable/ic_timer"
+        android:drawableTint="?android:attr/colorAccent"
+        android:drawablePadding="6dp"
             android:textColor="?android:attr/colorAccent"
             android:textSize="11sp"
             android:textStyle="bold"/>

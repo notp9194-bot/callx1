@@ -323,7 +323,7 @@ public class ChatSecurityBottomSheet extends BottomSheetDialogFragment {
             final int[] sel = {checkedIdx};
             com.callx.app.utils.AlertDialogStyler.showRounded(
                 new AlertDialog.Builder(requireContext())
-                .setTitle("⏳ Disappearing Messages")
+                .setTitle("Disappearing Messages")
                 .setSingleChoiceItems(labels, checkedIdx, (d, which) -> sel[0] = which)
                 .setPositiveButton("Set", (d, w) -> {
                     secMgr.setAutoDeleteMessagesMs(values[sel[0]]);

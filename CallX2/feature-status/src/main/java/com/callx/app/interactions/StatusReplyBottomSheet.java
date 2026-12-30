@@ -119,7 +119,6 @@ public class StatusReplyBottomSheet {
             preview.addView(thumb);
         } else {
             TextView typeIcon = new TextView(ctx);
-            typeIcon.setText("text".equals(item.type) ? "💬" : "link".equals(item.type) ? "🔗" : "video".equals(item.type) ? "🎬" : "📷");
             typeIcon.setTextSize(26);
             int sz = dp(ctx, 52);
             typeIcon.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
@@ -129,6 +128,11 @@ public class StatusReplyBottomSheet {
             tbg.setCornerRadius(dp(ctx, 8));
             tbg.setColor(themeColor(ctx, android.R.attr.textColorPrimary, Color.BLACK) & 0x00FFFFFF | 0x1F000000);
             typeIcon.setBackground(tbg);
+            typeIcon.setTextColor(themeColor(ctx, android.R.attr.textColorPrimary, Color.BLACK));
+            typeIcon.setMinWidth(Math.round(44 * typeIcon.getResources().getDisplayMetrics().density));
+            typeIcon.setMinHeight(typeIcon.getMinWidth());
+            com.callx.app.chat.ui.MenuScroll.center(typeIcon, "text".equals(item.type) ? com.callx.app.chat.R.drawable.ic_message_notification : "link".equals(item.type) ? com.callx.app.chat.R.drawable.ic_attach
+                    : "video".equals(item.type) ? com.callx.app.chat.R.drawable.ic_video : com.callx.app.chat.R.drawable.ic_camera);
             preview.addView(typeIcon);
         }
         // Preview text
@@ -161,7 +165,7 @@ public class StatusReplyBottomSheet {
         root.addView(preview);
         // Privacy cue — makes it obvious this is NOT a private message
         TextView tvPrivacy = new TextView(ctx);
-        tvPrivacy.setText("\uD83C\uDF10 Everyone who views this status can see this comment"); // 🌐
+        com.callx.app.chat.ui.MenuScroll.label(tvPrivacy, "Everyone who views this status can see this comment", com.callx.app.chat.R.drawable.ic_info); // 🌐
         tvPrivacy.setTextSize(12);
         tvPrivacy.setTextColor(Color.parseColor("#B26A00"));
         LinearLayout.LayoutParams privLp = new LinearLayout.LayoutParams(
@@ -664,7 +668,7 @@ public class StatusReplyBottomSheet {
         root.addView(tvTo);
 
         TextView tvQuestion = new TextView(ctx);
-        tvQuestion.setText("\uD83D\uDCAC " + prompt); // 💬
+        com.callx.app.chat.ui.MenuScroll.label(tvQuestion, prompt, com.callx.app.chat.R.drawable.ic_message_notification); // 💬
         tvQuestion.setTextSize(15);
         tvQuestion.setTextColor(themeColor(ctx, android.R.attr.textColorPrimary, Color.parseColor("#212121")));
         tvQuestion.setMaxLines(3);

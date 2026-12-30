@@ -5,7 +5,10 @@
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:orientation="horizontal" android:gravity="center_vertical">
         <TextView android:id="@+id/tv_pin_badge" android:layout_width="wrap_content"
-            android:layout_height="18dp" android:text="📌 Pinned" android:textColor="#FF3B5C"
+            android:layout_height="18dp" android:text="Pinned"
+        android:drawableStart="@drawable/ic_bookmark"
+        android:drawableTint="#FF3B5C"
+        android:drawablePadding="6dp" android:textColor="#FF3B5C"
             android:textSize="11sp" android:paddingHorizontal="8dp"
             android:background="#33FF3B5C" android:gravity="center"
             android:layout_marginEnd="8dp" android:visibility="gone"/>

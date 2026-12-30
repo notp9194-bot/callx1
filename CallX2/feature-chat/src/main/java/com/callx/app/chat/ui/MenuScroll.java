@@ -58,6 +58,26 @@ public final class MenuScroll extends ScrollView {
         row.setCompoundDrawablePadding(Math.round(14 * d));
     }
 
+    /** A vector in the middle of a view that used to show an emoji; the view type stays the same. */
+    public static void center(TextView v, int icon) {
+        Drawable i = v.getContext().getDrawable(icon).mutate();
+        i.setTintList(ColorStateList.valueOf(v.getCurrentTextColor()));
+        v.setText("");
+        v.setForeground(i);
+        v.setForegroundGravity(android.view.Gravity.CENTER);
+    }
+
+    /** Text with a small vector in front, sized to the text. */
+    public static void label(TextView v, CharSequence text, int icon) {
+        v.setText(text);
+        Drawable i = v.getContext().getDrawable(icon).mutate();
+        i.setTintList(ColorStateList.valueOf(v.getCurrentTextColor()));
+        int size = Math.round(v.getTextSize() * 1.15f);
+        i.setBounds(0, 0, size, size);
+        v.setCompoundDrawablesRelative(i, null, null, null);
+        v.setCompoundDrawablePadding(size / 3);
+    }
+
     public static void slide(View v, boolean forward) {
         float d = v.getResources().getDisplayMetrics().density;
         v.setTranslationX((forward ? 40 : -40) * d);

@@ -4461,7 +4461,7 @@ import com.callx.app.utils.AlertDialogStyler;
       }
       // FIX: was findViewWithTag("tv_location_tag") → null, now binding.tvLocationTag
       private void showLocationTag(String location) {
-          binding.tvLocationTag.setText("\uD83D\uDCCD " + location);
+          com.callx.app.chat.ui.MenuScroll.label(binding.tvLocationTag, location, com.callx.app.chat.R.drawable.ic_location_pin);
           binding.tvLocationTag.setVisibility(View.VISIBLE);
       }
       // ── Progress ──────────────────────────────────────────────────────────

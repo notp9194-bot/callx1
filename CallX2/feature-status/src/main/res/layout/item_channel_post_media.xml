@@ -39,7 +39,10 @@
             android:id="@+id/tv_post_pinned_badge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="📌 Pinned"
+            android:text="Pinned"
+        android:drawableStart="@drawable/ic_bookmark"
+        android:drawableTint="#25D366"
+        android:drawablePadding="6dp"
             android:textSize="11sp"
             android:textColor="#25D366"
             android:visibility="gone"/>

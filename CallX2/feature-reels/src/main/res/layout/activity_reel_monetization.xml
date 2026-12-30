@@ -159,7 +159,10 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="🚀  Your Creator Journey"
+                                android:text="Your Creator Journey"
+        android:drawableStart="@drawable/ic_send"
+        android:drawableTint="#23213A"
+        android:drawablePadding="6dp"
                                 android:textColor="#23213A"
                                 android:textSize="15sp"
                                 android:textStyle="bold"/>
@@ -261,11 +264,17 @@
                         android:textColor="#515C70" android:textSize="13sp" android:lineSpacingExtra="5dp"/>
                     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        android:text="✅  No Hidden Rules\n✅  No Confusion\n✅  Full Transparency"
+                        android:text="No Hidden Rules\n✅  No Confusion\n✅  Full Transparency"
+        android:drawableStart="@drawable/ic_media_edit_check"
+        android:drawableTint="#2D394C"
+        android:drawablePadding="6dp"
                         android:textColor="#2D394C" android:textSize="13sp" android:lineSpacingExtra="9dp"/>
                     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:layout_marginTop="15dp"
-                        android:text="🚀  Here's how you can start monetizing your account ↓"
+                        android:text="Here's how you can start monetizing your account ↓"
+        android:drawableStart="@drawable/ic_send"
+        android:drawableTint="#2E7DAD"
+        android:drawablePadding="6dp"
                         android:textColor="#2E7DAD" android:textSize="12sp" android:textStyle="bold"
                         android:background="#CBEAFF" android:padding="13dp"/>
                 </LinearLayout>

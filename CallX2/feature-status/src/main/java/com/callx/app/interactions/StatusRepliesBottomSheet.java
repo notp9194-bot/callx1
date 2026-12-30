@@ -564,9 +564,11 @@ public class StatusRepliesBottomSheet {
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(0, dp(ctx, 32), 0, dp(ctx, 32));
         TextView icon = new TextView(ctx);
-        icon.setText("💬"); // 💬
         icon.setTextSize(32);
         icon.setGravity(Gravity.CENTER);
+        icon.setMinWidth(Math.round(44 * icon.getResources().getDisplayMetrics().density));
+        icon.setMinHeight(icon.getMinWidth());
+        com.callx.app.chat.ui.MenuScroll.center(icon, com.callx.app.chat.R.drawable.ic_message_notification);
         box.addView(icon);
         TextView title = new TextView(ctx);
         title.setText("No comments yet");

@@ -4345,7 +4345,7 @@ public class NewStatusActivity extends AppCompatActivity {
     private void updateExpiryLabel() {
         View btn = binding.getRoot().findViewWithTag("btn_expiry");
         if (btn instanceof Button)
-            ((Button) btn).setText("⏱ " + StatusCustomExpiryHelper.labelFor(selectedExpiryHours));
+            com.callx.app.chat.ui.MenuScroll.label(((Button) btn), StatusCustomExpiryHelper.labelFor(selectedExpiryHours), com.callx.app.chat.R.drawable.ic_timer);
     }
     // ── Close friends toggle (NEW) ────────────────────────────────────────
     private void setupCloseFriendsToggle() {

@@ -28,7 +28,9 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:gravity="center"
-            android:text="✕"
+            android:foreground="@drawable/ic_close"
+        android:foregroundGravity="center"
+        android:foregroundTint="@color/text_primary"
             android:textColor="@color/text_primary"
             android:textSize="18sp"
             android:background="?attr/selectableItemBackgroundBorderless"/>

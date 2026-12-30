@@ -255,7 +255,10 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="🔔 Set Reminder"
+                        android:text="Set Reminder"
+        android:drawableStart="@drawable/ic_notifications"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp"
                         android:textSize="14sp"
                         android:textColor="@color/text_primary"
                         android:textStyle="bold"/>

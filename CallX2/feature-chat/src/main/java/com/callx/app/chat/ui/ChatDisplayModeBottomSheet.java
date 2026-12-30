@@ -141,7 +141,7 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         hp2.setMargins(dp(20), 0, dp(20), dp(4));
         header.setLayoutParams(hp2);
-        header.setText("🖥️  Chat Display Mode");
+        header.setText("Chat Display Mode");
         header.setTextSize(17f);
         header.setTextColor(colPrimary);
         header.setTypeface(sMediumBold);
@@ -166,11 +166,11 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
         optionsContainer.setLayoutParams(ocLp);
 
         addOption(ctx, optionsContainer,
-                ChatDisplayModePrefs.MODE_IMMERSIVE, "\uD83D\uDCF1",
+                ChatDisplayModePrefs.MODE_IMMERSIVE, com.callx.app.chat.R.drawable.ic_input_expand,
                 "Immersive (Full Screen)",
                 "Status bar and navigation bar stay hidden — same as now");
         addOption(ctx, optionsContainer,
-                ChatDisplayModePrefs.MODE_NORMAL, "\uD83D\uDDA5\uFE0F",
+                ChatDisplayModePrefs.MODE_NORMAL, com.callx.app.chat.R.drawable.ic_input_collapse,
                 "Normal",
                 "Status bar and navigation bar stay visible in chat");
 
@@ -194,7 +194,7 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
         }
     }
 
-    private void addOption(Context ctx, LinearLayout container, String mode, String emoji,
+    private void addOption(Context ctx, LinearLayout container, String mode, int emoji,
                             String title, String subtitle) {
         boolean selected = mode.equals(currentMode);
 
@@ -225,11 +225,12 @@ public class ChatDisplayModeBottomSheet extends BottomSheetDialogFragment {
 
         TextView icon = new TextView(ctx);
         FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+                dp(24), dp(24));
         iconParams.gravity = Gravity.CENTER;
         icon.setLayoutParams(iconParams);
-        icon.setText(emoji);
         icon.setTextSize(20f);
+        icon.setTextColor(0xFFFFFFFF);
+        MenuScroll.center(icon, emoji);
         badge.addView(icon);
 
         // Text column

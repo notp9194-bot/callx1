@@ -108,7 +108,7 @@ public class ChannelScheduledPostsActivity extends AppCompatActivity {
             if (p.scheduledAt > 0) {
                 String fmt = new SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault())
                     .format(new Date(p.scheduledAt));
-                h.tvScheduledAt.setText("📅 " + fmt);
+                com.callx.app.chat.ui.MenuScroll.label(h.tvScheduledAt, fmt, com.callx.app.chat.R.drawable.ic_event);
                 long remaining = p.scheduledAt - System.currentTimeMillis();
                 if (remaining > 0) {
                     h.tvTimeRemaining.setText(formatRemaining(remaining));

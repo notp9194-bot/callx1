@@ -178,19 +178,19 @@ public class ChannelReplyActivity extends AppCompatActivity {
         if (postText != null && !postText.isEmpty()) {
             tvPostPreview.setText(postText);
         } else if ("image".equals(postType)) {
-            tvPostPreview.setText("📷 Photo");
+            com.callx.app.chat.ui.MenuScroll.label(tvPostPreview, "Photo", com.callx.app.chat.R.drawable.ic_camera);
         } else if ("video".equals(postType)) {
-            tvPostPreview.setText("🎬 Video");
+            com.callx.app.chat.ui.MenuScroll.label(tvPostPreview, "Video", com.callx.app.chat.R.drawable.ic_video);
         } else if ("audio".equals(postType)) {
-            tvPostPreview.setText("🎵 Voice note");
+            com.callx.app.chat.ui.MenuScroll.label(tvPostPreview, "Voice note", com.callx.app.chat.R.drawable.ic_music_note);
         } else if ("poll".equals(postType)) {
-            tvPostPreview.setText("📊 Poll");
+            com.callx.app.chat.ui.MenuScroll.label(tvPostPreview, "Poll", com.callx.app.chat.R.drawable.ic_poll);
         } else if ("document".equals(postType)) {
-            tvPostPreview.setText("📄 Document");
+            com.callx.app.chat.ui.MenuScroll.label(tvPostPreview, "Document", com.callx.app.chat.R.drawable.ic_file);
         } else if ("broadcast".equals(postType)) {
-            tvPostPreview.setText("📢 Broadcast");
+            com.callx.app.chat.ui.MenuScroll.label(tvPostPreview, "Broadcast", com.callx.app.chat.R.drawable.ic_message_notification);
         } else if ("event".equals(postType)) {
-            tvPostPreview.setText("📅 Event");
+            com.callx.app.chat.ui.MenuScroll.label(tvPostPreview, "Event", com.callx.app.chat.R.drawable.ic_event);
         }
     }
 

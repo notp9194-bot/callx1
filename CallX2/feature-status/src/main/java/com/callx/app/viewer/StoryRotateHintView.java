@@ -59,9 +59,12 @@ public final class StoryRotateHintView {
         pill.setAlpha(0f);
 
         TextView icon = new TextView(ctx);
-        icon.setText("\uD83D\uDCF1"); // 📱
         icon.setTextSize(20);
         icon.setPadding(0, 0, dp(ctx, 10), 0);
+        icon.setTextColor(0xFFFFFFFF);
+        icon.setMinWidth(Math.round(44 * icon.getResources().getDisplayMetrics().density));
+        icon.setMinHeight(icon.getMinWidth());
+        com.callx.app.chat.ui.MenuScroll.center(icon, com.callx.app.chat.R.drawable.ic_input_expand);
         pill.addView(icon);
 
         TextView label = new TextView(ctx);

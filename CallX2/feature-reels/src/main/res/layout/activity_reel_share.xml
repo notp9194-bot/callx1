@@ -165,7 +165,9 @@
             <TextView
                 android:layout_width="24dp"
                 android:layout_height="24dp"
-                android:text="🔁"
+                android:foreground="@drawable/ic_repost"
+        android:foregroundGravity="center"
+        android:foregroundTint="#FFFFFFFF"
                 android:textSize="18sp"
                 android:gravity="center"/>
             <LinearLayout

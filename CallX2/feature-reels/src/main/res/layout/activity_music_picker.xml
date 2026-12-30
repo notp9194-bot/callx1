@@ -15,7 +15,10 @@
         android:id="@+id/btn_no_music"
         android:layout_width="match_parent"
         android:layout_height="52dp"
-        android:text="🚫  No Music (Original Audio)"
+        android:text="No Music (Original Audio)"
+        android:drawableStart="@drawable/ic_block"
+        android:drawableTint="?attr/colorOnSurface"
+        android:drawablePadding="6dp"
         android:textSize="15sp"
         android:textColor="?attr/colorOnSurface"
         android:gravity="center_vertical"
@@ -184,7 +187,11 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="🎵"
+            android:foreground="@drawable/ic_music_note"
+        android:foregroundGravity="center"
+        android:foregroundTint="?android:attr/textColorPrimary"
+        android:minWidth="24dp"
+        android:minHeight="24dp"
             android:textSize="48sp"/>
 
         <TextView

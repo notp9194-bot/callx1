@@ -269,9 +269,10 @@ public class CreateHighlightActivity extends AppCompatActivity {
         String[] pickedRingColor = { null };
         String[] pickedRingMode  = { null };
         TextView ringColorRow = new TextView(this);
-        ringColorRow.setText("\uD83C\uDFA8  Ring color: Default");
+        ringColorRow.setText("Ring color: Default");
         ringColorRow.setTextSize(13);
         ringColorRow.setTextColor(Color.parseColor("#6200EE"));
+        com.callx.app.chat.ui.MenuScroll.label(ringColorRow, ringColorRow.getText(), com.callx.app.chat.R.drawable.ic_wp_palette);
         ringColorRow.setPadding(0, dp(10), 0, dp(10));
         ringColorRow.setOnClickListener(v ->
             HighlightRingColorPickerBottomSheet.show(this, pickedRingColor[0], pickedRingMode[0],
@@ -279,8 +280,8 @@ public class CreateHighlightActivity extends AppCompatActivity {
                         pickedRingColor[0] = colorHex;
                         pickedRingMode[0]  = mode;
                         ringColorRow.setText(colorHex == null
-                                ? "\uD83C\uDFA8  Ring color: Default"
-                                : "\uD83C\uDFA8  Ring color: " + colorHex
+                                ? "Ring color: Default"
+                                : "Ring color: " + colorHex
                                     + (com.callx.app.utils.HighlightRingDrawable.MODE_DOMINANT.equals(mode) ? " (dominant)" : " (solid)"));
                     }));
         root.addView(ringColorRow);

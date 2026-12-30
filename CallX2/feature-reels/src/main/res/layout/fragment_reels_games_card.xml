@@ -180,7 +180,10 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="▶  PLAY"
+                        android:text="PLAY"
+        android:drawableStart="@drawable/ic_play"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp"
                         android:textColor="#FFFFFF"
                         android:textSize="12sp"
                         android:textStyle="bold"
@@ -278,7 +281,10 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="▶  PLAY"
+                        android:text="PLAY"
+        android:drawableStart="@drawable/ic_play"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp"
                         android:textColor="#FFFFFF"
                         android:textSize="12sp"
                         android:textStyle="bold"
@@ -387,7 +393,10 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="🔔  Notify Me"
+                        android:text="Notify Me"
+        android:drawableStart="@drawable/ic_notifications"
+        android:drawableTint="#8888AA"
+        android:drawablePadding="6dp"
                         android:textColor="#8888AA"
                         android:textSize="11sp"
                         android:textStyle="bold"/>
@@ -484,7 +493,10 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="🔔  Notify Me"
+                        android:text="Notify Me"
+        android:drawableStart="@drawable/ic_notifications"
+        android:drawableTint="#8888AA"
+        android:drawablePadding="6dp"
                         android:textColor="#8888AA"
                         android:textSize="11sp"
                         android:textStyle="bold"/>

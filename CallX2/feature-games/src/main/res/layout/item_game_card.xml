@@ -72,7 +72,10 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="▶ Play"
+            android:text="Play"
+        android:drawableStart="@drawable/ic_play"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp"
             android:textColor="#FFFFFF"
             android:textSize="12sp"
             android:textStyle="bold"/>

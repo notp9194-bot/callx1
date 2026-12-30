@@ -59,16 +59,28 @@
                 android:orientation="vertical" android:background="#1A1A1A" android:padding="16dp">
 
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="✅  Bacche kya dekh rahe hain monitor karo"
+                    android:text="Bacche kya dekh rahe hain monitor karo"
+        android:drawableStart="@drawable/ic_media_edit_check"
+        android:drawableTint="#DDDDDD"
+        android:drawablePadding="6dp"
                     android:textColor="#DDDDDD" android:textSize="14sp" android:layout_marginBottom="10dp"/>
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="✅  Screen time limits set karo"
+                    android:text="Screen time limits set karo"
+        android:drawableStart="@drawable/ic_media_edit_check"
+        android:drawableTint="#DDDDDD"
+        android:drawablePadding="6dp"
                     android:textColor="#DDDDDD" android:textSize="14sp" android:layout_marginBottom="10dp"/>
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="✅  Restricted Mode enable karo"
+                    android:text="Restricted Mode enable karo"
+        android:drawableStart="@drawable/ic_media_edit_check"
+        android:drawableTint="#DDDDDD"
+        android:drawablePadding="6dp"
                     android:textColor="#DDDDDD" android:textSize="14sp" android:layout_marginBottom="10dp"/>
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="✅  YouTube Kids pe switch karo"
+                    android:text="YouTube Kids pe switch karo"
+        android:drawableStart="@drawable/ic_media_edit_check"
+        android:drawableTint="#DDDDDD"
+        android:drawablePadding="6dp"
                     android:textColor="#DDDDDD" android:textSize="14sp"/>
             </LinearLayout>
 

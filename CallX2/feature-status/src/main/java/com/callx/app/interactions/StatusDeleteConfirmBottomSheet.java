@@ -32,10 +32,12 @@ public class StatusDeleteConfirmBottomSheet {
         root.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         // Warning icon
         TextView warnIcon = new TextView(ctx);
-        warnIcon.setText("🗑️");
         warnIcon.setTextSize(40);
         warnIcon.setGravity(android.view.Gravity.CENTER);
         warnIcon.setPadding(0, 0, 0, dp(ctx, 12));
+        warnIcon.setMinWidth(Math.round(44 * warnIcon.getResources().getDisplayMetrics().density));
+        warnIcon.setMinHeight(warnIcon.getMinWidth());
+        com.callx.app.chat.ui.MenuScroll.center(warnIcon, com.callx.app.chat.R.drawable.ic_delete);
         root.addView(warnIcon);
         // Title
         TextView title = new TextView(ctx);

@@ -24,7 +24,10 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="⏱ Continue Watching"
+            android:text="Continue Watching"
+        android:drawableStart="@drawable/ic_timer"
+        android:drawableTint="@color/text_primary"
+        android:drawablePadding="6dp"
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:fontFamily="sans-serif-medium"/>

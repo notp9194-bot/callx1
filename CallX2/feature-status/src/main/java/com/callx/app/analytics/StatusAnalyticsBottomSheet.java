@@ -42,7 +42,7 @@ public class StatusAnalyticsBottomSheet {
         root.addView(cardRow);
         // Expiry row
         TextView expiry = new TextView(ctx);
-        expiry.setText("⏳ " + item.getExpiryLabel());
+        com.callx.app.chat.ui.MenuScroll.label(expiry, item.getExpiryLabel(), com.callx.app.chat.R.drawable.ic_timer);
         expiry.setTextSize(14);
         expiry.setTextColor(Color.parseColor("#888888"));
         expiry.setPadding(0, 0, 0, dp(ctx, 16));

@@ -101,7 +101,10 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:text="📝 Text"
+            android:text="Text"
+        android:drawableStart="@drawable/ic_edit"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp"
             android:textColor="#FFFFFF"
             style="?android:attr/borderlessButtonStyle"/>
         <Button
@@ -109,7 +112,10 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:text="🎨 BG"
+            android:text="BG"
+        android:drawableStart="@drawable/ic_wp_palette"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp"
             android:textColor="#FFFFFF"
             style="?android:attr/borderlessButtonStyle"/>
         <Button
@@ -117,7 +123,10 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:text="✏️ Caption"
+            android:text="Caption"
+        android:drawableStart="@drawable/ic_edit"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="6dp"
             android:textColor="#FFFFFF"
             style="?android:attr/borderlessButtonStyle"/>
     </LinearLayout>
