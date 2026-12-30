@@ -1,0 +1,9 @@
+<resources>
+<color name="bk_bg">#0E0C15</color>
+<color name="bk_card">#191624</color>
+<color name="bk_ink">#F4F2FA</color>
+<color name="bk_sub">#A39DB8</color>
+<color name="bk_line">#2C2839</color>
+<color name="bk_tint">#2A2147</color>
+<color name="bk_accent">#5B14D9</color>
+</resources>

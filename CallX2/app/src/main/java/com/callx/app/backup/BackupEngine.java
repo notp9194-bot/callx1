@@ -46,9 +46,20 @@ public final class BackupEngine {
         Set<String> media = new LinkedHashSet<>();
     }
 
-    static AuthorizationRequest authRequest() {
-        return AuthorizationRequest.builder().setRequestedScopes(Collections.singletonList(
-                new Scope("https://www.googleapis.com/auth/drive.appdata"))).build();
+    static AuthorizationRequest authRequest(Context c) {
+        AuthorizationRequest.Builder b = AuthorizationRequest.builder().setRequestedScopes(Collections.singletonList(
+                new Scope("https://www.googleapis.com/auth/drive.appdata")));
+        String account = settings(c).getString("account", "");
+        if (!account.isEmpty()) b.setAccount(new android.accounts.Account(account, "com.google"));
+        return b.build();
+    }
+
+    /** Called when the Google account changes. The password key is kept. */
+    static synchronized void forgetDrive(Context c, String email) throws Exception {
+        Manifest.clear(c);
+        c.getSharedPreferences("backup_sessions", Context.MODE_PRIVATE).edit().clear().apply();
+        prefs(c).edit().putString("email", email).remove("last").remove("count").remove("chats").remove("used")
+                .remove("chatBytes").remove("mediaBytes").remove("mediaState").remove("error").apply();
     }
 
     static String uid() {
@@ -119,12 +130,14 @@ public final class BackupEngine {
         Manifest old = Manifest.load(c);
         Set<String> urls = new LinkedHashSet<>();
         List<String> changed = new ArrayList<>();
+        Set<String> chatIds = new HashSet<>();
         final int total = dao.countMessagesForBackup();
         String after = "";
         while (true) {
             List<MessageEntity> page = dao.getTextMessagesForBackup(after, 500);
             for (MessageEntity m : page) {
                 if (skip(m)) continue;
+                if (m.chatId != null) chatIds.add(m.chatId);
                 String hash = rowHash(c, m);
                 now.rows.put(m.id, hash);
                 collectUrls(m, urls);
@@ -212,7 +225,7 @@ public final class BackupEngine {
                 temp.delete();
             }
         }
-        prefs(c).edit().putInt("count", now.rows.size()).apply();
+        prefs(c).edit().putInt("count", now.rows.size()).putInt("chats", chatIds.size()).apply();
         // messages are safe at this point; media files follow
         boolean withMedia = settings(c).getBoolean("media", false);
         List<String> onPhone = new ArrayList<>();
@@ -301,7 +314,7 @@ public final class BackupEngine {
         c.getSharedPreferences("backup_sessions", Context.MODE_PRIVATE).edit().clear().apply();
         prefs(c).edit().remove("key").remove("salt").remove("last").remove("count").remove("used")
                 .remove("chatBytes").remove("mediaBytes").remove("mediaState")
-                .remove("error").apply();
+                .remove("error").remove("chats").apply();
         return ids.size();
     }
 

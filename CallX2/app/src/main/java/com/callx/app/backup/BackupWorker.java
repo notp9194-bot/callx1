@@ -78,7 +78,7 @@ public class BackupWorker extends Worker {
             String token = null;
             try {
                 AuthorizationResult auth = Tasks.await(Identity.getAuthorizationClient(c)
-                        .authorize(BackupEngine.authRequest()), 30, TimeUnit.SECONDS);
+                        .authorize(BackupEngine.authRequest(c)), 30, TimeUnit.SECONDS);
                 if (!auth.hasResolution()) token = auth.getAccessToken();
             } catch (Exception e) {
                 if (!restoring) throw e;   // messages can be restored without Drive
@@ -158,7 +158,7 @@ public class BackupWorker extends Worker {
                     || !BackupEngine.uid().equals(p.getString("muid", ""))) return Result.success();
             foreground(c, "Media files wapas aa rahi hain", 0, 0);
             AuthorizationResult auth = Tasks.await(Identity.getAuthorizationClient(c)
-                    .authorize(BackupEngine.authRequest()), 30, TimeUnit.SECONDS);
+                    .authorize(BackupEngine.authRequest(c)), 30, TimeUnit.SECONDS);
             if (auth.hasResolution() || auth.getAccessToken() == null) {
                 notifyResult(c, "Media ruk gayi", "Google permission chahiye. Dobara Restore dabao.");
                 return Result.success();

@@ -160,6 +160,14 @@ final class DriveStore {
         }
     }
 
+    /** Account storage: "limit" (absent when unlimited) and "usage", in bytes. */
+    JSONObject quota() throws Exception {
+        try (Response res = run(new Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/about?fields=storageQuota"))) {
+            return new JSONObject(res.body().string()).getJSONObject("storageQuota");
+        }
+    }
+
     String accountEmail() {
         try (Response res = run(new Request.Builder()
                 .url("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)"))) {

@@ -4,6 +4,8 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
 import android.widget.*;
+import androidx.appcompat.widget.SwitchCompat;
+import com.callx.app.R;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -30,13 +32,18 @@ public class CloudBackupActivity extends AppCompatActivity {
     private interface Task { void run(String token) throws Exception; }
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private TextView status;
-    private Button backupButton, restoreButton;
+    private BackupScreen ui;
+    private TextView status, backupButton, lastBackup, details, account, storage;
+    private ImageView badgeIcon;
+    private SwitchCompat auto, media;
+    private final TextView[] segments = new TextView[4];
+    private static final int[] DAYS = {1, 7, 30, 0};
+    private boolean working, binding;
+    private volatile boolean hasKeyCached;
+    private org.json.JSONObject chosen;   // picked in Backup History; null = newest
     private Task pending;
     private boolean replaceOld;
     private ProgressBar progress;
-    private TextView lastBackup;
-    private Button forgotButton, passwordButton, deleteButton;
     private static final String NOW = "cloud_backup_now";
 
     private final ActivityResultLauncher<IntentSenderRequest> consent = registerForActivityResult(
@@ -50,47 +57,12 @@ public class CloudBackupActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (FirebaseAuth.getInstance().getCurrentUser() == null) { finish(); return; }
-        setTitle("Chat backup");
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(24 * getResources().getDisplayMetrics().density);
-        root.setPadding(pad, pad * 2, pad, pad);
-        root.setFitsSystemWindows(true);
-        TextView info = new TextView(this);
-        info.setText("Messages aur media ki keys aapke password se encrypt hokar aapke Google Drive me save hote hain. "
-                + "Media files server se dobara download hoti hain, ya neeche option on karke Drive par bhi rakho.\n\nPassword bhool gaye to backup nahi khulega.");
-        status = new TextView(this);
-        status.setPadding(0, pad, 0, pad);
-        backupButton = new Button(this);
-        backupButton.setText("Backup now");
-        backupButton.setOnClickListener(v -> {
-            if (!replaceOld && hasKey()) authorize(token -> enqueue(BackupWorker.BACKUP));
-            else askPassword(true);
-        });
-        restoreButton = new Button(this);
-        restoreButton.setText("Restore");
-        restoreButton.setOnClickListener(v -> askPassword(false));
-        forgotButton = new Button(this);
-        forgotButton.setText("Password bhool gaye?");
-        forgotButton.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Naya backup banayein?")
-                .setMessage("Recovery key likhi ho to Cancel karke Restore me wahi dalo. Nahi to is phone ke messages "
-                        + "ka naya backup naye password se banega.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Naya banao", (d, w) -> { replaceOld = true; askPassword(true); })
-                .show());
-        progress = new ProgressBar(this);
-        progress.setVisibility(android.view.View.GONE);
-        lastBackup = new TextView(this);
-        root.addView(info); root.addView(header("Backup")); root.addView(lastBackup); root.addView(progress); root.addView(status);
-        Button copyLog = new Button(this);
-        copyLog.setText("Copy log");
-        copyLog.setOnClickListener(v -> copyReport());
-        root.addView(backupButton); root.addView(restoreButton); root.addView(copyLog);
-        addSettings(root);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        setContentView(scroll);
+        build();
+        setContentView(ui.root);
+        getWindow().setStatusBarColor(ui.bg);
+        boolean night = (getResources().getConfiguration().uiMode & 0x30) == 0x20;
+        new androidx.core.view.WindowInsetsControllerCompat(getWindow(), ui.root).setAppearanceLightStatusBars(!night);
+        showSettings();
         showLastBackup();
         if (android.os.Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -99,6 +71,245 @@ public class CloudBackupActivity extends AppCompatActivity {
         WorkManager.getInstance(this).getWorkInfosForUniqueWorkLiveData(NOW).observe(this, list -> {
             if (list != null && !list.isEmpty()) showWork(list.get(0));
         });
+    }
+
+    @Override protected void onDestroy() {
+        io.shutdown();   // queued work still finishes
+        super.onDestroy();
+    }
+
+    private void build() {
+        ui = new BackupScreen(this);
+        ui.header(this::finish, () -> ui.sheet("Backup Help",
+                "1. Back Up Now dabao aur password banao.\n2. Recovery key likh kar rakho.\n"
+                + "3. Naye phone par isi account se Restore Chats dabao.", new String[]{"OK"}, new Runnable[]{() -> {}}));
+        ui.hero();
+
+        LinearLayout top = ui.card();
+        top.setPadding(ui.dp(12), ui.dp(14), ui.dp(12), ui.dp(14));
+        LinearLayout first = ui.line();
+        badgeIcon = ui.icon(R.drawable.ic_media_edit_check, android.graphics.Color.WHITE, 40, 8, null);
+        first.addView(badgeIcon);
+        LinearLayout words = ui.column();
+        words.setPadding(ui.dp(12), 0, ui.dp(8), 0);
+        lastBackup = ui.text("\u2026", 15, ui.ink, true);
+        details = ui.text("", 12, ui.sub, false);
+        words.addView(ui.text("Last Backup", 13, ui.sub, false));
+        words.addView(lastBackup); words.addView(details);
+        first.addView(words, BackupScreen.grow());
+        backupButton = ui.text("Back Up Now", 14, android.graphics.Color.WHITE, true);
+        backupButton.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), ui.dp(13));
+        ui.press(backupButton, ui.round(ui.accent, 26), 26, () -> idle(this::backupNow));
+        first.addView(backupButton);
+        top.addView(first);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setProgressTintList(android.content.res.ColorStateList.valueOf(ui.accent));
+        progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ui.accent));
+        progress.setVisibility(android.view.View.GONE);
+        top.addView(progress, new LinearLayout.LayoutParams(-1, -2));
+        status = ui.text("", 13, ui.sub, false);
+        status.setVisibility(android.view.View.GONE);
+        top.addView(status);
+
+        ui.section("AUTO BACKUP");
+        LinearLayout schedule = ui.card();
+        auto = ui.toggle();
+        ui.row(schedule, R.drawable.ic_calendar, ui.accent, "Auto Backup", null,
+                "Back up your chats automatically", auto, () -> auto.toggle());
+        auto.setOnCheckedChangeListener((v, on) -> {
+            if (!binding) setDays(on ? BackupEngine.settings(this).getInt("lastDays", 1) : 0);
+        });
+        LinearLayout bar = ui.line();
+        bar.setBackground(ui.round(ui.tint, 22));
+        String[] names = {"Daily", "Weekly", "Monthly", "Off"};
+        for (int i = 0; i < 4; i++) {
+            final int days = DAYS[i];
+            segments[i] = ui.text(names[i], 14, ui.ink, true);
+            segments[i].setGravity(android.view.Gravity.CENTER);
+            segments[i].setPadding(0, ui.dp(10), 0, ui.dp(10));
+            segments[i].setOnClickListener(v -> setDays(days));
+            bar.addView(segments[i], BackupScreen.grow());
+        }
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(ui.dp(14), 0, ui.dp(14), ui.dp(12));
+        schedule.addView(bar, p);
+
+        LinearLayout options = ui.card();
+        media = ui.toggle();
+        ui.row(options, R.drawable.ic_gallery, ui.accent, "Include Media", null, "Photos, videos and files",
+                media, () -> media.toggle());
+        media.setOnCheckedChangeListener((v, on) -> { if (!binding) saveSettings("media", on); });
+        ui.row(options, R.drawable.ic_google, 0, "Backup to Google Drive", null,
+                "Store your backup in Google Drive", null, this::driveSheet);
+        account = ui.row(options, R.drawable.ic_person, ui.accent, "Google Account", null, "Tap to choose",
+                null, () -> idle(this::chooseAccount));
+        SwitchCompat lock = ui.toggle();
+        lock.setChecked(true);
+        lock.setClickable(false);
+        lock.setFocusable(false);
+        ui.row(options, R.drawable.ic_lock, ui.accent, "Backup Encryption", "Beta", "End-to-end encrypted backup",
+                lock, this::securitySheet);
+
+        ui.section("ADVANCED SETTINGS");
+        LinearLayout more = ui.card();
+        ui.row(more, R.drawable.ic_history, ui.accent, "Backup History", null, "View previous backups",
+                null, () -> idle(() -> authorize(this::history)));
+        ui.row(more, R.drawable.ic_media_edit_download, ui.accent, "Restore Chats", null,
+                "Get messages back from Drive", null, () -> idle(() -> { chosen = null; askPassword(false); }));
+        storage = ui.row(more, R.drawable.ic_backup_storage, ui.accent, "Manage Storage", null, "Tap to check",
+                null, () -> idle(() -> authorize(this::showStorage)));
+        ui.row(more, R.drawable.ic_preview_loop, ui.accent, "Reset Backup", null,
+                "Clear current backup and start fresh", null, () -> idle(this::confirmReset));
+
+        ui.row(ui.card(), R.drawable.ic_info, ui.accent, "About Backup", null,
+                "Your chats are backed up to Google Drive and can be restored when you reinstall the app.",
+                null, () -> ui.sheet("About Backup",
+                        "Messages aapke password se encrypt hokar Google Drive ke app folder me save hote hain. "
+                        + "Password aur recovery key dono kho gaye to backup nahi khulega.",
+                        new String[]{"Copy log"}, new Runnable[]{this::copyReport}));
+    }
+
+    private void idle(Runnable run) {
+        if (working) android.widget.Toast.makeText(this, "Abhi kaam chal raha hai",
+                android.widget.Toast.LENGTH_SHORT).show();
+        else run.run();
+    }
+
+    private void backupNow() {
+        if (!replaceOld && hasKeyCached) authorize(token -> enqueue(BackupWorker.BACKUP));
+        else askPassword(true);
+    }
+
+    private void driveSheet() {
+        boolean wifi = BackupEngine.settings(this).getBoolean("wifi", true);
+        ui.sheet("Google Drive", wifi ? "Auto backup sirf Wi-Fi par chalta hai."
+                        : "Auto backup Wi-Fi ya mobile data par chalta hai.",
+                new String[]{wifi ? "Mobile data bhi allow karo" : "Sirf Wi-Fi par chalao", "Back Up Now"},
+                new Runnable[]{() -> saveSettings("wifi", !wifi), () -> idle(this::backupNow)});
+    }
+
+    private void securitySheet() {
+        ui.sheet("Backup Encryption", "Backup hamesha encrypted rehta hai, ise band nahi kiya ja sakta.",
+                new String[]{"Password badlo", "Recovery key dekho", "Fingerprint se restore on karo",
+                        "Password bhool gaye?"},
+                new Runnable[]{() -> idle(() -> askPassword(true)), this::showRecoveryKey,
+                        () -> idle(this::fingerprint), () -> idle(this::forgot)});
+    }
+
+    private void fingerprint() {
+        Passkey.create(this, new Passkey.Done() {
+            @Override public void ok(String secret) {
+                try {
+                    BackupEngine.prefs(CloudBackupActivity.this).edit().putString("pksecret", secret).apply();
+                    done("Fingerprint on ho gaya. Ab ek baar Back Up Now dabao.");
+                } catch (Exception e) { done("Nahi ho paya: " + e.getMessage()); }
+            }
+            @Override public void fail(String why) { done(why); }
+        });
+    }
+
+    private void forgot() {
+        new AlertDialog.Builder(this)
+                .setTitle("Naya backup banayein?")
+                .setMessage("Recovery key likhi ho to Cancel karke Restore me wahi dalo. Nahi to is phone ke messages "
+                        + "ka naya backup naye password se banega.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Naya banao", (d, w) -> { replaceOld = true; askPassword(true); })
+                .show();
+    }
+
+    private void confirmReset() {
+        new AlertDialog.Builder(this)
+                .setTitle("Reset backup?")
+                .setMessage("Messages aur media ki saari copies Drive se hat jayengi aur auto backup ruk jayega. "
+                        + "Ye wapas nahi hoga. Phone ke chats safe rahenge.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Reset", (d, w) -> authorize(this::deleteBackup))
+                .show();
+    }
+
+    private final ActivityResultLauncher<Intent> picker = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() != RESULT_OK || result.getData() == null) return;
+                String name = result.getData().getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME);
+                if (name != null) switchAccount(name);
+            });
+
+    private void chooseAccount() {
+        picker.launch(android.accounts.AccountManager.newChooseAccountIntent(
+                null, null, new String[]{"com.google"}, null, null, null, null));
+    }
+
+    /** What is known about the old account's files does not apply to the new one. */
+    private void switchAccount(String name) {
+        if (name.equals(BackupEngine.settings(this).getString("account", ""))) return;
+        BackupEngine.settings(this).edit().putString("account", name).remove("free").apply();
+        io.execute(() -> safely(() -> {
+            WorkManager.getInstance(this).cancelUniqueWork(NOW).getResult().get();
+            BackupEngine.forgetDrive(this, name);
+            runOnUiThread(() -> authorize(token -> done("Account badal gaya. Back Up Now dabao.")));
+        }));
+    }
+
+    private void history(String token) throws Exception {
+        DriveStore drive = new DriveStore(token);
+        if (chosen != null) { restoreFile(drive, chosen, password); return; }
+        JSONArray files = drive.list(BackupEngine.fileName());
+        if (files.length() == 0) { done("Is Google account me koi backup nahi mila"); return; }
+        java.text.SimpleDateFormat utc = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.ROOT);
+        utc.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        String[] items = new String[files.length()];
+        Runnable[] runs = new Runnable[files.length()];
+        for (int i = 0; i < files.length(); i++) {
+            org.json.JSONObject f = files.getJSONObject(i);
+            items[i] = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+                    .format(utc.parse(f.getString("createdTime"))) + "  \u2022  " + size(f.optLong("size"));
+            runs[i] = () -> idle(() -> { chosen = f; askPassword(false); });
+        }
+        done("");
+        runOnUiThread(() -> {
+            if (!isFinishing()) ui.sheet("Backup History", "Restore karne ke liye backup chuno.", items, runs);
+        });
+    }
+
+    private String size(long bytes) { return android.text.format.Formatter.formatShortFileSize(this, bytes); }
+
+    /** Reads the Drive quota and keeps the free space for the row. */
+    private String readQuota(String token) throws Exception {
+        org.json.JSONObject q = new DriveStore(token).quota();
+        long limit = q.optLong("limit"), used = q.optLong("usage");
+        String free = limit == 0 ? "Unlimited" : size(Math.max(0, limit - used));
+        BackupEngine.settings(this).edit().putString("free", free).apply();
+        return free;
+    }
+
+    private void showStorage(String token) throws Exception {
+        String free = readQuota(token);
+        long mine = BackupEngine.prefs(this).getLong("used", 0);
+        done("");
+        runOnUiThread(() -> {
+            if (!isFinishing()) ui.sheet("Manage Storage", "Chat backup: " + size(mine) + "\nDrive me khali: " + free,
+                    new String[]{media.isChecked() ? "Media backup band karo" : "Media bhi backup karo", "Reset Backup"},
+                    new Runnable[]{() -> media.toggle(), () -> idle(this::confirmReset)});
+        });
+    }
+
+    private void setDays(int days) {
+        if (days != 0) BackupEngine.settings(this).edit().putInt("lastDays", days).apply();
+        saveSettings("days", days);
+    }
+
+    private void showSettings() {
+        int days = BackupEngine.settings(this).getInt("days", 1);
+        binding = true;
+        auto.setChecked(days != 0);
+        media.setChecked(BackupEngine.settings(this).getBoolean("media", false));
+        binding = false;
+        for (int i = 0; i < 4; i++) {
+            boolean on = DAYS[i] == days;
+            segments[i].setBackground(on ? ui.round(ui.accent, 22) : null);
+            segments[i].setTextColor(on ? android.graphics.Color.WHITE : ui.ink);
+        }
     }
 
     private void copyReport() {
@@ -115,77 +326,15 @@ public class CloudBackupActivity extends AppCompatActivity {
         android.widget.Toast.makeText(this, "Log copy ho gaya", android.widget.Toast.LENGTH_SHORT).show();
     }
 
-    private TextView header(String title) {
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextSize(18);
-        t.setTypeface(null, android.graphics.Typeface.BOLD);
-        t.setPadding(0, Math.round(24 * getResources().getDisplayMetrics().density), 0, 0);
-        return t;
-    }
-
-    private void addSettings(LinearLayout root) {
-        TextView label = new TextView(this);
-        label.setText("Pehle backup ya restore ke baad chalta hai");
-        RadioGroup how = new RadioGroup(this);
-        final int[] days = {1, 7, 0};
-        final String[] names = {"Roz", "Har hafte", "Band"};
-        int current = BackupEngine.settings(this).getInt("days", 1);
-        for (int i = 0; i < days.length; i++) {
-            RadioButton r = new RadioButton(this);
-            r.setId(android.view.View.generateViewId());
-            r.setText(names[i]);
-            r.setTag(days[i]);
-            how.addView(r);
-            if (days[i] == current) how.check(r.getId());
-        }
-        how.setOnCheckedChangeListener((g, id) -> saveSettings("days", (Integer) g.findViewById(id).getTag()));
-        CheckBox wifi = new CheckBox(this);
-        wifi.setText("Sirf Wi-Fi par");
-        wifi.setChecked(BackupEngine.settings(this).getBoolean("wifi", true));
-        wifi.setOnCheckedChangeListener((v, on) -> saveSettings("wifi", on));
-        CheckBox media = new CheckBox(this);
-        media.setText("Media files bhi Drive par (zyada jagah aur data lagega)");
-        media.setChecked(BackupEngine.settings(this).getBoolean("media", false));
-        media.setOnCheckedChangeListener((v, on) -> saveSettings("media", on));
-        passwordButton = new Button(this);
-        passwordButton.setText("Backup password badlo");
-        passwordButton.setOnClickListener(v -> askPassword(true));
-        deleteButton = new Button(this);
-        deleteButton.setText("Drive se backup delete karo");
-        deleteButton.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Backup delete karein?")
-                .setMessage("Messages aur media ki saari copies Drive se hat jayengi aur auto backup ruk jayega. "
-                        + "Ye wapas nahi hoga.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Delete karo", (d, w) -> authorize(this::deleteBackup))
-                .show());
-        Button showKey = new Button(this);
-        showKey.setText("Recovery key dekho");
-        showKey.setOnClickListener(v -> showRecoveryKey());
-        root.addView(header("Auto backup")); root.addView(label); root.addView(how); root.addView(wifi); root.addView(media);
-        Button finger = new Button(this);
-        finger.setText("Fingerprint se restore on karo");
-        finger.setOnClickListener(v -> Passkey.create(this, new Passkey.Done() {
-            @Override public void ok(String secret) {
-                try {
-                    BackupEngine.prefs(CloudBackupActivity.this).edit().putString("pksecret", secret).apply();
-                    done("Fingerprint on ho gaya. Ab ek baar Backup now dabao.");
-                } catch (Exception e) { done("Nahi ho paya: " + e.getMessage()); }
-            }
-            @Override public void fail(String why) { done(why); }
-        }));
-        root.addView(header("Recovery")); root.addView(finger); root.addView(passwordButton); root.addView(showKey); root.addView(forgotButton); root.addView(deleteButton);
-    }
-
     private void saveSettings(String name, Object value) {
         android.content.SharedPreferences.Editor e = BackupEngine.settings(this).edit();
         if (value instanceof Boolean) e.putBoolean(name, (Boolean) value);
         else e.putInt(name, (Integer) value);
         e.apply();
-        try {
+        showSettings();
+        io.execute(() -> safely(() -> {
             if (BackupEngine.prefs(this).contains("key")) BackupEngine.schedule(this, true);
-        } catch (Exception ex) { done("Setting lag nahi payi: " + ex.getMessage()); }
+        }));
     }
 
     private void offerRefresh(String msg) {
@@ -228,18 +377,34 @@ public class CloudBackupActivity extends AppCompatActivity {
                 .show();
     }
 
+    /** Encrypted preferences are slow to open (Keystore), so they are not read on the UI thread here. */
     private void showLastBackup() {
-        try {
-            long last = BackupEngine.prefs(this).getLong("last", 0);
-            lastBackup.setText(last == 0 ? "Is phone se abhi tak backup nahi hua"
-                    : "Last backup: " + DateFormat.getDateTimeInstance().format(new Date(last))
-                    + "\nAccount: " + BackupEngine.prefs(this).getString("email", "")
-                    + "\n" + BackupEngine.prefs(this).getInt("count", 0) + " messages\n"
-                    + "Drive par " + android.text.format.Formatter.formatShortFileSize(this,
-                            BackupEngine.prefs(this).getLong("used", 0)));
-            String error = BackupEngine.prefs(this).getString("error", null);
-            if (error != null) lastBackup.append("\n⚠ Aakhri koshish: " + error);
-        } catch (Exception ignored) {}
+        if (io.isShutdown()) return;
+        io.execute(() -> {
+            try {
+                android.content.SharedPreferences p = BackupEngine.prefs(this);
+                long last = p.getLong("last", 0), used = p.getLong("used", 0);
+                int chats = p.getInt("chats", 0), count = p.getInt("count", 0);
+                String email = p.getString("email", ""), error = p.getString("error", null);
+                hasKeyCached = hasKey();
+                String picked = BackupEngine.settings(this).getString("account", "");
+                String free = BackupEngine.settings(this).getString("free", null);
+                runOnUiThread(() -> {
+                    boolean ok = last != 0 && error == null;
+                    badgeIcon.setImageResource(ok ? R.drawable.ic_media_edit_check : R.drawable.ic_info);
+                    badgeIcon.setImageTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE));
+                    badgeIcon.setBackground(ui.round(ok ? 0xFF22B14C : 0xFFF59E0B, 20));
+                    lastBackup.setText(last == 0 ? "No backup yet"
+                            : android.text.format.DateUtils.isToday(last)
+                            ? "Today, " + android.text.format.DateFormat.getTimeFormat(this).format(new Date(last))
+                            : DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(last)));
+                    details.setText(error != null ? error : last == 0 ? "Tap Back Up Now"
+                            : "Size: " + size(used) + " \u2022 " + (chats > 0 ? "Chats: " + chats : "Messages: " + count));
+                    account.setText(!email.isEmpty() ? email : !picked.isEmpty() ? picked : "Tap to choose");
+                    storage.setText(size(used) + " used" + (free == null ? "" : " \u2022 " + free + " available"));
+                });
+            } catch (Exception ignored) {}
+        });
     }
 
     private void askPassword(boolean forBackup) {
@@ -318,6 +483,8 @@ public class CloudBackupActivity extends AppCompatActivity {
             Data p = info.getProgress();
             String what = p.getString("what");
             int done = p.getInt("done", 0), total = p.getInt("total", 0);
+            progress.setIndeterminate(total <= 0);
+            if (total > 0) progress.setProgress(Math.min(100, (int) (done * 100L / total)));
             busy(info.getState() != WorkInfo.State.RUNNING ? "Network ka intezaar hai…"
                     : what == null ? "Shuru ho raha hai…"
                     : what + (total > 0 ? " " + Math.min(100, done * 100 / total) + "%" : "…")
@@ -330,6 +497,7 @@ public class CloudBackupActivity extends AppCompatActivity {
         if (msg == null) { done(""); return; }
         done(msg);
         if (info.getState() != WorkInfo.State.SUCCEEDED) return;
+        refreshQuota();
         if (!out.getBoolean("restored", false)) {
             if (!BackupEngine.settings(this).getBoolean("keyShown", false)) {
                 BackupEngine.settings(this).edit().putBoolean("keyShown", true).apply();
@@ -348,6 +516,18 @@ public class CloudBackupActivity extends AppCompatActivity {
                     })
                     .show();
         }
+    }
+
+    /** Silent: only when Google permission is already granted. */
+    private void refreshQuota() {
+        Identity.getAuthorizationClient(this).authorize(BackupEngine.authRequest(this))
+                .addOnSuccessListener(this, r -> {
+                    if (r.hasResolution() || r.getAccessToken() == null || io.isShutdown()) return;
+                    io.execute(() -> {
+                        try { readQuota(r.getAccessToken()); showLastBackup(); }
+                        catch (Exception ignored) {}   // only for display
+                    });
+                });
     }
 
     private void restore(String token, String password) throws Exception {
@@ -434,8 +614,9 @@ public class CloudBackupActivity extends AppCompatActivity {
 
     private void authorize(Task task) {
         pending = task;
+        progress.setIndeterminate(true);
         busy("Google se jud rahe hain…");
-        Identity.getAuthorizationClient(this).authorize(BackupEngine.authRequest())
+        Identity.getAuthorizationClient(this).authorize(BackupEngine.authRequest(this))
                 .addOnSuccessListener(this, (AuthorizationResult r) -> {
                     if (r.hasResolution()) {
                         consent.launch(new IntentSenderRequest.Builder(
@@ -460,14 +641,12 @@ public class CloudBackupActivity extends AppCompatActivity {
 
     private void show(String msg, boolean enabled) {
         runOnUiThread(() -> {
+            working = !enabled;
             status.setText(msg);
+            status.setVisibility(msg.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
             progress.setVisibility(enabled ? android.view.View.GONE : android.view.View.VISIBLE);
-            forgotButton.setEnabled(enabled);
-            showLastBackup();
-            passwordButton.setEnabled(enabled);
-            deleteButton.setEnabled(enabled);
-            backupButton.setEnabled(enabled);
-            restoreButton.setEnabled(enabled);
+            backupButton.setAlpha(enabled ? 1f : 0.5f);
+            if (enabled) showLastBackup();   // not on every progress tick
         });
     }
 }
