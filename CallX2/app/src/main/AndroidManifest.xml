@@ -144,6 +144,7 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden|uiMode"
             android:theme="@style/Theme.CallX.Splash"
             android:layout="@xml/layout">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
             <!-- FASTEST-OPEN FIX: MainActivity is now the app's single
                  LAUNCHER entry point (WhatsApp/Instagram-style — the home
                  screen IS the app; login is only a detour, not the front
@@ -423,13 +424,17 @@
 
         <!-- ── END COMMUNITY SYSTEM v31 ─────────────────────────────────── -->
 
-        <activity android:name=".activities.ContactsActivity" android:exported="true"
-            android:windowSoftInputMode="adjustResize">
-            <!-- Handle share intents from other apps (e.g. Instagram reel share) -->
+        <activity android:name=".activities.ContactsActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+
+        <!-- System share sheet: text, photo, video, audio, any file; one or many. -->
+        <activity android:name=".activities.ShareReceiverActivity" android:exported="true"
+            android:label="CallX" android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
                 <category android:name="android.intent.category.DEFAULT"/>
-                <data android:mimeType="text/plain"/>
+                <data android:mimeType="*/*"/>
             </intent-filter>
         </activity>
         <activity android:name=".activities.AllContactsActivity" android:exported="false"

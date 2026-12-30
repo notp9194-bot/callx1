@@ -43,7 +43,11 @@ public final class OutboxAudioE2E {
     public static final class Prepared {
         public final File encFile;
         public final String keyEnc;
-        Prepared(File encFile, String keyEnc) { this.encFile = encFile; this.keyEnc = keyEnc; }
+        /** Un-wrapped envelope: lets one ciphertext upload be re-wrapped for another chat partner. */
+        public final String envelopeJson;
+        Prepared(File encFile, String keyEnc, String envelopeJson) {
+            this.encFile = encFile; this.keyEnc = keyEnc; this.envelopeJson = envelopeJson;
+        }
     }
 
     /** Thrown by {@link #prepare} when the partner has no E2E session yet (caller may fall back to plaintext, like text does). */
@@ -96,7 +100,7 @@ public final class OutboxAudioE2E {
             out.delete();
             throw e;
         }
-        return new Prepared(out, keyEnc);
+        return new Prepared(out, keyEnc, envelopeJson);
     }
 
     /**

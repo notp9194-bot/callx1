@@ -168,12 +168,44 @@ public class ImageCompressor {
         return compressSync(ctx, uri, false);
     }
 
+    /** See ShareCompressCache#release. */
+    public static void releaseShared(Uri uri, boolean hd) {
+        ShareCompressCache.release(uri, "i" + hd);
+    }
+
     public static Result compressSync(Context ctx, Uri uri, boolean hd) throws IOException {
         // Attach sheet may already have compressed this exact (uri, tier) while the user was
         // still picking: hand that result out (exclusive ownership) instead of re-decoding.
         Result pre = takePrecompressed(uri, hd);
         if (pre != null) return pre;
-        return compressSyncImpl(ctx, uri, hd);
+        try {
+            return ShareCompressCache.get(uri, "i" + hd, () -> {
+                        // multi-chat URIs are tagged; the picker pre-compressed the untagged one
+                        Result early = uri.getQuery() == null ? null
+                                : takePrecompressed(uri.buildUpon().clearQuery().build(), hd);
+                        if (early != null) return early;
+                        long t0 = android.os.SystemClock.elapsedRealtime();
+                        Result r = compressSyncImpl(ctx, uri, hd);
+                        Log.i("ShareTiming", "image compress="
+                                + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
+                        return r;
+                    },
+                    new ShareCompressCache.Copier<Result>() {
+                        @Override public Result copy(Result m) throws IOException {
+                            return new Result(ShareCompressCache.copyFile(m.thumbFile),
+                                    ShareCompressCache.copyFile(m.fullFile), m.originalBytes,
+                                    m.thumbBytes, m.fullBytes, m.fullWidth, m.fullHeight);
+                        }
+                        @Override public void discard(Result m) {
+                            ShareCompressCache.deleteFile(m.thumbFile);
+                            ShareCompressCache.deleteFile(m.fullFile);
+                        }
+                    });
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException(e);
+        }
     }
 
     // ── Pre-compress (attach sheet selection) ──────────────────────────────

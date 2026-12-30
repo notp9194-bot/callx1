@@ -2778,6 +2778,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
         if (forwardAlreadyDone) {
             android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
+        } else if (com.callx.app.utils.ShareDispatch.isShare(i)) {
+            binding.getRoot().post(() -> dispatchExternalShare(i));
         } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType)) {
             binding.getRoot().post(() -> {
                 Message m = buildOutgoing();
@@ -2969,6 +2971,27 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                 handleIncomingShareText(sharedText);
             }
         }
+    }
+
+    /** Content picked in the system share sheet; see ShareReceiverActivity. */
+    private void dispatchExternalShare(Intent i) {
+        ArrayList<String> raw = i.getStringArrayListExtra(com.callx.app.utils.ShareDispatch.EXTRA_URIS);
+        if (raw != null) {
+            java.util.List<android.net.Uri> uris = new java.util.ArrayList<>();
+            for (String s : raw) uris.add(android.net.Uri.parse(s));
+            mediaController.sendShared(uris, i.getStringExtra(com.callx.app.utils.ShareDispatch.EXTRA_CAPTION));
+        } else {
+            String text = i.getStringExtra(com.callx.app.utils.ShareDispatch.EXTRA_TEXT);
+            if (text != null && (text.contains("instagram.com/reel/") || text.contains("instagram.com/reels/"))) {
+                handleIncomingShareText(text);   // rich reel card
+            } else if (text != null && !text.isEmpty()) {
+                com.callx.app.models.Message m = buildOutgoing();
+                m.type = "text";
+                m.text = text;
+                pushMessage(m, text);
+            }
+        }
+        binding.getRoot().postDelayed(() -> com.callx.app.utils.ShareDispatch.next(this), 150);
     }
 
     private static String buildChatId(String a, String b) {

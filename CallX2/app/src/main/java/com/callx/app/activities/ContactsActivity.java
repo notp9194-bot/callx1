@@ -30,6 +30,7 @@ import com.callx.app.db.entity.UserEntity;
 import com.callx.app.models.User;
 import com.callx.app.models.Group;
 import com.callx.app.utils.FirebaseUtils;
+import com.callx.app.utils.ShareDispatch;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.database.DataSnapshot;
 import com.google.firebase.database.DatabaseError;
@@ -113,6 +114,18 @@ public class ContactsActivity extends AppCompatActivity {
     private ArrayList<String> forwardCaptionsList;
     private boolean isMultiForward = false;
 
+    // External share (ShareReceiverActivity)
+    private ArrayList<String> shareUris;
+    private String shareText;
+    private EditText etShareCaption;
+    private boolean isShare = false;
+    private ArrayList<android.net.Uri> shareSources;   // non-null = files (copied in the background)
+    private boolean sendWhenReady;   // Send tapped while files were still copying
+    private boolean shareSent;
+    private final List<android.net.Uri> preVideos =
+            java.util.Collections.synchronizedList(new ArrayList<>());
+    private static final java.util.concurrent.ExecutorService SHORTCUTS = Executors.newSingleThreadExecutor();
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -158,30 +171,6 @@ public class ContactsActivity extends AppCompatActivity {
         forwardReelShareUsername   = getIntent().getStringExtra("forwardReelShareUsername");
         forwardReelShareOwnerPhoto = getIntent().getStringExtra("forwardReelShareOwnerPhoto");
 
-        // ── Handle ACTION_SEND from external apps (e.g. Instagram reel share) ──
-        if (Intent.ACTION_SEND.equals(getIntent().getAction())) {
-            String sharedText = getIntent().getStringExtra(Intent.EXTRA_TEXT);
-            if (sharedText != null && !sharedText.isEmpty()) {
-                java.util.regex.Matcher urlMatcher = java.util.regex.Pattern
-                        .compile("https?://[^\\s]+").matcher(sharedText);
-                String url = urlMatcher.find() ? urlMatcher.group() : null;
-                boolean isInstagramReel = url != null
-                        && (url.contains("instagram.com/reel/")
-                        || url.contains("instagram.com/reels/")
-                        || (url.contains("instagram.com/p/")
-                                && sharedText.toLowerCase().contains("reel")));
-                if (isInstagramReel) {
-                    forwardType  = "reel_share";
-                    forwardText  = sharedText;   // full text incl. URL; ChatActivity will parse
-                    forwardMedia = null;
-                } else {
-                    forwardType  = "text";
-                    forwardText  = sharedText;
-                    forwardMedia = null;
-                }
-            }
-        }
-
         // Multi-message forward extras
         forwardTexts      = getIntent().getStringArrayListExtra("forwardTexts");
         forwardTypes      = getIntent().getStringArrayListExtra("forwardTypes");
@@ -197,6 +186,9 @@ public class ContactsActivity extends AppCompatActivity {
         etSearch  = findViewById(R.id.et_search_contacts);
         btnSend   = findViewById(R.id.btn_send_forward);
         tvSendCount = findViewById(R.id.tv_send_count);
+
+        isShare = ShareDispatch.isShare(getIntent()) || getIntent().hasExtra(ShareDispatch.EXTRA_SOURCES);
+        if (isShare) setUpShare(savedInstanceState);
 
         rv.setLayoutManager(new LinearLayoutManager(this));
         rv.setItemAnimator(null);   // v1377: no insert/move animation cost for list (re)fills and filtering
@@ -246,7 +238,34 @@ public class ContactsActivity extends AppCompatActivity {
             if (cg != null) { groupList.addAll(cg); rebuildAllContacts(); }   // v1451: groups cached even when users are not yet
             loadFromRoom();
         }
+        if (cg == null) loadGroupsFromRoom();
         loadFromFirebase();
+    }
+
+    /** Cold start: show the locally cached groups at once; Firebase corrects the list when it answers. */
+    private void loadGroupsFromRoom() {
+        final android.content.Context app = getApplicationContext();
+        IO.execute(() -> {
+            final List<Group> local = new ArrayList<>();
+            try {
+                for (com.callx.app.db.entity.GroupEntity e
+                        : AppDatabase.getInstance(app).groupDao().getAllGroupsSync()) {
+                    Group g = new Group();
+                    g.id = e.id;
+                    g.name = e.name;
+                    g.iconUrl = e.iconUrl;
+                    local.add(g);
+                }
+            } catch (Exception ex) {
+                android.util.Log.w("ContactsActivity", "local groups failed", ex);
+            }
+            if (local.isEmpty()) return;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || sGroupCache != null || !groupList.isEmpty()) return;
+                groupList.addAll(local);
+                rebuildAllContacts();
+            });
+        });
     }
 
     // ── v1376: shared executor + process cache ──────────────────────────────
@@ -334,6 +353,8 @@ public class ContactsActivity extends AppCompatActivity {
         String key = keyOf(target);
         if (selectedUids.contains(key)) {
             selectedUids.remove(key);
+        } else if (isShare && selectedUids.size() >= ShareDispatch.MAX_TARGETS) {
+            Toast.makeText(this, "Ek baar me max " + ShareDispatch.MAX_TARGETS + " chats", Toast.LENGTH_SHORT).show();
         } else {
             selectedUids.add(key);
         }
@@ -348,14 +369,19 @@ public class ContactsActivity extends AppCompatActivity {
     private void updateSendButton() {
         int count = selectedUids.size();
         if (count == 0) {
+            sendWhenReady = false;
             btnSend.setVisibility(View.GONE);
             tvSendCount.setVisibility(View.GONE);
         } else {
             btnSend.setVisibility(View.VISIBLE);
             tvSendCount.setVisibility(View.VISIBLE);
-            btnSend.setText("Send (" + count + ")");
+            boolean preparing = shareSources != null && shareUris == null;
+            boolean waiting = preparing && sendWhenReady;
+            btnSend.setEnabled(!waiting);
+            btnSend.setText(waiting ? "Taiyaar hote hi bhej denge…" : "Send (" + count + ")");
             int msgCount = isMultiForward ? forwardTexts.size() : 1;
-            tvSendCount.setText(msgCount + " message" + (msgCount > 1 ? "s" : "") +
+            if (isShare) msgCount = shareSources != null ? shareSources.size() : 1;
+            tvSendCount.setText(msgCount + (isShare ? " item" : " message") + (msgCount > 1 ? "s" : "") +
                     " → " + count + " contact" + (count > 1 ? "s" : ""));
         }
     }
@@ -405,6 +431,11 @@ public class ContactsActivity extends AppCompatActivity {
             else if (t instanceof Group) selectedGroups.add((Group) t);
         }
 
+        if (isShare) {
+            sendShare(selectedUsers, selectedGroups);
+            return;
+        }
+
         if (isMultiForward) {
             // Multiple messages → multiple targets
             for (User u : selectedUsers)   openChatWithMultiForward(u);
@@ -423,6 +454,248 @@ public class ContactsActivity extends AppCompatActivity {
                 (targetCount > 1 ? "s" : ""),
                 Toast.LENGTH_SHORT).show();
         finish();
+    }
+
+    // ── External share ──────────────────────────────────────────────────────
+
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle out) {
+        super.onSaveInstanceState(out);
+        if (shareUris != null) out.putStringArrayList(ShareDispatch.EXTRA_URIS, shareUris);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void setUpShare(Bundle saved) {
+        shareSources = getIntent().getParcelableArrayListExtra(ShareDispatch.EXTRA_SOURCES);
+        shareUris = saved != null ? saved.getStringArrayList(ShareDispatch.EXTRA_URIS) : null;
+        shareText = getIntent().getStringExtra(ShareDispatch.EXTRA_TEXT);
+        if (getSupportActionBar() != null) getSupportActionBar().setTitle("Send to…");
+
+        String preselect = getIntent().getStringExtra(ShareDispatch.EXTRA_PRESELECT);
+        if (preselect != null) selectedUids.add(preselect);
+
+        findViewById(R.id.ll_share_bar).setVisibility(View.VISIBLE);
+        etShareCaption = findViewById(R.id.et_share_caption);
+        TextView summary = findViewById(R.id.tv_share_summary);
+        ImageView thumb = findViewById(R.id.iv_share_thumb);
+
+        if (shareSources == null) {
+            // Text / link only: the text itself is the editable message.
+            thumb.setVisibility(View.GONE);
+            summary.setText("Message");
+            etShareCaption.setText(shareText);
+            return;
+        }
+        if (shareText != null) etShareCaption.setText(shareText);
+        final android.net.Uri first = shareSources.get(0);
+        final int total = shareSources.size();
+        final android.content.Context app = getApplicationContext();
+        summary.setText(total == 1 ? "1 file" : total + " files");
+        // Sender's provider (Drive etc.) can be slow: never query it on the main thread.
+        new Thread(() -> {
+            String n = null, t = null;
+            try {
+                n = com.callx.app.utils.FileUtils.fileName(app, first);
+                t = app.getContentResolver().getType(first);
+            } catch (Exception ignored) { }
+            final String name = n != null ? n : "file";
+            final boolean visual = t != null && (t.startsWith("image/") || t.startsWith("video/"));
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                summary.setText(total == 1 ? name : name + " + " + (total - 1) + " more");
+                if (visual) Glide.with(this).load(first).centerCrop().into(thumb);
+                else thumb.setImageResource(android.R.drawable.ic_menu_save);
+            });
+        }, "share-meta").start();
+        if (shareUris == null) stageFiles();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        sendIfWaiting();
+    }
+
+    /** Fires a remembered Send. Only while visible: a background app may not open screens. */
+    private void sendIfWaiting() {
+        if (!sendWhenReady || shareUris == null || isFinishing()) return;
+        if (!getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return;
+        sendWhenReady = false;
+        updateSendButton();
+        sendToSelected();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (isFinishing() && !shareSent) {   // picker closed without sending
+            synchronized (preVideos) {
+                for (android.net.Uri u : preVideos) com.callx.app.utils.VideoCompressor.discardPrecompressed(u);
+            }
+        }
+    }
+
+    /** Copy while the user is still choosing chats; Send unlocks when done. */
+    private void stageFiles() {
+        com.callx.app.utils.CloudinaryUploader.prefetchSign("callx/e2e_image", "raw");
+        com.callx.app.utils.CloudinaryUploader.prefetchSign("callx/e2e_file", "raw");
+        final android.content.Context app = getApplicationContext();
+        final ArrayList<android.net.Uri> sources = shareSources;
+        final String hint = getIntent().getStringExtra(ShareDispatch.EXTRA_TYPE);
+        new Thread(() -> {
+            final long t0 = android.os.SystemClock.elapsedRealtime();
+            final java.util.concurrent.atomic.AtomicInteger videos =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            // Each file starts compressing as soon as ITS copy ends (a big video no longer blocks photos).
+            final ArrayList<String> copied = ShareStaging.copyAll(app, sources, hint, u -> {
+                String type = app.getContentResolver().getType(u);
+                if (type == null) return;
+                if (type.startsWith("image/") && !"image/gif".equals(type)) {
+                    com.callx.app.utils.ImageCompressor.precompress(app, u, false);
+                } else if (type.startsWith("video/") && videos.incrementAndGet() <= 2) {
+                    preVideos.add(u);
+                    com.callx.app.utils.VideoCompressor.precompress(app, u,
+                            com.callx.app.utils.VideoQualityPreferences.Quality.STANDARD);
+                }
+            });
+            android.util.Log.i("ShareTiming", "copy " + copied.size() + " file(s)="
+                    + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (copied.isEmpty()) {
+                    Toast.makeText(app, "File share nahi ho payi (folder, bahut badi ya unreadable). "
+                            + "Folder ko ZIP karke bhejo.", Toast.LENGTH_LONG).show();
+                    finish();
+                    return;
+                }
+                int skipped = sources.size() - copied.size();
+                if (skipped > 0) Toast.makeText(app, skipped + " item skip hue", Toast.LENGTH_LONG).show();
+                shareUris = copied;
+                updateSendButton();
+                sendIfWaiting();
+            });
+            ShareStaging.cleanOld(app);   // after the result, so it never delays Send
+        }, "share-copy").start();
+    }
+
+    private Intent shareIntentFor(Object target) {
+        Intent i;
+        if (target instanceof User) {
+            User u = (User) target;
+            i = new Intent(this, ChatActivity.class);
+            i.putExtra("partnerUid",   u.uid);
+            i.putExtra("partnerName",  u.name     != null ? u.name     : "");
+            i.putExtra("partnerPhoto", u.photoUrl != null ? u.photoUrl : "");
+            i.putExtra("partnerThumb", u.thumbUrl != null ? u.thumbUrl : "");
+        } else {
+            Group g = (Group) target;
+            i = new Intent(this, GroupChatActivity.class);
+            i.putExtra("groupId",    g.id);
+            i.putExtra("groupName",  g.name    != null ? g.name    : "");
+            i.putExtra("groupPhoto", g.iconUrl != null ? g.iconUrl : "");
+        }
+        return i;
+    }
+
+    private void sendShare(List<User> users, List<Group> groups) {
+        final List<Object> targets = new ArrayList<>();
+        targets.addAll(users);
+        targets.addAll(groups);
+        if (targets.isEmpty()) {
+            Toast.makeText(this, "Contact abhi load nahi hua, dobara select karo", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String typed = etShareCaption.getText().toString().trim();
+        final ArrayList<String> uris = shareUris;
+        if (shareSources != null && uris == null) {   // still copying: remember the tap
+            sendWhenReady = true;
+            updateSendButton();
+            return;
+        }
+        if (uris == null && typed.isEmpty()) {
+            Toast.makeText(this, "Message khali hai", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        btnSend.setEnabled(false);
+        shareSent = true;
+        final List<Intent> intents = new ArrayList<>();
+        final String job = java.util.UUID.randomUUID().toString();
+        for (Object target : targets) {
+            Intent i = shareIntentFor(target);
+            if (uris == null) {
+                i.putExtra(ShareDispatch.EXTRA_TEXT, typed);
+            } else {
+                i.putStringArrayListExtra(ShareDispatch.EXTRA_URIS,
+                        targets.size() == 1 ? uris : tagged(uris, job, targets.size()));
+                if (!typed.isEmpty()) i.putExtra(ShareDispatch.EXTRA_CAPTION, typed);
+            }
+            intents.add(i);
+        }
+        ShareDispatch.queue(intents.subList(1, intents.size()));
+        if (isTaskRoot()) {   // cold start from the share sheet: Back should land on the chat list
+            startActivities(new Intent[]{new Intent(this, MainActivity.class), intents.get(0)});
+        } else {
+            startActivity(intents.get(0));
+        }
+        publishShareShortcuts(getApplicationContext(), targets);
+        finish();
+    }
+
+    /** Same file for every chat; the tag lets the compressors do the work only once. */
+    private static ArrayList<String> tagged(List<String> uris, String job, int chats) {
+        final ArrayList<String> out = new ArrayList<>(uris.size());
+        for (String u : uris) {
+            out.add(android.net.Uri.parse(u).buildUpon()
+                    .appendQueryParameter("share", job)
+                    .appendQueryParameter("of", String.valueOf(chats))
+                    .build().toString());
+        }
+        return out;
+    }
+
+    /** Makes the chats just used show up as Direct Share targets. Ids match the notification shortcuts. */
+    private void publishShareShortcuts(android.content.Context app, List<Object> targets) {
+        final String myUid = FirebaseUtils.getCurrentUid();
+        final List<Intent> opens = new ArrayList<>();
+        for (Object t : targets) opens.add(shareIntentFor(t).setAction(Intent.ACTION_VIEW));
+        SHORTCUTS.execute(() -> {
+            for (int n = 0; n < targets.size(); n++) {
+                Object t = targets.get(n);
+                String id, label, photo;
+                if (t instanceof User) {
+                    User u = (User) t;
+                    id = "chat_" + (myUid.compareTo(u.uid) < 0 ? myUid + "_" + u.uid : u.uid + "_" + myUid);
+                    label = u.name;
+                    photo = u.thumbUrl != null && !u.thumbUrl.isEmpty() ? u.thumbUrl : u.photoUrl;
+                } else {
+                    Group g = (Group) t;
+                    id = "group_" + g.id;
+                    label = g.name;
+                    photo = g.iconUrl;
+                }
+                androidx.core.graphics.drawable.IconCompat icon =
+                        androidx.core.graphics.drawable.IconCompat.createWithResource(app, R.mipmap.ic_launcher);
+                if (photo != null && !photo.isEmpty()) {
+                    try {
+                        icon = androidx.core.graphics.drawable.IconCompat.createWithBitmap(
+                                Glide.with(app).asBitmap().load(photo).circleCrop().submit(128, 128)
+                                        .get(3, java.util.concurrent.TimeUnit.SECONDS));
+                    } catch (Exception ignored) { }
+                }
+                try {
+                    androidx.core.content.pm.ShortcutManagerCompat.pushDynamicShortcut(app,
+                            new androidx.core.content.pm.ShortcutInfoCompat.Builder(app, id)
+                                    .setShortLabel(label == null || label.isEmpty() ? "CallX" : label)
+                                    .setLongLived(true)
+                                    .setIcon(icon)
+                                    .setIntent(opens.get(n))
+                                    .setCategories(java.util.Collections.singleton(ShareDispatch.CATEGORY))
+                                    .build());
+                } catch (Exception e) {
+                    android.util.Log.w("ContactsActivity", "share shortcut failed", e);
+                }
+            }
+        });
     }
 
     /**
@@ -521,6 +794,17 @@ public class ContactsActivity extends AppCompatActivity {
         i.putExtra("forwardType",     forwardType);
         i.putExtra("forwardMedia",    forwardMedia);
         i.putExtra("forwardFileName", forwardFileName);
+        // Encrypted media / voice caption must be decrypted before it can be re-sent to a group.
+        if ((forwardMediaKeyEnc != null && !forwardMediaKeyEnc.isEmpty())
+                || (forwardVoiceKeyEnc != null && !forwardVoiceKeyEnc.isEmpty())) {
+            i.putExtra("forwardMediaKeyEnc",         forwardMediaKeyEnc);
+            i.putExtra("forwardVoiceKeyEnc",         forwardVoiceKeyEnc);
+            i.putExtra("forwardVoiceLocalPath",      forwardVoiceLocalPath);
+            i.putExtra("forwardWasSentByMe",         forwardWasSentByMe);
+            i.putExtra("forwardMediaLocalPath",      forwardMediaLocalPath);
+            i.putExtra("forwardOriginalChatPartner", forwardOriginalChatPartner);
+            i.putExtra("forwardOriginalMessageId",   forwardOriginalMessageId);
+        }
         // ── Voice Caption on Photo — groups don't E2E their media, so just
         // carry the plaintext voiceUrl/duration across, no key rotation ──
         if (forwardVoiceUrl != null && !forwardVoiceUrl.isEmpty()) {

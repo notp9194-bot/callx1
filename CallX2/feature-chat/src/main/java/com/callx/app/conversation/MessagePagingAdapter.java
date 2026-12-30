@@ -993,7 +993,7 @@ public class MessagePagingAdapter
         dl.holder = h;
         fileDownloads.put(fileUrl, dl);
         cv.setFileDownloadState(true, -1);
-        com.callx.app.utils.MediaCache.getWithProgress(ctx, fileUrl,
+        final com.callx.app.utils.MediaCache.ProgressCallback progress =
                 new com.callx.app.utils.MediaCache.ProgressCallback() {
             @Override public void onProgress(int percent) {
                 dl.percent = percent;
@@ -1017,6 +1017,27 @@ public class MessagePagingAdapter
                 final com.callx.app.conversation.canvas.MessageBubbleCanvasView v = fileViewFor(dl, fileUrl);
                 if (v != null) v.setFileDownloadState(false, 0);
             }
+        };
+        final String keyEnc = m.mediaKeyEnc;
+        if (keyEnc == null || keyEnc.isEmpty()) {
+            com.callx.app.utils.MediaCache.getWithProgress(ctx, fileUrl, progress);
+            return;
+        }
+        // Encrypted document: never fetch it without the key (that would cache ciphertext as the file).
+        final Context app = ctx.getApplicationContext();
+        final String sender = m.senderId;
+        final String msgId = m.messageId != null ? m.messageId : m.id;
+        com.callx.app.utils.E2eeDecryptExecutor.execute(sender, () -> {
+            com.callx.app.utils.MediaE2ECrypto.KeyEnvelope found = null;
+            try {
+                found = com.callx.app.utils.MediaE2ECrypto.decryptEnvelopeForMessage(app, keyEnc, sender, msgId);
+            } catch (Throwable ignored) { }
+            final com.callx.app.utils.MediaE2ECrypto.KeyEnvelope env = found;
+            MEDIA_KEY_MAIN_HANDLER.post(() -> {
+                if (env == null) progress.onError("decrypt");
+                else com.callx.app.utils.MediaCache.getWithProgress(app, fileUrl, env.fullKey(),
+                        env.fullDigest, progress);
+            });
         });
     }
 

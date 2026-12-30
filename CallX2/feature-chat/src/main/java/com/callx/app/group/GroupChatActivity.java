@@ -1007,6 +1007,8 @@ public class GroupChatActivity extends AppCompatActivity
 
         if (forwardAlreadyDone) {
             android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
+        } else if (com.callx.app.utils.ShareDispatch.isShare(i)) {
+            binding.getRoot().post(() -> dispatchExternalShare(i));
         } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType)) {
             binding.getRoot().post(() -> {
                 Message m = buildOutgoing();
@@ -1075,6 +1077,25 @@ public class GroupChatActivity extends AppCompatActivity
                         } else if ("text".equals(tp) || tp == null) {
                             m2.type = "text"; m2.text = t;
                             pushMessage(m2, t != null ? t : "");
+                        } else if (mu != null && !mu.isEmpty()
+                                && (!metaOf(fwdItemMetaList, fi).optString("ke").isEmpty()
+                                    || !metaOf(fwdItemMetaList, fi).optString("vk").isEmpty())) {
+                            org.json.JSONObject o = metaOf(fwdItemMetaList, fi);
+                            m2.type = tp;
+                            m2.mediaUrl = mu;
+                            m2.fileName = fwdFileNames != null && fi < fwdFileNames.size() ? fwdFileNames.get(fi) : null;
+                            com.callx.app.utils.ForwardMeta.applyFromJson(m2, fwdItemMetaList.get(fi));
+                            SealedForward f = new SealedForward();
+                            f.keyEnc = o.optString("ke", null);
+                            f.sentByMe = o.optBoolean("me", false);
+                            f.localPath = o.optString("lp", null);
+                            f.origPartner = i.getStringExtra("forwardOriginalChatPartner");
+                            f.origMsgId = o.optString("mid", null);
+                            f.voiceUrl = o.optString("vu", null);
+                            f.voiceKeyEnc = o.optString("vk", null);
+                            f.voiceLocalPath = o.optString("vl", null);
+                            if (o.optLong("vd", 0L) > 0) m2.voiceDuration = o.optLong("vd");
+                            forwardSealed(m2, f);
                         } else if (mu != null && !mu.isEmpty()) {
                             m2.type = tp; m2.mediaUrl = mu;
                             m2.imageUrl = "image".equals(tp) ? mu : null;
@@ -1126,6 +1147,29 @@ public class GroupChatActivity extends AppCompatActivity
         } else if ("multi_media".equals(fwdType)) {
             android.util.Log.w("FwdAlbum", "receive: list missing, not sent");
             android.widget.Toast.makeText(this, "Album forward nahi hua, dobara forward karein", android.widget.Toast.LENGTH_LONG).show();
+        } else if (fwdMedia != null && !fwdMedia.isEmpty()
+                && (notBlank(i.getStringExtra("forwardMediaKeyEnc"))
+                    || notBlank(i.getStringExtra("forwardVoiceKeyEnc")))) {
+            binding.getRoot().post(() -> {
+                Message m = buildOutgoing();
+                m.type = fwdType != null ? fwdType : "image";
+                m.mediaUrl = fwdMedia;
+                m.fileName = fwdFileName;
+                m.forwardedFrom = groupName;
+                com.callx.app.utils.ForwardMeta.applyFromIntent(m, i);
+                SealedForward f = new SealedForward();
+                f.keyEnc = i.getStringExtra("forwardMediaKeyEnc");
+                f.sentByMe = i.getBooleanExtra("forwardWasSentByMe", false);
+                f.localPath = i.getStringExtra("forwardMediaLocalPath");
+                f.origPartner = i.getStringExtra("forwardOriginalChatPartner");
+                f.origMsgId = i.getStringExtra("forwardOriginalMessageId");
+                f.voiceUrl = i.getStringExtra("forwardVoiceUrl");
+                f.voiceKeyEnc = i.getStringExtra("forwardVoiceKeyEnc");
+                f.voiceLocalPath = i.getStringExtra("forwardVoiceLocalPath");
+                long voiceMs = i.getLongExtra("forwardVoiceDuration", 0L);
+                if (voiceMs > 0) m.voiceDuration = voiceMs;
+                forwardSealed(m, f);
+            });
         } else if (fwdMedia != null && !fwdMedia.isEmpty()) {
             binding.getRoot().post(() -> {
                 Message m  = buildOutgoing();
@@ -3816,6 +3860,48 @@ public class GroupChatActivity extends AppCompatActivity
                 groupKnownImageBounds.put(item.uri, new int[]{item.width, item.height});
         }
         uploadSequentially(uris, null, cap, 0, new java.util.ArrayList<>(), isHD);
+    }
+
+    /** Content picked in the system share sheet; see ShareReceiverActivity. */
+    private void dispatchExternalShare(Intent i) {
+        java.util.ArrayList<String> raw = i.getStringArrayListExtra(com.callx.app.utils.ShareDispatch.EXTRA_URIS);
+        String cap = i.getStringExtra(com.callx.app.utils.ShareDispatch.EXTRA_CAPTION);
+        if (cap != null && cap.isEmpty()) cap = null;
+        if (raw == null) {
+            cap = i.getStringExtra(com.callx.app.utils.ShareDispatch.EXTRA_TEXT);
+        } else {
+            java.util.List<Uri> visuals = new java.util.ArrayList<>();
+            java.util.List<Uri> others = new java.util.ArrayList<>();
+            for (String s : raw) {
+                Uri u = Uri.parse(s);
+                String mime = getContentResolver().getType(u);
+                if (mime != null && !"image/gif".equals(mime)
+                        && (mime.startsWith("image/") || mime.startsWith("video/"))) visuals.add(u);
+                else others.add(u);
+            }
+            if (visuals.size() > 1) {
+                uploadSequentially(visuals, null, cap, 0, new java.util.ArrayList<>(), false);
+                cap = null;
+            } else if (visuals.size() == 1) {
+                Uri u = visuals.get(0);
+                String t = getContentResolver().getType(u).startsWith("video/") ? "video" : "image";
+                uploadAndSend(u, t, t, null, false, cap);
+                cap = null;
+            }
+            for (Uri u : others) {
+                String mime = getContentResolver().getType(u);
+                String t = mime != null && mime.startsWith("audio/") ? "audio" : "file";
+                uploadAndSend(u, t, "raw", FileUtils.fileName(this, u), false, cap);
+                cap = null;
+            }
+        }
+        if (cap != null && !cap.isEmpty()) {
+            Message m = buildOutgoing();
+            m.type = "text";
+            m.text = cap;
+            pushMessage(m, cap);
+        }
+        binding.getRoot().postDelayed(() -> com.callx.app.utils.ShareDispatch.next(this), 150);
     }
 
     private void sendText() {
@@ -7086,11 +7172,11 @@ public class GroupChatActivity extends AppCompatActivity
             com.callx.app.utils.ImageCompressor.compress(this, uri, isHD,
                 new com.callx.app.utils.ImageCompressor.Callback() {
                     @Override public void onSuccess(com.callx.app.utils.ImageCompressor.Result r) {
-                        uploadGroupImage(Uri.fromFile(r.fullFile), itemCaption, index, done, r.fullWidth, r.fullHeight);
+                        uploadGroupImage(uri.toString(), Uri.fromFile(r.fullFile), itemCaption, index, done, r.fullWidth, r.fullHeight);
                     }
                     @Override public void onError(Exception e) {
                         android.util.Log.w("GroupChat", "Multi-image compress failed, raw upload", e);
-                        uploadGroupImage(uri, itemCaption, index, done, 0, 0);
+                        uploadGroupImage(uri.toString(), uri, itemCaption, index, done, 0, 0);
                     }
                 });
             return;
@@ -7103,7 +7189,7 @@ public class GroupChatActivity extends AppCompatActivity
             new com.callx.app.utils.VideoCompressor.Callback() {
                 @Override public void onProgress(int pct) { done.progress(pct / 2); }
                 @Override public void onSuccess(com.callx.app.utils.VideoCompressor.Result r) {
-                    com.callx.app.utils.VideoUploader.uploadForChat(GroupChatActivity.this, r,
+                    com.callx.app.utils.ShareUploadOnce.video(GroupChatActivity.this, uri.toString(), r, true,
                         new com.callx.app.utils.VideoUploader.UploadCallback() {
                             @Override public void onProgress(int pct) { done.progress(50 + pct / 2); }
                             @Override public void onSuccess(String thumbUrl, String videoUrl,
@@ -7156,9 +7242,143 @@ public class GroupChatActivity extends AppCompatActivity
             });
     }
 
+    private static org.json.JSONObject metaOf(java.util.List<String> metas, int index) {
+        try {
+            if (metas != null && index < metas.size()) return new org.json.JSONObject(metas.get(index));
+        } catch (Exception ignored) { }
+        return new org.json.JSONObject();
+    }
+
+    private static boolean notBlank(String s) { return s != null && !s.isEmpty(); }
+
+    /** Source info of a 1:1 E2E message that is being forwarded into this group. */
+    private static final class SealedForward {
+        String keyEnc, localPath, origPartner, origMsgId, voiceUrl, voiceKeyEnc, voiceLocalPath;
+        boolean sentByMe;
+    }
+
+    /** One thread: keeps the forward order, and may block while a download finishes. */
+    private static final class ForwardExec {
+        static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newSingleThreadExecutor();
+    }
+
+    /**
+     * Groups don't E2E their media, so the group must get its own plaintext upload: recover the original
+     * (cache / local / download + decrypt), upload it, then send through the normal pipeline.
+     */
+    private void forwardSealed(Message m, SealedForward f) {
+        final android.content.Context app = getApplicationContext();
+        Toast.makeText(app, "Forward ho raha hai…", Toast.LENGTH_SHORT).show();
+        ForwardExec.IO.execute(() -> {
+            try {
+                m.imageUrl = null;
+                if (notBlank(f.keyEnc)) {
+                    com.callx.app.utils.MediaE2ECrypto.KeyEnvelope env = null;
+                    try {
+                        env = com.callx.app.utils.MediaE2ECrypto.decryptEnvelopeForMessage(
+                                app, f.keyEnc, f.origPartner, f.origMsgId);
+                    } catch (Throwable ignored) { }
+                    m.thumbnailUrl = null;   // any remote thumb of an E2E message is ciphertext
+                    if (env != null) {
+                        if (notBlank(env.blurHash)) m.blurHash = env.blurHash;
+                        if (notBlank(env.inlineJpegB64)) m.inlineThumbB64 = env.inlineJpegB64;
+                    }
+                    // A normal E2E video encrypts only its poster; video notes encrypt the file too.
+                    boolean cipher = !"video".equals(m.type) || (env != null ? env.fullDigest != null
+                            : com.callx.app.utils.VideoNote.MARKER.equals(m.fileName));
+                    if (cipher) {
+                        Uri plain = plainForForward(app, m.mediaUrl, f.sentByMe, f.localPath,
+                                env != null ? env.fullKey() : null, env != null ? env.fullDigest : null);
+                        if (plain == null) { forwardFailed(); return; }
+                        if ("image".equals(m.type) && plain.toString().equals(f.localPath)) {
+                            // the camera original: compress like a normal send
+                            plain = Uri.fromFile(com.callx.app.utils.ImageCompressor
+                                    .compressSync(app, plain, false).fullFile);
+                        }
+                        String hint = "image".equals(m.type) ? "photo.jpg"
+                                : "video".equals(m.type) ? "video.mp4"
+                                : notBlank(m.fileName) && m.fileName.lastIndexOf('.') > 0 ? m.fileName
+                                : "audio".equals(m.type) ? "voice.m4a" : "document.txt";
+                        String resource = "image".equals(m.type) ? "image"
+                                : "video".equals(m.type) ? "video" : "raw";
+                        String url = uploadForward(app, plain, "callx/" + m.type, resource, hint);
+                        if (url == null) { forwardFailed(); return; }
+                        com.callx.app.utils.MediaCache.put(app, url, plain);
+                        m.mediaUrl = url;
+                    }
+                }
+                if ("image".equals(m.type)) m.imageUrl = m.mediaUrl;
+                if (notBlank(f.voiceUrl)) {
+                    if (!notBlank(f.voiceKeyEnc)) {
+                        m.voiceUrl = f.voiceUrl;
+                    } else {
+                        byte[] key = null;
+                        try {
+                            key = com.callx.app.utils.MediaE2ECrypto.decryptVoiceCaptionKeyOnly(
+                                    app, f.voiceKeyEnc, f.origPartner, f.origMsgId);
+                        } catch (Throwable ignored) { }
+                        Uri voice = plainForForward(app, f.voiceUrl, f.sentByMe, f.voiceLocalPath, key, null);
+                        // Same as a 1:1 forward: if the clip can't be recovered the photo still goes.
+                        m.voiceUrl = voice == null ? null
+                                : uploadForward(app, voice, "callx/voice_caption", "raw", "voice.m4a");
+                    }
+                }
+                final String preview = "image".equals(m.type)
+                        ? (m.voiceUrl != null ? "\uD83D\uDCF7\uD83C\uDFA4 Photo (forwarded)" : "\uD83D\uDCF7 Photo (forwarded)")
+                        : "video".equals(m.type) ? "\uD83C\uDFAC Video (forwarded)"
+                        : "audio".equals(m.type) ? "\uD83C\uDFA4 Voice (forwarded)"
+                        : "\uD83D\uDCCE File (forwarded)";
+                runOnUiThread(() -> pushMessage(m, preview));
+            } catch (Exception e) {
+                android.util.Log.w("GroupChat", "sealed forward failed", e);
+                forwardFailed();
+            }
+        });
+    }
+
+    /** Readable plaintext for a forwarded item, or null. Blocking. */
+    private static Uri plainForForward(android.content.Context app, String url, boolean sentByMe, String localPath,
+                                       byte[] key, byte[] digest) throws InterruptedException {
+        java.io.File cached = com.callx.app.utils.MediaCache.getCached(app, url);
+        if (cached != null) return Uri.fromFile(cached);
+        if (sentByMe && notBlank(localPath)
+                && com.callx.app.utils.LocalMediaAvailability.isAvailable(app, localPath)) {
+            return localPath.startsWith("/") ? Uri.fromFile(new java.io.File(localPath)) : Uri.parse(localPath);
+        }
+        if (key == null) return null;   // never download ciphertext without its key
+        final java.io.File[] out = {null};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        com.callx.app.utils.MediaCache.get(app, url, key, digest, new com.callx.app.utils.MediaCache.Callback() {
+            @Override public void onReady(java.io.File file) { out[0] = file; latch.countDown(); }
+            @Override public void onError(String reason) { latch.countDown(); }
+        });
+        latch.await(5, java.util.concurrent.TimeUnit.MINUTES);
+        return out[0] != null ? Uri.fromFile(out[0]) : null;
+    }
+
+    /** Blocking upload; null on failure. */
+    private static String uploadForward(android.content.Context app, Uri file, String folder, String resource,
+                                        String nameHint) throws InterruptedException {
+        final String[] url = {null};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        CloudinaryUploader.upload(app, file, folder, resource, nameHint, true,
+                new CloudinaryUploader.UploadCallback() {
+                    @Override public void onSuccess(CloudinaryUploader.Result r) { url[0] = r.secureUrl; latch.countDown(); }
+                    @Override public void onError(String err) { latch.countDown(); }
+                });
+        latch.await(10, java.util.concurrent.TimeUnit.MINUTES);
+        return url[0];
+    }
+
+    private void forwardFailed() {
+        runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                "Forward nahi hua, pehle media download karke dobara try karein", Toast.LENGTH_LONG).show());
+    }
+
     /** IMAGE upload of one album file — see uploadSequentially(). */
-    private void uploadGroupImage(Uri uri, String itemCaption, int index, MultiItemDone done, int w, int h) {
-        com.callx.app.utils.CloudinaryUploader.upload(this, uri, "callx/image", "image",
+    private void uploadGroupImage(String source, Uri uri, String itemCaption, int index, MultiItemDone done,
+                                  int w, int h) {
+        com.callx.app.utils.ShareUploadOnce.cloudinary(this, source, uri, "callx/image", "image",
             new com.callx.app.utils.CloudinaryUploader.UploadCallback() {
                 @Override public void onProgress(int percent) { done.progress(percent); }
                 @Override public void onSuccess(com.callx.app.utils.CloudinaryUploader.Result r) {
@@ -7342,8 +7562,8 @@ public class GroupChatActivity extends AppCompatActivity
                 @Override
                 public void onSuccess(com.callx.app.utils.VideoCompressor.Result result) {
                     reportGroupUploadTotalBytes(key, result.compressedBytes);
-                    com.callx.app.utils.VideoUploader.uploadForChat(
-                            GroupChatActivity.this, result,
+                    com.callx.app.utils.ShareUploadOnce.video(
+                            GroupChatActivity.this, uri.toString(), result, true,
                             new com.callx.app.utils.VideoUploader.UploadCallback() {
 
                         @Override
@@ -7424,7 +7644,8 @@ public class GroupChatActivity extends AppCompatActivity
         }
         reportGroupUploadTotalBytes(key, wireBytes);
         reportGroupUploadProgress(key, 0, STAGE_UPLOAD, 0);
-        CloudinaryUploader.upload(this, uploadUri, "callx/" + msgType, resourceType,
+        com.callx.app.utils.ShareUploadOnce.cloudinary(this, pending.mediaLocalPath, uploadUri,
+                "callx/" + msgType, resourceType,
                 new CloudinaryUploader.UploadCallback() {
                     @Override public void onProgress(int percent) {
                         reportGroupUploadProgress(key, percent, STAGE_UPLOAD, percent);

@@ -297,13 +297,21 @@ public class OutboxSyncWorker extends Worker {
                 Uri uploadUri = Uri.parse(localPath);
                 String uploadName = op.mediaFileName;
                 boolean encryptedUpload = false;
-                final boolean e2eAudio = "audio".equals(entity.type) && !Boolean.TRUE.equals(op.isGroup);
+                // Voice/audio and documents share one E2E path in 1:1 chats.
+                final boolean e2eDoc = "file".equals(entity.type) && !Boolean.TRUE.equals(op.isGroup);
+                final boolean e2eAudio = e2eDoc
+                        || ("audio".equals(entity.type) && !Boolean.TRUE.equals(op.isGroup));
                 if (e2eAudio) {
                     // v1248: 1:1 voice / audio is E2E here too (it used to go out as plaintext). The ciphertext + key were
                     // prepared at tap time (OutboxAudioE2E); only when they are missing (op queued by an older build, or the
                     // .enc file is gone) is it rebuilt here, with a fresh key.
-                    uploadName = audioFileName(op.mediaFileName, uploadUri);
-                    CloudinaryUploader.prefetchSign("callx/audio", op.mediaResourceType != null && !op.mediaResourceType.isEmpty()
+                    if (e2eDoc) {
+                        uploadName = entity.fileName != null ? entity.fileName : "document";
+                        if (uploadName.lastIndexOf('.') < 0) uploadName = uploadName + ".txt";
+                    } else {
+                        uploadName = audioFileName(op.mediaFileName, uploadUri);
+                    }
+                    CloudinaryUploader.prefetchSign(e2eDoc ? "callx/e2e_file" : "callx/audio", op.mediaResourceType != null && !op.mediaResourceType.isEmpty()
                             ? op.mediaResourceType : "auto");   // parallel with the encrypt below
                     File enc = OutboxAudioE2E.encFile(getApplicationContext(), entity.id);
                     boolean haveKey = entity.mediaKeyEnc != null && !entity.mediaKeyEnc.isEmpty();
@@ -331,8 +339,31 @@ public class OutboxSyncWorker extends Worker {
                         encryptedUpload = true;
                     }
                 }
-                // Group photos: upload the compressed copy, not the camera original.
+                // 1:1 photos sent through this background path are E2E too (same envelope as the chat screen).
+                // There is no plaintext fallback: without a partner or a session the op fails and is retried.
+                final boolean e2eImage = "image".equals(entity.type) && !Boolean.TRUE.equals(op.isGroup);
                 File compressed = null;
+                if (e2eImage) {
+                    String partner = OutboxAudioE2E.partnerFromChatId(entity.chatId, entity.senderId);
+                    if (partner == null) return false;
+                    ImageCompressor.Result c = compressImage(uploadUri, isHd(op));
+                    if (c != null) {
+                        compressed = c.fullFile;
+                        uploadUri = Uri.fromFile(compressed);
+                        if (c.thumbFile != null) c.thumbFile.delete();
+                        if (c.fullWidth > 0 && c.fullHeight > 0) {
+                            entity.mediaWidth = c.fullWidth;
+                            entity.mediaHeight = c.fullHeight;
+                        }
+                    }
+                    OutboxAudioE2E.Prepared prep = OutboxAudioE2E.prepare(
+                            getApplicationContext(), entity.id, uploadUri, partner);
+                    entity.mediaKeyEnc = prep.keyEnc;
+                    entity.blurHash = null;
+                    uploadUri = Uri.fromFile(prep.encFile);
+                    uploadName = compressed != null ? compressed.getName() : "photo.jpg";
+                    encryptedUpload = true;
+                }
                 if (Boolean.TRUE.equals(op.isGroup) && "image".equals(entity.type)) {
                     ImageCompressor.Result c = compressImage(uploadUri, isHd(op));
                     if (c != null) {
@@ -347,10 +378,17 @@ public class OutboxSyncWorker extends Worker {
                 }
                 final String progressId = entity.id;
                 CloudinaryUploader.Result result = uploadFile(
-                        uploadUri, entity.type, op.mediaResourceType, uploadName, entity.id, encryptedUpload,
+                        uploadUri, e2eImage ? "e2e_image" : (e2eDoc && encryptedUpload) ? "e2e_file" : entity.type,
+                        e2eImage || (e2eDoc && encryptedUpload) ? "raw" : op.mediaResourceType, uploadName, entity.id, encryptedUpload,
                         percent -> OutboxProgressBus.publish(progressId, percent));
                 if (result == null || result.secureUrl == null) return false;
-                if (compressed != null) {
+                if (e2eImage) {
+                    // The remote file is ciphertext: keep the plaintext as this URL's local copy.
+                    final File tmp = compressed;
+                    MediaCache.put(getApplicationContext(), result.secureUrl,
+                            tmp != null ? Uri.fromFile(tmp) : Uri.parse(localPath),
+                            tmp != null ? tmp::delete : null);
+                } else if (compressed != null) {
                     final File tmp = compressed;
                     MediaCache.put(getApplicationContext(), result.secureUrl, Uri.fromFile(tmp), tmp::delete);
                 }
@@ -360,7 +398,7 @@ public class OutboxSyncWorker extends Worker {
                 }
                 entity.mediaUrl = result.secureUrl;
                 if (e2eAudio) {
-                    if (result.bytes != null) entity.fileSize = result.bytes;
+                    if (result.bytes != null && !e2eDoc) entity.fileSize = result.bytes;   // ciphertext is bigger
                     if (result.durationMs != null && entity.duration == null) entity.duration = result.durationMs;
                     // Our own bubble keeps playing from the plaintext; seed the cache so it also works once the local
                     // file is gone (the adapter never derives the key for our own outgoing messages).
@@ -370,14 +408,14 @@ public class OutboxSyncWorker extends Worker {
                         } catch (Exception ignored) {}
                     }
                 }
-                if (entity.thumbnailUrl == null && "image".equals(entity.type)) {
+                if (!e2eImage && entity.thumbnailUrl == null && "image".equals(entity.type)) {
                     entity.thumbnailUrl = CloudinaryUploader.deriveThumbUrl(entity.mediaUrl, 480);
                 }
                 // Stage checkpoint: if the voice part / send fails, the retry resumes there instead of
                 // re-uploading the (possibly large) main file.
                 db.messageDao().insertMessage(entity);
                 // URL + key are persisted now: the ciphertext file has done its job.
-                if (e2eAudio) OutboxAudioE2E.delete(getApplicationContext(), entity.id);
+                if (e2eAudio || e2eImage) OutboxAudioE2E.delete(getApplicationContext(), entity.id);
             }
             if (needVoice) {
                 final String voiceProgressId = entity.id;

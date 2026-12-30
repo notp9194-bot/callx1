@@ -1528,6 +1528,8 @@ public class CallxMessagingService extends FirebaseMessagingService {
                     new androidx.core.content.pm.ShortcutInfoCompat.Builder(this, id)
                             .setShortLabel(label)
                             .setLongLived(true)
+                            .setCategories(java.util.Collections.singleton(
+                                    com.callx.app.utils.ShareDispatch.CATEGORY))
                             .setIntent(intent);
             if (person != null) sc.setPerson(person);
             if (avatar != null) sc.setIcon(IconCompat.createWithBitmap(avatar));

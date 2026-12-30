@@ -98,6 +98,60 @@ public class AllMediaLinksDocsActivity extends AppCompatActivity {
         });
     }
 
+    /** E2E file: the URL is ciphertext, so open our decrypted copy instead. */
+    private void openSealed(MessageEntity e) {
+        final android.content.Context app = getApplicationContext();
+        Executors.newSingleThreadExecutor().execute(() -> {
+            java.io.File cached = com.callx.app.utils.MediaCache.getCached(app, e.mediaUrl);
+            if (cached != null) {
+                runOnUiThread(() -> openPlain(Uri.fromFile(cached), e.fileName));
+                return;
+            }
+            if (e.mediaLocalPath != null
+                    && com.callx.app.utils.LocalMediaAvailability.isAvailable(app, e.mediaLocalPath)) {
+                runOnUiThread(() -> openPlain(Uri.parse(e.mediaLocalPath), e.fileName));
+                return;
+            }
+            byte[] key = null;
+            try {
+                key = com.callx.app.utils.MediaE2ECrypto.decryptKeyOnly(app, e.mediaKeyEnc, e.senderId, e.id);
+            } catch (Throwable ignored) { }
+            if (key == null) {
+                runOnUiThread(() -> android.widget.Toast.makeText(app, "File open nahi ho payi",
+                        android.widget.Toast.LENGTH_SHORT).show());
+                return;
+            }
+            com.callx.app.utils.MediaCache.get(app, e.mediaUrl, key, new com.callx.app.utils.MediaCache.Callback() {
+                @Override public void onReady(java.io.File file) {
+                    runOnUiThread(() -> openPlain(Uri.fromFile(file), e.fileName));
+                }
+                @Override public void onError(String reason) {
+                    runOnUiThread(() -> android.widget.Toast.makeText(app, "Download fail hua",
+                            android.widget.Toast.LENGTH_SHORT).show());
+                }
+            });
+        });
+    }
+
+    private void openPlain(Uri source, String name) {
+        if (isFinishing() || isDestroyed()) return;
+        try {
+            Uri uri = "file".equals(source.getScheme())
+                    ? androidx.core.content.FileProvider.getUriForFile(this,
+                            getPackageName() + ".fileprovider", new java.io.File(source.getPath()))
+                    : source;
+            int dot = name != null ? name.lastIndexOf('.') : -1;
+            String mime = dot < 0 ? null : android.webkit.MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+            startActivity(new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, mime != null ? mime : "*/*")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (Exception ex) {
+            android.widget.Toast.makeText(this, "Is file ko kholne wali app nahi mili",
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     // ─── Load from Room DB ───────────────────────────────────────
     private void loadData() {
         Executors.newSingleThreadExecutor().execute(() -> {
@@ -306,11 +360,14 @@ public class AllMediaLinksDocsActivity extends AppCompatActivity {
             h.ivIcon.setImageResource(isAudio ? R.drawable.ic_audio : R.drawable.ic_file);
 
             h.itemView.setOnClickListener(v -> {
-                if (e.mediaUrl != null) {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(e.mediaUrl)));
-                    } catch (Exception ignored) {}
+                if (e.mediaUrl == null) return;
+                if (e.mediaKeyEnc != null && !e.mediaKeyEnc.isEmpty()) {
+                    openSealed(e);
+                    return;
                 }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(e.mediaUrl)));
+                } catch (Exception ignored) {}
             });
         }
 

@@ -172,6 +172,7 @@ public class VideoUploader {
                                                    UploadCallback callback) {
         VideoUploader uploader = new VideoUploader();
         uploader.skipThumb = true;
+        uploader.chatFast = true;   // no eager HLS: chat never uses it, and it delays the last chunk
         activeUploader = uploader;
         new Thread(() -> uploader.doUpload(ctx, compressed, null, "image", callback, 1)).start();
         return uploader;

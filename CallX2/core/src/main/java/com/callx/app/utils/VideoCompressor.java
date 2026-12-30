@@ -136,12 +136,125 @@ public class VideoCompressor {
         return compressSync(ctx, videoUri, VideoQualityPreferences.Quality.STANDARD, progressCb);
     }
 
+    // ── Share picker head start: compress while the user is still choosing chats ──
+    private static final class Pre {
+        java.util.concurrent.FutureTask<Result> task;
+        volatile ProgressListener listener;
+        volatile int percent;
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Pre> PRE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String preKey(Uri uri, VideoQualityPreferences.Quality q) {
+        return q + "|" + uri.buildUpon().clearQuery().build();
+    }
+
+    public static void precompress(Context ctx, Uri uri, VideoQualityPreferences.Quality quality) {
+        final Context app = ctx.getApplicationContext();
+        final Pre p = new Pre();
+        p.task = new java.util.concurrent.FutureTask<>(() -> compressSyncImpl(app, uri, quality, pct -> {
+            p.percent = pct;
+            ProgressListener l = p.listener;
+            if (l != null) l.onProgress(pct);
+        }));
+        if (PRE.putIfAbsent(preKey(uri, quality), p) == null) BG.execute(p.task);
+    }
+
+    /** Picker closed without sending: delete the output once the running compress ends. */
+    public static void discardPrecompressed(Uri uri) {
+        for (VideoQualityPreferences.Quality q : VideoQualityPreferences.Quality.values()) {
+            final Pre p = PRE.remove(preKey(uri, q));
+            if (p == null) continue;
+            BG.execute(() -> {
+                try {
+                    Result r = p.task.get();
+                    safeDelete(r.videoFile);
+                    safeDelete(r.thumbFile);
+                } catch (Exception ignored) { }
+            });
+        }
+    }
+
+    private static Result takeOrCompress(Context ctx, Uri uri, VideoQualityPreferences.Quality quality,
+                                         ProgressListener progressCb) throws Exception {
+        final Pre p = PRE.remove(preKey(uri, quality));
+        if (p != null) {
+            p.listener = progressCb;
+            if (progressCb != null) progressCb.onProgress(p.percent);
+            try {
+                Result r = p.task.get();
+                if (r.videoFile != null && r.videoFile.exists()) return r;
+            } catch (java.util.concurrent.ExecutionException e) {
+                Log.w(TAG, "precompress failed, compressing again", e);
+            }
+        }
+        return compressSyncImpl(ctx, uri, quality, progressCb);
+    }
+
     /** Full sync compress — call from background thread only */
     public static Result compressSync(Context ctx, Uri videoUri,
                                       VideoQualityPreferences.Quality quality,
                                       ProgressListener progressCb) throws Exception {
+        return ShareCompressCache.get(videoUri, "v" + quality,
+                () -> takeOrCompress(ctx, videoUri, quality, progressCb),
+                new ShareCompressCache.Copier<Result>() {
+                    @Override public Result copy(Result m) throws java.io.IOException {
+                        return new Result(ShareCompressCache.copyFile(m.videoFile),
+                                ShareCompressCache.copyFile(m.thumbFile), m.originalBytes,
+                                m.compressedBytes, m.durationMs, m.width, m.height, m.codecUsed, m.quality);
+                    }
+                    @Override public void discard(Result m) {
+                        ShareCompressCache.deleteFile(m.videoFile);
+                        ShareCompressCache.deleteFile(m.thumbFile);
+                    }
+                });
+    }
 
-        File inputCopy = copyUriToFile(ctx, videoUri);
+    /** At most 2 transcodes at once: more than that only fights over the hardware codec and memory. */
+    private static final java.util.concurrent.Semaphore TRANSCODES = new java.util.concurrent.Semaphore(2, true);
+
+    private static Result compressSyncImpl(Context ctx, Uri videoUri,
+                                           VideoQualityPreferences.Quality quality,
+                                           ProgressListener progressCb) throws Exception {
+        final long asked = android.os.SystemClock.elapsedRealtime();
+        TRANSCODES.acquire();
+        final long started = android.os.SystemClock.elapsedRealtime();
+        try {
+            return transcode(ctx, videoUri, quality, progressCb);
+        } finally {
+            TRANSCODES.release();
+            Log.i("ShareTiming", "video wait=" + (started - asked) + "ms compress="
+                    + (android.os.SystemClock.elapsedRealtime() - started) + "ms");
+        }
+    }
+
+    /** A file that already sits in files/shared_in is linked, not copied (callers delete the link only). */
+    private static File inputFile(Context ctx, Uri uri) throws IOException {
+        java.util.List<String> p = uri.getPathSegments();
+        if ((ctx.getPackageName() + ".fileprovider").equals(uri.getAuthority()) && p.size() == 5
+                && "files".equals(p.get(0)) && "shared_in".equals(p.get(1))) {
+            File src = new File(ctx.getFilesDir(), "shared_in/" + p.get(2) + "/" + p.get(3) + "/" + p.get(4));
+            File dir = new File(ctx.getCacheDir(), "vid_in");
+            dir.mkdirs();
+            File link = new File(dir, "in_" + UUID.randomUUID() + ".mp4");
+            if (src.isFile()) {
+                try {
+                    android.system.Os.symlink(src.getAbsolutePath(), link.getAbsolutePath());
+                    return link;
+                } catch (android.system.ErrnoException e) {
+                    Log.w(TAG, "symlink failed, copying", e);
+                }
+            }
+        }
+        return copyUriToFile(ctx, uri);
+    }
+
+    private static Result transcode(Context ctx, Uri videoUri,
+                                    VideoQualityPreferences.Quality quality,
+                                    ProgressListener progressCb) throws Exception {
+
+        File inputCopy = inputFile(ctx, videoUri);
         Uri  fileUri   = Uri.fromFile(inputCopy);
         Log.d(TAG, "Input copied: " + inputCopy.length() / 1024 + " KB");
 

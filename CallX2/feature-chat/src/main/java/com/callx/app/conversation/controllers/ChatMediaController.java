@@ -1391,6 +1391,46 @@ public class ChatMediaController {
         delegate.clearReply();
     }
 
+    // ── External share ────────────────────────────────────────────────────
+
+    /**
+     * Sends files received from the system share sheet. Same path as the editor: every item gets its
+     * bubble at once, uploads run in the parallel queue and keep the single-media E2E handling.
+     */
+    public void sendShared(List<Uri> uris, String caption) {
+        final List<Uri> others = new ArrayList<>();
+        String cap = caption == null || caption.isEmpty() ? null : caption;
+        for (Uri u : uris) {
+            String mime = resolveMimeType(activity, u);
+            String kind = "image/gif".equals(mime) ? "file" : classifyMediaType(mime);   // keep GIF animation
+            if ("image".equals(kind)) {
+                if (cap != null) uploadImageWithCaptionAndVoice(u, cap, null, 0, false);
+                else uploadAndSend(u, "image", "image", null);
+            } else if ("video".equals(kind)) {
+                final Message pending = delegate.buildOutgoing();
+                pending.type = "video";
+                pending.mediaLocalPath = u.toString();
+                if (cap != null) { pending.caption = cap; pending.text = cap; }
+                sendVideoLocalFirst(u, pending, true);
+            } else {
+                others.add(u);
+                continue;
+            }
+            cap = null;   // caption goes on the first photo/video only
+        }
+        for (Uri u : others) {
+            String mime = resolveMimeType(activity, u);
+            boolean audio = "audio".equals(classifyMediaType(mime));
+            uploadAndSend(u, audio ? "audio" : "file", "raw", FileUtils.fileName(activity, u));
+        }
+        if (cap != null) {   // only documents / audio were shared: caption follows as a message
+            Message m = delegate.buildOutgoing();
+            m.type = "text";
+            m.text = cap;
+            delegate.pushMessage(m, cap);
+        }
+    }
+
     // ── Upload & send ─────────────────────────────────────────────────────
 
     public void uploadAndSend(Uri uri, String msgType, String resourceType, String fileName) {
@@ -1601,35 +1641,123 @@ public class ChatMediaController {
         }
     }
 
-    /** Uploads and finalizes the SAME row. Also used by retry. */
+    /** Uploads and finalizes the SAME row. Also used by retry. 1:1 documents go up end-to-end encrypted. */
     private void startFileUpload(final Uri uri, final Message pending) {
         final String msgId = pending.messageId != null ? pending.messageId : pending.id;
         if (msgId == null) return;
-        final ActivityChatBinding binding = delegate.getBinding();
-        binding.uploadProgress.setVisibility(View.VISIBLE);
+        delegate.getBinding().uploadProgress.setVisibility(View.VISIBLE);
         // Keeps onChatResumed() from marking this row "failed" when the user opens the file mid-upload and comes back.
         com.callx.app.sync.OfflineOutbox.markForegroundUpload(msgId);
+        final String partnerUid = delegate.getPartnerUid();
+        if (partnerUid == null || partnerUid.isEmpty()) {
+            uploadPlainFile(uri, pending, msgId);
+            return;
+        }
+        final String key = com.callx.app.utils.ShareUploadOnce.key(uri.toString(), "sealed-file");
+        if (key == null) {
+            uploadSealedFile(uri, pending, msgId, partnerUid, null);
+            return;
+        }
+        // Same share going to several chats: one ciphertext upload, the key wrapped for each partner.
+        com.callx.app.utils.ShareUploadOnce.join(key, new com.callx.app.utils.ShareUploadOnce.Member() {
+            @Override public void upload() { uploadSealedFile(uri, pending, msgId, partnerUid, key); }
+            @Override public void reuse(Object result) {
+                final String[] sealed = (String[]) result;   // {url, envelopeJson}
+                final String keyEnc;
+                try {
+                    keyEnc = com.callx.app.utils.E2EEncryptionManager.getInstance(activity)
+                            .encrypt(sealed[1], partnerUid);
+                } catch (Exception e) {
+                    fileUploadFailed(msgId, "Encryption failed, file nahi bheji gayi");
+                    return;
+                }
+                finishSealedFile(uri, pending, msgId, sealed[0], keyEnc);
+            }
+        });
+    }
+
+    private void uploadSealedFile(final Uri uri, final Message pending, final String msgId,
+                                  final String partnerUid, final String shareKey) {
+        FilePrep.EXEC.execute(() -> {
+            final com.callx.app.sync.OutboxAudioE2E.Prepared prep;
+            try {
+                prep = com.callx.app.sync.OutboxAudioE2E.prepare(activity, msgId, uri, partnerUid);
+            } catch (com.callx.app.sync.OutboxAudioE2E.NoSessionException noSession) {
+                activity.runOnUiThread(() -> {
+                    if (shareKey != null) com.callx.app.utils.ShareUploadOnce.failed(shareKey);
+                    // Same rule as text / voice without a session. A share-sheet file never goes out in the clear.
+                    if (isExternalShare(uri)) fileUploadFailed(msgId, "Encryption session nahi hai, file nahi bheji gayi");
+                    else uploadPlainFile(uri, pending, msgId);
+                });
+                return;
+            } catch (Exception e) {
+                android.util.Log.w("ChatMediaController", "File E2E encrypt failed: " + e.getMessage());
+                activity.runOnUiThread(() -> {
+                    if (shareKey != null) com.callx.app.utils.ShareUploadOnce.failed(shareKey);
+                    fileUploadFailed(msgId, "File encrypt nahi ho payi, tap karke retry karein");
+                });
+                return;
+            }
+            String name = pending.fileName != null ? pending.fileName : "document";
+            if (name.lastIndexOf('.') < 0) name = name + ".txt";   // Cloudinary rejects the ".bin" fallback
+            CloudinaryUploader.upload(activity, Uri.fromFile(prep.encFile), "callx/e2e_file", "raw", name,
+                    false, true, new CloudinaryUploader.UploadCallback() {
+                        @Override public void onSuccess(CloudinaryUploader.Result r) {
+                            com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
+                            finishSealedFile(uri, pending, msgId, r.secureUrl, prep.keyEnc);
+                            if (shareKey != null) com.callx.app.utils.ShareUploadOnce.succeeded(
+                                    shareKey, new String[]{r.secureUrl, prep.envelopeJson});
+                        }
+                        @Override public void onError(String err) {
+                            com.callx.app.sync.OutboxAudioE2E.delete(activity, msgId);
+                            fileUploadFailed(msgId, err);
+                            if (shareKey != null) com.callx.app.utils.ShareUploadOnce.failed(shareKey);
+                        }
+                    });
+        });
+    }
+
+    private void finishSealedFile(Uri uri, Message pending, String msgId, String url, String keyEnc) {
+        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+        delegate.getBinding().uploadProgress.setVisibility(View.GONE);
+        if (cancelledIds.contains(msgId)) return;   // deleted while uploading
+        pending.mediaUrl = url;
+        pending.mediaKeyEnc = keyEnc;
+        // We cannot decrypt our own envelope: keep the plaintext as this URL's local copy.
+        persistOriginal(uri);
+        com.callx.app.utils.MediaCache.put(activity, url, uri);
+        com.callx.app.utils.AppBgExecutor.execute(() ->
+                AppDatabase.getInstance(activity).outboxOperationDao()
+                        .deleteForMessage(msgId, com.callx.app.sync.OfflineOutbox.OP_MEDIA_UPLOAD));
+        delegate.finalizeMediaMessage(pending, mediaPreview("file", pending.fileName));
+    }
+
+    private void fileUploadFailed(String msgId, String err) {
+        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
+        delegate.getBinding().uploadProgress.setVisibility(View.GONE);
+        if (cancelledIds.contains(msgId)) return;
+        Toast.makeText(activity, err != null ? err : "Upload failed", Toast.LENGTH_LONG).show();
+        delegate.markMediaFailed(msgId);
+    }
+
+    /** Only for a chat with no E2E partner / session. */
+    private void uploadPlainFile(final Uri uri, final Message pending, final String msgId) {
         final String resource = pending.mediaResourceType != null && !pending.mediaResourceType.isEmpty()
                 ? pending.mediaResourceType : "raw";
         CloudinaryUploader.upload(activity, uri, "callx/file", resource, null,
                 new CloudinaryUploader.UploadCallback() {
                     @Override public void onSuccess(CloudinaryUploader.Result r) {
                         com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
-                        binding.uploadProgress.setVisibility(View.GONE);
+                        delegate.getBinding().uploadProgress.setVisibility(View.GONE);
                         if (cancelledIds.contains(msgId)) return;   // deleted while uploading
                         pending.mediaUrl = r.secureUrl;
+                        pending.mediaKeyEnc = null;
                         if (r.bytes != null) pending.fileSize = r.bytes;
                         // v1290: original readable after restart -> no second copy; otherwise seed the cache as before.
                         if (!persistOriginal(uri)) com.callx.app.utils.MediaCache.put(activity, r.secureUrl, uri);
                         delegate.finalizeMediaMessage(pending, mediaPreview("file", pending.fileName));
                     }
-                    @Override public void onError(String err) {
-                        com.callx.app.sync.OfflineOutbox.unmarkForegroundUpload(msgId);
-                        binding.uploadProgress.setVisibility(View.GONE);
-                        if (cancelledIds.contains(msgId)) return;
-                        Toast.makeText(activity, err != null ? err : "Upload failed", Toast.LENGTH_LONG).show();
-                        delegate.markMediaFailed(msgId);
-                    }
+                    @Override public void onError(String err) { fileUploadFailed(msgId, err); }
                 });
     }
 
@@ -1709,7 +1837,90 @@ public class ChatMediaController {
     private static final android.os.Handler MEDIA_MAIN =
             new android.os.Handler(android.os.Looper.getMainLooper());
 
+    // ── One encrypted upload for a photo shared to several 1:1 chats ────────
+    // The first chat compresses, encrypts and uploads. The others reuse the ciphertext URL and get the
+    // same media key wrapped in their OWN ratchet session. Main thread only.
+    private static final class SharedImage {
+        String url, envelope;
+        Long bytes;
+        int width, height, left;
+        final List<Runnable> waiting = new ArrayList<>();
+    }
+    private static final java.util.Map<String, SharedImage> SHARED_IMAGES = new java.util.HashMap<>();
+    /** messageId -> envelope of the leader's upload that is still in flight. */
+    private final java.util.Map<String, String> sharedEnvelopes = new java.util.HashMap<>();
+
+    /** A file that came from the system share sheet: it must never be uploaded unencrypted in a 1:1 chat. */
+    private boolean isExternalShare(Uri u) {
+        return (activity.getPackageName() + ".fileprovider").equals(u.getAuthority())
+                && u.getPathSegments().contains("shared_in");
+    }
+
+    private static String sharedKey(Uri u) {
+        String job = u.getQueryParameter("share");
+        return job == null ? null : job + "|" + u.getPath();
+    }
+
+    /** true = handled (reused, or waiting for the chat that is uploading). false = this chat uploads. */
+    private boolean joinSharedUpload(Uri uri, Message pending, boolean isHD) {
+        String key = isExternalShare(uri) ? sharedKey(uri) : null;
+        if (key == null) return false;
+        SharedImage s = SHARED_IMAGES.get(key);
+        if (s == null) {
+            s = new SharedImage();
+            String of = uri.getQueryParameter("of");
+            s.left = of != null ? Integer.parseInt(of) : 1;
+            SHARED_IMAGES.put(key, s);
+            return false;
+        }
+        if (s.url == null) {
+            s.waiting.add(() -> doStartImageUpload(uri, pending, isHD));
+            return true;
+        }
+        try {
+            pending.mediaKeyEnc = com.callx.app.utils.E2EEncryptionManager
+                    .getInstance(activity).encrypt(s.envelope, delegate.getPartnerUid());
+        } catch (Exception e) {
+            finishImageUploadFailure(pending, "Encryption failed, photo nahi bheji gayi");
+            return true;
+        }
+        pending.mediaUrl = s.url;
+        pending.imageUrl = s.url;
+        pending.thumbnailUrl = null;
+        pending.blurHash = null;
+        pending.fileSize = s.bytes;
+        pending.mediaWidth = s.width;
+        pending.mediaHeight = s.height;
+        MEDIA_PREP.execute(() -> ImageCompressor.releaseShared(uri, isHD));
+        if (--s.left <= 0) SHARED_IMAGES.remove(key);
+        finishImageUploadSuccess(pending);
+        return true;
+    }
+
+    /** Leader finished. url == null: it failed, so the next waiting chat takes over. */
+    private void publishSharedUpload(Uri uri, Message pending, String url, Long bytes) {
+        String key = isExternalShare(uri) ? sharedKey(uri) : null;
+        if (key == null) return;
+        String envelope = sharedEnvelopes.remove(pending.messageId != null ? pending.messageId : pending.id);
+        SharedImage s = SHARED_IMAGES.get(key);
+        if (s == null) return;
+        List<Runnable> waiting = new ArrayList<>(s.waiting);
+        s.waiting.clear();
+        if (url == null || envelope == null) {
+            SHARED_IMAGES.remove(key);
+        } else {
+            s.url = url;
+            s.envelope = envelope;
+            s.bytes = bytes;
+            s.width = pending.mediaWidth != null ? pending.mediaWidth : 0;
+            s.height = pending.mediaHeight != null ? pending.mediaHeight : 0;
+            if (--s.left <= 0) SHARED_IMAGES.remove(key);
+        }
+        for (Runnable r : waiting) r.run();
+    }
+
     private void doStartImageUpload(Uri uri, Message pending, boolean isHD) {
+        if (joinSharedUpload(uri, pending, isHD)) return;
         ImageCompressor.compress(activity, uri, isHD, new ImageCompressor.Callback() {
             @Override public void onSuccess(ImageCompressor.Result result) {
                 Uri fullUri  = Uri.fromFile(result.fullFile);
@@ -1784,15 +1995,31 @@ public class ChatMediaController {
                         } else {
                             pending.blurHash = blurHash;
                         }
+                        if (isExternalShare(uri)) {
+                            if (mediaKey == null) {
+                                if (result.thumbFile != null) result.thumbFile.delete();
+                                result.fullFile.delete();
+                                publishSharedUpload(uri, pending, null, null);
+                                finishImageUploadFailure(pending, "Encryption failed, photo nahi bheji gayi");
+                                return;
+                            }
+                            sharedEnvelopes.put(pending.messageId != null ? pending.messageId : pending.id,
+                                    envelopeJson);
+                        }
                         Uri uploadUri = encFullFile != null ? Uri.fromFile(encFullFile) : fullUri;
                         reportUploadProgress(pending, 20, MediaUploadProgressTracker.STAGE_UPLOAD, 0);
-                        uploadFullImage(uploadUri, null, result, pending, mediaKey, encFullFile);
+                        uploadFullImage(uploadUri, null, result, pending, mediaKey, encFullFile, uri);
                     });
                 });
             }
             @Override public void onError(Exception e) {
+                if (isExternalShare(uri)) {   // the original would go out unencrypted
+                    publishSharedUpload(uri, pending, null, null);
+                    finishImageUploadFailure(pending, "Photo process nahi hui, nahi bheji gayi");
+                    return;
+                }
                 android.util.Log.w("ChatMediaController", "Compression failed, uploading original", e);
-                uploadFullImage(uri, null, null, pending, null, null);
+                uploadFullImage(uri, null, null, pending, null, null, uri);
             }
         });
     }
@@ -1802,11 +2029,12 @@ public class ChatMediaController {
      *  {@code encFullFileToCleanup} (the temp .enc file) is deleted once the
      *  upload completes either way. Null for the plaintext-fallback path. */
     private void uploadFullImage(Uri fullUri, String thumbUrl, ImageCompressor.Result compressResult, Message pending,
-                                  byte[] mediaKey, java.io.File encFullFileToCleanup) {
+                                  byte[] mediaKey, java.io.File encFullFileToCleanup, Uri source) {
         if (compressResult != null && compressResult.fullFile != null) {
             reportUploadTotal(pending, compressResult.fullFile.length());
         }
         boolean isEncrypted = (mediaKey != null);
+        final long uploadStart = android.os.SystemClock.elapsedRealtime();
         String folder       = isEncrypted ? "callx/e2e_image" : "callx/image";
         String resourceType = isEncrypted ? "raw" : "image";
         // Same "bin" extension fix as above — hint the real original
@@ -1814,11 +2042,14 @@ public class ChatMediaController {
         String fullHint = isEncrypted && compressResult != null && compressResult.fullFile != null
                 ? compressResult.fullFile.getName() : null;
         CloudinaryUploader.upload(activity, fullUri, folder, resourceType, fullHint,
+                false, isEncrypted /* skipDedup */,
                 new CloudinaryUploader.UploadCallback() {
                     @Override public void onProgress(int percent) {
                         reportUploadProgress(pending, 20 + percent * 4 / 5, MediaUploadProgressTracker.STAGE_UPLOAD, percent); // full = remaining 80%
                     }
                     @Override public void onSuccess(CloudinaryUploader.Result fullResult) {
+                        android.util.Log.i("ShareTiming", "image upload="
+                                + (android.os.SystemClock.elapsedRealtime() - uploadStart) + "ms");
                         if (compressResult != null) {
                             compressResult.thumbFile.delete();
                             if (isEncrypted && fullResult.secureUrl != null && compressResult.fullFile.exists()) {
@@ -1837,6 +2068,8 @@ public class ChatMediaController {
                         pending.imageUrl     = fullResult.secureUrl;
                         pending.thumbnailUrl = thumbUrl;
                         pending.fileSize     = fullResult.bytes;
+                        activity.runOnUiThread(() ->
+                                publishSharedUpload(source, pending, fullResult.secureUrl, fullResult.bytes));
                         finishImageUploadSuccess(pending);
                     }
                     @Override public void onError(String err) {
@@ -1845,6 +2078,7 @@ public class ChatMediaController {
                             compressResult.fullFile.delete();
                         }
                         if (encFullFileToCleanup != null) encFullFileToCleanup.delete();
+                        activity.runOnUiThread(() -> publishSharedUpload(source, pending, null, null));
                         finishImageUploadFailure(pending, err);
                     }
                 });
@@ -2496,7 +2730,7 @@ public class ChatMediaController {
                     }
                 };
                 if (useInlinePoster) {
-                    VideoUploader.uploadWithoutThumb(activity, vr, videoUploadCb);
+                    com.callx.app.utils.ShareUploadOnce.video(activity, uri.toString(), vr, false, videoUploadCb);
                 } else {
                     VideoUploader.upload(activity, vr, finalEncThumb, thumbResourceType, videoUploadCb);
                 }
