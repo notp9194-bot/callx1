@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.Deflater;
@@ -138,11 +139,15 @@ public final class BackupEngine {
         List<String> removed = new ArrayList<>();
         if (old != null) for (String id : old.rows.keySet()) if (!now.rows.containsKey(id)) removed.add(id);
 
+        ExecutorService side = Executors.newSingleThreadExecutor();
+        Future<Integer> changeFiles = old == null ? null
+                : side.submit(() -> drive.listPrefix(changePrefix(old.baseId)).size());
+        side.shutdown();   // the submitted listing still runs
         JSONArray bases = drive.list(fileName());
         boolean delta = old != null && bases.length() > 0 && bases.getJSONObject(0).getString("id").equals(old.baseId)
                 && old.identity.equals(identity) && old.seq < MAX_CHANGE_FILES
                 && changed.size() + removed.size() <= Math.max(200, now.rows.size() * 3 / 10)
-                && drive.listPrefix(changePrefix(old.baseId)).size() == old.seq;
+                && changeFiles.get() == old.seq;
 
         timer.step("drive check", delta ? "incremental" : "full");
         Outcome out = new Outcome();
@@ -153,6 +158,7 @@ public final class BackupEngine {
             now.baseId = old.baseId;
             now.seq = old.seq;
         }
+        long sent = 0;   // bytes of the change file added by this run
         boolean nothing = delta && changed.isEmpty() && removed.isEmpty() && old.extras.equals(extrasHash);
         if (!nothing) {
             File temp = File.createTempFile("backup", ".cxb", c.getCacheDir());
@@ -188,6 +194,7 @@ public final class BackupEngine {
                     now.seq = old.seq + 1;
                     drive.upload(changePrefix(now.baseId) + String.format(Locale.ROOT, "%04d", now.seq),
                             temp, new JSONObject());
+                    sent = temp.length();
                 } else {
                     JSONObject props = new JSONObject().put("rk", RecoveryKey.wrap(key, recovery));
                     if (passkey != null) props.put("pk", RecoveryKey.wrap(key, passkey));
@@ -196,7 +203,9 @@ public final class BackupEngine {
                     now.baseId = files.getJSONObject(0).getString("id");
                     prune(drive, files);
                 }
-                prefs(c).edit().putString("recovery", recovery).putString("email", drive.accountEmail()).apply();
+                prefs(c).edit().putString("recovery", recovery).apply();
+                if (!delta || prefs(c).getString("email", "").isEmpty())
+                    prefs(c).edit().putString("email", drive.accountEmail()).apply();
                 now.save(c);
                 timer.step("upload messages", "");
             } finally {
@@ -205,18 +214,37 @@ public final class BackupEngine {
         }
         prefs(c).edit().putInt("count", now.rows.size()).apply();
         // messages are safe at this point; media files follow
-        // one listing serves both the upload check and the size shown on screen
-        List<JSONObject> media = drive.files("m_" + uid() + "_");
-        AtomicLong used = new AtomicLong(drive.sizeOf("callx_" + uid()));
-        Set<String> there = new HashSet<>();
-        for (JSONObject f : media) {
-            used.addAndGet(f.optLong("size"));
-            there.add(f.getString("name"));
+        boolean withMedia = settings(c).getBoolean("media", false);
+        List<String> onPhone = new ArrayList<>();
+        if (withMedia) for (String url : urls) if (MediaCache.getCached(c, url) != null) onPhone.add(url);
+        Collections.sort(onPhone);
+        String mediaState = sha(mediaPrefix(mediaKey) + withMedia + onPhone);
+        long chatBytes = prefs(c).getLong("chatBytes", -1), mediaBytes = prefs(c).getLong("mediaBytes", -1);
+        if (delta && chatBytes >= 0 && mediaBytes >= 0 && mediaState.equals(prefs(c).getString("mediaState", ""))) {
+            chatBytes += sent;
+            timer.step("drive list", "skipped, media unchanged");
+        } else {
+            ExecutorService sizes = Executors.newSingleThreadExecutor();
+            Future<Long> chats = sizes.submit(() -> drive.sizeOf("callx_" + uid()));
+            sizes.shutdown();
+            // one listing serves both the upload check and the size shown on screen
+            List<JSONObject> media = drive.files("m_" + uid() + "_");
+            chatBytes = chats.get();
+            AtomicLong mediaSize = new AtomicLong();
+            Set<String> there = new HashSet<>();
+            for (JSONObject f : media) {
+                mediaSize.addAndGet(f.optLong("size"));
+                there.add(f.getString("name"));
+            }
+            timer.step("drive list", media.size() + " media files");
+            if (withMedia) out.mediaFailed = uploadMedia(c, drive, mediaKey, urls, there, mediaSize, progress);
+            mediaBytes = mediaSize.get();
         }
-        timer.step("drive list", media.size() + " media files");
-        if (settings(c).getBoolean("media", false))
-            out.mediaFailed = uploadMedia(c, drive, mediaKey, urls, there, used, progress);
-        prefs(c).edit().putLong("last", System.currentTimeMillis()).putLong("used", used.get()).apply();
+        // after a failure the state is not kept, so the next run checks Drive again
+        prefs(c).edit().putLong("last", System.currentTimeMillis())
+                .putLong("used", chatBytes + mediaBytes)
+                .putLong("chatBytes", chatBytes).putLong("mediaBytes", mediaBytes)
+                .putString("mediaState", out.mediaFailed == 0 ? mediaState : "").apply();
         timer.step("upload media", out.mediaFailed + " failed");
         timer.total();
         return out;
@@ -272,6 +300,7 @@ public final class BackupEngine {
         Manifest.clear(c);
         c.getSharedPreferences("backup_sessions", Context.MODE_PRIVATE).edit().clear().apply();
         prefs(c).edit().remove("key").remove("salt").remove("last").remove("count").remove("used")
+                .remove("chatBytes").remove("mediaBytes").remove("mediaState")
                 .remove("error").apply();
         return ids.size();
     }
