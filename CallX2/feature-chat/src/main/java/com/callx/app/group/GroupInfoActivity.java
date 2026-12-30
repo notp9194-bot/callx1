@@ -1176,7 +1176,10 @@ public class GroupInfoActivity extends AppCompatActivity {
         Intent i = new Intent(Intent.ACTION_SEND);
         i.setType("text/plain");
         i.putExtra(Intent.EXTRA_TEXT, body);
-        startActivity(Intent.createChooser(i, "Share invite link"));
+        final String sub = members.isEmpty() ? "Group"
+                : "Group · " + members.size() + " member" + (members.size() == 1 ? "" : "s");
+        com.callx.app.utils.InviteShare.chooser(this, groupName, sub, currentIconUrl, link,
+                () -> startActivity(Intent.createChooser(i, "Share invite link")));
     }
 
     private void showResetLinkConfirm() {

@@ -483,6 +483,11 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     // while the FAB is still hidden. Throttles the per-frame onScrolled hot path.
     private static final long  FAB_CHECK_INTERVAL_MS = 60L;
     private long lastFabCheckUptimeMs = 0L;
+    /** False while the loaded Paging window does not contain the newest message. */
+    private boolean tailLoaded = true;
+    private long newestSeenTs = 0L;
+    private long liveCountedTs = 0L;   // rows already added to the chip while outside the window
+    private final long screenOpenedAtMs = System.currentTimeMillis();
     // PERF #3: last count rendered in the chip; setText() (-> layout + text re-record) is
     // skipped when the visible number did not change.
     private int lastChipCount = -1;
@@ -2410,7 +2415,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         }
         fastNextPagingRefresh = true;
         messageSender.pushMessage(m, previewText);
-        exitOpenWindow();
+        reloadLatestIfNeeded();
 
         // TELEGRAM-STYLE SEND ANIMATION: messageSender.pushMessage() sets
         // m.id synchronously before returning, so by this point the id is
@@ -2431,7 +2436,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
     @Override
     public String insertLocalPendingMedia(Message m) {
-        return messageSender.insertLocalPendingMedia(m);
+        final String key = messageSender.insertLocalPendingMedia(m);
+        runOnUiThread(() -> reloadLatestIfNeeded());
+        return key;
     }
 
     @Override
@@ -2767,6 +2774,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
 
         if (forwardAlreadyDone) {
             android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
+        } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType)) {
+            binding.getRoot().post(() -> {
+                Message m = buildOutgoing();
+                com.callx.app.utils.InviteShare.apply(m, i);
+                pushMessage(m, com.callx.app.utils.InviteShare.preview(m.text));
+            });
         } else if (fwdTexts != null && !fwdTexts.isEmpty()) {
             final ArrayList<String> fwdItemMetaList = i.getStringArrayListExtra("forwardItemMetaList");
             final String fwdJobIdMulti = i.getStringExtra("forwardJobId");
@@ -3626,6 +3639,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         if (m == null || m.senderId == null) continue;
                         // v1408: older unread pages appended into the window are not "new" arrivals.
                         if (openWindowed && m.timestamp != null && m.timestamp <= unreadOpenMs) continue;
+                        if (m.timestamp != null && m.timestamp <= liveCountedTs) continue;
                         if (m.senderId.equals(currentUid)) {
                             ownMessageInThisInsert = true;
                             break; // own send wins the auto-scroll; count is irrelevant then
@@ -4376,6 +4390,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         boolean visible = pagingAdapter != null
                                 && pagingAdapter.applyRealtimeUpdate(m);
                         queueRoomWrite(m, !visible);
+                        if (!visible) noteMessageBeyondWindow(m);
                         // TICK FIX v2: this is where our own just-sent message
                         // (or one that arrived via delta sync on chat reopen)
                         // first becomes known to this Activity with its real
@@ -7144,6 +7159,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         Intent i = new Intent().setClassName(this, "com.callx.app.activities.ContactsActivity");
         i.putExtra("forwardText",  m.text);
         i.putExtra("forwardType",  m.type != null ? m.type : "text");
+        com.callx.app.utils.InviteShare.putExtras(i, m);
         i.putExtra("forwardMedia", m.mediaUrl);
         i.putExtra("forwardFileName", m.fileName);
         // v1044: carry everything the receiving bubble needs (size / placeholder / duration) so a forwarded
@@ -7324,7 +7340,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         ArrayList<String> itemMetas = new ArrayList<>();
         selected.sort((a, b) -> Long.compare(a.timestamp, b.timestamp));
         for (Message m : selected) {
-            texts.add(m.text != null ? m.text : ""); types.add(m.type != null ? m.type : "text");
+            texts.add(m.text != null ? m.text : ""); types.add(m.type == null || com.callx.app.utils.InviteShare.TYPE.equals(m.type) ? "text" : m.type);
             medias.add(m.mediaUrl != null ? m.mediaUrl : ""); fileNames.add(m.fileName != null ? m.fileName : "");
             boolean isGroup = "multi_media".equals(m.type) && m.mediaItems != null && !m.mediaItems.isEmpty();
             mediaItemsJsonList.add(isGroup
@@ -8155,8 +8171,44 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      *  - genuinely new day -> pay for one Calendar/SimpleDateFormat pass,
      *    cache the result for subsequent same-day ticks.
      */
+    /** True if a fresh latest page is being loaded (window does not end at the newest message). */
+    private boolean reloadLatestIfNeeded() {
+        if (!tailLoaded) {
+            openWindowed = true;
+            tailLoaded = true;            // one reload per send/tap
+            currentKeysetSource = null;   // do not seed the new source with the history anchor
+        }
+        return exitOpenWindow();
+    }
+
+    /** Live incoming message that is newer than anything seen but outside the loaded window. */
+    private void noteMessageBeyondWindow(Message m) {
+        if (tailLoaded || m.senderId == null || m.senderId.equals(currentUid) || m.timestamp == null
+                || !isUnreadIncomingMessageRow(m)
+                || m.timestamp <= Math.max(newestSeenTs, screenOpenedAtMs)) return;
+        newestSeenTs = m.timestamp;
+        liveCountedTs = m.timestamp;
+        pendingNewMsgCount++;
+        updateNewMessagesIndicator(pendingNewMsgCount);
+    }
+
     private void setupFabBackToLatest() {
         if (binding.fabBackToLatest == null) return;
+        pagingAdapter.addOnPagesUpdatedListener(() -> {
+            final int n = pagingAdapter.getItemCount();
+            if (tailLoaded && n > 0) {
+                final Message last = pagingAdapter.peek(n - 1);
+                if (last != null && last.timestamp != null) newestSeenTs = Math.max(newestSeenTs, last.timestamp);
+            }
+            return kotlin.Unit.INSTANCE;
+        });
+        pagingAdapter.addLoadStateListener(states -> {
+            if (currentKeysetSource != null   // static warm-cache pages say nothing about the tail
+                    && !(states.getSource().getRefresh() instanceof androidx.paging.LoadState.Loading)) {
+                tailLoaded = states.getSource().getAppend().getEndOfPaginationReached();
+            }
+            return null;
+        });
 
         // POLISH #3/#7: keep FAB + chip centred and anchored above the input stack.
         anchorScrollIndicatorsToInputStack();
@@ -8165,7 +8217,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         binding.fabBackToLatest.setOnClickListener(v -> {
             pendingNewMsgCount = 0;
             hideNewMessagesIndicator();
-            int last = exitOpenWindow() ? -1 : pagingAdapter.getItemCount() - 1;
+            int last = reloadLatestIfNeeded() ? -1 : pagingAdapter.getItemCount() - 1;
             if (last >= 0) {
                 // scrollToPositionWithOffset(pos, 0) anchors the target item flush at the
                 // top of the viewport instantly — no animation, no jank, no mid-scroll
@@ -8182,7 +8234,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             binding.tvNewMessagesIndicator.setOnClickListener(v -> {
                 pendingNewMsgCount = 0;
                 hideNewMessagesIndicator();
-                int last = exitOpenWindow() ? -1 : pagingAdapter.getItemCount() - 1;
+                int last = reloadLatestIfNeeded() ? -1 : pagingAdapter.getItemCount() - 1;
                 if (last >= 0) {
                     ((LinearLayoutManager) binding.rvMessages.getLayoutManager())
                             .scrollToPositionWithOffset(last, 0);
@@ -8348,7 +8400,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         // lastVis = shared per-frame scan from onScrolled() (PERF v911) — no own scan here.
         if (rv.getLayoutManager() == null) return;
         int total   = pagingAdapter.getItemCount();
-        boolean atBottom = (lastVis >= total - 3);
+        boolean atBottom = tailLoaded && lastVis >= total - 3;
         isUserAtBottom = atBottom && !openWindowed; // window end is not the chat's end
         if (atBottom) {
             if (unreadDividerInserted && !unreadDividerRetired) maybeRetireUnreadDivider(rv);
@@ -8392,7 +8444,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             lastFabCheckUptimeMs = nowMs;
 
             // Cheap item-count test first (no scroll maths at all when it already passes).
-            boolean farEnoughItems = (total - 1 - lastVis) >= FAB_SHOW_MIN_ITEMS_FROM_TAIL;
+            boolean farEnoughItems = !tailLoaded || (total - 1 - lastVis) >= FAB_SHOW_MIN_ITEMS_FROM_TAIL;
             boolean farEnoughPx = false;
             if (!farEnoughItems) {
                 int range  = rv.computeVerticalScrollRange();

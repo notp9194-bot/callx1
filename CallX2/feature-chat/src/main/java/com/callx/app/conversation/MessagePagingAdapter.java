@@ -5121,7 +5121,7 @@ public class MessagePagingAdapter
         int lpW = thumbPx(appCtx), lpH = lpW / 2;
         for (int i = Math.max(0, fromIndex); i < fromIndex + depth && i < count; i++) {
             Message m = peek(i);
-            if (m == null || m.text == null) continue;
+            if (m == null || m.text == null || "invite_share".equals(m.type)) continue;
             String url = com.callx.app.utils.LinkPreviewFetcher.extractFirstUrl(m.text);
             if (url == null) continue;
             com.callx.app.utils.LinkPreviewFetcher.Result cached = com.callx.app.utils.LinkPreviewFetcher.peek(url);
@@ -5881,6 +5881,7 @@ public class MessagePagingAdapter
                 case "multi_media":
                 case "poll":
                 case "contact":
+                case "invite_share":
                 case "location":
                 case "reel_share":
                 case "reel_link":
@@ -5954,7 +5955,7 @@ public class MessagePagingAdapter
             // setAudioElapsedText() instead of btnPlayPause/seekAudio/tvAudioDur.
             return true;
         }
-        if ("contact".equals(type)) {
+        if ("contact".equals(type) || "invite_share".equals(type)) {
             // Contact-share card (MessageBubbleCanvasView.bindContact) —
             // bubbleless 165dp-wide card, same shape sent and received.
             // No regular timestamp/tick footer (matches item_msg_contact.xml
@@ -7609,7 +7610,7 @@ public class MessagePagingAdapter
         if (t == null) return true;
         // switch on String = one cached hashCode + 1 equals, vs 7 sequential equals() per bind
         switch (t) {
-            case "contact": case "location": case "reel_share": case "reel_link":
+            case "contact": case "invite_share": case "location": case "reel_share": case "reel_link":
             case "call_entry": case "status_seen": case "reel_seen":
                 return false;
             default:
@@ -8543,6 +8544,7 @@ public class MessagePagingAdapter
                 if (m == null) return;
                 Context ctx = h.itemView.getContext();
                 String type = m.type != null ? m.type : "text";
+                if (com.callx.app.utils.InviteShare.TYPE.equals(type)) { com.callx.app.utils.InviteShare.open(ctx, m.text); return; }
                 boolean isContact = "contact".equals(type);
                 if (!isContact || m.contactPhone == null) return;
                 android.net.Uri uri = android.net.Uri.withAppendedPath(
@@ -8933,7 +8935,7 @@ public class MessagePagingAdapter
             case "reel_share": case "reel_link": tReel = true; break;
             case "video": tVideo = true; break;
             case "audio": tAudio = true; break;
-            case "contact": tContact = true; break;
+            case "contact": case "invite_share": tContact = true; break;
             case "location": tLocation = true; break;
             case "gif": tGif = true; break;
             case "sticker": tSticker = true; break;
@@ -10192,11 +10194,15 @@ public class MessagePagingAdapter
             // setContactAvatarBitmap() instead of CircleImageView/TextView
             // calls. No caption, no timestamp/tick footer for this type
             // (see MessageBubbleCanvasView's CONTACT_* doc).
-            cv.bindContact(null, m.contactName, m.contactPhone, sent);
+            final String contactPhotoUrl = m.contactPhotoUrl;
+            // Cache hit: hand the bitmap straight to bindContact(), no callback allocation on rebind.
+            final android.graphics.Bitmap contactHit = contactPhotoUrl == null || contactPhotoUrl.isEmpty()
+                    ? null : com.callx.app.cache.ChatAvatarBinder.peekInline(ctx, contactPhotoUrl);
+            cv.bindContact(contactHit, m.contactName, m.contactPhone, sent);
+            if (com.callx.app.utils.InviteShare.TYPE.equals(m.type)) cv.setContactButtonText(com.callx.app.utils.InviteShare.buttonText(m.text));
             cv.setDeletedStyle(false);
 
-            final String contactPhotoUrl = m.contactPhotoUrl;
-            if (contactPhotoUrl != null && !contactPhotoUrl.isEmpty()) {
+            if (contactHit == null && contactPhotoUrl != null && !contactPhotoUrl.isEmpty()) {
                 // FIX (avatar-optimization — reuse core pipeline): was a
                 // flat un-tiered Glide load into this adapter's own private
                 // decoded media pools — completely disconnected from
@@ -16963,6 +16969,7 @@ public class MessagePagingAdapter
             case "audio": return "🎵  Audio · Tap to open";
             case "file":  return "📄  File · Tap to open";
             case "contact":  return "📇  Contact · Tap to view";
+            case "invite_share": return "👥  Invite · Tap to view";
             case "location": return "📍  Location · Tap to open";
             default:      return "Tap to open";
         }

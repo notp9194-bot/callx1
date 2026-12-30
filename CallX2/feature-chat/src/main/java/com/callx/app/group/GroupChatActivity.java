@@ -350,6 +350,90 @@ public class GroupChatActivity extends AppCompatActivity
                 @Override public void onShift(int shiftPx) { applyImeShift(shiftPx); }
             };
 
+    /** Lift of the FAB / new-messages chip above the input stack (translationY only, no relayout). */
+    private float fabLiftPx = 0f;
+
+    private void anchorScrollIndicatorsToInputStack() {
+        final android.view.View stack = binding.llFloatingBottomStack;
+        if (stack == null) return;
+        stack.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((b - t) != (ob - ot)) applyFabLift(b - t);
+        });
+        stack.post(() -> applyFabLift(stack.getHeight()));
+    }
+
+    private void applyFabLift(int stackHeight) {
+        if (binding == null || stackHeight <= 0) return;
+        fabLiftPx = stackHeight + dp(12);
+        final float y = -fabLiftPx - imeShiftPx;
+        if (binding.fabBackToLatest != null) binding.fabBackToLatest.setTranslationY(y);
+        if (binding.tvNewMessagesIndicator != null) binding.tvNewMessagesIndicator.setTranslationY(y);
+    }
+
+    // Scroll-to-latest button: same thresholds as 1:1 chat.
+    private static final float FAB_SHOW_MIN_DISTANCE_VIEWPORT_FRACTION = 0.5f;
+    private static final int   FAB_SHOW_MIN_ITEMS_FROM_TAIL = 10;
+    private static final long  FAB_CHECK_INTERVAL_MS = 60L;
+    private long lastFabCheckUptimeMs = 0L;
+    /** False while the loaded Paging window does not contain the newest message. */
+    private boolean tailLoaded = true;
+    private boolean scrollToEndPending;
+    private long newestSeenTs = 0L;
+    private final long screenOpenedAtMs = System.currentTimeMillis();
+
+    /** Our own send while the window has dropped the newest rows: go back to the latest page. */
+    private void showLatestForOwnSend() {
+        runOnUiThread(() -> { if (!tailLoaded) jumpToLatest(); });
+    }
+
+    /** Live incoming message that is newer than anything seen but outside the loaded window. */
+    private void noteMessageBeyondWindow(com.callx.app.models.Message m) {
+        if (tailLoaded || m.senderId == null || m.senderId.equals(currentUid) || m.timestamp == null
+                || m.timestamp <= Math.max(newestSeenTs, screenOpenedAtMs)) return;
+        newestSeenTs = m.timestamp;
+        pendingNewMsgCount++;
+        updateNewMessagesIndicator(pendingNewMsgCount);
+    }
+
+    private void jumpToLatest() {
+        pendingNewMsgCount = 0;
+        hideNewMessagesIndicator();
+        MessageHighlightAnimator.hideIndicator(binding.fabBackToLatest);
+        if (!tailLoaded) {
+            // Newest rows were dropped from the window: load a fresh latest page instead of
+            // scrolling to the end of a stale window.
+            isUserAtBottom = true;
+            scrollToEndPending = true;
+            tailLoaded = true;            // one reload per send/tap
+            openWindowPending = false;
+            currentKeysetSource = null;   // do not seed the new source with the history anchor
+            attachPagerWithKey(null);
+            return;
+        }
+        final int last = pagingAdapter.getItemCount() - 1;
+        if (last < 0) return;
+        RecyclerView.LayoutManager lm = binding.rvMessages.getLayoutManager();
+        if (lm instanceof LinearLayoutManager) {
+            ((LinearLayoutManager) lm).scrollToPositionWithOffset(last, 0);
+        } else {
+            binding.rvMessages.scrollToPosition(last);
+        }
+    }
+
+    private void maybeShowFab(@NonNull RecyclerView rv, int lastVis, int total) {
+        if (MessageHighlightAnimator.isShowing(binding.fabBackToLatest)) return;
+        final long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastFabCheckUptimeMs < FAB_CHECK_INTERVAL_MS) return;
+        lastFabCheckUptimeMs = now;
+        boolean far = !tailLoaded || (total - 1 - lastVis) >= FAB_SHOW_MIN_ITEMS_FROM_TAIL;
+        if (!far) {
+            final int distance = rv.computeVerticalScrollRange()
+                    - rv.computeVerticalScrollOffset() - rv.computeVerticalScrollExtent();
+            far = distance >= (int) (rv.getHeight() * FAB_SHOW_MIN_DISTANCE_VIEWPORT_FRACTION);
+        }
+        if (far) MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
+    }
+
     /** v1447: RenderNode-only move of everything anchored to the bottom (no measure / layout / re-record). */
     private void applyImeShift(int shiftPx) {
         if (binding == null) return;
@@ -357,8 +441,8 @@ public class GroupChatActivity extends AppCompatActivity
         final float s = -shiftPx;
         binding.rvMessages.setTranslationY(s);
         if (binding.llFloatingBottomStack != null) binding.llFloatingBottomStack.setTranslationY(s);
-        if (binding.fabBackToLatest != null) binding.fabBackToLatest.setTranslationY(s);
-        if (binding.tvNewMessagesIndicator != null) binding.tvNewMessagesIndicator.setTranslationY(s);
+        if (binding.fabBackToLatest != null) binding.fabBackToLatest.setTranslationY(-fabLiftPx + s);
+        if (binding.tvNewMessagesIndicator != null) binding.tvNewMessagesIndicator.setTranslationY(-fabLiftPx + s);
         if (binding.llTypingStrip != null) binding.llTypingStrip.setTranslationY(s);
         if (binding.llLiveTypingPreview != null) binding.llLiveTypingPreview.setTranslationY(s);
     }
@@ -641,6 +725,7 @@ public class GroupChatActivity extends AppCompatActivity
             com.callx.app.chat.ui.InputStackListSync.attach(binding.llFloatingBottomStack, binding.rvMessages,
                     () -> isUserAtBottom && !isUserTouchOnMessages);
         }
+        anchorScrollIndicatorsToInputStack();
         stateToRestoreReplyFrom = savedInstanceState;   // v819: consumed once swipe/reply wiring exists
         // PERF: same overdraw fix as 1:1 ChatActivity — this screen reuses
         // activity_chat.xml, whose root already has an opaque background,
@@ -911,6 +996,12 @@ public class GroupChatActivity extends AppCompatActivity
 
         if (forwardAlreadyDone) {
             android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
+        } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType)) {
+            binding.getRoot().post(() -> {
+                Message m = buildOutgoing();
+                com.callx.app.utils.InviteShare.apply(m, i);
+                pushMessage(m, com.callx.app.utils.InviteShare.preview(m.text));
+            });
         } else if (fwdTexts != null && !fwdTexts.isEmpty()) {
             // Multi-message forward (several separate messages forwarded at once)
             binding.getRoot().post(() -> {
@@ -2015,21 +2106,21 @@ public class GroupChatActivity extends AppCompatActivity
                 if (lm == null) return;
                 int lastVis = lm.findLastVisibleItemPosition();
                 int total   = pagingAdapter.getItemCount();
-                boolean atBottom = (lastVis >= total - 3);
+                boolean atBottom = tailLoaded && lastVis >= total - 3;
                 isUserAtBottom = atBottom;
                 if (currentKeysetSource != null) {
                     currentKeysetSource.setRefreshAtLatest(atBottom);
                 }
                 if (atBottom) {
-                    pendingNewMsgCount = 0;
-                    hideNewMessagesIndicator();
-                    if (binding.fabBackToLatest != null) {
-                        com.callx.app.chat.ui.MessageHighlightAnimator.hideFab(binding.fabBackToLatest);
+                    if (pendingNewMsgCount != 0
+                            || MessageHighlightAnimator.isShowing(binding.fabBackToLatest)
+                            || MessageHighlightAnimator.isShowing(binding.tvNewMessagesIndicator)) {
+                        pendingNewMsgCount = 0;
+                        hideNewMessagesIndicator();
+                        MessageHighlightAnimator.hideIndicator(binding.fabBackToLatest);
                     }
-                } else if (dy < 0 && binding.fabBackToLatest != null
-                        && binding.fabBackToLatest.getVisibility() != android.view.View.VISIBLE) {
-                    binding.fabBackToLatest.setVisibility(android.view.View.VISIBLE);
-                    binding.fabBackToLatest.setAlpha(1f);
+                } else if (dy < 0) {
+                    maybeShowFab(rv, lastVis, total);
                 }
                 if (lastVis >= 0) {
                     long now = android.os.SystemClock.elapsedRealtime();
@@ -2084,43 +2175,32 @@ public class GroupChatActivity extends AppCompatActivity
 
         // "Back to latest" FAB + "New Messages" indicator setup
         if (binding.fabBackToLatest != null) {
-            binding.fabBackToLatest.setOnClickListener(v -> {
-                pendingNewMsgCount = 0;
-                hideNewMessagesIndicator();
-                int last = pagingAdapter.getItemCount() - 1;
-                // PERF: bulk jump to bottom — instant scrollToPositionWithOffset instead of
-                // smoothScrollToPosition, which visibly animates through every intermediate
-                // row when the user has scrolled far up a heavy chat (jank).
-                if (last >= 0) {
-                    RecyclerView.LayoutManager rawLm = binding.rvMessages.getLayoutManager();
-                    if (rawLm instanceof LinearLayoutManager) {
-                        ((LinearLayoutManager) rawLm).scrollToPositionWithOffset(last, 0);
-                    } else {
-                        binding.rvMessages.scrollToPosition(last);
-                    }
-                }
-                com.callx.app.chat.ui.MessageHighlightAnimator.hideFab(binding.fabBackToLatest);
-            });
+            binding.fabBackToLatest.setOnClickListener(v -> jumpToLatest());
         }
         if (binding.tvNewMessagesIndicator != null) {
-            binding.tvNewMessagesIndicator.setOnClickListener(v -> {
-                pendingNewMsgCount = 0;
-                hideNewMessagesIndicator();
-                int last = pagingAdapter.getItemCount() - 1;
-                // PERF: same instant-jump fix as the FAB above.
-                if (last >= 0) {
-                    RecyclerView.LayoutManager rawLm = binding.rvMessages.getLayoutManager();
-                    if (rawLm instanceof LinearLayoutManager) {
-                        ((LinearLayoutManager) rawLm).scrollToPositionWithOffset(last, 0);
-                    } else {
-                        binding.rvMessages.scrollToPosition(last);
-                    }
-                }
-                if (binding.fabBackToLatest != null) {
-                    com.callx.app.chat.ui.MessageHighlightAnimator.hideFab(binding.fabBackToLatest);
-                }
-            });
+            binding.tvNewMessagesIndicator.setOnClickListener(v -> jumpToLatest());
         }
+        pagingAdapter.addLoadStateListener(states -> {
+            if (currentKeysetSource != null   // static warm-cache pages say nothing about the tail
+                    && !(states.getSource().getRefresh() instanceof LoadState.Loading)) {
+                tailLoaded = states.getSource().getAppend().getEndOfPaginationReached();
+            }
+            return null;
+        });
+        pagingAdapter.addOnPagesUpdatedListener(() -> {
+            final int n = pagingAdapter.getItemCount();
+            if (tailLoaded && n > 0) {
+                final com.callx.app.models.Message last = pagingAdapter.peek(n - 1);
+                if (last != null && last.timestamp != null) newestSeenTs = Math.max(newestSeenTs, last.timestamp);
+            }
+            if (scrollToEndPending && currentKeysetSource != null && currentKeysetSource.isAtTail()
+                    && pagingAdapter.getItemCount() > 0) {
+                scrollToEndPending = false;
+                tailLoaded = true;
+                binding.rvMessages.scrollToPosition(pagingAdapter.getItemCount() - 1);
+            }
+            return kotlin.Unit.INSTANCE;
+        });
 
         // Auto-scroll when new message arrives at tail
         pagingAdapter.registerAdapterDataObserver(new RecyclerView.AdapterDataObserver() {
@@ -2132,6 +2212,10 @@ public class GroupChatActivity extends AppCompatActivity
                 int total2 = pagingAdapter.getItemCount();
                 if (!initialScrollDone && total2 > 0) {
                     initialScrollDone = true;
+                    for (int i = 0; i < total2; i++) {
+                        com.callx.app.models.Message m = pagingAdapter.peek(i);
+                        if (m != null && m.timestamp != null) newestSeenTs = Math.max(newestSeenTs, m.timestamp);
+                    }
                     binding.rvMessages.post(() -> restoreScrollOrGoToUnread());
                     // BUG FIX (cold-open big-bubble race): see asyncTextEnabled's
                     // javadoc in MessagePagingAdapter — keep text-precompute
@@ -2148,9 +2232,14 @@ public class GroupChatActivity extends AppCompatActivity
                 int othersCount = 0;
                 for (int i = positionStart; i < Math.min(positionStart + itemCount, total); i++) {
                     com.callx.app.models.Message m = pagingAdapter.peek(i);
-                    if (m != null && m.senderId != null && !m.senderId.equals(currentUid)) {
+                    if (m != null && m.senderId != null && !m.senderId.equals(currentUid)
+                            && m.timestamp != null && m.timestamp > newestSeenTs) {
                         othersCount++;
                     }
+                }
+                for (int i = positionStart; i < Math.min(positionStart + itemCount, total); i++) {
+                    com.callx.app.models.Message m = pagingAdapter.peek(i);
+                    if (m != null && m.timestamp != null) newestSeenTs = Math.max(newestSeenTs, m.timestamp);
                 }
                 if (othersCount > 0 && !isUserAtBottom) {
                     pendingNewMsgCount += othersCount;
@@ -2549,6 +2638,7 @@ public class GroupChatActivity extends AppCompatActivity
                         boolean visible = pagingAdapter != null
                                 && pagingAdapter.applyRealtimeUpdate(m);
                         queueRoomWrite(m, !visible);
+                        if (!visible) noteMessageBeyondWindow(m);
                         markRead(m);
                     });
                 });
@@ -3694,6 +3784,7 @@ public class GroupChatActivity extends AppCompatActivity
         if (sendPermissionAdminsOnly && !isAdmin) return;   // same hard gate pushMessage() applies
         final String key = groupMessagesRef.push().getKey();
         if (key == null) return;
+        showLatestForOwnSend();
         m.id = key;
         m.messageId = key;
         final boolean online = isOnline();
@@ -3790,6 +3881,7 @@ public class GroupChatActivity extends AppCompatActivity
         }
         String key = groupMessagesRef.push().getKey();
         if (key == null) return;
+        if (!"bot".equals(m.senderId)) showLatestForOwnSend();
         m.id = key;
         m.messageId = key;
         final boolean online = isOnline();
@@ -4609,6 +4701,7 @@ public class GroupChatActivity extends AppCompatActivity
         Intent i = new Intent().setClassName(this, "com.callx.app.activities.ContactsActivity");
         i.putExtra("forwardText",     m.text);
         i.putExtra("forwardType",     m.type);
+        com.callx.app.utils.InviteShare.putExtras(i, m);
         i.putExtra("forwardMedia",    m.mediaUrl);
         i.putExtra("forwardFileName", m.fileName);
         com.callx.app.utils.ForwardMeta.putSingle(i, m);
@@ -4712,7 +4805,7 @@ public class GroupChatActivity extends AppCompatActivity
         selected.sort((a, b) -> Long.compare(a.timestamp, b.timestamp));
         for (com.callx.app.models.Message m : selected) {
             texts.add(m.text != null ? m.text : "");
-            types.add(m.type != null ? m.type : "text");
+            types.add(m.type == null || com.callx.app.utils.InviteShare.TYPE.equals(m.type) ? "text" : m.type);
             medias.add(m.mediaUrl != null ? m.mediaUrl : "");
             fileNames.add(m.fileName != null ? m.fileName : "");
             boolean isGroupMsg = "multi_media".equals(m.type) && m.mediaItems != null && !m.mediaItems.isEmpty();
@@ -5690,7 +5783,8 @@ public class GroupChatActivity extends AppCompatActivity
             com.callx.app.models.Message m = pagingAdapter.peek(i);
             if (m != null && (messageId.equals(m.id) || messageId.equals(m.messageId))) {
                 com.callx.app.chat.ui.MessageHighlightAnimator.scrollAndHighlight(
-                    binding.rvMessages, i, binding.fabBackToLatest);
+                    binding.rvMessages, i, null);
+                MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
                 return;
             }
         }
@@ -5721,10 +5815,7 @@ public class GroupChatActivity extends AppCompatActivity
             final MessageCursor targetCursor = new MessageCursor(
                     target.timestamp, target.id);
             runOnUiThread(() -> {
-                if (binding.fabBackToLatest != null) {
-                    binding.fabBackToLatest.setVisibility(View.VISIBLE);
-                    binding.fabBackToLatest.setAlpha(1f);
-                }
+                MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
                 attachPagerWithKey(targetCursor);
                 final kotlin.jvm.functions.Function0<kotlin.Unit>[] listenerHolder =
                         new kotlin.jvm.functions.Function0[1];
@@ -5735,7 +5826,8 @@ public class GroupChatActivity extends AppCompatActivity
                         final int fpos = pos;
                         binding.rvMessages.post(() -> {
                             com.callx.app.chat.ui.MessageHighlightAnimator.scrollAndHighlight(
-                                    binding.rvMessages, fpos, binding.fabBackToLatest);
+                    binding.rvMessages, fpos, null);
+                MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
                             com.callx.app.chat.ui.MessageHighlightAnimator.flashWhenLaidOut(
                                     binding.rvMessages, fpos);
                         });
@@ -5792,16 +5884,12 @@ public class GroupChatActivity extends AppCompatActivity
         if (binding.tvNewMessagesIndicator == null) return;
         String text = count == 1 ? "↓ 1 new message" : "↓ " + count + " new messages";
         binding.tvNewMessagesIndicator.setText(text);
-        binding.tvNewMessagesIndicator.setVisibility(android.view.View.VISIBLE);
-        if (binding.fabBackToLatest != null) {
-            binding.fabBackToLatest.setVisibility(android.view.View.VISIBLE);
-            binding.fabBackToLatest.setAlpha(1f);
-        }
+        MessageHighlightAnimator.showIndicator(binding.tvNewMessagesIndicator);
+        MessageHighlightAnimator.showIndicator(binding.fabBackToLatest);
     }
 
     private void hideNewMessagesIndicator() {
-        if (binding.tvNewMessagesIndicator == null) return;
-        binding.tvNewMessagesIndicator.setVisibility(android.view.View.GONE);
+        MessageHighlightAnimator.hideIndicator(binding.tvNewMessagesIndicator);
     }
 
     /** GroupWatchingController.Delegate — "jump to their position" entry point. */
@@ -6703,6 +6791,7 @@ public class GroupChatActivity extends AppCompatActivity
         final boolean online = isOnline();
         final String key = groupMessagesRef.push().getKey();
         if (key == null) return;
+        showLatestForOwnSend();
         final int startIndex = index;
         final int count = total - startIndex;
 
@@ -6999,6 +7088,7 @@ public class GroupChatActivity extends AppCompatActivity
         }
         final String key = groupMessagesRef.push().getKey();
         if (key == null) return;
+        showLatestForOwnSend();
         final boolean online = isOnline();
 
         final Message pending = buildOutgoing();   // captures reply/time on main, cheap
@@ -7060,6 +7150,7 @@ public class GroupChatActivity extends AppCompatActivity
     private String insertLocalPendingMediaGroup(Message m) {
         final String key = groupMessagesRef.push().getKey();
         if (key == null) return null;
+        showLatestForOwnSend();
         m.id = key;
         m.messageId = key;
         m.status = "uploading";
@@ -7314,6 +7405,7 @@ public class GroupChatActivity extends AppCompatActivity
         }
         final String key = groupMessagesRef.push().getKey();
         if (key == null) return;
+        showLatestForOwnSend();
         final boolean online = isOnline();
         final Message m = buildOutgoing();
         m.id = key;

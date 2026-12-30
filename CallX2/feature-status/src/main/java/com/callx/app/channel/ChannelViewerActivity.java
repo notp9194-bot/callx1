@@ -697,6 +697,7 @@ public class ChannelViewerActivity extends AppCompatActivity
             ChannelViewerInfoBottomSheet.newInstance(channelEntity.id, channelEntity.name,
                 channelEntity.description, channelEntity.inviteLink, channelEntity.followers,
                 channelEntity.isFollowing, channelEntity.isMuted, channelEntity.isAdmin);
+        sheet.getArguments().putString(ChannelViewerInfoBottomSheet.ARG_CHANNEL_ICON, channelEntity.iconUrl);
         sheet.show(getSupportFragmentManager(), ChannelViewerInfoBottomSheet.TAG);
     }
 
@@ -779,7 +780,9 @@ public class ChannelViewerActivity extends AppCompatActivity
         Intent share = new Intent(Intent.ACTION_SEND);
         share.setType("text/plain");
         share.putExtra(Intent.EXTRA_TEXT, "Follow " + channelName + " on CallX: " + link);
-        startActivity(Intent.createChooser(share, "Share channel"));
+        final String sub = channelEntity != null ? "Channel · " + channelEntity.followers + " followers" : "Channel";
+        com.callx.app.utils.InviteShare.chooser(this, channelName, sub, channelEntity != null ? channelEntity.iconUrl : null, link,
+                () -> startActivity(Intent.createChooser(share, "Share channel")));
     }
 
     private void scrollToPost(String postId) {

@@ -95,8 +95,7 @@ final class ContactRenderer {
         if (cachedNameDisplay != null && host.contactName.equals(lastNameRaw) && safeMaxW == lastNameMaxW) {
             nameToDraw = cachedNameDisplay;
         } else {
-            nameToDraw = TextUtils.ellipsize(host.contactName, host.contactNamePaint,
-                    safeMaxW, TextUtils.TruncateAt.END).toString();
+            nameToDraw = MessageBubbleCanvasView.ellipsizeEnd(host.contactName, host.contactNamePaint, (int) safeMaxW);
             lastNameRaw = host.contactName;
             lastNameMaxW = safeMaxW;
             cachedNameDisplay = nameToDraw;
@@ -105,8 +104,7 @@ final class ContactRenderer {
         if (cachedPhoneDisplay != null && host.contactPhone.equals(lastPhoneRaw) && safeMaxW == lastPhoneMaxW) {
             phoneToDraw = cachedPhoneDisplay;
         } else {
-            phoneToDraw = TextUtils.ellipsize(host.contactPhone, host.contactPhonePaint,
-                    safeMaxW, TextUtils.TruncateAt.END).toString();
+            phoneToDraw = MessageBubbleCanvasView.ellipsizeEnd(host.contactPhone, host.contactPhonePaint, (int) safeMaxW);
             lastPhoneRaw = host.contactPhone;
             lastPhoneMaxW = safeMaxW;
             cachedPhoneDisplay = phoneToDraw;
@@ -138,7 +136,7 @@ final class ContactRenderer {
         host.contactButtonTextPaint.getFontMetrics(buttonFm);
         Paint.FontMetrics bfm = buttonFm;
         float btnBaselineY = host.contactButtonRect.centerY() - (bfm.ascent + bfm.descent) / 2f;
-        canvas.drawText(MessageBubbleCanvasView.CONTACT_BUTTON_TEXT, host.contactButtonRect.centerX(), btnBaselineY, host.contactButtonTextPaint);
+        canvas.drawText(host.contactButtonText, host.contactButtonRect.centerX(), btnBaselineY, host.contactButtonTextPaint);
 
         // ── Disappearing-message countdown — this card has no regular
         // timestamp/tick row (matches item_msg_contact.xml having none), so

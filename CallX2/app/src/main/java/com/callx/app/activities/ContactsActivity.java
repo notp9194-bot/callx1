@@ -364,7 +364,8 @@ public class ContactsActivity extends AppCompatActivity {
     private static final String[] FORWARD_META_KEYS = {
             "forwardBlurHash", "forwardMediaWidth", "forwardMediaHeight", "forwardDuration",
             "forwardFileSize", "forwardInlineThumbB64", "forwardThumbnailUrl", "forwardFileName",
-            "forwardOriginalChatPartner", "forwardItemMetaList", "forwardPollJsonList"
+            "forwardOriginalChatPartner", "forwardItemMetaList", "forwardPollJsonList",
+            com.callx.app.utils.InviteShare.EXTRA_NAME, com.callx.app.utils.InviteShare.EXTRA_SUB, com.callx.app.utils.InviteShare.EXTRA_ICON
     };
     /** One id per forward ACTION — every target chat passes it on so they share ONE encrypt + upload
      *  (see MediaForwardReEncryptor). */

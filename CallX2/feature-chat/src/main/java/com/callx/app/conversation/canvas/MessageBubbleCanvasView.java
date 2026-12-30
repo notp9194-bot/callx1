@@ -3468,6 +3468,8 @@ public class MessageBubbleCanvasView extends View {
     // isMediaGroup/isReelShare/isAudio (see CONTACT_* constants doc above). ──
     boolean isContact = false;
     String contactName = "";
+    /** Card action label; "View Contact" or an invite card's constant label. */
+    String contactButtonText = CONTACT_BUTTON_TEXT;
     String contactPhone = "";
     Bitmap contactAvatarBitmap;
     final RectF contactCardRect = new RectF();
@@ -7126,9 +7128,16 @@ public class MessageBubbleCanvasView extends View {
         this.contactAvatarBitmap = avatar;
         this.contactName = (name != null && !name.isEmpty()) ? name : CONTACT_DEFAULT_NAME;
         this.contactPhone = phone != null ? phone : "";
+        this.contactButtonText = CONTACT_BUTTON_TEXT;
         this.sent = isSent;
 
         requestLayoutIfSizeChanged();
+        invalidate();
+    }
+
+    /** Call right after bindContact(), before the next draw. */
+    public void setContactButtonText(@NonNull String label) {
+        this.contactButtonText = label;
         invalidate();
     }
 
@@ -11710,7 +11719,7 @@ public class MessageBubbleCanvasView extends View {
     }
 
     /** v1266 (#8): single native breakText pass instead of TextUtils.ellipsize's per-char MeasuredParagraph walk. Same END cut + "…". */
-    private static String ellipsizeEnd(String src, TextPaint p, int widthPx) {
+    static String ellipsizeEnd(String src, TextPaint p, int widthPx) {
         if (widthPx <= 0) return "";
         final float ell = p.measureText("\u2026");
         if (ell > widthPx) return "";

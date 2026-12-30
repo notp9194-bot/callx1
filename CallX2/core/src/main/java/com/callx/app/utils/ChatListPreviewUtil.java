@@ -48,6 +48,7 @@ public final class ChatListPreviewUtil {
             case "sticker":     return "🏷️ Sticker";
             case "poll":        return "📊 Poll";
             case "contact":     return "👤 Contact";
+            case "invite_share": return "👥 Invite";
             case "location":    return "📍 Location";
             case "reel_share":  return "📹 Reel";
             case "document":

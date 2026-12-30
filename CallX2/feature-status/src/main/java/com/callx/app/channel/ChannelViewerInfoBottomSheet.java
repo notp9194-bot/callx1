@@ -30,6 +30,7 @@ public class ChannelViewerInfoBottomSheet extends BottomSheetDialogFragment {
     public static final String TAG = "ChannelViewerInfo";
 
     private static final String ARG_CHANNEL_ID      = "channelId";
+    static final String ARG_CHANNEL_ICON = "channelIcon";
     private static final String ARG_CHANNEL_NAME    = "channelName";
     private static final String ARG_CHANNEL_DESC    = "channelDesc";
     private static final String ARG_CHANNEL_INVITE  = "inviteLink";
@@ -167,7 +168,12 @@ public class ChannelViewerInfoBottomSheet extends BottomSheetDialogFragment {
         MaterialButton btnShare = view.findViewById(R.id.btn_info_share_channel);
         if (btnShare != null) {
             btnShare.setOnClickListener(v -> {
-                ChannelShareHelper.shareChannelViaAndroid(requireContext(), channelId, channelName, inviteLink);
+                final android.content.Context ctx = requireContext();
+                final String link = inviteLink != null && !inviteLink.isEmpty()
+                        ? inviteLink : "https://callx.app/channel/" + channelId;
+                com.callx.app.utils.InviteShare.chooser(ctx, channelName, "Channel · " + followerCount + " followers",
+                        args.getString(ARG_CHANNEL_ICON), link,
+                        () -> ChannelShareHelper.shareChannelViaAndroid(ctx, channelId, channelName, inviteLink));
                 dismiss();
             });
         }

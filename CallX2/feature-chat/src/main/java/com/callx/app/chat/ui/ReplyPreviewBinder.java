@@ -214,6 +214,9 @@ public final class ReplyPreviewBinder {
             case "location":
                 p.iconRes = R.drawable.ic_location_pin;
                 p.text = ctx.getString(R.string.chat_reply_location); return p;
+            case "invite_share":
+                p.iconRes = R.drawable.ic_person;
+                p.text = com.callx.app.utils.InviteShare.preview(m.text); return p;
             case "contact":
                 p.iconRes = R.drawable.ic_person;
                 p.text = m.contactName != null && !m.contactName.isEmpty()

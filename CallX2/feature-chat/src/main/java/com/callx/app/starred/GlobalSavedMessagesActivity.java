@@ -282,6 +282,7 @@ public class GlobalSavedMessagesActivity extends AppCompatActivity {
                 case "document": return "📎 " + (item.fileName != null ? item.fileName : "File");
                 case "location": return "📍 Location";
                 case "contact":  return "👤 Contact";
+                case "invite_share": return "👥 Invite";
                 case "sticker":  return "😊 Sticker";
                 default:
                     return item.text != null ? item.text : item.type;
