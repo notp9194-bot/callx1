@@ -830,9 +830,9 @@ public class CallxMessagingService extends FirebaseMessagingService {
         // after the user later opens the chat — gets the same cached
         // plaintext back instead of re-touching the ratchet.
         final String rawText = com.callx.app.utils.E2EEncryptionManager.isEncrypted(rawTextEncrypted)
-                ? com.callx.app.utils.E2EEncryptionManager.getInstance(getApplicationContext())
-                        .decrypt(rawTextEncrypted, fromUid,
-                                msgIdForDecrypt.isEmpty() ? null : msgIdForDecrypt)
+                ? (msgIdForDecrypt.isEmpty() ? ""
+                        : com.callx.app.utils.E2EEncryptionManager.getInstance(getApplicationContext())
+                                .decrypt(rawTextEncrypted, fromUid, msgIdForDecrypt))
                 : rawTextEncrypted;
         // v1586: server drops "text" when the push would cross FCM's 4KB limit.
         final boolean textOmitted = "1".equals(data.getOrDefault("textOmitted", "0"));

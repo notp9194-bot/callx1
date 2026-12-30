@@ -637,9 +637,6 @@ public class E2EEncryptionManager {
         byte[] dhOut = dh3; // ECDH(ourSpkPriv, senderEphemeral) == ECDH(ephemeral.priv, ourSpkPub) on the sender's side
         byte[][] rkAndCk = kdfRootKey(rootKey, dhOut);
 
-        // One-time prekey is single-use — burn it now that it's been consumed.
-        if (opkId != null) identityPrefs.edit().remove("opk_priv_" + opkId).apply();
-
         Session s = new Session();
         s.rootKey      = rkAndCk[0];
         s.recvChainKey = rkAndCk[1];
@@ -800,196 +797,131 @@ public class E2EEncryptionManager {
             } else if (DECRYPT_FAILED_MARKER.equals(plaintext)) {
                 String local = com.callx.app.db.LocalPlaintext.find(context, messageId);
                 if (local != null) return local;
+                // Truly unreadable (with or without a session): ask the sender to re-key,
+                // at most once per message so old history cannot keep resetting a session.
+                String failedKey = "failed_" + partnerUid;
+                if (messageId == null || !wasSeen(failedKey, messageId)) {
+                    if (messageId != null) markSeen(failedKey, messageId);
+                    requestReKey(partnerUid);
+                }
             }
             return plaintext;
         }
     }
 
     private void cacheRecvPlaintext(String messageId, String plaintext) {
-        SharedPreferences.Editor editor = recvCachePrefs.edit();
-        editor.putString("pt_" + messageId, plaintext);
-
-        java.util.List<String> order = loadRecvCacheOrder();
-        order.remove(messageId);
-        order.add(messageId);
-        while (order.size() > MAX_CACHED_RECV_PLAINTEXT) {
-            String evictId = order.remove(0);
-            editor.remove("pt_" + evictId);
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
+        recvOrder().put(messageId, plaintext);
     }
 
-    private java.util.List<String> loadRecvCacheOrder() {
-        String raw = recvCachePrefs.getString("order", "");
-        java.util.List<String> list = new java.util.ArrayList<>();
-        if (!raw.isEmpty()) {
-            for (String id : raw.split(",")) if (!id.isEmpty()) list.add(id);
-        }
-        return list;
-    }
-
-    /** The actual one-shot ratchet decrypt — see {@link #decrypt(String, String, String)} for why callers should go through the cached wrapper instead of calling this directly. */
+    /**
+     * The actual one-shot ratchet decrypt; callers go through the cached wrapper. A session, handshake
+     * or one-time prekey is committed only AFTER the message really decrypts.
+     */
     private String decryptEnvelope(String maybeEnvelope, String partnerUid) {
         synchronized (lockFor(partnerUid)) {
-            // WHATSAPP-LEVEL SELF-HEAL: set true in any branch below that
-            // accepts a FRESH handshake (session went from broken/absent to
-            // newly-established). Checked at the bottom, right after a
-            // successful decrypt, to fire notifySessionHealed().
-            boolean freshHandshake = false;
             try {
                 JSONObject header = new JSONObject(maybeEnvelope.substring(ENC_PREFIX.length()));
-                Session s = loadSession(partnerUid);
+                Session current = loadSession(partnerUid); // a copy: a failed attempt changes nothing
+                boolean hasIk = header.has("ik");
+                if (current == null && !hasIk) return DECRYPT_FAILED_MARKER;
 
-                if (s == null) {
-                    if (!header.has("ik")) {
-                        // PERMANENT-DECRYPT-FAILURE FIX: this is the "we have
-                        // no session AND the sender didn't attach handshake
-                        // material" case — structurally undecryptable, not a
-                        // transient glitch. It happens when THIS device lost
-                        // its local session (reinstall / app-data clear /
-                        // new device / logout+login) while the SENDER's
-                        // session survived untouched. The sender's client
-                        // already believes handshakeAcked==true for us (see
-                        // encrypt() — it only attaches "ik" while
-                        // !handshakeAcked), so it will keep silently sending
-                        // envelopes we can never decrypt, forever, with no
-                        // self-healing — this was the actual bug behind
-                        // "lock icon / Unable to decrypt" persisting on
-                        // every message instead of just one.
-                        // Fix: ask the sender (over Firebase, not the E2E
-                        // server — no server change needed) to drop their
-                        // session with us and re-key. Fire-and-forget, rate
-                        // limited per partner so a burst of undecryptable
-                        // messages doesn't spam multiple requests.
-                        Log.w(TAG, "Encrypted message with no session and no handshake data — requesting re-key from " + partnerUid);
-                        requestReKey(partnerUid);
-                        return DECRYPT_FAILED_MARKER;
-                    }
-                    s = acceptSessionAsResponder(header);
-                    freshHandshake = true; // no prior session at all — this IS the fresh handshake
-                } else if (header.has("ik")) {
-                    // THE ACTUAL BUG behind "still failing even after I sent a
-                    // new message": this used to only fire when
-                    // `!s.handshakeAcked`. But once a conversation is
-                    // established, handshakeAcked is true FOREVER on both
-                    // sides and a healthy peer's client never attaches "ik"
-                    // again (see encrypt()). So the ONLY reason an
-                    // already-acked session would ever see incoming "ik" is
-                    // that the partner's app lost its old session (reinstall
-                    // / re-key) and started a brand-new X3DH handshake — and
-                    // this branch was silently ignoring exactly that,
-                    // permanently stuck decrypting with a session the
-                    // partner no longer has the matching keys for, no matter
-                    // how many new messages either side sent afterward.
-                    //
-                    // remoteIdentityPub lets us still tell that apart from a
-                    // stale REPLAY of an old (already-cached) handshake
-                    // message surfacing again during history pagination —
-                    // in that case the "ik" is identical to what we already
-                    // trust, so we leave the live session alone instead of
-                    // clobbering a healthy, more-advanced ratchet with it.
-                    // For sessions saved before this field existed,
-                    // remoteIdentityPub is null, so we trust the incoming
-                    // "ik" (there's nothing to compare it against yet) —
-                    // this is what lets an already-stuck conversation like
-                    // this one self-heal on the very next handshake message.
-                    String incomingIdentity = header.getString("ik");
-                    boolean isReplayOfKnownIdentity =
-                            s.remoteIdentityPub != null && s.remoteIdentityPub.equals(incomingIdentity);
+                // A handshake is identified by its ephemeral key ("dh"), NOT by the identity key:
+                // a re-key from the same install keeps the identity and must still be accepted.
+                String handshakeId = hasIk ? header.getString("dh") : null;
+                if (hasIk && (current == null || !wasSeen("hs_" + partnerUid, handshakeId))) {
+                    try {
+                        String theirIdentity = header.getString("ik");
+                        Session fresh = acceptSessionAsResponder(header);
+                        String plaintext = openWithSession(fresh, header);
 
-                    if (!s.handshakeAcked) {
-                        // Near-simultaneous first messages both ways — the
-                        // responder-derived session is authoritative for
-                        // messages carrying "ik"; keep our own outbound
-                        // progress intact.
-                        Session responderSide = acceptSessionAsResponder(header);
-                        responderSide.sendChainKey = s.sendChainKey;
-                        s = responderSide;
-                        freshHandshake = true; // near-simultaneous first messages both ways
-                    } else if (!isReplayOfKnownIdentity) {
-                        Log.w(TAG, "Re-keying session with " + partnerUid
-                                + " — fresh handshake on an already-established session (partner likely reinstalled)");
-                        // SECURITY-CODE-CHANGE ALERT: this branch only runs when
-                        // we already had a fully-established, previously-acked
-                        // session (s.handshakeAcked) whose remoteIdentityPub we
-                        // trusted — and the new handshake carries a DIFFERENT
-                        // identity key. That's exactly the situation WhatsApp
-                        // surfaces as "Your security code with X has changed" —
-                        // either a legitimate reinstall/new-device, or a server
-                        // silently swapping in a key it controls (MITM).
-                        // Persist a durable alert (survives even if this decrypt
-                        // happens in a background FCM path with no chat UI open)
-                        // so ChatActivity/ChatMessageSender can surface it as an
-                        // in-chat system bubble next time the conversation is
-                        // opened. A first-time handshake (remoteIdentityPub ==
-                        // null, i.e. nothing trusted to compare against yet) is
-                        // NOT an alert — that's just normal session setup.
-                        if (s.remoteIdentityPub != null) {
-                            persistSecurityAlert(partnerUid, s.remoteIdentityPub, incomingIdentity);
+                        // Both sides started a handshake at once: exactly one side keeps its own
+                        // session (smaller identity key), the other adopts it on our next message.
+                        // Nothing is committed, so their further handshake messages still open.
+                        String ourIdentity = identityPrefs.getString("identity_pub", "");
+                        if (current != null && !current.handshakeAcked
+                                && theirIdentity.equals(current.remoteIdentityPub)
+                                && ourIdentity.compareTo(theirIdentity) < 0) {
+                            return plaintext;
                         }
-                        s = acceptSessionAsResponder(header);
-                        freshHandshake = true; // re-key on an already-established session (reinstall/new device)
-                    }
-                    // else: stale replay of a handshake we've already
-                    // incorporated — fall through to the normal ratchet path
-                    // below using the existing, healthy session.
-                }
 
-                PublicKey msgDh = decodePub(header.getString("dh"));
-                int n  = header.getInt("n");
-                int pn = header.optInt("pn", 0);
-                String dhKeyId = header.getString("dh");
-
-                byte[] messageKey;
-                String skipKey = dhKeyId + "|" + n;
-                if (s.skippedKeys.containsKey(skipKey)) {
-                    messageKey = s.skippedKeys.remove(skipKey);
-                } else {
-                    if (s.dhRemotePub == null || !keyEquals(s.dhRemotePub, msgDh)) {
-                        // Sender ratcheted — drain any still-outstanding keys in
-                        // the OLD receiving chain first (messages that may still
-                        // be in flight from before the ratchet), then step.
-                        if (s.recvChainKey != null && s.dhRemotePub != null) {
-                            drainSkippedKeys(s, b64(s.dhRemotePub.getEncoded()), pn);
+                        if (current != null && current.remoteIdentityPub != null
+                                && !current.remoteIdentityPub.equals(theirIdentity)) {
+                            persistSecurityAlert(partnerUid, current.remoteIdentityPub, theirIdentity);
                         }
-                        byte[] dhOut = ecdh(s.dhSelfPriv, msgDh);
-                        byte[][] rkAndCk = kdfRootKey(s.rootKey, dhOut);
-                        s.rootKey = rkAndCk[0];
-                        s.recvChainKey = rkAndCk[1];
-                        s.dhRemotePub = msgDh;
-                        s.nr = 0;
-                        s.sendChainKey = null; // force our own re-ratchet on next send
+                        saveSession(partnerUid, fresh);
+                        if (header.has("opkId")) { // one-time prekey is single-use
+                            identityPrefs.edit().remove("opk_priv_" + header.getString("opkId")).apply();
+                        }
+                        markSeen("hs_" + partnerUid, handshakeId);
+                        notifySessionHealed(partnerUid);
+                        return plaintext;
+                    } catch (Exception e) {
+                        if (current == null) throw e;
+                        Log.w(TAG, "New handshake from " + partnerUid + " not usable, trying current session", e);
                     }
-                    drainSkippedKeys(s, dhKeyId, n);
-                    byte[][] ckAndMk = kdfChainKey(s.recvChainKey);
-                    s.recvChainKey = ckAndMk[0];
-                    messageKey = ckAndMk[1];
-                    s.nr = n + 1;
                 }
 
-                s.handshakeAcked = true; // any successful decrypt proves the partner has our material
-                byte[] iv = Base64.decode(header.getString("iv"), Base64.NO_WRAP);
-                byte[] ct = Base64.decode(header.getString("ct"), Base64.NO_WRAP);
-                byte[] padded = aesGcmDecrypt(messageKey, iv, ct);
-                String plaintext = new String(unpadPlaintext(padded), StandardCharsets.UTF_8);
-
-                saveSession(partnerUid, s);
-
-                if (freshHandshake) {
-                    // The session that JUST healed is what let this message
-                    // decrypt at all — notify so any earlier messages from
-                    // this partner still stuck on DECRYPT_FAILED_MARKER get
-                    // retried now. Fired after saveSession() so a listener
-                    // that immediately re-decrypts sees the healed session.
-                    notifySessionHealed(partnerUid);
-                }
+                String plaintext = openWithSession(current, header);
+                saveSession(partnerUid, current);
+                if (hasIk) markSeen("hs_" + partnerUid, handshakeId);
                 return plaintext;
             } catch (Exception e) {
                 Log.e(TAG, "decrypt failed for " + partnerUid, e);
                 return DECRYPT_FAILED_MARKER;
             }
         }
+    }
+
+    /** Advances {@code s} and decrypts. Throws on failure; the caller then discards {@code s}. */
+    private String openWithSession(Session s, JSONObject header) throws Exception {
+        PublicKey msgDh = decodePub(header.getString("dh"));
+        int n  = header.getInt("n");
+        int pn = header.optInt("pn", 0);
+        String dhKeyId = header.getString("dh");
+
+        byte[] messageKey;
+        String skipKey = dhKeyId + "|" + n;
+        if (s.skippedKeys.containsKey(skipKey)) {
+            messageKey = s.skippedKeys.remove(skipKey);
+        } else {
+            if (s.dhRemotePub == null || !keyEquals(s.dhRemotePub, msgDh)) {
+                // Sender ratcheted: drain the OLD receiving chain first, then step.
+                if (s.recvChainKey != null && s.dhRemotePub != null) {
+                    drainSkippedKeys(s, b64(s.dhRemotePub.getEncoded()), pn);
+                }
+                byte[] dhOut = ecdh(s.dhSelfPriv, msgDh);
+                byte[][] rkAndCk = kdfRootKey(s.rootKey, dhOut);
+                s.rootKey = rkAndCk[0];
+                s.recvChainKey = rkAndCk[1];
+                s.dhRemotePub = msgDh;
+                s.nr = 0;
+                s.sendChainKey = null; // force our own re-ratchet on next send
+            }
+            drainSkippedKeys(s, dhKeyId, n);
+            byte[][] ckAndMk = kdfChainKey(s.recvChainKey);
+            s.recvChainKey = ckAndMk[0];
+            messageKey = ckAndMk[1];
+            s.nr = n + 1;
+        }
+
+        byte[] iv = Base64.decode(header.getString("iv"), Base64.NO_WRAP);
+        byte[] ct = Base64.decode(header.getString("ct"), Base64.NO_WRAP);
+        byte[] padded = aesGcmDecrypt(messageKey, iv, ct);
+        s.handshakeAcked = true; // any successful decrypt proves the partner has our material
+        return new String(unpadPlaintext(padded), StandardCharsets.UTF_8);
+    }
+
+    private boolean wasSeen(String key, String id) {
+        return ("," + identityPrefs.getString(key, "") + ",").contains("," + id + ",");
+    }
+
+    /** Keeps the last 30 ids under {@code key}. */
+    private void markSeen(String key, String id) {
+        if (wasSeen(key, id)) return;
+        String all = identityPrefs.getString(key, "");
+        all = all.isEmpty() ? id : all + "," + id;
+        while (all.split(",").length > 30) all = all.substring(all.indexOf(',') + 1);
+        identityPrefs.edit().putString(key, all).apply();
     }
 
     private void drainSkippedKeys(Session s, String dhKeyId, int upToExclusive) throws Exception {
@@ -1168,58 +1100,17 @@ public class E2EEncryptionManager {
      */
     public void cacheOwnPlaintext(String messageId, String plaintext) {
         if (messageId == null || plaintext == null) return;
-        SharedPreferences.Editor editor = sentCachePrefs.edit();
-        editor.putString("pt_" + messageId, plaintext);
-
-        java.util.List<String> order = loadSentCacheOrder();
-        order.remove(messageId);
-        order.add(messageId);
-        while (order.size() > MAX_CACHED_SENT_PLAINTEXT) {
-            String evictId = order.remove(0);
-            editor.remove("pt_" + evictId);
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
+        sentOrder().put(messageId, plaintext);
     }
 
     /** Bulk form of cacheOwnPlaintext: the id list is read and written once. */
     public void cacheOwnPlaintexts(java.util.Map<String, String> items) {
-        if (items.isEmpty()) return;
-        SharedPreferences.Editor editor = sentCachePrefs.edit();
-        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadSentCacheOrder());
-        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
-            editor.putString("pt_" + e.getKey(), e.getValue());
-            order.remove(e.getKey());
-            order.add(e.getKey());
-        }
-        java.util.Iterator<String> oldest = order.iterator();
-        while (order.size() > MAX_CACHED_SENT_PLAINTEXT && oldest.hasNext()) {
-            String id = oldest.next();
-            oldest.remove();
-            editor.remove("pt_" + id);
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
+        sentOrder().put(items);
     }
 
     /** Restore: lets a server resync show received messages whose keys this install does not have. */
     public void cacheRecvPlaintexts(java.util.Map<String, String> items) {
-        if (items.isEmpty()) return;
-        SharedPreferences.Editor editor = recvCachePrefs.edit();
-        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadRecvCacheOrder());
-        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
-            editor.putString("pt_" + e.getKey(), e.getValue());
-            order.remove(e.getKey());
-            order.add(e.getKey());
-        }
-        java.util.Iterator<String> oldest = order.iterator();
-        while (order.size() > MAX_CACHED_RECV_PLAINTEXT && oldest.hasNext()) {
-            String id = oldest.next();
-            oldest.remove();
-            editor.remove("pt_" + id);
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
+        recvOrder().put(items);
     }
 
     @Nullable
@@ -1229,16 +1120,19 @@ public class E2EEncryptionManager {
         return cached != null ? cached : com.callx.app.db.LocalPlaintext.find(context, messageId);
     }
 
-    private java.util.List<String> loadSentCacheOrder() {
-        String raw = sentCachePrefs.getString("order", "");
-        java.util.List<String> list = new java.util.ArrayList<>();
-        if (!raw.isEmpty()) {
-            for (String id : raw.split(",")) if (!id.isEmpty()) list.add(id);
-        }
-        return list;
+    /** Wipe everything on logout. */
+    private PlaintextOrder sentOrder, recvOrder;
+
+    private synchronized PlaintextOrder sentOrder() {
+        if (sentOrder == null) sentOrder = new PlaintextOrder(sentCachePrefs, MAX_CACHED_SENT_PLAINTEXT);
+        return sentOrder;
     }
 
-    /** Wipe everything on logout. */
+    private synchronized PlaintextOrder recvOrder() {
+        if (recvOrder == null) recvOrder = new PlaintextOrder(recvCachePrefs, MAX_CACHED_RECV_PLAINTEXT);
+        return recvOrder;
+    }
+
     public void clearAllKeys() {
         identityPrefs.edit().clear().apply();
         synchronized (sessionPersistLock) {
@@ -1246,8 +1140,8 @@ public class E2EEncryptionManager {
             pendingSessionPersist.clear();
             sessionPrefs.edit().clear().apply();
         }
-        sentCachePrefs.edit().clear().apply();
-        recvCachePrefs.edit().clear().apply();
+        sentOrder().clear();
+        recvOrder().clear();
     }
 
     // ═════════════════════════════════════════════════════════════════════

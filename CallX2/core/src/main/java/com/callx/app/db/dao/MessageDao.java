@@ -697,6 +697,12 @@ public interface MessageDao {
     @Query("SELECT id FROM messages WHERE chatId = :chatId AND senderId = :senderId AND text = :marker ORDER BY timestamp ASC")
     List<String> getStuckMessageIdsFrom(String chatId, String senderId, String marker);
 
+    /** Latest 50 stuck rows, oldest first (1:1 retry: only recent ones can still open). */
+    @WorkerThread
+    @Query("SELECT id FROM (SELECT id, timestamp FROM messages WHERE chatId = :chatId AND senderId = :senderId "
+            + "AND text = :marker ORDER BY timestamp DESC LIMIT 50) ORDER BY timestamp ASC")
+    List<String> getRecentStuckMessageIdsFrom(String chatId, String senderId, String marker);
+
     @WorkerThread
     @Query("SELECT DISTINCT senderId FROM messages WHERE chatId = :chatId AND text = :marker AND senderId IS NOT NULL")
     List<String> getStuckSenderIds(String chatId, String marker);

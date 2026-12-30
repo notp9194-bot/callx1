@@ -712,11 +712,11 @@ public class GroupE2EManager {
                 s.n = n + 1;
             }
 
-            saveRecvState(groupId, senderUid, s);
-
             byte[] iv = Base64.decode(env.getString("iv"), Base64.NO_WRAP);
             byte[] ct = Base64.decode(env.getString("ct"), Base64.NO_WRAP);
             byte[] padded = aesGcmDecrypt(messageKey, iv, ct);
+            saveRecvState(groupId, senderUid, s); // only after a successful decrypt: a failure must not burn keys
+
             return new String(unpadPlaintext(padded), StandardCharsets.UTF_8);
         } catch (Exception e) {
             Log.e(TAG, "decryptGroupMessage failed for group " + groupId + " sender " + senderUid, e);
@@ -736,56 +736,17 @@ public class GroupE2EManager {
      */
     public void cacheOwnPlaintext(String messageId, String plaintext) {
         if (messageId == null || plaintext == null) return;
-        SharedPreferences.Editor editor = sentCachePrefs.edit();
-        editor.putString("pt_" + messageId, plaintext);
-        List<String> order = loadCacheOrder(sentCachePrefs);
-        order.remove(messageId);
-        order.add(messageId);
-        while (order.size() > MAX_CACHED_PLAINTEXT) {
-            editor.remove("pt_" + order.remove(0));
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
+        sentOrder().put(messageId, plaintext);
     }
 
     /** Bulk form of cacheOwnPlaintext: the id list is read and written once. */
     public void cacheOwnPlaintexts(java.util.Map<String, String> items) {
-        if (items.isEmpty()) return;
-        SharedPreferences.Editor editor = sentCachePrefs.edit();
-        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadCacheOrder(sentCachePrefs));
-        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
-            editor.putString("pt_" + e.getKey(), e.getValue());
-            order.remove(e.getKey());
-            order.add(e.getKey());
-        }
-        java.util.Iterator<String> oldest = order.iterator();
-        while (order.size() > MAX_CACHED_PLAINTEXT && oldest.hasNext()) {
-            String id = oldest.next();
-            oldest.remove();
-            editor.remove("pt_" + id);
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
+        sentOrder().put(items);
     }
 
     /** Restore: lets a server resync show received messages whose keys this install does not have. */
     public void cacheRecvPlaintexts(java.util.Map<String, String> items) {
-        if (items.isEmpty()) return;
-        SharedPreferences.Editor editor = recvCachePrefs.edit();
-        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>(loadCacheOrder(recvCachePrefs));
-        for (java.util.Map.Entry<String, String> e : items.entrySet()) {
-            editor.putString("pt_" + e.getKey(), e.getValue());
-            order.remove(e.getKey());
-            order.add(e.getKey());
-        }
-        java.util.Iterator<String> oldest = order.iterator();
-        while (order.size() > MAX_CACHED_PLAINTEXT && oldest.hasNext()) {
-            String id = oldest.next();
-            oldest.remove();
-            editor.remove("pt_" + id);
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
+        recvOrder().put(items);
     }
 
     @Nullable
@@ -796,32 +757,28 @@ public class GroupE2EManager {
     }
 
     private void cacheRecvPlaintext(String messageId, String plaintext) {
-        SharedPreferences.Editor editor = recvCachePrefs.edit();
-        editor.putString("pt_" + messageId, plaintext);
-        List<String> order = loadCacheOrder(recvCachePrefs);
-        order.remove(messageId);
-        order.add(messageId);
-        while (order.size() > MAX_CACHED_PLAINTEXT) {
-            editor.remove("pt_" + order.remove(0));
-        }
-        editor.putString("order", String.join(",", order));
-        editor.apply();
-    }
-
-    private List<String> loadCacheOrder(SharedPreferences prefs) {
-        String raw = prefs.getString("order", "");
-        List<String> list = new ArrayList<>();
-        if (!raw.isEmpty()) for (String id : raw.split(",")) if (!id.isEmpty()) list.add(id);
-        return list;
+        recvOrder().put(messageId, plaintext);
     }
 
     /** Wipe everything on logout. */
+    private PlaintextOrder sentOrder, recvOrder;
+
+    private synchronized PlaintextOrder sentOrder() {
+        if (sentOrder == null) sentOrder = new PlaintextOrder(sentCachePrefs, MAX_CACHED_PLAINTEXT);
+        return sentOrder;
+    }
+
+    private synchronized PlaintextOrder recvOrder() {
+        if (recvOrder == null) recvOrder = new PlaintextOrder(recvCachePrefs, MAX_CACHED_PLAINTEXT);
+        return recvOrder;
+    }
+
     public void clearAllKeys() {
         ownKeyPrefs.edit().clear().apply();
         recvKeyPrefs.edit().clear().apply();
         membersPrefs.edit().clear().apply();
-        sentCachePrefs.edit().clear().apply();
-        recvCachePrefs.edit().clear().apply();
+        sentOrder().clear();
+        recvOrder().clear();
     }
 
     // ═════════════════════════════════════════════════════════════════════

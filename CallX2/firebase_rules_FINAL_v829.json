@@ -536,7 +536,8 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid",
-        "$blockedUid": { ".read": "auth != null && auth.uid === $blockedUid",
+        "$blockedUid": {
+          ".read": "auth != null && auth.uid === $blockedUid",
           ".validate": "newData.isBoolean() || !newData.exists()"
         }
       }
@@ -1271,6 +1272,10 @@
           },
           "mentions": {
             ".write": "auth != null && (!data.parent().exists() || data.parent().child('uid').val() === auth.uid)"
+          },
+          "creatorLiked": {
+            ".write": "auth != null && root.child('reels').child($reelId).child('uid').val() === auth.uid",
+            ".validate": "newData.isBoolean()"
           }
         },
         ".indexOn": [
@@ -1304,6 +1309,10 @@
                 ".write": "auth != null && auth.uid === $uid",
                 ".validate": "newData.isBoolean() || !newData.exists()"
               }
+            },
+            "creatorLiked": {
+              ".write": "auth != null && root.child('reels').child($reelId).child('uid').val() === auth.uid",
+              ".validate": "newData.isBoolean()"
             }
           }
         }
@@ -3574,6 +3583,29 @@
     "app_config": {
       ".read": "auth != null",
       ".write": false
+    },
+    "userCommentLikes": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "$reelId": {
+          "$itemId": {
+            ".validate": "newData.isBoolean()"
+          }
+        }
+      }
+    },
+    "videoStats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "qoe_analytics": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
     }
   }
 }

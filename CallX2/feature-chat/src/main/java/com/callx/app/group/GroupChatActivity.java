@@ -2823,21 +2823,22 @@ public class GroupChatActivity extends AppCompatActivity
                                 if (raw == null || raw.text == null) return;
                                 if (!com.callx.app.utils.GroupE2EManager.isEncrypted(raw.text)) return;
 
-                                String plaintext = com.callx.app.utils.GroupE2EManager.getInstance(GroupChatActivity.this)
-                                        .decryptGroupMessage(raw.text, groupId, fromUid, messageId);
-                                if (plaintext == null) return;
-                                if (com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(plaintext)) {
-                                    keys.noteBlocked(messageId, raw.text);
-                                    return;
-                                }
-                                // a "cannot decrypt" result is final: saving it stops further retries
-                                final String finalPlaintext = plaintext;
-                                ioExecutor.execute(() -> {
-                                    try {
-                                        db.messageDao().updateTextSilently(messageId, finalPlaintext);
-                                    } catch (Exception e) {
-                                        android.util.Log.w(TAG, "redecryptStuckGroupMessagesFrom: Room update failed", e);
+                                // decrypt off the main thread, in order, on this sender's decrypt queue
+                                com.callx.app.utils.E2eeDecryptExecutor.execute(fromUid, () -> {
+                                    String plaintext = keys.decryptGroupMessage(raw.text, groupId, fromUid, messageId);
+                                    if (plaintext == null) return;
+                                    if (com.callx.app.utils.GroupE2EManager.WAITING_FOR_KEY_MARKER.equals(plaintext)) {
+                                        keys.noteBlocked(messageId, raw.text);
+                                        return;
                                     }
+                                    // a "cannot decrypt" result is final: saving it stops further retries
+                                    ioExecutor.execute(() -> {
+                                        try {
+                                            db.messageDao().updateTextSilently(messageId, plaintext);
+                                        } catch (Exception e) {
+                                            android.util.Log.w(TAG, "redecryptStuckGroupMessagesFrom: Room update failed", e);
+                                        }
+                                    });
                                 });
                             }
                             @Override public void onCancelled(DatabaseError error) {}

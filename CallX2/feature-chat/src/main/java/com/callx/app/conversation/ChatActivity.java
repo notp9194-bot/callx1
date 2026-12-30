@@ -4928,6 +4928,9 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         queueRoomWrite(m);
     }
 
+    private static final java.util.Map<String, Integer> STUCK_RETRY_FAILS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /**
      * WHATSAPP-LEVEL SELF-HEAL: called once the session with {@code senderUid}
      * heals (see sessionHealedListener above). Old messages from that sender
@@ -4942,10 +4945,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
      */
     private void redecryptStuckMessagesFrom(String senderUid) {
         if (db == null || senderUid == null || chatId == null) return;
-        ioExecutor.execute(() -> {
+        safeIoExecute(() -> {
             java.util.List<String> stuck;
             try {
-                stuck = db.messageDao().getStuckMessageIdsFrom(
+                stuck = db.messageDao().getRecentStuckMessageIdsFrom(
                         chatId, senderUid, com.callx.app.utils.E2EEncryptionManager.DECRYPT_FAILED_MARKER);
             } catch (Exception e) {
                 android.util.Log.w(TAG, "redecryptStuckMessagesFrom: query failed", e);
@@ -4956,6 +4959,8 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             for (String staleId : stuck) {
                 final String messageId = staleId;
                 if (messageId == null) continue;
+                Integer fails = STUCK_RETRY_FAILS.get(messageId);
+                if (fails != null && fails >= 2) continue;   // failed twice already this run
                 FirebaseUtils.getMessagesRef(chatId).child(messageId)
                         .addListenerForSingleValueEvent(new ValueEventListener() {
                             @Override public void onDataChange(DataSnapshot snap) {
@@ -4963,19 +4968,22 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                                 if (raw == null || raw.text == null) return;
                                 if (!com.callx.app.utils.E2EEncryptionManager.isEncrypted(raw.text)) return;
 
-                                String plaintext = com.callx.app.utils.E2EEncryptionManager.getInstance(ChatActivity.this)
-                                        .decrypt(raw.text, senderUid, messageId);
-                                if (plaintext == null
-                                        || com.callx.app.utils.E2EEncryptionManager.DECRYPT_FAILED_MARKER.equals(plaintext)) {
-                                    return; // still genuinely undecryptable — leave the marker as-is
-                                }
-                                final String finalPlaintext = plaintext;
-                                ioExecutor.execute(() -> {
-                                    try {
-                                        db.messageDao().updateTextSilently(messageId, finalPlaintext);
-                                    } catch (Exception e) {
-                                        android.util.Log.w(TAG, "redecryptStuckMessagesFrom: Room update failed", e);
+                                // decrypt off the main thread, in order, on this partner's decrypt queue
+                                com.callx.app.utils.E2eeDecryptExecutor.execute(senderUid, () -> {
+                                    String plaintext = com.callx.app.utils.E2EEncryptionManager.getInstance(getApplicationContext())
+                                            .decrypt(raw.text, senderUid, messageId);
+                                    if (plaintext == null
+                                            || com.callx.app.utils.E2EEncryptionManager.DECRYPT_FAILED_MARKER.equals(plaintext)) {
+                                        STUCK_RETRY_FAILS.merge(messageId, 1, Integer::sum);
+                                        return; // still undecryptable: leave the marker
                                     }
+                                    safeIoExecute(() -> {
+                                        try {
+                                            db.messageDao().updateTextSilently(messageId, plaintext);
+                                        } catch (Exception e) {
+                                            android.util.Log.w(TAG, "redecryptStuckMessagesFrom: Room update failed", e);
+                                        }
+                                    });
                                 });
                             }
                             @Override public void onCancelled(DatabaseError error) {}

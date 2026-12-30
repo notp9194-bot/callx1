@@ -46,7 +46,11 @@
         android:textColor="#FFFFFF"
         android:textSize="11sp"
         android:textStyle="bold"
-        android:text="📺 Sharing screen"
+        android:text="Sharing screen"
+        android:gravity="center_vertical"
+        android:drawableStart="@drawable/ic_badge_screen_share"
+        android:drawableTint="#FFFFFF"
+        android:drawablePadding="4dp"
         android:visibility="gone"/>
 
     <!-- Network quality indicator — top-right corner, visible once ICE connects -->
