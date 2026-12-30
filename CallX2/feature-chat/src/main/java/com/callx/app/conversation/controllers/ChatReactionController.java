@@ -79,6 +79,7 @@ public class ChatReactionController {
         } else {
             reactionRef.setValue(emoji);
         }
+        publishListPreview(uid, emoji, m.id, removing);
 
         // Mirror into Room right away — the live Firebase ChildEventListener
         // will confirm this a moment later, but the paging adapter reads from
@@ -111,6 +112,29 @@ public class ChatReactionController {
         } else {
             android.util.Log.d("ChatReaction", "Skipped notify (removing, own message, or null senderId)");
         }
+    }
+
+    /** Chats-list preview for both sides. lastMessage / lastMessageAt stay untouched, so ordering
+     *  and ticks do not change. No message text is copied into contacts/. */
+    private void publishListPreview(String myUid, String emoji, String msgId, boolean removing) {
+        String partnerUid = delegate.getPartnerUid();
+        if (partnerUid == null || partnerUid.isEmpty()) return;
+        if (removing) {   // only clears if the preview is for this very message
+            com.callx.app.chatlist.ListActivity.clearReaction(
+                    myUid, partnerUid, java.util.Collections.singletonList(msgId), true);
+            return;
+        }
+        String mine = "contacts/" + myUid + "/" + partnerUid + "/";
+        String theirs = "contacts/" + partnerUid + "/" + myUid + "/";
+        Map<String, Object> multi = new java.util.HashMap<>(6);
+        Object at = com.google.firebase.database.ServerValue.TIMESTAMP;
+        multi.put(mine + "reactionPreview", "You reacted " + emoji + " to a message");
+        multi.put(mine + "reactionAt", at);
+        multi.put(theirs + "reactionPreview", "Reacted " + emoji + " to a message");
+        multi.put(theirs + "reactionAt", at);
+        multi.put(mine + "reactionMsgId", msgId);
+        multi.put(theirs + "reactionMsgId", msgId);
+        com.callx.app.utils.FirebaseUtils.db().getReference().updateChildren(multi);
     }
 
     // ── "Who reacted" dialog ──────────────────────────────────────────────

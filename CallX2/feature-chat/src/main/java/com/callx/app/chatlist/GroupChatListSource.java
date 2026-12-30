@@ -698,7 +698,7 @@ public final class GroupChatListSource {
         String me = FirebaseUtils.getCurrentUid();
         List<User> rows = new ArrayList<>(groups.size());
         for (Group g : groups.values()) {
-            if (g == null || g.id == null) continue;
+            if (g == null || g.id == null || isHidden(g)) continue;   // deleted chat, no new message yet
             User u = new User();
             u.isGroup = true;
             u.groupId = g.id;
@@ -838,6 +838,44 @@ public final class GroupChatListSource {
         }
         emitNow();
         return mute;
+    }
+
+    /**
+     * "Delete chat" for groups: hides the row and keeps the membership. The row comes back as soon as the
+     * group's lastMessageAt moves past the value it had when deleted. (Exit Group lives in Group Info.)
+     */
+    public void hide(Collection<String> groupIds) {
+        String me = FirebaseUtils.getCurrentUid();
+        if (me == null || groupIds.isEmpty()) return;
+        Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED, Collections.emptySet()));
+        Set<String> archived = new HashSet<>(prefs.getStringSet(KEY_ARCHIVED, Collections.emptySet()));
+        SharedPreferences.Editor editor = prefs.edit();
+        Map<String, Object> upd = new HashMap<>();
+        for (String id : groupIds) {
+            Group g = groups.get(id);
+            long seen = g == null || g.lastMessageAt == null ? System.currentTimeMillis() : g.lastMessageAt;
+            editor.putLong(hiddenKey(me, id), seen);
+            pinned.remove(id);
+            archived.remove(id);
+            // a deleted chat must not keep counting in the unread badge
+            upd.put("groups/" + id + "/unread/" + me, null);
+            upd.put("userGroupMeta/" + me + "/" + id + "/unread", null);
+            if (g != null && g.unread != null) g.unread.remove(me);
+        }
+        editor.putStringSet(KEY_PINNED, pinned).putStringSet(KEY_ARCHIVED, archived).apply();
+        FirebaseUtils.db().getReference().updateChildren(upd);
+        emitNow();
+    }
+
+    private static String hiddenKey(String uid, String groupId) {
+        return "hidden_" + uid + "_" + groupId;
+    }
+
+    private boolean isHidden(Group g) {
+        String me = FirebaseUtils.getCurrentUid();
+        if (me == null || g == null || g.id == null) return false;
+        long seen = prefs.getLong(hiddenKey(me, g.id), -1L);
+        return seen >= 0 && (g.lastMessageAt == null || g.lastMessageAt <= seen);
     }
 
     /**

@@ -982,6 +982,18 @@ public class ChatPresenceController {
             ref.removeValue();
             ref.onDisconnect().cancel();
         }
+        // Separate write for the partner's Chats list: if its rule is not deployed yet,
+        // the chat-screen indicator above still works.
+        String partnerUid = delegate.getPartnerUid();
+        if (partnerUid == null || partnerUid.isEmpty()) return;
+        DatabaseReference inbox = FirebaseUtils.db().getReference("recordingInbox").child(partnerUid).child(uid);
+        if (recording) {
+            inbox.setValue(true);
+            inbox.onDisconnect().removeValue();
+        } else {
+            inbox.removeValue();
+            inbox.onDisconnect().cancel();
+        }
     }
 
     private void watchPartnerRecording() {

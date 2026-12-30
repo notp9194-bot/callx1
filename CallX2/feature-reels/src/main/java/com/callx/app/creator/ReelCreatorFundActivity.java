@@ -178,20 +178,8 @@ public class ReelCreatorFundActivity extends AppCompatActivity {
     }
 
     private void requestWithdraw() {
-        AlertDialogStyler.showRounded(new android.app.AlertDialog.Builder(this)
-            .setTitle("Withdraw " + fmt(coins) + " coins?")
-            .setMessage("Amount: $" + String.format("%.2f", coins * COIN_TO_USD) + "\n\nProcessing takes 7–14 business days.")
-            .setPositiveButton("Request", (d, w) -> {
-                Map<String, Object> p = new HashMap<>();
-                p.put("coins", coins); p.put("status", "Pending"); p.put("timestamp", System.currentTimeMillis());
-                FirebaseUtils.db().getReference("reelCreatorFund").child(myUid).child("payouts").push().setValue(p);
-                FirebaseUtils.db().getReference("reelCreatorFund").child(myUid).child("balance").setValue(0);
-                coins = 0;
-                tvBalance.setText("0 Coins"); tvBalanceUsd.setText("≈ $0.00 USD");
-                btnWithdraw.setEnabled(false);
-                Toast.makeText(this, "Withdrawal requested! Processing in 7–14 days.", Toast.LENGTH_LONG).show();
-            })
-            .setNegativeButton("Cancel", null).create());
+        // Payouts are created only by the server (creatorMonetizationAction); this legacy screen must not write money fields.
+        startActivity(new android.content.Intent(this, ReelMonetizationActivity.class));
     }
 
     private String fmt(long n) {

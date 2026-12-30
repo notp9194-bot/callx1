@@ -28,6 +28,7 @@ import java.util.HashMap;
 final class GroupTypingHub {
 
     interface Sink { void onTyping(@NonNull DataSnapshot snap); }
+    private interface RefFactory { DatabaseReference of(String groupId); }   // java.util.function needs API 24; minSdk is 23
 
     private static final long LINGER_MS = 20_000L;
     /** Max listeners kept alive with no row attached; beyond this a released listener is removed immediately. */
@@ -35,6 +36,11 @@ final class GroupTypingHub {
 
     private static final GroupTypingHub INSTANCE = new GroupTypingHub();
     static GroupTypingHub get() { return INSTANCE; }
+    /** Same sharing / linger rules for the recording + reaction node. */
+    private static final GroupTypingHub ACTIVITY = new GroupTypingHub(ListActivity::groupRef);
+    static GroupTypingHub activity() { return ACTIVITY; }
+
+    private final RefFactory refs;
 
     private static final class Entry {
         final DatabaseReference ref;
@@ -49,12 +55,13 @@ final class GroupTypingHub {
     private final Handler main = new Handler(Looper.getMainLooper());
     private int lingering;
 
-    private GroupTypingHub() { }
+    private GroupTypingHub() { this(FirebaseUtils::getGroupTypingRef); }
+    private GroupTypingHub(RefFactory refs) { this.refs = refs; }
 
     void subscribe(@NonNull String groupId, @NonNull Sink sink) {
         Entry e = entries.get(groupId);
         if (e == null) {
-            e = new Entry(FirebaseUtils.getGroupTypingRef(groupId));
+            e = new Entry(refs.of(groupId));
             entries.put(groupId, e);
             attach(e);
         } else if (e.removeTask != null) {          // revived while lingering: keep the live listener

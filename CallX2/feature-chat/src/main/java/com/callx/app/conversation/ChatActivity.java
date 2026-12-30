@@ -5056,6 +5056,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         LastMessagesCache.getInstance().markHidden(chatId, ids);
         persistWarmCacheAfterDelete();
         safeIoExecute(() -> db.messageDao().hideForMeAll(ids));
+        com.callx.app.chatlist.ListActivity.clearReaction(currentUid, partnerUid, ids, false);
     }
 
     /** Re-snapshots the warm list to disk after a delete changed it (coalesced/async inside saveAsync). */
@@ -6908,6 +6909,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         safeIoExecute(() -> db.messageDao().softDelete(m.id));
                         LastMessagesCache.getInstance().markDeleted(chatId, m.id);
                         persistWarmCacheAfterDelete();
+                        com.callx.app.chatlist.ListActivity.clearReaction(currentUid, partnerUid, java.util.Collections.singletonList(m.id), true);
                     },
                     "Delete for me", () -> {
                         // v977: delete-for-me = the bubble DISAPPEARS (no "You deleted this message" tombstone)
@@ -7260,6 +7262,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                     messagesRef.child(msgId).child("deleted").setValue(true);
                     messagesRef.child(msgId).child("text").setValue("");
                     messagesRef.child(msgId).child("mediaItems").setValue(null);
+                    com.callx.app.chatlist.ListActivity.clearReaction(currentUid, partnerUid, java.util.Collections.singletonList(msgId), true);
                 } else {
                     messagesRef.child(msgId).child("mediaItems").setValue(updated);
                 }
@@ -7378,6 +7381,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                             com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryoneBatch(
                                     ChatActivity.this, chatId, delIds, false);
                             safeIoExecute(() -> db.messageDao().softDeleteAll(delIds));
+                            com.callx.app.chatlist.ListActivity.clearReaction(currentUid, partnerUid, delIds, true);
                             persistWarmCacheAfterDelete();
                         }
                         pagingAdapter.exitMultiSelectMode(); hideMultiSelectBar();

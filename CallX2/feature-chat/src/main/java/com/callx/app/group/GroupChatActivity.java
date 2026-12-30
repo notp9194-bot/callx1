@@ -550,7 +550,10 @@ public class GroupChatActivity extends AppCompatActivity
     // v1390: voice recording = the shared VoiceRecordController (same code as 1:1 chat).
     private final VoiceRecordController voice = new VoiceRecordController(this, new VoiceRecordController.Host() {
         @Override public ActivityChatBinding getBinding() { return binding; }
-        @Override public void setRecording(boolean recording) { isRecording = recording; }
+        @Override public void setRecording(boolean recording) {
+            isRecording = recording;
+            com.callx.app.chatlist.ListActivity.setGroupRecording(groupId, currentUid, currentName, recording);
+        }
         @Override public void onVoiceNoteReady(Uri uri, String wave, long durationMs) {
             if (isFinishing() || isDestroyed()) return;
             nextAudioWave = wave;
@@ -1325,6 +1328,7 @@ public class GroupChatActivity extends AppCompatActivity
 
     @Override
     protected void onPause() {
+        if (isRecording) com.callx.app.chatlist.ListActivity.setGroupRecording(groupId, currentUid, currentName, false);
         if (unreadDirty && groupId != null) {
             unreadDirty = false;
             FirebaseUtils.resetGroupUnread(groupId, currentUid);
@@ -4160,6 +4164,8 @@ public class GroupChatActivity extends AppCompatActivity
                     com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryone(
                             GroupChatActivity.this, groupId, m.id, true);
                     ioExecutor.execute(() -> db.messageDao().softDelete(m.id));
+                    com.callx.app.chatlist.ListActivity.clearGroupReaction(
+                            groupId, java.util.Collections.singletonList(m.id), null);
                 },
                 null, null,
                 "Cancel");
@@ -4191,6 +4197,7 @@ public class GroupChatActivity extends AppCompatActivity
         } else {
             reactionRef.setValue(emoji);
         }
+        com.callx.app.chatlist.ListActivity.setGroupReaction(groupId, currentUid, currentName, emoji, m.id, removing);
 
         // Mirror into Room right away, same as 1:1 chat.
         ioExecutor.execute(() -> {
@@ -4655,6 +4662,8 @@ public class GroupChatActivity extends AppCompatActivity
                     groupMessagesRef.child(msgId).child("deleted").setValue(true);
                     groupMessagesRef.child(msgId).child("text").setValue("");
                     groupMessagesRef.child(msgId).child("mediaItems").setValue(null);
+                    com.callx.app.chatlist.ListActivity.clearGroupReaction(
+                            groupId, java.util.Collections.singletonList(msgId), null);
                     com.callx.app.sync.OfflineOutbox.enqueueDeleteForEveryone(
                             GroupChatActivity.this, groupId, msgId, true);
                 } else {

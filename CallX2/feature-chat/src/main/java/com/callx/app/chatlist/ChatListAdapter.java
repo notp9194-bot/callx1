@@ -113,7 +113,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
                 && a.localMuted == b.localMuted
                 && a.memberCount == b.memberCount
                 && safeEq(a.lastSenderName, b.lastSenderName)
-                && safeEq(a.lastMessageId, b.lastMessageId);
+                && safeEq(a.lastMessageId, b.lastMessageId)
+                && safeEq(a.reactionPreview, b.reactionPreview)
+                && longEq(a.reactionAt, b.reactionAt);
         }
 
         /**
@@ -135,7 +137,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
                     || !safeEq(a.lastMessageSenderUid, b.lastMessageSenderUid)
                     || !safeEq(a.lastSenderName, b.lastSenderName)
                     || a.localMuted != b.localMuted
-                    || a.memberCount != b.memberCount) flags |= CHANGE_LAST_MSG;
+                    || a.memberCount != b.memberCount
+                    || !safeEq(a.reactionPreview, b.reactionPreview)
+                    || !longEq(a.reactionAt, b.reactionAt)) flags |= CHANGE_LAST_MSG;
             if (!longEq(a.unread, b.unread))                     flags |= CHANGE_UNREAD;
             if (!longEq(a.lastMessageAt, b.lastMessageAt))       flags |= CHANGE_TIME;
             return flags == 0 ? null : flags;
@@ -181,6 +185,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         // Called once when the adapter is first attached; safe to call multiple times.
         mRes = recyclerView.getContext().getResources();
         ChatListTextPrecompute.init(mRes);
+        com.callx.app.utils.DraftStore.warm(recyclerView.getContext());
     }
 
     @Override
@@ -901,6 +906,104 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         return t;
     }
 
+    // ── Draft + reaction previews ────────────────────────────────────────────
+    private static final int COLOR_DRAFT = 0xFFE53935;
+    /** row uid -> draft as last read for that row; lets refreshDrafts() rebind only what changed. */
+    private final HashMap<String, String> shownDrafts = new HashMap<>();
+
+    private final HashMap<String, String[]> cleanedDrafts = new HashMap<>();
+
+    private String readDraft(Context ctx, User u) {
+        String key = null;
+        if (u.isGroup) {
+            if (u.groupId != null) key = "group_" + u.groupId;
+        } else if (u.uid != null && myUid != null) {
+            key = "chat_" + chatIdFor(u.uid);
+        }
+        if (key == null) return null;
+        String d = com.callx.app.utils.DraftStore.get(ctx, key);
+        if (d == null) return null;
+        String[] memo = cleanedDrafts.get(key);     // {raw, cleaned}: trim / cut only when the draft changed
+        if (memo == null || memo[0] != d) {
+            String c = d.trim();
+            c = c.isEmpty() ? null : (c.length() > 120 ? c.substring(0, 120) : c).replace('\n', ' ');
+            memo = new String[]{d, c};
+            cleanedDrafts.put(key, memo);
+        }
+        return memo[1];
+    }
+
+    private String draftFor(Context ctx, User u) {
+        String d = readDraft(ctx, u);
+        if (u.uid != null) shownDrafts.put(u.uid, d);
+        return d;
+    }
+
+    /** Reaction preview to show for this row, or null when a newer message (or nothing) wins. */
+    private String reactionText(User u) {
+        final String text;
+        final Long at;
+        if (u.isGroup) {
+            text = u.groupId == null ? null : groupReactionText.get(u.groupId);
+            at = u.groupId == null ? null : groupReactionAt.get(u.groupId);
+        } else {
+            text = u.reactionPreview;
+            at = u.reactionAt;
+        }
+        return text != null && at != null && (u.lastMessageAt == null || at > u.lastMessageAt) ? text : null;
+    }
+
+    private final HashMap<String, String> groupReactionText = new HashMap<>();
+    private final HashMap<String, Long> groupReactionAt = new HashMap<>();
+
+    private void onGroupActivity(VH h, User u, DataSnapshot snap) {
+        int pos = h.getAdapterPosition();
+        if (pos == RecyclerView.NO_POSITION || pos >= differ.getCurrentList().size()) return;
+        User cur = differ.getCurrentList().get(pos);
+        if (!u.uid.equals(cur.uid) || cur.groupId == null) return;
+
+        int count = 0;
+        String first = null;
+        for (DataSnapshot c : snap.child("recording").getChildren()) {
+            if (myUid != null && myUid.equals(c.getKey())) continue;
+            if (first == null) first = String.valueOf(c.getValue());
+            count++;
+        }
+        final String label = count == 0 ? null
+                : "🎤 " + first + (count > 1 ? " +" + (count - 1) : "") + " recording...";
+        boolean changed = !Objects.equals(h.recordingLabel, label);
+        h.recordingLabel = label;
+
+        DataSnapshot r = snap.child("reaction");
+        Object emoji = r.child("emoji").getValue();
+        Object at = r.child("at").getValue();
+        if (emoji != null && at instanceof Number) {
+            boolean mine = myUid != null && myUid.equals(r.child("by").getValue());
+            Object name = r.child("name").getValue();
+            final String text = (mine ? "You" : name == null ? "Someone" : name.toString())
+                    + " reacted " + emoji + " to a message";
+            final Long when = ((Number) at).longValue();
+            changed |= !text.equals(groupReactionText.put(cur.groupId, text));
+            changed |= !when.equals(groupReactionAt.put(cur.groupId, when));
+        } else {
+            changed |= groupReactionText.remove(cur.groupId) != null;
+            groupReactionAt.remove(cur.groupId);
+        }
+        if (changed) applyTypingRow(h, cur, h.typingLabel != null);
+    }
+
+    public void refreshDrafts() {
+        if (selRv == null) return;
+        List<User> list = differ.getCurrentList();
+        for (int i = 0; i < list.size(); i++) {
+            User u = list.get(i);
+            if (u.uid == null) continue;
+            if (!Objects.equals(shownDrafts.get(u.uid), readDraft(selRv.getContext(), u))) {
+                notifyItemChanged(i, PAYLOAD_SPECIAL);
+            }
+        }
+    }
+
     private void applySelectionVisuals(VH h, User u) { applySelectionVisuals(h, u, true); }
 
     /**
@@ -980,9 +1083,18 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             if (isSpecial && !isSelecting) {
                 h.lastMessageView.setMessageText("⭐ Special unblock request", 0xFFFF8F00, false);
             } else {
+                final String draft = draftFor(ctx, u);
+                final String reaction = draft == null ? reactionText(u) : null;
+                h.previewOverridden = draft != null || reaction != null;
+                if (draft != null) {
+                    h.lastMessageView.setMessageText(draft, lastMsgColor, false, hasUnread, "Draft: ", COLOR_DRAFT);
+                } else if (reaction != null) {
+                    h.lastMessageView.setMessageText(reaction, lastMsgColor, false, hasUnread);
+                } else {
                 String preview = previewMemo(h, u);
                 // … and the preview turns bold (read rows stay regular).
                 h.lastMessageView.setMessageText(preview, lastMsgColor, false, hasUnread);
+                }
             }
         }
 
@@ -1146,7 +1258,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     private void updateReadStatusTicks(VH h, User u, boolean isSelecting, boolean isSpecial) {
         boolean iAmLastSender = myUid != null && u.uid != null
                 && myUid.equals(u.lastMessageSenderUid);
-        if (h.isTypingNow || isSelecting || isSpecial || !iAmLastSender || u.lastMessageStatus == null) {
+        if (h.isTypingNow || isSelecting || isSpecial || !iAmLastSender || u.lastMessageStatus == null
+                || h.previewOverridden) {
             h.lastMessageView.setTicks(ChatListLastMessageView.TICK_NONE, 0);
             return;
         }
@@ -1207,6 +1320,15 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             @Override public void onCancelled(@NonNull DatabaseError error) { }
         };
         typingInboxRef.addChildEventListener(typingInboxListener);
+        recordingInboxRef = FirebaseUtils.db().getReference("recordingInbox").child(myUid);
+        recordingInboxListener = new ChildEventListener() {
+            @Override public void onChildAdded(@NonNull DataSnapshot s, String prev) { onInboxRecording(s.getKey(), Boolean.TRUE.equals(s.getValue(Boolean.class))); }
+            @Override public void onChildChanged(@NonNull DataSnapshot s, String prev) { onInboxRecording(s.getKey(), Boolean.TRUE.equals(s.getValue(Boolean.class))); }
+            @Override public void onChildRemoved(@NonNull DataSnapshot s) { onInboxRecording(s.getKey(), false); }
+            @Override public void onChildMoved(@NonNull DataSnapshot s, String prev) { }
+            @Override public void onCancelled(@NonNull DatabaseError error) { }
+        };
+        recordingInboxRef.addChildEventListener(recordingInboxListener);
     }
 
     private void releaseTypingInboxListener() {
@@ -1214,13 +1336,34 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         typingInboxListener = null;
         typingInboxRef = null;
         typingUids.clear();
+        if (recordingInboxListener != null && recordingInboxRef != null) recordingInboxRef.removeEventListener(recordingInboxListener);
+        recordingInboxListener = null;
+        recordingInboxRef = null;
+        recordingUids.clear();
     }
 
     private void onInboxTyping(String uid, boolean typing) {
         if (uid == null) return;
         if (typing) typingUids.add(uid); else typingUids.remove(uid);
+        refreshActivityRow(uid);
+    }
+
+    private final HashSet<String> recordingUids = new HashSet<>();
+    private DatabaseReference recordingInboxRef;
+    private ChildEventListener recordingInboxListener;
+
+    private void onInboxRecording(String uid, boolean recording) {
+        if (uid == null) return;
+        if (recording) recordingUids.add(uid); else recordingUids.remove(uid);
+        refreshActivityRow(uid);
+    }
+
+    private void refreshActivityRow(String uid) {
         VH h = typingRows.get(uid);
-        if (h != null && h.typingUser != null) onOneToOneTypingState(h, h.typingUser, typing);
+        if (h == null || h.typingUser == null) return;
+        final boolean recording = recordingUids.contains(uid);
+        h.typingLabel = recording ? "🎤 recording audio..." : null;
+        onOneToOneTypingState(h, h.typingUser, recording || typingUids.contains(uid));
     }
 
     private void registerTypingRow(VH h, User u) {
@@ -1231,8 +1374,10 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         typingRows.put(u.uid, h);
         sActiveTypingListeners.incrementAndGet();
         sTotalTypingAttaches.incrementAndGet();
-        final boolean typing = typingUids.contains(u.uid);
-        if (typing || h.isTypingNow) onOneToOneTypingState(h, u, typing);
+        final boolean recording = recordingUids.contains(u.uid);
+        final boolean active = recording || typingUids.contains(u.uid);
+        h.typingLabel = recording ? "🎤 recording audio..." : null;
+        if (active || h.isTypingNow) onOneToOneTypingState(h, u, active);
     }
 
     private void unregisterTypingRow(VH h) {
@@ -1275,6 +1420,13 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         sActiveTypingListeners.incrementAndGet();
         sTotalTypingAttaches.incrementAndGet();
         GroupTypingHub.get().subscribe(u.groupId, h.typingSink);
+        if (h.activitySink == null) {
+            h.activitySink = snap -> {
+                final User au = h.typingUser;
+                if (au != null) h.owner.onGroupActivity(h, au, snap);
+            };
+        }
+        GroupTypingHub.activity().subscribe(u.groupId, h.activitySink);
     }
 
     private void onGroupTyping(VH h, User u, DataSnapshot snap) {
@@ -1291,14 +1443,13 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             if (first == null) first = child.getValue(String.class);
             count++;
         }
-        if (count > 0) {
-            h.typingLabel = (first == null || first.isEmpty() ? "Someone" : first)
-                    + (count > 1 ? " +" + (count - 1) : "") + " typing...";
-            applyTypingRow(h, cur, true);
-        } else {
-            h.typingLabel = null;
-            applyTypingRow(h, cur, false);
-        }
+        final String label = count == 0 ? null
+                : (first == null || first.isEmpty() ? "Someone" : first)
+                        + (count > 1 ? " +" + (count - 1) : "") + " typing...";
+        final boolean active = label != null || h.recordingLabel != null;
+        if (Objects.equals(h.typingLabel, label) && h.isTypingNow == active) return;   // row already shows this
+        h.typingLabel = label;
+        applyTypingRow(h, cur, label != null);
     }
 
     // v945: chatId = f(myUid, uid) is a compareTo + 2 concats; the same uid hits it on every bind,
@@ -1325,6 +1476,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         }
         if (h.typingHubGroup != null && h.typingSink != null) {
             GroupTypingHub.get().unsubscribe(h.typingHubGroup, h.typingSink);
+            if (h.activitySink != null) GroupTypingHub.activity().unsubscribe(h.typingHubGroup, h.activitySink);
+            h.recordingLabel = null;
+            h.typingLabel = null;   // never carry one group's typing line into the next
             h.typingHubGroup = null;
             sActiveTypingListeners.decrementAndGet();
             sTotalTypingDetaches.incrementAndGet();
@@ -1340,6 +1494,7 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
     }
 
     private void applyTypingRow(VH h, User u, boolean isTyping) {
+        if (h.recordingLabel != null) isTyping = true;   // group recording outranks typing
         h.isTypingNow = isTyping;
         if (isTyping) {
             // v389: cached color — see ensureColorsResolved(). This path is
@@ -1349,7 +1504,8 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
             // guard makes this a no-op in the normal case).
             ensureColorsResolved(h.itemView.getContext());
             h.lastMessageView.setMessageText(
-                    h.typingLabel != null ? h.typingLabel : "typing...", colorStatusTyping, true);
+                    h.recordingLabel != null ? h.recordingLabel
+                            : h.typingLabel != null ? h.typingLabel : "typing...", colorStatusTyping, true);
             h.lastMessageView.setTicks(ChatListLastMessageView.TICK_NONE, 0);
         } else {
             applySelectionVisuals(h, u);
@@ -1518,6 +1674,9 @@ public class ChatListAdapter extends RecyclerView.Adapter<ChatListAdapter.VH> {
         DatabaseReference  typingRef;
         ValueEventListener typingListener;
         boolean isTypingNow = false;
+        GroupTypingHub.Sink activitySink;
+        boolean previewOverridden;             // row shows a draft / reaction, so no ticks
+        String recordingLabel;                 // group "… recording" line, null when nobody is
         String typingInboxUid;                 // v967: partner uid this row is registered under
         ChatListAdapter typingInboxAdapter;    // adapter that holds the registration (pooled VH may outlive it)
         // PERF: deferred typing-attach/preload runnable — see

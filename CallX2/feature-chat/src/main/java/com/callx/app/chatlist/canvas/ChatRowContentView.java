@@ -149,6 +149,9 @@ public class ChatRowContentView extends View {
     private boolean msgItalic = false;
     /** Unread rows draw the preview bold — see setMessageText(..., bold). */
     private boolean msgBold = false;
+    private String msgPrefix = "";          // coloured lead-in, e.g. "Draft: "
+    private int msgPrefixColor;
+    private float msgPrefixWidth = 0f;
     private CharSequence ellipsizedMsg = "";
     private int lastMsgEllipsisWidth = -1;
     private boolean msgDirty = true;
@@ -281,11 +284,19 @@ public class ChatRowContentView extends View {
      *             state change (no per-draw allocation).
      */
     public void setMessageText(String text, int color, boolean italic, boolean bold) {
+        setMessageText(text, color, italic, bold, "", 0);
+    }
+
+    /** As above with a coloured prefix. One call, so an unchanged rebind costs no re-measure. */
+    public void setMessageText(String text, int color, boolean italic, boolean bold,
+                               String prefix, int prefixColor) {
         String safe = text == null ? "" : text;
         boolean changed = !safe.equals(rawMsg)
                 || msgPaint.getColor() != color
                 || this.msgItalic != italic
-                || this.msgBold != bold;
+                || this.msgBold != bold
+                || !msgPrefix.equals(prefix)
+                || msgPrefixColor != prefixColor;
         if (!changed) return;
 
         rawMsg = safe;
@@ -295,6 +306,9 @@ public class ChatRowContentView extends View {
         int style = (italic ? Typeface.ITALIC : Typeface.NORMAL)
                 | (bold ? Typeface.BOLD : Typeface.NORMAL);
         msgPaint.setTypeface(Typeface.defaultFromStyle(style));
+        msgPrefix = prefix;
+        msgPrefixColor = prefixColor;
+        msgPrefixWidth = prefix.isEmpty() ? 0f : msgPaint.measureText(prefix);
         msgDirty = true;
         invalidate();
     }
@@ -442,9 +456,15 @@ public class ChatRowContentView extends View {
         if (tickState != TICK_NONE) {
             drawTicks(canvas, 0f, msgBaselineAbs);
         }
-        rebuildMsgEllipsisIfNeeded(availableMsgWidth);
+        rebuildMsgEllipsisIfNeeded(Math.max(0, availableMsgWidth - (int) Math.ceil(msgPrefixWidth)));
+        if (!msgPrefix.isEmpty()) {
+            final int textColor = msgPaint.getColor();
+            msgPaint.setColor(msgPrefixColor);
+            canvas.drawText(msgPrefix, cachedTickReserved, msgBaselineAbs, msgPaint);
+            msgPaint.setColor(textColor);
+        }
         canvas.drawText(ellipsizedMsg, 0, ellipsizedMsg.length(),
-                cachedTickReserved, msgBaselineAbs, msgPaint);
+                cachedTickReserved + msgPrefixWidth, msgBaselineAbs, msgPaint);
 
         // ── Mute icon: sits left of the pin (or at the right edge if unpinned) ──
         if (muted) {

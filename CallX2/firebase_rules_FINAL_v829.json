@@ -379,6 +379,15 @@
         }
       }
     },
+    "recordingInbox": {
+      "$receiverUid": {
+        ".read": "auth != null && auth.uid === $receiverUid",
+        "$senderUid": {
+          ".write": "auth != null && auth.uid === $senderUid",
+          ".validate": "newData.isBoolean() || !newData.exists()"
+        }
+      }
+    },
     "typingInbox": {
       "$receiverUid": {
         ".read": "auth != null && auth.uid === $receiverUid",
@@ -520,6 +529,21 @@
           "muted": {
             ".validate": "!newData.exists() || newData.isBoolean()"
           }
+        }
+      }
+    },
+    "groupListActivity": {
+      "$groupId": {
+        ".read": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists()",
+        "recording": {
+          "$uid": {
+            ".write": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists() && auth.uid === $uid",
+            ".validate": "newData.isString() && newData.val().length <= 200"
+          }
+        },
+        "reaction": {
+          ".write": "auth != null && root.child('groups').child($groupId).child('members').child(auth.uid).exists() && (!newData.exists() || newData.child('by').val() === auth.uid)",
+          ".validate": "newData.hasChildren(['by','emoji','msgId','at'])"
         }
       }
     },
@@ -1079,7 +1103,10 @@
       "dm_conversations": {
         "$uid": {
           ".read": "auth != null && auth.uid === $uid",
-          ".write": "auth != null"
+          ".write": "auth != null && auth.uid === $uid",
+          "$convId": {
+            ".write": "auth != null && newData.child('otherUid').val() === auth.uid && (!data.exists() || data.child('otherUid').val() === auth.uid)"
+          }
         }
       },
       "dm_messages": {
@@ -2042,8 +2069,14 @@
     },
     "activeCalls": {
       "$callId": {
-        ".read": "auth != null",
-        ".write": "auth != null"
+        ".read": "auth != null && (!data.exists() || data.child('from').val() === auth.uid || data.child('to').val() === auth.uid)",
+        ".write": "auth != null && (!data.exists() || data.child('from').val() === auth.uid || data.child('to').val() === auth.uid)",
+        "from": {
+          ".validate": "newData.val() === data.val() || newData.val() === auth.uid"
+        },
+        "to": {
+          ".validate": "!data.exists() || newData.val() === data.val()"
+        }
       }
     },
     "groupCalls": {
@@ -2224,7 +2257,10 @@
     "reelCreatorFund": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        "enrolled": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isBoolean()"
+        }
       }
     },
     "user_bookmarks": {
@@ -2408,7 +2444,7 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         "$itemId": {
-          ".write": "auth != null"
+          ".write": false
         }
       }
     },
@@ -2416,7 +2452,11 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         "$itemId": {
-          ".write": "auth != null"
+          ".write": "auth != null && auth.uid !== $uid && !data.exists() && newData.child('senderUid').val() === auth.uid",
+          ".validate": "newData.hasChildren(['senderUid','giftType','coins','timestamp'])",
+          "coins": {
+            ".validate": "newData.val() === 100 || newData.val() === 200 || newData.val() === 500 || newData.val() === 2000 || newData.val() === 5000"
+          }
         },
         ".indexOn": [
           "timestamp"
@@ -3353,7 +3393,19 @@
       "videos": {
         ".read": "auth != null",
         "$id": {
-          ".write": "auth != null"
+          ".write": "auth != null && ((!data.exists() && newData.child('uploaderUid').val() === auth.uid) || data.child('uploaderUid').val() === auth.uid)",
+          "uploaderUid": {
+            ".validate": "newData.val() === auth.uid"
+          },
+          "viewCount": {
+            ".write": "auth != null && data.parent().exists() && newData.isNumber()"
+          },
+          "likeCount": {
+            ".write": "auth != null && data.parent().exists() && newData.isNumber()"
+          },
+          "commentCount": {
+            ".write": "auth != null && data.parent().exists() && newData.isNumber()"
+          }
         },
         ".indexOn": [
           "uploadedAt",
@@ -3365,7 +3417,19 @@
       "shorts": {
         ".read": "auth != null",
         "$id": {
-          ".write": "auth != null"
+          ".write": "auth != null && ((!data.exists() && newData.child('uploaderUid').val() === auth.uid) || data.child('uploaderUid').val() === auth.uid)",
+          "uploaderUid": {
+            ".validate": "newData.val() === auth.uid"
+          },
+          "viewCount": {
+            ".write": "auth != null && data.parent().exists() && newData.isNumber()"
+          },
+          "likeCount": {
+            ".write": "auth != null && data.parent().exists() && newData.isNumber()"
+          },
+          "commentCount": {
+            ".write": "auth != null && data.parent().exists() && newData.isNumber()"
+          }
         },
         ".indexOn": [
           "uploadedAt",

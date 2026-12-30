@@ -69,6 +69,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     // group rows are merged in at display time (see buildDisplayList()).
     private final List<User> groupRows = new ArrayList<>();
     private GroupChatListSource groupSource;
+    private boolean holdGroupRefresh;   // main thread only; see deleteSelected()
     static final int FILTER_ALL = 0, FILTER_UNREAD = 1,
             FILTER_GROUPS = 2, FILTER_ARCHIVED = 3;
     private int chatFilterMode = FILTER_ALL;
@@ -328,6 +329,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         h = h * 31 + java.util.Objects.hashCode(u.lastMessageStatus);
         h = h * 31 + java.util.Objects.hashCode(u.lastMessageSenderUid);
         h = h * 31 + java.util.Objects.hashCode(u.lastMessageId);
+        h = h * 31 + java.util.Objects.hashCode(u.reactionPreview);
+        h = h * 31 + java.util.Objects.hashCode(u.reactionAt);
         h = h * 31 + java.util.Objects.hashCode(u.lastSeen);
         h = h * 31 + java.util.Objects.hashCode(u.email);
         h = h * 31 + java.util.Objects.hashCode(u.emoji);
@@ -1102,7 +1105,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         groupRows.addAll(rows);
         chatSearchDataVersion++;
         if (isAdded() && llChatFilters != null) refreshChatFilterChips();
-        if (adapter != null) applyChatSearch();
+        if (adapter != null && !holdGroupRefresh) applyChatSearch();
         saveSnapshotWithGroups();
     }
 
@@ -1684,6 +1687,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             User u = c.getValue(User.class);
             if (u == null) continue;
             if (u.uid == null) u.uid = c.getKey();
+            // A reaction on a chat this user deleted must not bring it back as an empty row.
+            if (u.lastMessageAt == null && u.lastMessage == null && u.reactionAt != null) continue;
             if (u.uid != null) {
                 final int sig = userRowSig(u);
                 final Integer prev = rowSigByUid.get(u.uid);
@@ -1896,6 +1901,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             User u = c.getValue(User.class);
             if (u == null) continue;
             if (u.uid == null) u.uid = c.getKey();
+            if (u.lastMessageAt == null && u.lastMessage == null && u.reactionAt != null) continue;
             olderPage.add(u);
             toSave.add(buildChatEntity(u, uid));
         }
@@ -2203,6 +2209,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
     @Override
     public void onResume() {
         super.onResume();
+        if (adapter != null) adapter.refreshDrafts();   // draft typed/cleared in a chat just closed
         ChatSnapshotCache.warmAvatarHost(getContext());   // v1118: CallxApp evicts the connection pool on UI_HIDDEN
         // v954 safety net (O(1)): tab return with data present but an empty, not-pending layout = the
         // blank-list state (see ChatListLayoutManager.onAttachedToWindow) — kick one layout pass.
@@ -2584,7 +2591,7 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
                 com.callx.app.utils.AlertDialogStyler.DialogSize.COMPACT,
                 "Delete " + count + " chat" + (count > 1 ? "s" : "") + "?",
                 hasGroup
-                        ? "Selected conversations list se remove ho jayenge. Selected groups aap leave karoge: aap members se hat jaoge aur group me \"left\" message jayega."
+                        ? "Selected conversations list se remove ho jayenge. Naya message aane par wapas dikhenge. Group chhodne ke liye Group Info me Leave Group use karein."
                         : "Selected conversations aapki chat list se remove ho jayenge.",
                 "Delete", this::deleteSelected,
                 null, null,
@@ -2597,10 +2604,9 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
         List<User> selected = adapter.getSelectedItems();
         if (selected.isEmpty()) return;
 
-        // Groups are left through the group source; only 1:1 rows touch contacts/Room.
+        // Groups are only hidden (membership stays, a new message brings the row back); only 1:1 rows touch contacts/Room.
         List<String> groupIds = new ArrayList<>();
         for (User u : selected) if (u.isGroup && u.groupId != null) groupIds.add(u.groupId);
-        if (groupSource != null && !groupIds.isEmpty()) groupSource.leave(groupIds);
 
         // Firebase se remove — PERF: one multi-path write instead of one removeValue() per chat.
         final java.util.Map<String, Object> contactsRemoval = new java.util.HashMap<>();
@@ -2628,6 +2634,12 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
 
         // Local list update — PERF: hashed removeAll (was O(n*m) ArrayList.contains per element)
         contacts.removeAll(new HashSet<>(selected));
+        // Hide groups after the 1:1 removal and hold their refresh: diffUpdateContacts() below draws both once.
+        if (groupSource != null && !groupIds.isEmpty()) {
+            holdGroupRefresh = true;
+            try { groupSource.hide(groupIds); }
+            finally { holdGroupRefresh = false; }
+        }
         adapter.clearSelection();
         // FIX #5: diffUpdate animates the removed rows instead of blinking the full list
         diffUpdateContacts(new ArrayList<>(contacts));

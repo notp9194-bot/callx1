@@ -1256,9 +1256,10 @@ async function readCreatorState(uid, db) {
   const legacy = asObject(legacySnap.val());
   return {
     enrolled: legacy.enrolled === true,
-    balanceCents: Math.round(Number(legacy.balance || 0) / 10),
-    lifetimeCents: Math.round(Number(legacy.lifetimeEarnings || 0) / 10),
-    payouts: legacy.payouts || {},
+    // reelCreatorFund was client-writable: never turn its money fields into a payable balance.
+    balanceCents: 0,
+    lifetimeCents: 0,
+    payouts: {},
   };
 }
 

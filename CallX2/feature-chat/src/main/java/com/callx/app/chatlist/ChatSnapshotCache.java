@@ -54,7 +54,7 @@ public final class ChatSnapshotCache {
     private static final String KEY_SNAPSHOT = "top_chats_json";
     private static final String FILE_NAME    = "chat_list_snapshot_v2.bin";
     /** 2: + group fields (lastSenderName, localPinned, localMuted, memberCount). Version 1 files are still readable. */
-    private static final int FORMAT = 2;
+    private static final int FORMAT = 3;
     /** Only the first screenful — this is a first-paint placeholder, not a cache replacement. */
     private static final int SNAPSHOT_SIZE = 30;
     /** Group rows kept in the snapshot (merged with the 1:1 rows by recency) so groups are on the very first frame too. */
@@ -276,6 +276,7 @@ public final class ChatSnapshotCache {
                     sig = sig * 31 + (c.lastMessageSenderUid == null ? 0 : c.lastMessageSenderUid.hashCode());
                     sig = sig * 31 + (c.photoUrl == null ? 0 : c.photoUrl.hashCode());
                     sig = sig * 31 + Long.hashCode(c.avatarVersion);
+                    sig = sig * 31 + java.util.Objects.hash(c.reactionPreview, c.reactionAt);
                     sig = sig * 31 + (c.localPinned ? 1 : 0) + (c.localMuted ? 2 : 0) + c.memberCount * 7;
                 }
                 if (keep.isEmpty()) return;
@@ -567,6 +568,8 @@ public final class ChatSnapshotCache {
         u.lastMessageStatus = s.lastMessageStatus;
         u.lastMessageSenderUid = s.lastMessageSenderUid;
         u.lastSenderName = s.lastSenderName;
+        u.reactionPreview = s.reactionPreview;
+        u.reactionAt = s.reactionAt;
         u.localPinned = s.localPinned;
         u.localMuted = s.localMuted;
         u.memberCount = s.memberCount;
@@ -625,6 +628,9 @@ public final class ChatSnapshotCache {
                 o.writeBoolean(u.localPinned);
                 o.writeBoolean(u.localMuted);
                 o.writeInt(u.memberCount);
+                writeStr(o, u.reactionPreview);
+                o.writeBoolean(u.reactionAt != null);
+                if (u.reactionAt != null) o.writeLong(u.reactionAt);
             }
             o.flush();
         } catch (Throwable t) {
@@ -664,6 +670,10 @@ public final class ChatSnapshotCache {
                     u.localPinned = in.readBoolean();
                     u.localMuted = in.readBoolean();
                     u.memberCount = in.readInt();
+                }
+                if (fmt >= 3) {
+                    u.reactionPreview = readStr(in);
+                    u.reactionAt = in.readBoolean() ? Long.valueOf(in.readLong()) : null;
                 }
                 inferGroup(u);
                 if (u.uid != null && !u.uid.isEmpty()) out.add(u);

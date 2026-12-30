@@ -44,6 +44,10 @@ public class User {
     public String lastMessageStatus;
     public String lastMessageSenderUid;
     public String lastMessageId;
+    // Latest emoji reaction on this 1:1 chat; shown only while newer than lastMessageAt.
+    public String reactionPreview;
+    public Long reactionAt;
+    public String reactionMsgId;
     // Social links
     public String whatsapp;      // WhatsApp number or link
     public String instagram;     // Instagram handle or URL
