@@ -298,6 +298,19 @@ public interface MessageDao {
     // DELTA SYNC
     // ─────────────────────────────────────────────────────────────
 
+    /** v1680: card rows that were stored without their details. */
+    @WorkerThread
+    @Query("SELECT id FROM messages WHERE chatId = :chatId AND type IN ('contact','invite_share') " +
+           "AND (contactName IS NULL OR contactName = '') AND (deleted IS NULL OR deleted = 0) " +
+           "ORDER BY timestamp DESC LIMIT 30")
+    List<String> getIncompleteCardIds(String chatId);
+
+    /** v1680: fills only the card columns, so the stored (decrypted) text is never touched. */
+    @WorkerThread
+    @Query("UPDATE messages SET contactName = :name, contactPhone = :phone, contactPhone2 = :phone2, " +
+           "contactPhotoUrl = :photo WHERE id = :id")
+    void fillCardFields(String id, String name, String phone, String phone2, String photo);
+
     /** Delta sync: only messages newer than lastTimestamp. */
     @WorkerThread
     @Query("SELECT * FROM messages WHERE chatId = :chatId AND (viewOnceState IS NULL OR viewOnceState != 'hidden_me') AND timestamp > :lastTimestamp ORDER BY timestamp ASC")

@@ -203,41 +203,102 @@ public final class ChatAvatarBinder {
         return url == null ? null : PIPELINE.peek(ctx, url);
     }
 
-    // ── Contact / invite card avatar (38dp): SMALL tier, so it is not upscaled from the 24dp inline bitmap.
-    // warmCard / peekCard / bindCard all resolve the same url + px, so a warm is a real cache hit.
-    private static final java.util.concurrent.ConcurrentHashMap<String, ResolvedUrl> CARD_URL_MEMO =
+    // ── Contact card (32dp) / invite card (38dp) avatars. warmCard / peekCard / bindCard resolve the same url + px
+    // per card kind, so a warm is a real cache hit.
+    //   contact: TINY, the same url/px as the inline sender avatars (shared cache entry, smaller bitmap).
+    //   invite:  SMALL, flat centre crop (group/channel icons are logos: no g_face pass on the CDN).
+    private static final java.util.concurrent.ConcurrentHashMap<String, ResolvedUrl> INVITE_URL_MEMO =
             new java.util.concurrent.ConcurrentHashMap<>(16);
 
-    private static String cardUrl(Context ctx, String photo) {
+    private static String cardUrl(Context ctx, String photo, boolean invite) {
+        if (!invite) return resolveInlineUrl(ctx, photo);
         if (photo == null || photo.isEmpty()) return null;
         final long sig = urlSignature(ctx);
-        final ResolvedUrl hit = CARD_URL_MEMO.get(photo);
+        final ResolvedUrl hit = INVITE_URL_MEMO.get(photo);
         if (hit != null && hit.sig == sig) return hit.url;
-        final String url = AvatarUrlBuilder.buildResponsive(ctx, photo, AvatarSizeTier.SMALL, 0L);
+        final String url = AvatarUrlBuilder.buildRowResponsive(ctx, photo, AvatarSizeTier.SMALL, 0L);
         if (url == null) return null;
-        if (CARD_URL_MEMO.size() >= 128) CARD_URL_MEMO.clear();
-        CARD_URL_MEMO.put(photo, new ResolvedUrl(sig, url));
+        if (INVITE_URL_MEMO.size() >= 128) INVITE_URL_MEMO.clear();
+        INVITE_URL_MEMO.put(photo, new ResolvedUrl(sig, url));
         return url;
     }
 
-    public static Bitmap peekCard(Context ctx, String photo) {
-        final String url = cardUrl(ctx, photo);
+    private static int cardPx(Context ctx, boolean invite) {
+        return cdnPx(ctx, invite ? AvatarSizeTier.SMALL : TIER_INLINE);
+    }
+
+    public static Bitmap peekCard(Context ctx, String photo, boolean invite) {
+        final String url = cardUrl(ctx, photo, invite);
         return url == null ? null : PIPELINE.peek(ctx, url);
     }
 
-    public static AvatarBitmapPipeline.Cancelable bindCard(Context ctx, String photo, BitmapCallback callback) {
-        final String url = cardUrl(ctx, photo);
+    public static AvatarBitmapPipeline.Cancelable bindCard(Context ctx, String photo, boolean invite,
+                                                           BitmapCallback callback) {
+        final String url = cardUrl(ctx, photo, invite);
         if (url == null) return AvatarBitmapPipeline.NOOP;
-        return PIPELINE.bind(ctx, url, cdnPx(ctx, AvatarSizeTier.SMALL), Priority.HIGH, callback);
+        final Context app = ctx.getApplicationContext();
+        return PIPELINE.bind(ctx, url, cardPx(ctx, invite), Priority.HIGH, bmp -> {
+            persistCard(app, url, bmp);
+            callback.onBitmap(bmp);
+        });
     }
 
     /** Safe from any thread (same contract as warmRow); a cached hit is a no-op. */
-    public static void warmCard(Context ctx, String photo) {
+    public static void warmCard(Context ctx, String photo, boolean invite) {
         if (ctx == null) return;
         final Context app = ctx.getApplicationContext();
-        final String url = cardUrl(app, photo);
+        final String url = cardUrl(app, photo, invite);
         if (url == null) return;
-        PIPELINE.bind(app, url, cdnPx(app, AvatarSizeTier.SMALL), Priority.NORMAL, WARM_CB);
+        if (PIPELINE.peek(app, url) == null) restoreCard(app, url);   // cold start: decoded pixels from disk
+        PIPELINE.bind(app, url, cardPx(app, invite), Priority.NORMAL, bmp -> persistCard(app, url, bmp));
+    }
+
+    // ── Card icons survive a cold start: decoded pixels in AvatarRawStore, keyed by the resolved card url. ──
+    /** Urls already saved (or being saved) by this process: one disk write per icon. */
+    private static final java.util.Set<String> CARD_SAVED =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /** One small raw-file read, no decode; seeds the hot cache + L2 so the first bind's peekCard() hits. */
+    private static void restoreCard(Context app, String url) {
+        try {
+            final java.io.File f = new java.io.File(AvatarRawStore.dir(app), AvatarRawStore.name(url));
+            if (!f.isFile()) return;
+            final Bitmap bmp = AvatarRawStore.read(f);
+            if (bmp == null) { //noinspection ResultOfMethodCallIgnored
+                f.delete(); return; }
+            PIPELINE.seed(app, url, bmp);
+        } catch (Throwable ignored) { }
+    }
+
+    private static void persistCard(Context app, String url, Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled() || !CARD_SAVED.add(url)) return;
+        try {
+            // Private copy taken now: an L2 hit can be a Glide-pooled bitmap that is reused later.
+            final Bitmap copy = bmp.copy(Bitmap.Config.ARGB_8888, false);
+            if (copy == null) { CARD_SAVED.remove(url); return; }
+            com.callx.app.utils.AppBgExecutor.execute(() -> {
+                try {
+                    final java.io.File dir = AvatarRawStore.dir(app);
+                    final java.io.File f = new java.io.File(dir, AvatarRawStore.name(url));
+                    if (f.exists()) { //noinspection ResultOfMethodCallIgnored
+                        f.setLastModified(System.currentTimeMillis());   // keep it out of prune()
+                        return;
+                    }
+                    final java.io.File tmp = new java.io.File(f.getPath() + ".card.tmp");
+                    if (!AvatarRawStore.write(copy, tmp) || !tmp.renameTo(f)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.delete();
+                        CARD_SAVED.remove(url);
+                        return;
+                    }
+                    AvatarRawStore.prune(dir);
+                } catch (Throwable t) {
+                    CARD_SAVED.remove(url);
+                }
+            });
+        } catch (Throwable t) {
+            CARD_SAVED.remove(url);
+        }
     }
 
     /**
@@ -250,7 +311,8 @@ public final class ChatAvatarBinder {
         for (com.callx.app.models.Message m : list) {
             if (m == null || Boolean.TRUE.equals(m.deleted)) continue;
             if ("contact".equals(m.type) || com.callx.app.utils.InviteShare.TYPE.equals(m.type)) {
-                warmCard(ctx, m.contactPhotoUrl);
+                warmCard(ctx, m.contactPhotoUrl,
+                        com.callx.app.utils.InviteShare.TYPE.equals(m.type));
             }
         }
     }

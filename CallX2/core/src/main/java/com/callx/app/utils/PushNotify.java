@@ -88,6 +88,8 @@ public class PushNotify {
         if (m.contactPhone != null) c.put("contactPhone", m.contactPhone);
         if (m.contactPhone2 != null) c.put("contactPhone2", m.contactPhone2);
         if (m.contactPhotoUrl != null) c.put("contactPhotoUrl", m.contactPhotoUrl);
+        // v1680: the receiver stores the message time, not its own clock.
+        if (m.timestamp != null) c.put("sentAt", String.valueOf(m.timestamp));
         // Never put plaintext of an encrypted message on the push.
         if (!encrypted && m.text != null) c.put("cardText", m.text);
         return c;

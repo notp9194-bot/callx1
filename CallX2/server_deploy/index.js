@@ -3040,7 +3040,7 @@ function dedupePush(req, res, next) {
 // v1677: contact / invite card snapshot, passed through so the receiver can draw the card at once.
 function cardData(b) {
   const out = {};
-  for (const k of ["contactName", "contactPhone", "contactPhone2", "contactPhotoUrl", "cardText"]) {
+  for (const k of ["contactName", "contactPhone", "contactPhone2", "contactPhotoUrl", "cardText", "sentAt"]) {
     if (b && b[k]) out[k] = String(b[k]).slice(0, 512);
   }
   return out;

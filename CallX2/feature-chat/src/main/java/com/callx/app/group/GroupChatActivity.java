@@ -2598,6 +2598,7 @@ public class GroupChatActivity extends AppCompatActivity
     }
 
     private void attachFirebaseListener(MessageCursor cursor) {
+        com.callx.app.db.CardRepair.run(this, groupId, groupMessagesRef);
         if (messageQuery != null && messageListener != null) {
             messageQuery.removeEventListener(messageListener);
         }

@@ -99,7 +99,13 @@ public final class MessageModelCache {
           .append(e.caption).append('\u0001')
           .append(e.editHistoryJson).append('\u0001')
           .append(e.forwardedFrom).append('\u0001')
-          .append(e.topicName);
+          .append(e.topicName).append('\u0001')
+          // v1681: card rows can be completed after the first insert (CardRepair / full sync).
+          .append(e.type).append('\u0001')
+          .append(e.contactName).append('\u0001')
+          .append(e.contactPhone).append('\u0001')
+          .append(e.contactPhone2).append('\u0001')
+          .append(e.contactPhotoUrl);
         return sb.toString();
     }
 

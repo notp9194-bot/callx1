@@ -2270,7 +2270,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
         final String body = card && cardText != null && !cardText.isEmpty() ? cardText : text;
         if (card) {
             // Icon download starts with the push, before the chat is opened.
-            com.callx.app.cache.ChatAvatarBinder.warmCard(getApplicationContext(), cardPhoto);
+            com.callx.app.cache.ChatAvatarBinder.warmCard(getApplicationContext(), cardPhoto, invite);
             if (cardName == null || cardName.isEmpty()) return;                    // old sender / server
             if (invite && (body == null || !body.contains("://"))) return;         // link not on the push
             if (!invite && (cardPhone == null || cardPhone.isEmpty())) return;
@@ -2293,7 +2293,7 @@ public class CallxMessagingService extends FirebaseMessagingService {
                 }
                 entity.mediaUrl   = (mediaUrl != null && !mediaUrl.isEmpty()) ? mediaUrl : null;
                 entity.fileName   = fileName;
-                entity.timestamp  = System.currentTimeMillis();
+                entity.timestamp  = sentAt(data);
                 entity.status     = "delivered";
                 entity.deleted    = false;
                 entity.starred    = false;
@@ -2324,6 +2324,15 @@ public class CallxMessagingService extends FirebaseMessagingService {
                 android.util.Log.w("FCM_DB", "saveMessageToDb failed: " + e.getMessage());
             }
         });
+    }
+
+    /** v1680: sender's message time from the push; the local clock for old senders / servers. */
+    private static long sentAt(Map<String, String> data) {
+        try {
+            long t = Long.parseLong(data.get("sentAt"));
+            if (t > 0) return t;
+        } catch (NumberFormatException ignored) {}
+        return System.currentTimeMillis();
     }
 
     /** Normalize FCM type strings to Room entity type strings. */

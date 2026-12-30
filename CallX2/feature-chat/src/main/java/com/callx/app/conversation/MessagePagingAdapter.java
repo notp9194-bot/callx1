@@ -5326,7 +5326,8 @@ public class MessagePagingAdapter
             // Contact / invite card icon: decode before the row binds, so the first record already has it.
             if ("contact".equals(m.type) || com.callx.app.utils.InviteShare.TYPE.equals(m.type)) {
                 if (!Boolean.TRUE.equals(m.deleted)) {
-                    com.callx.app.cache.ChatAvatarBinder.warmCard(ctx, m.contactPhotoUrl);
+                    com.callx.app.cache.ChatAvatarBinder.warmCard(ctx, m.contactPhotoUrl,
+                            com.callx.app.utils.InviteShare.TYPE.equals(m.type));
                 }
                 return;
             }
@@ -10226,9 +10227,10 @@ public class MessagePagingAdapter
             // calls. No caption, no timestamp/tick footer for this type
             // (see MessageBubbleCanvasView's CONTACT_* doc).
             final String contactPhotoUrl = m.contactPhotoUrl;
+            final boolean inviteCard = com.callx.app.utils.InviteShare.TYPE.equals(m.type);
             // Cache hit: hand the bitmap straight to bindContact(), no callback allocation on rebind.
             final android.graphics.Bitmap contactHit = contactPhotoUrl == null || contactPhotoUrl.isEmpty()
-                    ? null : com.callx.app.cache.ChatAvatarBinder.peekCard(ctx, contactPhotoUrl);
+                    ? null : com.callx.app.cache.ChatAvatarBinder.peekCard(ctx, contactPhotoUrl, inviteCard);
             if (com.callx.app.utils.InviteShare.TYPE.equals(m.type)) {
                 cv.bindInvite(contactHit, m.contactName, m.contactPhone, sent,
                         com.callx.app.utils.InviteShare.buttonText(m.text),
@@ -10249,7 +10251,7 @@ public class MessagePagingAdapter
                 // reel-share avatar above already uses). No avatarVersion
                 // tracked for a shared-contact photo, so unversioned (0L)
                 // like the reel-share fallback path above.
-                h.cardAvatarLoad = com.callx.app.cache.ChatAvatarBinder.bindCard(ctx, contactPhotoUrl, resource -> {
+                h.cardAvatarLoad = com.callx.app.cache.ChatAvatarBinder.bindCard(ctx, contactPhotoUrl, inviteCard, resource -> {
                     if (h.canvasBindToken != myToken) return;
                     cv.setContactAvatarBitmap(resource);
                 });

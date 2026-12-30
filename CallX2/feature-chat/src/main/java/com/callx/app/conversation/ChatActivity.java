@@ -4326,6 +4326,7 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
     }
 
     private void attachFirebaseListener(MessageCursor cursor) {
+        com.callx.app.db.CardRepair.run(this, chatId, messagesRef);
         if (messageQuery != null && messageListener != null) {
             messageQuery.removeEventListener(messageListener);
         }
