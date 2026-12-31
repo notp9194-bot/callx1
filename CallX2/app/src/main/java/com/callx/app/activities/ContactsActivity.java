@@ -417,6 +417,7 @@ public class ContactsActivity extends AppCompatActivity {
             if (isShare && target instanceof Group) HeadlessShare.prefetchGroup(((Group) target).id);
         }
         if (isShare) updatePreUpload();
+        else if (selectedUids.size() >= 2 && isCardForward()) prefetchCardChecks();
         // PERF: only the tapped row changed — rebinding the whole list (avatars included) on every tap is wasted work.
         int pos = (hintPos >= 0 && hintPos < filtered.size() && filtered.get(hintPos) == target)
                 ? hintPos : filtered.indexOf(target);   // v1377: O(1) in the normal case
@@ -450,7 +451,8 @@ public class ContactsActivity extends AppCompatActivity {
             "forwardBlurHash", "forwardMediaWidth", "forwardMediaHeight", "forwardDuration",
             "forwardFileSize", "forwardInlineThumbB64", "forwardThumbnailUrl", "forwardFileName",
             "forwardOriginalChatPartner", "forwardItemMetaList", "forwardPollJsonList",
-            com.callx.app.utils.InviteShare.EXTRA_NAME, com.callx.app.utils.InviteShare.EXTRA_SUB, com.callx.app.utils.InviteShare.EXTRA_ICON
+            com.callx.app.utils.InviteShare.EXTRA_NAME, com.callx.app.utils.InviteShare.EXTRA_SUB, com.callx.app.utils.InviteShare.EXTRA_ICON,
+            com.callx.app.utils.InviteShare.EXTRA_PHONE2
     };
     /** One id per forward ACTION — every target chat passes it on so they share ONE encrypt + upload
      *  (see MediaForwardReEncryptor). */
@@ -495,6 +497,11 @@ public class ContactsActivity extends AppCompatActivity {
             return;
         }
 
+        if (selectedUsers.size() + selectedGroups.size() >= 2 && isCardForward() && isOnline()) {
+            sendCardsHeadless(selectedUsers, selectedGroups);
+            return;
+        }
+
         if (isMultiForward) {
             // Multiple messages → multiple targets
             for (User u : selectedUsers)   openChatWithMultiForward(u);
@@ -513,6 +520,58 @@ public class ContactsActivity extends AppCompatActivity {
                 (targetCount > 1 ? "s" : ""),
                 Toast.LENGTH_SHORT).show();
         finish();
+    }
+
+    /** v1711: every message being forwarded is a contact / channel / group card. */
+    private boolean isCardForward() {
+        if (!isMultiForward) return com.callx.app.utils.ForwardMeta.isCard(forwardType);
+        if (forwardTypes == null || forwardTypes.size() != forwardTexts.size()) return false;
+        for (String t : forwardTypes) if (!com.callx.app.utils.ForwardMeta.isCard(t)) return false;
+        return true;
+    }
+
+    /** No network: go straight to the chat screens (they queue offline) instead of waiting on the checks. */
+    private boolean isOnline() {
+        final android.net.ConnectivityManager cm =
+                (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) return true;
+        final android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+        return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    /** Only once 2+ chats are selected: a single chat opens its screen, which needs no reads from here. */
+    private void prefetchCardChecks() {
+        for (Object t : allContacts) {
+            if (!selectedUids.contains(keyOf(t))) continue;
+            if (t instanceof User) HeadlessCardForward.prefetch(((User) t).uid);
+            else if (t instanceof Group) HeadlessShare.prefetchGroup(((Group) t).id);
+        }
+    }
+
+    private void sendCardsHeadless(List<User> users, List<Group> groups) {
+        btnSend.setEnabled(false);   // one send per tap
+        final android.content.Context app = getApplicationContext();
+        final Intent src = getIntent();
+        IO.execute(() -> {
+            final HeadlessCardForward.Result r = HeadlessCardForward.send(app, src, users, groups);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    // Checks that could not finish (offline, timeout): the chat screens queue these as before.
+                    for (User u : r.retryInChatUsers) {
+                        if (isMultiForward) openChatWithMultiForward(u); else openChatWithSingleForward(u);
+                    }
+                    for (Group g : r.retryInChatGroups) {
+                        if (isMultiForward) openGroupWithMultiForward(g); else openGroupWithSingleForward(g);
+                    }
+                }
+                String note = r.sent + " chat ko forward ho raha hai";
+                final int left = r.retryInChatUsers.size() + r.retryInChatGroups.size();
+                if (left > 0 && (isFinishing() || isDestroyed())) note += ", " + left + " ko nahi gaya";
+                if (r.refused > 0) note += ", " + r.refused + " blocked/restricted";
+                Toast.makeText(app, note, Toast.LENGTH_SHORT).show();
+                finish();
+            });
+        });
     }
 
     // ── External share ──────────────────────────────────────────────────────

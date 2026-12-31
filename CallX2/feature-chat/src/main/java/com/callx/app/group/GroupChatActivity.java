@@ -1015,11 +1015,12 @@ public class GroupChatActivity extends AppCompatActivity
             android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
         } else if (com.callx.app.utils.ShareDispatch.isShare(i)) {
             binding.getRoot().post(() -> dispatchExternalShare(i));
-        } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType)) {
+        } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType) || "contact".equals(fwdType)) {
             binding.getRoot().post(() -> {
                 Message m = buildOutgoing();
                 com.callx.app.utils.InviteShare.apply(m, i);
-                pushMessage(m, com.callx.app.utils.InviteShare.preview(m.text));
+                pushMessage(m, "contact".equals(m.type) ? "📇 " + m.contactName
+                        : com.callx.app.utils.InviteShare.preview(m.text));
             });
         } else if (fwdTexts != null && !fwdTexts.isEmpty()) {
             // Multi-message forward (several separate messages forwarded at once)
@@ -1080,6 +1081,9 @@ public class GroupChatActivity extends AppCompatActivity
                                     pushMessage(m2, "📊 " + m2.pollQuestion + " (forwarded)");
                                 } catch (Exception ex) { /* skip malformed poll data */ }
                             }
+                        } else if (com.callx.app.utils.ForwardMeta.isCard(tp)) {
+                            pushMessage(m2, com.callx.app.utils.ForwardMeta.applyCard(m2, tp, t,
+                                    fwdItemMetaList != null && fi < fwdItemMetaList.size() ? fwdItemMetaList.get(fi) : ""));
                         } else if ("text".equals(tp) || tp == null) {
                             m2.type = "text"; m2.text = t;
                             pushMessage(m2, t != null ? t : "");
@@ -4115,6 +4119,7 @@ public class GroupChatActivity extends AppCompatActivity
         m.id = key;
         m.messageId = key;
         final boolean online = isOnline();
+        if (online) IN_FLIGHT.add(key);   // v1710: before the pending row exists, so a retry never re-sends it
         sendSerialExecutor.execute(() -> persistAndDispatchOnWorker(m, key, preview, online));
     }
 
@@ -4148,9 +4153,11 @@ public class GroupChatActivity extends AppCompatActivity
             updateWarmCache(m);
             db.messageDao().insertMessage(pending);
 
-            com.callx.app.sync.OfflineOutbox.enqueueSend(getApplicationContext(), pending);
+            if (online) com.callx.app.sync.OfflineOutbox.enqueueSendBackup(getApplicationContext(), pending);
+            else com.callx.app.sync.OfflineOutbox.enqueueSend(getApplicationContext(), pending);
         } catch (Exception e) {
             android.util.Log.w(TAG, "group send persist failed", e);
+            IN_FLIGHT.remove(key);
             return;
         }
         if (online) {
@@ -4204,17 +4211,20 @@ public class GroupChatActivity extends AppCompatActivity
         final String replyThumbPlain = m.replyToThumbBase64;
         if (thumbWasEncrypted) m.replyToThumbBase64 = wireThumbOrPlain;
 
+        IN_FLIGHT.add(key);
         groupMessagesRef.child(key).setValue(m)
             .addOnSuccessListener(unused ->
                 ioExecutor.execute(() -> {
                     db.messageDao().updateStatus(key, "sent");
                     db.outboxOperationDao().delete("send:" + groupId + ":" + key);
+                    IN_FLIGHT.remove(key);
                     m.status = "sent";
                     updateWarmCache(m);
                 }))
             .addOnFailureListener(e -> {
                 ioExecutor.execute(() -> {
                     db.messageDao().updateStatus(key, "failed");
+                    IN_FLIGHT.remove(key);
                     com.callx.app.sync.OfflineOutbox.enqueueSend(
                             this, db.messageDao().getMessageById(key));
                     m.status = "failed";
@@ -4265,16 +4275,33 @@ public class GroupChatActivity extends AppCompatActivity
         binding.chatIconBar.setMicEnabled(online);
     }
 
+    /** v1710: ids whose write is queued or awaiting its acknowledgement in this process. */
+    private static final java.util.Set<String> IN_FLIGHT =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     // v17: Online hone par pending messages retry
     private void retryPendingMessages() {
         ioExecutor.execute(() -> {
             List<MessageEntity> pending = db.messageDao().getPendingMessages(groupId);
             if (pending == null || pending.isEmpty()) return;
             for (MessageEntity pe : pending) {
+                if (IN_FLIGHT.contains(pe.id)) continue;   // v1710
+                if (pe.mediaLocalPath != null && !pe.mediaLocalPath.isEmpty()
+                        && (pe.mediaUrl == null || pe.mediaUrl.isEmpty())) {
+                    com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(this, pe);   // never write a URL-less node
+                    continue;
+                }
                 com.callx.app.sync.OfflineOutbox.enqueueSend(this, pe);
-                Message m = entityToModel(pe);
+                // v1710: toModel() carries the wire envelope; entityToModel() (UI model) does not, so a retried
+                // encrypted text went out as plaintext.
+                Message m = com.callx.app.utils.MessageEntityMapper.toModel(pe);
+                m.isGroup = true;
                 m.status = "sent";
-                String preview = pe.text != null ? pe.text : "[" + pe.type + "]";
+                final boolean enc = pe.wireText != null && !pe.wireText.isEmpty();
+                String preview = enc ? "🔒 Message"
+                        : com.callx.app.utils.InviteShare.TYPE.equals(pe.type)
+                        ? com.callx.app.utils.InviteShare.preview(pe.text)
+                        : pe.text != null ? pe.text : "[" + pe.type + "]";
                 runOnUiThread(() -> firebasePushGroup(m, pe.id, preview));
             }
         });
@@ -5037,7 +5064,7 @@ public class GroupChatActivity extends AppCompatActivity
         selected.sort((a, b) -> Long.compare(a.timestamp, b.timestamp));
         for (com.callx.app.models.Message m : selected) {
             texts.add(m.text != null ? m.text : "");
-            types.add(m.type == null || com.callx.app.utils.InviteShare.TYPE.equals(m.type) ? "text" : m.type);
+            types.add(m.type == null ? "text" : m.type);
             medias.add(m.mediaUrl != null ? m.mediaUrl : "");
             fileNames.add(m.fileName != null ? m.fileName : "");
             boolean isGroupMsg = "multi_media".equals(m.type) && m.mediaItems != null && !m.mediaItems.isEmpty();
@@ -5059,7 +5086,8 @@ public class GroupChatActivity extends AppCompatActivity
                 } catch (Exception ignored) {}
             }
             pollJsonList.add(pollJson);
-            itemMetas.add(com.callx.app.utils.ForwardMeta.itemJson(m));
+            itemMetas.add(com.callx.app.utils.ForwardMeta.isCard(m.type)
+                    ? com.callx.app.utils.ForwardMeta.cardJson(m) : com.callx.app.utils.ForwardMeta.itemJson(m));
         }
         Intent i = new Intent().setClassName(this, "com.callx.app.activities.ContactsActivity");
         i.putStringArrayListExtra("forwardTexts",     texts);

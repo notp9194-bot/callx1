@@ -131,8 +131,10 @@ public class ChatMessageSender {
         // Journal before attempting the network write. The foreground path
         // remains instant, while the journal closes the process-kill window
         // between the optimistic Room insert and Firebase's callback.
-        com.callx.app.sync.OfflineOutbox.enqueueSend(delegate.getActivity(), entity);
-        if (delegate.isOnline()) {
+        final boolean online = delegate.isOnline();
+        if (online) com.callx.app.sync.OfflineOutbox.enqueueSendBackup(delegate.getActivity(), entity);
+        else com.callx.app.sync.OfflineOutbox.enqueueSend(delegate.getActivity(), entity);
+        if (online) {
             firebasePushMessage(m, key, previewText);
         } else {
             // queued state is shown by the bubble clock icon + OutboxBannerController (no toast)
@@ -173,6 +175,7 @@ public class ChatMessageSender {
             m.replyToThumbBase64 = wireThumb;
         }
 
+        IN_FLIGHT.add(key);
         delegate.getMessagesRef().child(key).setValue(m)
                 .addOnSuccessListener(unused -> {
                     // TICK ADVANCE #3: drop a small index entry the backend
@@ -187,6 +190,7 @@ public class ChatMessageSender {
                         AppDatabase db = AppDatabase.getInstance(delegate.getActivity());
                         db.messageDao().updateStatus(key, "sent");
                         db.outboxOperationDao().delete("send:" + delegate.getChatId() + ":" + key);
+                        IN_FLIGHT.remove(key);
                         // Delivery ticks are a payload-only update. The
                         // pending insert already owns the one tail refresh;
                         // invalidating again here rebuilt the visible page.
@@ -216,6 +220,7 @@ public class ChatMessageSender {
                     AppBgExecutor.execute(() -> {
                         AppDatabase db = AppDatabase.getInstance(delegate.getActivity());
                         db.messageDao().updateStatus(key, "failed");
+                        IN_FLIGHT.remove(key);
                         com.callx.app.sync.OfflineOutbox.enqueueSend(
                                 delegate.getActivity(), db.messageDao().getMessageById(key));
                     });
@@ -269,6 +274,20 @@ public class ChatMessageSender {
         binding.chatIconBar.setMicEnabled(online);
     }
 
+    /** v1710: ids whose setValue() is not yet acknowledged in this process. */
+    private static final java.util.Set<String> IN_FLIGHT =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Chat-list preview for a retried row; never the plaintext of an encrypted message. */
+    private static String retryPreview(MessageEntity pe) {
+        if (pe.wireText != null && !pe.wireText.isEmpty()) return "🔒 Message";
+        if ("reel_share".equals(pe.type)) return "📹 Reel";
+        if (com.callx.app.utils.InviteShare.TYPE.equals(pe.type))
+            return com.callx.app.utils.InviteShare.preview(pe.text);
+        if (Boolean.TRUE.equals(pe.viewOnce)) return "🔒 View Once";
+        return pe.text != null ? pe.text : "[" + pe.type + "]";
+    }
+
     // ── Retry pending on reconnect ─────────────────────────────────────────
 
     public void retryPendingMessages() {
@@ -283,49 +302,15 @@ public class ChatMessageSender {
                             delegate.getActivity(), pe);
                     continue;
                 }
+                // v1710: this process already has the write on its way (e.g. a card just forwarded into a
+                // freshly opened chat): a second write would be pure cost.
+                if (IN_FLIGHT.contains(pe.id)) continue;
                 com.callx.app.sync.OfflineOutbox.enqueueSend(delegate.getActivity(), pe);
-                Message m = new Message();
-                m.id              = pe.id;
-                m.senderId        = pe.senderId;
-                m.senderName      = pe.senderName;
-                m.text            = pe.text;
-                m.e2eWireText     = pe.wireText;
-                m.type            = pe.type;
-                m.mediaUrl        = pe.mediaUrl;
-                m.thumbnailUrl    = pe.thumbnailUrl;
-                m.fileName        = pe.fileName;
-                m.fileSize        = pe.fileSize;
-                m.duration        = pe.duration;
-                m.timestamp       = pe.timestamp;
-                m.status          = "sent";
-                // BUG FIX (v43): carry these through retry too — see
-                // AppDatabase.MIGRATION_42_43 / MessageEntity#mediaWidth.
-                m.mediaWidth      = pe.mediaWidth;
-                m.mediaHeight     = pe.mediaHeight;
-                m.mediaLocalPath  = pe.mediaLocalPath;
-                m.mediaResourceType = pe.mediaResourceType;
-                m.voiceLocalPath  = pe.voiceLocalPath;
-                m.replyToId       = pe.replyToId;
-                m.replyToText     = pe.replyToText;
-                m.replyToSenderName = pe.replyToSenderName;
-                m.replyToType       = pe.replyToType;
-                m.replyToMediaUrl   = pe.replyToMediaUrl;
-                m.replyToThumbBase64 = pe.replyToThumbBase64;
-                m.fontStyle       = pe.fontStyle;
-                m.pollQuestion    = pe.pollQuestion;
-                m.pollOptions     = com.callx.app.utils.PollJsonUtil.optionsFromJson(pe.pollOptionsJson);
-                m.pollVotes       = com.callx.app.utils.PollJsonUtil.votesFromJson(pe.pollVotesJson);
-                m.pollAnonymous       = pe.pollAnonymous;
-                m.pollClosed          = pe.pollClosed;
-                m.pollMultiChoice     = pe.pollMultiChoice;
-                m.reelShareUrl        = pe.reelShareUrl;
-                m.reelShareThumb      = pe.reelShareThumb;
-                m.reelShareThumbBase64 = pe.reelShareThumbBase64;
-                m.reelShareCaption    = pe.reelShareCaption;
-                m.reelShareUsername   = pe.reelShareUsername;
-                m.reelShareOwnerPhoto = pe.reelShareOwnerPhoto;
-                String preview = "reel_share".equals(pe.type) ? "📹 Reel"
-                               : pe.text != null ? pe.text : "[" + pe.type + "]";
+                // v1710 ROOT FIX: full mapper. The old hand copy skipped contact* (and forwardedFrom, mediaKeyEnc,
+                // caption ...), and its setValue() replaced the complete node with that stripped one.
+                final Message m = com.callx.app.utils.MessageEntityMapper.toModel(pe);
+                m.status = "sent";
+                final String preview = retryPreview(pe);
                 delegate.runOnMain(() -> firebasePushMessage(m, pe.id, preview));
             }
         });

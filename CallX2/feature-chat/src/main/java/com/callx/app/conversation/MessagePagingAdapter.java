@@ -9026,6 +9026,7 @@ public class MessagePagingAdapter
         // pills — none of those were forwardable in the legacy path either.
         boolean showFwd = !isDeleted && !isViewOnceMsg && !isSeen && !isCallEntry
                 && (isImage || isVideo || isAudio || isFile || isReelShare || isMultiMedia || isGif || isSticker
+                    || "contact".equals(type) || com.callx.app.utils.InviteShare.TYPE.equals(type) // contact / channel / group cards
                     || ("text".equals(type) && textHasUrl(m)));
         cv.setQuickForwardVisible(showFwd);
 

@@ -2786,11 +2786,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
             android.util.Log.i("FwdAlbum", "recreated screen: forward already handled");
         } else if (com.callx.app.utils.ShareDispatch.isShare(i)) {
             binding.getRoot().post(() -> dispatchExternalShare(i));
-        } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType)) {
+        } else if (com.callx.app.utils.InviteShare.TYPE.equals(fwdType) || "contact".equals(fwdType)) {
             binding.getRoot().post(() -> {
                 Message m = buildOutgoing();
                 com.callx.app.utils.InviteShare.apply(m, i);
-                pushMessage(m, com.callx.app.utils.InviteShare.preview(m.text));
+                pushMessage(m, "contact".equals(m.type) ? "📇 " + m.contactName
+                        : com.callx.app.utils.InviteShare.preview(m.text));
             });
         } else if (fwdTexts != null && !fwdTexts.isEmpty()) {
             final ArrayList<String> fwdItemMetaList = i.getStringArrayListExtra("forwardItemMetaList");
@@ -2828,6 +2829,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
                         Object firstUrl = !m2.mediaItems.isEmpty() ? m2.mediaItems.get(0).get("url") : null;
                         if (firstUrl instanceof String) m2.mediaUrl = (String) firstUrl;
                         pushMessage(m2, "\uD83D\uDCF7 Photos (forwarded)");
+                    } else if (com.callx.app.utils.ForwardMeta.isCard(tp)) {
+                        Message m2 = buildOutgoing();
+                        m2.timestamp = ts;
+                        m2.forwardedFrom = partnerName;
+                        pushMessage(m2, com.callx.app.utils.ForwardMeta.applyCard(m2, tp, t,
+                                fwdItemMetaList != null && idx < fwdItemMetaList.size() ? fwdItemMetaList.get(idx) : ""));
                     } else if ("text".equals(tp) || tp == null) {
                         Message m2 = buildOutgoing();
                         m2.timestamp = ts;
@@ -7374,13 +7381,14 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         ArrayList<String> itemMetas = new ArrayList<>();
         selected.sort((a, b) -> Long.compare(a.timestamp, b.timestamp));
         for (Message m : selected) {
-            texts.add(m.text != null ? m.text : ""); types.add(m.type == null || com.callx.app.utils.InviteShare.TYPE.equals(m.type) ? "text" : m.type);
+            texts.add(m.text != null ? m.text : ""); types.add(m.type == null ? "text" : m.type);
             medias.add(m.mediaUrl != null ? m.mediaUrl : ""); fileNames.add(m.fileName != null ? m.fileName : "");
             boolean isGroup = "multi_media".equals(m.type) && m.mediaItems != null && !m.mediaItems.isEmpty();
             mediaItemsJsonList.add(isGroup
                     ? com.callx.app.utils.MediaItemsJsonUtil.mediaItemsToJson(m.mediaItems) : "");
             captions.add(isGroup && m.caption != null ? m.caption : "");
-            itemMetas.add(isGroup ? "" : buildForwardItemMeta(m));
+            itemMetas.add(isGroup ? "" : com.callx.app.utils.ForwardMeta.isCard(m.type)
+                    ? com.callx.app.utils.ForwardMeta.cardJson(m) : buildForwardItemMeta(m));
         }
         Intent i = new Intent().setClassName(this, "com.callx.app.activities.ContactsActivity");
         i.putStringArrayListExtra("forwardTexts", texts); i.putStringArrayListExtra("forwardTypes", types);

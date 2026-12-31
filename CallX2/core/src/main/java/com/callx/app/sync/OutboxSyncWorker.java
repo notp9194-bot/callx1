@@ -538,6 +538,8 @@ public class OutboxSyncWorker extends Worker {
             case "image": return "\uD83D\uDCF7 Photo";
             case "video": return "\uD83C\uDFAC Video";
             case "multi_media": return "\uD83D\uDCF7 Photos";
+            case "contact": return "\uD83D\uDCC7 " + (e.contactName != null ? e.contactName : "");
+            case "invite_share": return com.callx.app.utils.InviteShare.preview(e.text);
             case "audio": return "\uD83C\uDFA4 Voice message";
             default:      return "Attachment";
         }

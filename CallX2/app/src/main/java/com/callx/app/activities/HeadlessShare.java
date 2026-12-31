@@ -699,10 +699,14 @@ final class HeadlessShare {
     }
 
     /** false = not a member or restricted; null = could not check (retry later). */
-    private static Boolean mayPost(Context app, String groupId, long share) {
+    static Boolean mayPost(Context app, String groupId, long share) {
+        return mayPost(app, groupId, share, 4000);
+    }
+
+    static Boolean mayPost(Context app, String groupId, long share, long waitMs) {
         try {
             final GroupCheck c = prefetchGroup(groupId);
-            Tasks.await(Tasks.whenAll(c.member, c.settings), 4, TimeUnit.SECONDS);
+            Tasks.await(Tasks.whenAll(c.member, c.settings), waitMs, TimeUnit.MILLISECONDS);
             final DataSnapshot s = c.settings.getResult();
             final Long slow = s.child("slowModeSecs").getValue(Long.class);
             final DataSnapshot mine = c.member.getResult();
@@ -713,11 +717,11 @@ final class HeadlessShare {
                 ok = false;
                 ShareJobs.toast(app, "Slow mode: group me thodi der baad bhejo");
             }
-            if (!ok) GROUP_CHECKS.clear();   // check again next time
+            if (!ok) GROUP_CHECKS.remove(FirebaseUtils.getCurrentUid() + "|" + groupId);   // check again next time
             return ok;
         } catch (Exception e) {
             Log.w(TAG, "group check failed", e);
-            GROUP_CHECKS.clear();
+            GROUP_CHECKS.remove(FirebaseUtils.getCurrentUid() + "|" + groupId);
             return null;
         }
     }

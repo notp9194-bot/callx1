@@ -53,6 +53,38 @@ public final class ForwardMeta {
         }
     }
 
+    public static boolean isCard(String type) {
+        return "contact".equals(type) || InviteShare.TYPE.equals(type);
+    }
+
+    /** Multi-select forward of a contact / channel / group card: these have no media URL. */
+    public static String cardJson(Message m) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("cn", m.contactName);
+            o.put("cs", m.contactPhone);
+            o.put("c2", m.contactPhone2);
+            o.put("ci", m.contactPhotoUrl);
+            return o.toString();   // null values are simply left out
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Fills a forwarded card; returns the chat-list preview. */
+    public static String applyCard(Message m, String type, String text, String json) {
+        m.type = type;
+        m.text = text;
+        try {
+            JSONObject o = new JSONObject(json);
+            m.contactName = o.has("cn") ? o.getString("cn") : null;
+            m.contactPhone = o.has("cs") ? o.getString("cs") : null;
+            m.contactPhone2 = o.has("c2") ? o.getString("c2") : null;
+            m.contactPhotoUrl = o.has("ci") ? o.getString("ci") : null;
+        } catch (Exception ignored) { }
+        return InviteShare.TYPE.equals(type) ? InviteShare.preview(text) : "📇 " + m.contactName;
+    }
+
     /** Receiver (plain chat): applies the single-forward extras to the outgoing message. */
     public static void applyFromIntent(Message m, Intent i) {
         if (m == null || i == null) return;

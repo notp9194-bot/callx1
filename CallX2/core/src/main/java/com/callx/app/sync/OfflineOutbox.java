@@ -151,6 +151,43 @@ public final class OfflineOutbox {
         upsertAndSchedule(context, op);
     }
 
+    /** v1711: how long the chat screen's own write gets before the worker looks at the journal. */
+    private static final long BACKUP_DELAY_SECS = 10;
+
+    /**
+     * v1711: journal for a message the chat screen is writing right now. The row is stored at once (survives a
+     * process death); the worker starts later, so it does not race that write with a transaction of its own.
+     */
+    public static void enqueueSendBackup(Context context, MessageEntity message) {
+        if (message == null || message.id == null || message.chatId == null) return;
+        final Context app = context.getApplicationContext();
+        final OutboxOperationEntity op = base("send:" + message.chatId + ":" + message.id, message, OP_SEND);
+        com.callx.app.utils.AppBgExecutor.execute(() -> {
+            AppDatabase.getInstance(app).outboxOperationDao().upsert(op);
+            scheduleBackup(app);
+        });
+    }
+
+    private static synchronized void scheduleBackup(Context app) {
+        WorkManager wm = WorkManager.getInstance(app);
+        try {
+            for (androidx.work.WorkInfo info : wm.getWorkInfosForUniqueWork(UNIQUE_WORK).get(5, TimeUnit.SECONDS)) {
+                final androidx.work.WorkInfo.State s = info.getState();
+                // A run that is active or fresh in the queue will see this row; one in backoff is replaced.
+                if (s == androidx.work.WorkInfo.State.RUNNING
+                        || (s == androidx.work.WorkInfo.State.ENQUEUED && info.getRunAttemptCount() == 0)) return;
+            }
+        } catch (Exception ignored) { }
+        wm.enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.REPLACE,
+                new OneTimeWorkRequest.Builder(OutboxSyncWorker.class)
+                        .setConstraints(new Constraints.Builder()
+                                .setRequiredNetworkType(NetworkType.CONNECTED).build())
+                        .setInitialDelay(BACKUP_DELAY_SECS, TimeUnit.SECONDS)
+                        .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                        .addTag(UNIQUE_WORK)
+                        .build());
+    }
+
     /**
      * v1700: for the worker itself. Writes the send row before returning, so the same run sees it.
      * The async version could land after the run had finished, leaving the message unsent until a later trigger.

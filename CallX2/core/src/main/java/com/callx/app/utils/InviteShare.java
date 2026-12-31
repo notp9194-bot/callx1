@@ -20,6 +20,7 @@ public final class InviteShare {
     public static final String EXTRA_NAME = "forwardInviteName";
     public static final String EXTRA_SUB  = "forwardInviteSub";
     public static final String EXTRA_ICON = "forwardInviteIcon";
+    public static final String EXTRA_PHONE2 = "forwardContactPhone2";
 
     public static boolean isChannelLink(String link) {
         return link != null && link.contains("/channel/");
@@ -63,7 +64,9 @@ public final class InviteShare {
 
     /** Forwarding an existing card: carry its snapshot along. */
     public static void putExtras(Intent i, Message m) {
-        if (!TYPE.equals(m.type)) return;
+        final boolean contact = "contact".equals(m.type);   // same three fields, plus a second number
+        if (!TYPE.equals(m.type) && !contact) return;
+        if (contact) i.putExtra(EXTRA_PHONE2, m.contactPhone2);
         i.putExtra(EXTRA_NAME, m.contactName);
         i.putExtra(EXTRA_SUB, m.contactPhone);
         i.putExtra(EXTRA_ICON, m.contactPhotoUrl);
@@ -71,7 +74,9 @@ public final class InviteShare {
 
     /** Fills an outgoing message from the forward extras. */
     public static void apply(Message m, Intent i) {
-        m.type = TYPE;
+        final boolean contact = "contact".equals(i.getStringExtra("forwardType"));
+        m.type = contact ? "contact" : TYPE;
+        if (contact) m.contactPhone2 = i.getStringExtra(EXTRA_PHONE2);
         m.text = i.getStringExtra("forwardText");
         m.contactName = i.getStringExtra(EXTRA_NAME);
         m.contactPhone = i.getStringExtra(EXTRA_SUB);
