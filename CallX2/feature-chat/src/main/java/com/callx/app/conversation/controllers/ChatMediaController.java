@@ -254,7 +254,7 @@ public class ChatMediaController {
      * this they stay as invisible indefinite spinners forever.
      */
     public void onChatResumed(String chatId) {
-        // PERF FIX: was `Executors.newSingleThreadExecutor().execute(...)` —
+        // PERF FIX: was `com.callx.app.utils.AppBgExecutor.io().execute(...)` —
         // a brand-new, never-shutdown thread pool created every single time
         // a chat resumes (every foreground, every nav-back into the chat).
         // Routed through the shared AppBgExecutor instead (see its class doc).

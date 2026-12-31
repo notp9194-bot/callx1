@@ -30,7 +30,7 @@ import android.telephony.TelephonyManager;
  *   can be killed before that inner executor task completes.
  *
  *   Fix: Wrap EVERY type (including the 28 "foreground-only" ones) in an
- *   outer Executors.newSingleThreadExecutor().execute() call INSIDE
+ *   outer com.callx.app.utils.AppBgExecutor.io().execute() call INSIDE
  *   onMessageReceived() scope. This keeps the entire work — including
  *   Helper's inner executor spawning — inside the FCM wakelock window.
  *
@@ -176,7 +176,7 @@ public class ReelFCMNotificationHandler {
             case TYPE_DUET:
             case TYPE_STITCH:
             case TYPE_SOUND_USED:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = ReelNotificationHelper.getNetworkLevel(ctx);
                     Bitmap avatar = (net >= 2)
                         ? ReelNotificationHelper.downloadCirclePublic(senderPhoto, 100) : null;
@@ -203,7 +203,7 @@ public class ReelFCMNotificationHandler {
                       final String fSeriesId     = data.get("series_id")   != null ? data.get("series_id")   : "";
                       final String fSeriesTitle  = data.get("series_title") != null ? data.get("series_title") : "Duet Series";
                       final int    fEpNum        = (int) parseLong(data, "episode_number", 1);
-                      Executors.newSingleThreadExecutor().execute(() -> {
+                      com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                           Bitmap avatar = ReelNotificationHelper.downloadCirclePublic(fCreatorPhoto, 80);
                           Bitmap thumb  = ReelNotificationHelper.downloadBitmapPublic(fReelThumb, 400, 300);
                           String ticker = fCreatorName + " posted Part " + fEpNum + " of " + fSeriesTitle;
@@ -237,25 +237,25 @@ public class ReelFCMNotificationHandler {
             // Helper receives String photoUrl — it handles its own download internally.
 
             case TYPE_VIDEO_REPLY:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showVideoReplyNotification(
                             ctx, senderName, senderPhoto, reelId, replyReelId));
                 break;
 
             case TYPE_COLLAB_REQUEST:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showCollabRequestNotification(
                             ctx, senderName, senderPhoto, reelId, collabId));
                 break;
 
             case TYPE_COLLAB_ACCEPTED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showCollabAcceptedNotification(
                             ctx, senderName, senderPhoto, collabId));
                 break;
 
             case TYPE_COLLAB_DECLINED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showCollabDeclinedNotification(
                             ctx, senderName, senderPhoto, collabId));
                 break;
@@ -265,45 +265,45 @@ public class ReelFCMNotificationHandler {
             case TYPE_REMIX_REJECTED: {
                 final String rqId   = get(data, "request_id");
                 final String rqMode = get(data, "mode");
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showRemixRequestNotification(
                             ctx, type, senderName, senderPhoto, rqId, rqMode));
                 break;
             }
 
             case TYPE_GIFT:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showGiftNotification(
                             ctx, senderName, senderPhoto, giftName, coinValue, reelId));
                 break;
 
             case TYPE_LIVE_STARTED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showLiveStartedNotification(
                             ctx, senderName, senderPhoto, liveId));
                 break;
 
             case TYPE_CLOSE_FRIEND_LIVE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showCloseFriendLiveNotification(
                             ctx, senderName, senderPhoto, liveId));
                 break;
 
             case TYPE_CLOSE_FRIEND_POST:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showCloseFriendPostedNotification(
                             ctx, senderName, senderPhoto, reelId, reelThumb));
                 break;
 
             case TYPE_COLLAB_LIVE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showCollabLiveNotification(
                             ctx, senderName, senderPhoto, liveId));
                 break;
 
               // ── MISSING TYPE 1: Product Tag Sale ──────────────────────────────────
               case TYPE_PRODUCT_TAG_SALE:
-                  Executors.newSingleThreadExecutor().execute(() ->
+                  com.callx.app.utils.AppBgExecutor.io().execute(() ->
                       ReelNotificationHelper.showProductTagSaleNotification(
                               ctx, get(data, "product_name"),
                               parseLong(data, "sale_amount", 0), reelId));
@@ -311,7 +311,7 @@ public class ReelFCMNotificationHandler {
 
               // ── MISSING TYPE 2: Challenge Update ──────────────────────────────────
               case TYPE_CHALLENGE_UPDATE:
-                  Executors.newSingleThreadExecutor().execute(() ->
+                  com.callx.app.utils.AppBgExecutor.io().execute(() ->
                       ReelNotificationHelper.showChallengeUpdateNotification(
                               ctx, get(data, "challenge_name"),
                               get(data, "challenge_hashtag"),
@@ -321,32 +321,32 @@ public class ReelFCMNotificationHandler {
 
               // ── MISSING TYPE 3: Reel Recommendation ───────────────────────────────
               case TYPE_REEL_RECOMMENDED:
-                  Executors.newSingleThreadExecutor().execute(() ->
+                  com.callx.app.utils.AppBgExecutor.io().execute(() ->
                       ReelNotificationHelper.showReelRecommendationNotification(
                               ctx, reelId, reelThumb, get(data, "reason")));
                   break;
   
 
             case TYPE_PINNED_COMMENT:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showPinnedCommentNotification(
                             ctx, senderName, reelId, commentText));
                 break;
 
             case TYPE_REEL_SHARED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showReelSharedNotification(
                             ctx, senderName, reelId));
                 break;
 
             case TYPE_REEL_SAVED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showReelSavedNotification(
                             ctx, senderName, reelId));
                 break;
 
             case TYPE_REEL_DOWNLOADED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showReelDownloadedNotification(
                             ctx, senderName, reelId));
                 break;
@@ -354,7 +354,7 @@ public class ReelFCMNotificationHandler {
             // ── v4.2.9: TYPE_REPOST + TYPE_QUOTE_REPOST ──────────────────────────
             // Full production: avatar download + thumb + grouped batch notification
             case TYPE_REPOST:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = ReelNotificationHelper.getNetworkLevel(ctx);
                     android.graphics.Bitmap avatar = (net >= 2)
                         ? ReelNotificationHelper.downloadCirclePublic(senderPhoto, 100) : null;
@@ -369,7 +369,7 @@ public class ReelFCMNotificationHandler {
 
             // ── Collab Repost notifications ───────────────────────────────────
             case TYPE_COLLAB_REPOST_INVITE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     com.callx.app.notifications.CollabRepostNotificationHelper.showInviteNotification(
                         ctx,
                         get(data, "collabRepostId"),
@@ -377,7 +377,7 @@ public class ReelFCMNotificationHandler {
                 break;
 
             case TYPE_COLLAB_REPOST_ACCEPTED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     com.callx.app.notifications.CollabRepostNotificationHelper.showAcceptedNotification(
                         ctx,
                         get(data, "collabRepostId"),
@@ -386,7 +386,7 @@ public class ReelFCMNotificationHandler {
                 break;
 
             case TYPE_COLLAB_REPOST_DECLINED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     com.callx.app.notifications.CollabRepostNotificationHelper.showDeclinedNotification(
                         ctx,
                         get(data, "collabRepostId"),
@@ -394,7 +394,7 @@ public class ReelFCMNotificationHandler {
                 break;
 
             case TYPE_QUOTE_REPOST:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = ReelNotificationHelper.getNetworkLevel(ctx);
                     android.graphics.Bitmap avatar = (net >= 2)
                         ? ReelNotificationHelper.downloadCirclePublic(senderPhoto, 100) : null;
@@ -407,19 +407,19 @@ public class ReelFCMNotificationHandler {
             // ── GROUP C: Reel-thumb types (3 types) ──────────────────────────────
 
             case TYPE_TRENDING:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showTrendingNotification(
                             ctx, reelId, reelThumb, milestone));
                 break;
 
             case TYPE_VIRAL:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showViralNotification(
                             ctx, reelId, reelThumb, milestone));
                 break;
 
             case TYPE_UPLOAD_COMPLETE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showUploadCompleteNotification(
                             ctx, reelId, reelThumb));
                 break;
@@ -429,70 +429,70 @@ public class ReelFCMNotificationHandler {
             // we're dispatched inside FCM wakelock before onMessageReceived() returns.
 
             case TYPE_LIVE_MILESTONE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showLiveViewerMilestone(ctx, milestone));
                 break;
 
             case TYPE_VIEW_MILESTONE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showViewMilestoneNotification(ctx, reelId, milestone));
                 break;
 
             case TYPE_FOLLOWER_MILESTONE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showFollowerMilestoneNotification(ctx, milestone));
                 break;
 
             case TYPE_UPLOAD_FAILED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showUploadFailedNotification(ctx, draftId, uploadReason));
                 break;
 
             case TYPE_SCHEDULED_POST:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showScheduledPostNotification(ctx, reelId, scheduledAt));
                 break;
 
             case TYPE_SCHEDULED_REMINDER:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showScheduledReminderNotification(ctx, scheduledAt));
                 break;
 
             case TYPE_PRODUCT_TAG_CLICK:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showProductTagClickNotification(
                             ctx, productName, reelId, clickCount));
                 break;
 
             case TYPE_CREATOR_FUND:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showCreatorFundPayoutNotification(ctx, coins, usd));
                 break;
 
             case TYPE_CONTENT_REMOVED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showContentRemovedNotification(ctx, reelId, uploadReason));
                 break;
 
             case TYPE_REPORT_RESOLVED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showReportResolvedNotification(ctx, reportId, decision));
                 break;
 
             case TYPE_SOUND_TRENDING:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showSoundTrendingNotification(
                             ctx, soundTitle, soundId, useCount));
                 break;
 
             case TYPE_CHALLENGE:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showChallengeNotification(
                             ctx, challengeName, challengeTag, challengeId, isUpdate));
                 break;
 
             case TYPE_WEEKLY_DIGEST:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                     ReelNotificationHelper.showWeeklyDigestNotification(
                             ctx, totalViews, newFollowers, totalLikes, totalComments));
                 break;
@@ -505,7 +505,7 @@ public class ReelFCMNotificationHandler {
                 final String fReelId      = get(data, "reel_id");
                 final String fReelThumb   = get(data, "reel_thumb");
                 final String fSessionId   = get(data, "session_id");
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     Bitmap avatar = ReelNotificationHelper.downloadCirclePublic(fFromPhoto, 100);
                     Bitmap thumb  = ReelNotificationHelper.downloadBitmapPublic(fReelThumb, 400, 300);
 
@@ -560,7 +560,7 @@ public class ReelFCMNotificationHandler {
             // of depending on that screen already being open when the last clip lands.
             case TYPE_MULTI_DUET_READY: {
                 final String rSessionId = get(data, "session_id");
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     Intent deepLink = new Intent(ctx,
                             com.callx.app.social.MultiDuetActivity.class);
                     deepLink.putExtra("resume_session_id", rSessionId);

@@ -65,7 +65,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showLikeNotification(Context ctx, String likerName, String likerPhoto,
                                             String reelId, String reelThumb, int likeCount) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(likerPhoto, 100) : null;
             Bitmap thumb  = downloadBitmap(reelThumb, 400, 300);
@@ -87,7 +87,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showCommentNotification(Context ctx, String commenterName, String commenterPhoto,
                                                String reelId, String commentText, String commentId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(commenterPhoto, 100) : null;
             String title  = commenterName + " commented on your reel";
@@ -108,7 +108,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showCommentLikeNotification(Context ctx, String likerName, String likerPhoto,
                                                    String reelId, String commentText) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(likerPhoto, 100) : null;
             String title  = likerName + " liked your comment";
@@ -124,7 +124,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showCommentReplyNotification(Context ctx, String replierName, String replierPhoto,
                                                     String reelId, String replyText, String commentId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(replierPhoto, 100) : null;
             String title  = replierName + " replied to your comment";
@@ -144,7 +144,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showMentionNotification(Context ctx, String mentionerName, String mentionerPhoto,
                                                String reelId, String context2, String type) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(mentionerPhoto, 100) : null;
             boolean isCaption = "caption".equals(type);
@@ -162,7 +162,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showNewFollowerNotification(Context ctx, String followerName, String followerPhoto,
                                                    String followerUid) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(followerPhoto, 100) : null;
             String title  = followerName + " started following you";
@@ -185,7 +185,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showFollowingPostedNotification(Context ctx, String posterName, String posterPhoto,
                                                        String reelId, String reelThumb, String caption) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(posterPhoto, 100) : null;
             Bitmap thumb  = downloadBitmap(reelThumb, 400, 300);
@@ -203,7 +203,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showDuetNotification(Context ctx, String dueterName, String dueterPhoto,
                                             String originalReelId, String duetReelId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(dueterPhoto, 100) : null;
             String title  = dueterName + " dueted your reel!";
@@ -221,7 +221,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showStitchNotification(Context ctx, String stitcherName, String stitcherPhoto,
                                               String originalReelId, String stitchReelId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(stitcherPhoto, 100) : null;
             String title  = stitcherName + " stitched your reel!";
@@ -237,7 +237,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showVideoReplyNotification(Context ctx, String replierName, String replierPhoto,
                                                   String reelId, String replyReelId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(replierPhoto, 100) : null;
             String title  = replierName + " replied to your reel with a video";
@@ -253,7 +253,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showCollabRequestNotification(Context ctx, String requesterName, String requesterPhoto,
                                                      String reelId, String collabId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(requesterPhoto, 100) : null;
             String title  = requesterName + " invited you to collab!";
@@ -272,7 +272,7 @@ public class ReelNotificationHelper {
     // 12. COLLAB ACCEPTED
     // ─────────────────────────────────────────────────────────────────────
     public static void showCollabAcceptedNotification(Context ctx, String partnerName, String partnerPhoto, String collabId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(partnerPhoto, 100) : null;
             String title  = partnerName + " accepted your collab invite!";
@@ -291,7 +291,7 @@ public class ReelNotificationHelper {
     // both are "result of my invite" notifications.
     // ─────────────────────────────────────────────────────────────────────
     public static void showCollabDeclinedNotification(Context ctx, String partnerName, String partnerPhoto, String collabId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(partnerPhoto, 100) : null;
             String title  = partnerName + " declined your collab invite";
@@ -307,7 +307,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showRemixRequestNotification(Context ctx, String type, String name, String photo,
                                                     String requestId, String mode) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(photo, 100) : null;
             String what = "collab".equals(mode) ? "collab" : "remix";
@@ -339,7 +339,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showGiftNotification(Context ctx, String gifterName, String gifterPhoto,
                                             String giftName, long coinValue, String reelId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(gifterPhoto, 100) : null;
             String title  = "🎁 " + gifterName + " sent you " + giftName + "!";
@@ -357,7 +357,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showLiveStartedNotification(Context ctx, String creatorName, String creatorPhoto,
                                                    String liveId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(creatorPhoto, 100) : null;
             String title  = creatorName + " is live now! 📡";
@@ -384,7 +384,7 @@ public class ReelNotificationHelper {
     // 16. CLOSE FRIEND LIVE
     // ─────────────────────────────────────────────────────────────────────
     public static void showCloseFriendLiveNotification(Context ctx, String friendName, String friendPhoto, String liveId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(friendPhoto, 100) : null;
             String title  = "🌟 " + friendName + " (Close Friend) is live!";
@@ -399,7 +399,7 @@ public class ReelNotificationHelper {
     // 17. TRENDING ALERT
     // ─────────────────────────────────────────────────────────────────────
     public static void showTrendingNotification(Context ctx, String reelId, String reelThumb, long viewCount) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             Bitmap thumb = downloadBitmap(reelThumb, 400, 300);
             String title = "📈 Your reel is trending!";
             String body  = fmt(viewCount) + " views in the last hour";
@@ -414,7 +414,7 @@ public class ReelNotificationHelper {
     // 18. VIRAL ALERT
     // ─────────────────────────────────────────────────────────────────────
     public static void showViralNotification(Context ctx, String reelId, String reelThumb, long viewCount) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             Bitmap thumb = downloadBitmap(reelThumb, 400, 300);
             String title = "🚀 Your reel went VIRAL!";
             String body  = fmt(viewCount) + " total views!";
@@ -452,7 +452,7 @@ public class ReelNotificationHelper {
     // 21. UPLOAD COMPLETE
     // ─────────────────────────────────────────────────────────────────────
     public static void showUploadCompleteNotification(Context ctx, String reelId, String reelThumb) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             Bitmap thumb = downloadBitmap(reelThumb, 400, 300);
             String title = "✅ Reel uploaded successfully!";
             String body  = "Your reel is now live. Share it with your followers!";
@@ -573,7 +573,7 @@ public class ReelNotificationHelper {
     // ─────────────────────────────────────────────────────────────────────
     public static void showCloseFriendPostedNotification(Context ctx, String friendName, String friendPhoto,
                                                          String reelId, String reelThumb) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(friendPhoto, 100) : null;
             Bitmap thumb  = downloadBitmap(reelThumb, 400, 300);
@@ -652,7 +652,7 @@ public class ReelNotificationHelper {
     // 37. COLLAB LIVE INVITE
     // ─────────────────────────────────────────────────────────────────────
     public static void showCollabLiveNotification(Context ctx, String hostName, String hostPhoto, String liveId) {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             int net = getNetworkLevel(ctx);
             Bitmap avatar = (net >= 2) ? downloadCircle(hostPhoto, 100) : null;
             String title  = hostName + " invited you to join their live collab!";
@@ -800,7 +800,7 @@ public class ReelNotificationHelper {
       // ─────────────────────────────────────────────────────────────────────
       public static void showProductTagSaleNotification(Context ctx, String productName,
                                                         long saleAmount, String reelId) {
-          Executors.newSingleThreadExecutor().execute(() -> {
+          com.callx.app.utils.AppBgExecutor.io().execute(() -> {
               String title = "\uD83D\uDED2 Product sold via your reel!";
               String body  = (productName != null && !productName.isEmpty() ? productName : "A product") +
                              (saleAmount > 0 ? " — \u20B9" + saleAmount : "");
@@ -819,7 +819,7 @@ public class ReelNotificationHelper {
       public static void showChallengeUpdateNotification(Context ctx, String challengeName,
                                                          String hashtag, String challengeId,
                                                          String updateText) {
-          Executors.newSingleThreadExecutor().execute(() -> {
+          com.callx.app.utils.AppBgExecutor.io().execute(() -> {
               String ht    = (hashtag != null && !hashtag.isEmpty()) ? hashtag : challengeName;
               String title = "\uD83C\uDFC6 Challenge update: #" + (ht != null ? ht : "challenge");
               String body  = (updateText != null && !updateText.isEmpty()) ? updateText
@@ -844,7 +844,7 @@ public class ReelNotificationHelper {
       // ─────────────────────────────────────────────────────────────────────
       public static void showReelRecommendationNotification(Context ctx, String reelId,
                                                             String reelThumb, String reason) {
-          Executors.newSingleThreadExecutor().execute(() -> {
+          com.callx.app.utils.AppBgExecutor.io().execute(() -> {
               String title = "\u2728 Recommended for you";
               String body  = (reason != null && !reason.isEmpty()) ? reason
                            : "A reel we think you'll love";

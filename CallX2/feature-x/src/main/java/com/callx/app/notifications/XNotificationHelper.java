@@ -34,7 +34,7 @@ public class XNotificationHelper {
                                             String fromName, String fromPhotoUrl,
                                             String tweetId) {
         final int id = notifId++;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             // Avatar download (network-aware — 2G/no-network pe null)
             int netLevel = XFCMNotificationHandler.getNetworkLevel(ctx);
             Bitmap avatar = (netLevel >= 2 && fromPhotoUrl != null && !fromPhotoUrl.isEmpty())
@@ -86,7 +86,7 @@ public class XNotificationHelper {
                               String conversationId, String otherUid,
                               String otherHandle, String otherPhoto, String preview) {
         final int id = notifId++;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             // Avatar download
             int netLevel = XFCMNotificationHandler.getNetworkLevel(ctx);
             Bitmap avatar = (netLevel >= 2 && fromPhotoUrl != null && !fromPhotoUrl.isEmpty())

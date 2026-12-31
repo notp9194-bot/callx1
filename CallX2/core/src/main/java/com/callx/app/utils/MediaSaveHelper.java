@@ -50,7 +50,7 @@ public final class MediaSaveHelper {
             post(cb, () -> cb.onError("File not available — download it first"));
             return;
         }
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             try {
                 Uri uri = saveInternal(ctx, srcFile, mediaType, sourceUrl);
                 post(cb, () -> cb.onSaved(uri));

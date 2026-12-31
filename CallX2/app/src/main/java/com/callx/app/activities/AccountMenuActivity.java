@@ -415,7 +415,7 @@ public class AccountMenuActivity extends AppCompatActivity {
                     updates.put("usernameChangedAt", ServerValue.TIMESTAMP);
                     FirebaseUtils.getUserRef(myUid).updateChildren(updates);
 
-                    java.util.concurrent.Executors.newSingleThreadExecutor().execute(() -> {
+                    com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                         com.callx.app.db.AppDatabase db =
                             com.callx.app.db.AppDatabase.getInstance(getApplicationContext());
                         db.userDao().updateUsername(myUid, newUsername);

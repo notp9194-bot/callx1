@@ -1,67 +1,137 @@
-# ════════════════════════════════════════════════════════════════════
-# CallX ProGuard / R8 Rules  (release build)
-# ════════════════════════════════════════════════════════════════════
+# CallX release R8 rules.
+# Library-wide -keep rules are gone: AndroidX, Firebase, GMS, Room, WorkManager ship their own consumer rules.
 
-# ── App entry-points ─────────────────────────────────────────────
--keep class com.callx.app.CallxApp { *; }
--keep class com.callx.app.activities.** { *; }
--keep class com.callx.app.services.**   { *; }
--keep class com.callx.app.notifications.** { *; }
--keep class com.callx.app.workers.**   { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# ── Data / Models (Firebase deserialization) ─────────────────────
+# App: names stay (Class.forName, WorkManager, prefs); unused code can still be removed and optimized.
+-keepnames class com.callx.app.** { *; }
+# Firebase/Gson read and write these members by name.
+-keepclassmembers class com.callx.app.** {
+    <fields>;
+    public <init>();
+    public *** get*();
+    public *** is*();
+    public void set*(***);
+}
+
+# Classes built by reflection (getValue / Gson)
 -keep class com.callx.app.models.** { *; }
--keepclassmembers class com.callx.app.models.** { *; }
+-keep class com.callx.app.db.entity.** { *; }
+-keep class com.callx.app.admin.model.** { *; }
+-keep class com.callx.app.broadcast.BroadcastList { *; }
+-keep class com.callx.app.broadcast.BroadcastMessage { *; }
+-keep class com.callx.app.cache.CacheStats { *; }
+-keep class com.callx.app.cache.LastMessagesDiskCache$Envelope { *; }
+-keep class com.callx.app.feed.ReelsFragment$FeedCache { *; }
+-keep class com.callx.app.library.WatchHistoryItem { *; }
+-keep class com.callx.app.linkeddevice.LinkedDevice { *; }
+-keep class com.callx.app.linkeddevice.PairingSession { *; }
+-keep class com.callx.app.music.SoundDetailActivity$ReelThumbItem { *; }
+-keep class com.callx.app.social.ReelRemixModel { *; }
+-keep class com.callx.app.cache.CacheAnalytics$* { <fields>; <init>(...); }
+-keep class com.callx.app.cache.LastMessagesDiskCache$* { <fields>; <init>(...); }
+
+# Classes looked up by name (string literals in code)
+-keep class com.callx.app.activities.AccountMenuActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.AllContactsActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.AllMediaLinksDocsActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.ContactsActivity { public <init>(...); public *; }
+-keep class com.callx.app.activities.CrashReportActivity { public <init>(...); public *; }
+-keep class com.callx.app.activities.JoinGroupActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.LinkDeviceQrActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.MainActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.MediaViewerActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.PrivacySecurityActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.ProfileActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.SearchActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.SpecialRequestPopupActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.activities.UserProfileActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.adapters.ViewPagerAdapter { public <init>(...); public static <methods>; }
+-keep class com.callx.app.call.CallActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.camera.ReelCameraActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.channel.ChannelJoinActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.channel.ChannelViewerActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.channel.YouTubeChannelActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chat.linkeddevice.LinkedDevicesActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chat.performance.FastFlingRecyclerView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chat.ui.ChatDisplayModeBottomSheet { public <init>(...); public *; }
+-keep class com.callx.app.chat.ui.ChatIconBarView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chat.ui.ChatInputBarContainer { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chat.ui.GifAwareEditText { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.ChatListAdapter { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.ChatListLayoutManager { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.ChatListTextPrecompute { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.ChatRowPrewarmPool { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.ChatSnapshotCache { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.ChatsFragment { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatListCallButtonsView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatListLastMessageView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatListNameTimeView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatListStoryRingView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatListUnreadBadgeView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatRowAvatarView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatRowContentView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.chatlist.canvas.ChatRowMetaView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.compose.NewStatusActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.ChatActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.MessagePagingAdapter { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.canvas.EmojiBurstCanvasView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.canvas.LiveTypingCanvasView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.canvas.MessageBubbleCanvasView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.canvas.TypingStripCanvasView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.canvas.WatchingBannerCanvasView { public <init>(...); public static <methods>; }
+-keep class com.callx.app.conversation.controllers.MediaEditActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.editor.ReelAudioMixerActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.editor.ReelEditorActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.editor.ReelPhotoEditorActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.editor.ReelPhotoMusicTrimActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.feed.XActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.game.GameActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.group.GroupCallActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.group.GroupChatActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.group.GroupInfoActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.highlights.CreateHighlightActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.highlights.StatusHighlightsActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.hub.GamesHubActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.media.crop.MediaCropActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.music.ReelTrendingAudioActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.music.SoundDetailSheetFragment { public <init>(...); public *; }
+-keep class com.callx.app.notifications.ReelNotificationsActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.player.SingleReelPlayerActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.profile.ReelPeekPreviewController { public <init>(...); public static <methods>; }
+-keep class com.callx.app.profile.ReelUserProfileSheet { public <init>(...); public *; }
+-keep class com.callx.app.profile.UserReelsActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.profile.XProfileSheet { public <init>(...); public *; }
+-keep class com.callx.app.search.XHashtagActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.services.NotificationActionReceiver { public <init>(...); public static <methods>; }
+-keep class com.callx.app.smallwindow.SmallWindowService { public <init>(...); public *; }
+-keep class com.callx.app.upload.ReelLocationTagActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.utils.StatusNotificationHelper { public <init>(...); public *; }
+-keep class com.callx.app.viewer.AddYoursChainActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.viewer.StatusViewerActivity { public <init>(...); public static <methods>; }
+-keep class com.callx.app.profile.ReelPeekPreviewController { public *; }
+-keep interface com.callx.app.profile.ReelPeekPreviewController$Callback { *; }
+
+# Library fields read by reflection
+-keepclassmembers class androidx.recyclerview.widget.RecyclerView { <fields>; }
+-keepclassmembers class androidx.recyclerview.widget.RecyclerView$* { <fields>; }
+-keepclassmembers class com.bumptech.glide.Glide { *** memoryCache; }
 
 # ── Database (Room + SQLCipher) ──────────────────────────────────
--keep class com.callx.app.db.** { *; }
--keep class com.callx.app.db.entity.** { *; }
--keep class com.callx.app.db.dao.**    { *; }
--keep class androidx.room.** { *; }
--dontwarn androidx.room.**
 -keep class net.sqlcipher.** { *; }
--keep class net.sqlcipher.database.** { *; }
 -dontwarn net.sqlcipher.**
 
-# ── Cache layer ──────────────────────────────────────────────────
--keep class com.callx.app.cache.**      { *; }
--keep class com.callx.app.repository.** { *; }
--keep class com.callx.app.sync.**       { *; }
-
-# ── Security / Privacy ──────────────────────────────────────────
--keep class com.callx.app.utils.SecurityManager { *; }
--keep class com.callx.app.utils.SecurityManager$LoginEvent { *; }
--keep class com.callx.app.utils.AppLockManager  { *; }
--keep class androidx.security.crypto.** { *; }
--dontwarn androidx.security.crypto.**
+# Tink (security-crypto): kept, a mistake here loses encrypted data
 -keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.**
 
-# FIX [P4-4]: Do NOT add a blanket -keep for com.callx.app.utils.** here.
-# Constants.java contains hardcoded config strings. Letting R8 rename the class
-# in release builds adds an extra obscurity layer — reverse-engineers must find
-# the renamed class before they can locate the strings.
-# Only SecurityManager and AppLockManager need to be kept (they use reflection).
-
-# ── Firebase ────────────────────────────────────────────────────
--keep class com.google.firebase.** { *; }
--keep class com.google.android.gms.** { *; }
--dontwarn com.google.firebase.**
--dontwarn com.google.android.gms.**
-
-# ── WebRTC (Stream) ─────────────────────────────────────────────
+# WebRTC (JNI)
 -keep class org.webrtc.** { *; }
--dontwarn org.webrtc.**
 -keep class io.getstream.** { *; }
+-dontwarn org.webrtc.**
 -dontwarn io.getstream.**
-
-# ── ExoPlayer / Media3 ──────────────────────────────────────────
--keep class androidx.media3.** { *; }
--dontwarn androidx.media3.**
-
-# ── CameraX ─────────────────────────────────────────────────────
--keep class androidx.camera.** { *; }
--dontwarn androidx.camera.**
 
 # ── Glide ───────────────────────────────────────────────────────
 -keep public class * implements com.bumptech.glide.module.GlideModule
@@ -69,56 +139,27 @@
 -keep public enum com.bumptech.glide.load.ImageHeaderParser$** { **[] $VALUES; public *; }
 -keep class com.bumptech.glide.GeneratedAppGlideModuleImpl
 
-# ── OkHttp / Okio ───────────────────────────────────────────────
+# Gson
+-keepclassmembers,allowobfuscation class * { @com.google.gson.annotations.SerializedName <fields>; }
+-keep,allowobfuscation,allowshrinking class com.google.gson.reflect.TypeToken
+-keep,allowobfuscation,allowshrinking class * extends com.google.gson.reflect.TypeToken
+-keep class * extends com.google.gson.TypeAdapter
+
+# Enum / Serializable / Parcelable
+-keepclassmembers enum * { public static **[] values(); public static ** valueOf(java.lang.String); }
+-keepclassmembers class * implements java.io.Serializable {
+    static final long serialVersionUID;
+    private void writeObject(java.io.ObjectOutputStream);
+    private void readObject(java.io.ObjectInputStream);
+    java.lang.Object writeReplace();
+    java.lang.Object readResolve();
+}
+-keepclassmembers class * implements android.os.Parcelable { public static final ** CREATOR; }
+
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**
 -dontwarn org.conscrypt.**
--keep class okhttp3.** { *; }
--keep interface okhttp3.** { *; }
-
-# ── Gson ────────────────────────────────────────────────────────
--keep class com.google.gson.** { *; }
--dontwarn com.google.gson.**
--keepattributes Signature
--keepattributes *Annotation*
--keepattributes EnclosingMethod
--keepattributes InnerClasses
-
-# ── Paging 3 / RxJava 3 ─────────────────────────────────────────
--keep class androidx.paging.** { *; }
--dontwarn androidx.paging.**
--keep class io.reactivex.rxjava3.** { *; }
--dontwarn io.reactivex.rxjava3.**
-
-# ── Shimmer ─────────────────────────────────────────────────────
--keep class com.facebook.shimmer.** { *; }
--dontwarn com.facebook.shimmer.**
-
-# ── WorkManager ─────────────────────────────────────────────────
--keep class androidx.work.** { *; }
--dontwarn androidx.work.**
-
-# ── LiTr (video transcoding) ────────────────────────────────────
--keep class com.linkedin.android.litr.** { *; }
--dontwarn com.linkedin.android.litr.**
-
-# ── Enum / Serializable / Parcelable ─────────────────────────────
--keepclassmembers enum * { public static **[] values(); public static ** valueOf(java.lang.String); }
--keep class * implements java.io.Serializable { *; }
--keep class * implements android.os.Parcelable {
-    public static final android.os.Parcelable$Creator *;
-}
-
-# ── R8 full-mode: keep generic signatures ─────────────────────────
--keepattributes Signature
--keepattributes RuntimeVisibleAnnotations
--keepattributes RuntimeVisibleParameterAnnotations
--keepattributes RuntimeVisibleTypeAnnotations
-
-# ── Debug info (keep line numbers for crash reports) ─────────────
--keepattributes SourceFile,LineNumberTable
--renamesourcefileattribute SourceFile
 
 # ── PDF tools (pdfbox-android) ───────────────────────────────────
 -dontwarn com.gemalto.jp2.**
@@ -152,35 +193,9 @@
 -keep class com.callx.app.profile.ReelPeekPreviewController { public <init>(...); public *; }
 -keep interface com.callx.app.profile.ReelPeekPreviewController$Callback { *; }
 
-# ── v1472: Firebase RTDB models that live OUTSIDE com.callx.app.models ──────────────────
-# DataSnapshot.getValue(X.class) builds X by reflection (no-arg constructor + field/getter NAMES). R8 was
-# stripping the constructor / renaming the fields of these, giving
-# "DatabaseException: Class q3.j does not define a no-argument constructor" in release builds.
--keep class com.callx.app.library.WatchHistoryItem { *; }
--keep class com.callx.app.linkeddevice.PairingSession { *; }
--keep class com.callx.app.linkeddevice.LinkedDevice { *; }
--keep class com.callx.app.admin.model.** { *; }
--keep class com.callx.app.music.SoundDetailActivity$ReelThumbItem { *; }
--keep class com.callx.app.social.ReelRemixModel { *; }
--keep class com.callx.app.broadcast.BroadcastMessage { *; }
--keep class com.callx.app.broadcast.BroadcastList { *; }
-# Safety net for any other class read via getValue(): never strip a public no-arg constructor in app code.
--keepclassmembers class com.callx.app.** { public <init>(); }
-
-# ── v1473: CallxApp preloads these by name (Class.forName). R8 renamed them -> ClassNotFoundException
-# ("chat/chats class preload skipped") so the cold-start preload was a silent no-op. Keep the NAMES only.
--keepnames class com.callx.app.conversation.MessagePagingAdapter
--keepnames class com.callx.app.conversation.canvas.**
--keepnames class com.callx.app.chat.performance.FastFlingRecyclerView
--keepnames class com.callx.app.chat.ui.**
--keepnames class com.callx.app.adapters.ViewPagerAdapter
--keepnames class com.callx.app.chatlist.**
--keepnames class com.callx.app.databinding.ActivityMainBinding
--keepnames class com.callx.app.activities.MainActivity
--keepnames class com.callx.app.conversation.ChatActivity
-
-# v1473: channel screens (own module) — keep Activity names stable for stack traces / intents
--keepnames class com.callx.app.channel.**
+# org.json comes from the Android framework
+-keep class org.json.** { *; }
+-dontwarn org.json.**
 
 # Passkey (Credential Manager)
 -if class androidx.credentials.CredentialManager

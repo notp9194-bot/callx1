@@ -685,7 +685,7 @@ public class YouTubePlayerActivity extends AppCompatActivity {
                                 }
 
                                 // FCM push
-                                java.util.concurrent.Executors.newSingleThreadExecutor().execute(() -> {
+                                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                                     try {
                                         String json = "{"
                                             + "\"toUid\":\"" + ownerUid + "\","

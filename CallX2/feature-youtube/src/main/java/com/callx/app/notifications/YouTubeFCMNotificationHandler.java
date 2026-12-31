@@ -65,7 +65,7 @@ public class YouTubeFCMNotificationHandler {
         switch (type) {
 
             case TYPE_NEW_VIDEO:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap thumb = (net >= 2) ? downloadBitmap(thumbnailUrl) : null;
                     showNewVideoNotif(ctx, fromName, fromUid, videoTitle, thumb, videoId);
@@ -73,7 +73,7 @@ public class YouTubeFCMNotificationHandler {
                 break;
 
             case TYPE_COMMENT:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap avatar = (net >= 2) ? downloadCircle(fromPhoto, 100) : null;
                     showCommentNotif(ctx, fromName, fromUid, avatar, videoId, videoTitle, commentText);
@@ -81,7 +81,7 @@ public class YouTubeFCMNotificationHandler {
                 break;
 
             case TYPE_REPLY:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap avatar = (net >= 2) ? downloadCircle(fromPhoto, 100) : null;
                     showReplyNotif(ctx, fromName, fromUid, avatar, videoId, commentText);
@@ -89,7 +89,7 @@ public class YouTubeFCMNotificationHandler {
                 break;
 
             case TYPE_SUBSCRIBE:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap avatar = (net >= 2) ? downloadCircle(fromPhoto, 100) : null;
                     showSubscribeNotif(ctx, fromName, fromUid, avatar);
@@ -97,7 +97,7 @@ public class YouTubeFCMNotificationHandler {
                 break;
 
             case TYPE_LIVE:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap thumb = (net >= 2) ? downloadBitmap(thumbnailUrl) : null;
                     showLiveNotif(ctx, fromName, fromUid, thumb, videoId, videoTitle);
@@ -106,7 +106,7 @@ public class YouTubeFCMNotificationHandler {
 
             // ── Like milestone — v3 fix: avatar download + HUN ────────────────
             case TYPE_LIKE_MILESTONE:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     // fromPhoto = liker ka avatar (agar server bhejta hai)
                     // thumbnailUrl = video ka thumbnail (fallback avatar ke roop mein)

@@ -474,7 +474,7 @@ public class MultiDuetActivity extends AppCompatActivity {
             }
             String outPath = new java.io.File(getCacheDir(),
                 "multiduet_composite_" + sessionId + ".mp4").getAbsolutePath();
-            java.util.concurrent.Executors.newSingleThreadExecutor().execute(() -> {
+            com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                 MultiDuetVideoCompositor compositor = new MultiDuetVideoCompositor();
                 boolean ok = compositor.composite(localPaths, outPath, pct ->
                     runOnUiThread(() -> {
@@ -522,7 +522,7 @@ public class MultiDuetActivity extends AppCompatActivity {
             downloadAllAndComposite(urls, localPaths, index + 1, finalOriginalReelId, finalOwnerUid);
             return;
         }
-        java.util.concurrent.Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             try {
                 java.net.URL u = new java.net.URL(url);
                 java.net.HttpURLConnection conn = (java.net.HttpURLConnection) u.openConnection();

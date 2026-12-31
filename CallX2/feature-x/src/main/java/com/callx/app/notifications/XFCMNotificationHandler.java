@@ -39,7 +39,7 @@ import com.callx.app.services.XFirebaseMessagingService;
  *      single entry point hai (manifest me pehle se registered).
  *   2. Payload me "x_notif_type" key detect karke CallxMessagingService yahan
  *      delegate karta hai (bilkul "reel_notif_type" jaisa).
- *   3. HAR type ko Executors.newSingleThreadExecutor().execute() me wrap kiya —
+ *   3. HAR type ko com.callx.app.utils.AppBgExecutor.io().execute() me wrap kiya —
  *      FCM wakelock onMessageReceived() ke pure duration tak active rehta hai,
  *      is executor submit ke baad bhi, so process kill nahi hota.
  *   4. Avatar download network-aware hai: 2G/no-network pe skip, 3G+ pe 100px circle.
@@ -120,7 +120,7 @@ public class XFCMNotificationHandler {
             case TYPE_MENTION:
             case TYPE_QUOTE:
             case TYPE_FOLLOW:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap avatar = (net >= 2)
                             ? downloadCircle(fromPhoto, 100) : null;
@@ -132,7 +132,7 @@ public class XFCMNotificationHandler {
             // ── GROUP B: DM (avatar download + both-party photo) ──────────────────
 
             case TYPE_DM:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap avatar = (net >= 2)
                             ? downloadCircle(fromPhoto, 100) : null;
@@ -145,22 +145,22 @@ public class XFCMNotificationHandler {
             // Executor wrap still required — ensures we're inside FCM wakelock.
 
             case TYPE_POLL_ENDED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                         showPollEndedNotif(ctx, tweetId, pollQuestion));
                 break;
 
             case TYPE_LIST_ADDED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                         showListAddedNotif(ctx, fromName, listName));
                 break;
 
             case TYPE_SPACE_STARTED:
-                Executors.newSingleThreadExecutor().execute(() ->
+                com.callx.app.utils.AppBgExecutor.io().execute(() ->
                         showSpaceStartedNotif(ctx, fromName, spaceId, spaceTitle));
                 break;
 
             case TYPE_CLOSE_FRIEND_POST:
-                Executors.newSingleThreadExecutor().execute(() -> {
+                com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                     int net = getNetworkLevel(ctx);
                     Bitmap avatar = (net >= 2)
                             ? downloadCircle(fromPhoto, 100) : null;

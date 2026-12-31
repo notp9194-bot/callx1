@@ -435,7 +435,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             }
             @Override public void onCancelled(DatabaseError e) {}
         });
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             try {
                 CallLogEntity entity = new CallLogEntity();
                 entity.id = java.util.UUID.randomUUID().toString();

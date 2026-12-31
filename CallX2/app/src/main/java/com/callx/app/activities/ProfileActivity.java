@@ -100,7 +100,7 @@ public class ProfileActivity extends AppCompatActivity {
     private void load() {
         // Room cache — sirf apne profile ke liye (offline fallback)
         if (isOwnProfile) {
-            Executors.newSingleThreadExecutor().execute(() -> {
+            com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                 AppDatabase db = AppDatabase.getInstance(getApplicationContext());
                 UserEntity cached = db.userDao().getUser(viewUid);
                 if (cached != null) {
@@ -178,7 +178,7 @@ public class ProfileActivity extends AppCompatActivity {
                     // Room cache update — sirf apne profile ke liye
                     if (isOwnProfile) {
                         long avatarVerToCache = currentAvatarVersion;
-                        Executors.newSingleThreadExecutor().execute(() -> {
+                        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                             AppDatabase db = AppDatabase.getInstance(getApplicationContext());
                             UserEntity u = db.userDao().getUser(viewUid);
                             if (u == null) u = new UserEntity();
@@ -301,7 +301,7 @@ public class ProfileActivity extends AppCompatActivity {
                     mirrorAvatarToOtherProfileStores(currentUid, "thumbUrl", thumbUrl);
                     // Room cache update
                     long newVersion = currentAvatarVersion;
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                         AppDatabase db = AppDatabase.getInstance(getApplicationContext());
                         db.userDao().updateThumb(currentUid, thumbUrl);
                         db.userDao().updateAvatarVersion(currentUid, newVersion);
@@ -334,7 +334,7 @@ public class ProfileActivity extends AppCompatActivity {
                     com.callx.app.utils.AuthPhotoSync.set(photoUrl);   // keep Auth photo = app avatar
                     mirrorAvatarToOtherProfileStores(currentUid, "photoUrl", photoUrl);
                     // Room cache update
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                         AppDatabase db = AppDatabase.getInstance(getApplicationContext());
                         db.userDao().updatePhoto(currentUid, photoUrl);
                     });

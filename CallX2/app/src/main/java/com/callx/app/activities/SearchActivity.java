@@ -300,7 +300,7 @@ public class SearchActivity extends AppCompatActivity {
     // Offline fallback using Room
     private void searchInRoom(String query) {
         AppDatabase db = AppDatabase.getInstance(getApplicationContext());
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             List<UserEntity> entities = db.userDao().searchByIdOrName(query);
             String myUid = FirebaseAuth.getInstance().getCurrentUser() != null
                 ? FirebaseUtils.getCurrentUid() : "";

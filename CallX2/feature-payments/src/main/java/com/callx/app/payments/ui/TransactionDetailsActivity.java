@@ -17,7 +17,7 @@ public class TransactionDetailsActivity extends PaymentBaseActivity {
         caption("Reference, status and payment metadata are shown here.");
         LinearLayout details = card();
         String id = getIntent().getStringExtra("transactionId");
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             PaymentTransactionEntity transaction = paymentRepository.getTransaction(id);
             runOnUiThread(() -> {
                 if (transaction == null) {

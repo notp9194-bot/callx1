@@ -9,7 +9,7 @@ import java.util.concurrent.Executors;
  * Room reads on a fragment, etc).
  *
  * PERF FIX: several call sites (ChatsFragment, ChatListViewModel, and
- * others) used to do `Executors.newSingleThreadExecutor().execute(...)`
+ * others) used to do `com.callx.app.utils.AppBgExecutor.io().execute(...)`
  * inline — a BRAND NEW single-thread pool created on every call, with
  * nothing anywhere ever calling shutdown() on it. Each of those threads
  * lives forever (a plain ExecutorService's worker thread does not exit
@@ -39,6 +39,13 @@ public final class AppBgExecutor {
     private static final Executor INSTANCE = Executors.newFixedThreadPool(4);
 
     private AppBgExecutor() {}
+
+    /** Unbounded, idle threads are reused and exit after 60s. For one-off tasks that may block. */
+    private static final Executor IO = Executors.newCachedThreadPool();
+
+    public static Executor io() {
+        return IO;
+    }
 
     public static Executor get() {
         return INSTANCE;

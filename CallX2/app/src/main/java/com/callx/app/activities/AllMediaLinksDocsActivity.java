@@ -101,7 +101,7 @@ public class AllMediaLinksDocsActivity extends AppCompatActivity {
     /** E2E file: the URL is ciphertext, so open our decrypted copy instead. */
     private void openSealed(MessageEntity e) {
         final android.content.Context app = getApplicationContext();
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             java.io.File cached = com.callx.app.utils.MediaCache.getCached(app, e.mediaUrl);
             if (cached != null) {
                 runOnUiThread(() -> openPlain(Uri.fromFile(cached), e.fileName));
@@ -154,7 +154,7 @@ public class AllMediaLinksDocsActivity extends AppCompatActivity {
 
     // ─── Load from Room DB ───────────────────────────────────────
     private void loadData() {
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             // Let SQLite discard unrelated text/deleted rows before the
             // relatively expensive URL regex and Java list partitioning.
             List<MessageEntity> all = db.messageDao().getMediaLinksDocs(chatId);

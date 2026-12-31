@@ -97,7 +97,7 @@ public class AllContactsActivity extends AppCompatActivity {
         String myUid = FirebaseAuth.getInstance().getCurrentUser() != null
                 ? FirebaseUtils.getCurrentUid() : "";
         AppDatabase db = AppDatabase.getInstance(getApplicationContext());
-        Executors.newSingleThreadExecutor().execute(() -> {
+        com.callx.app.utils.AppBgExecutor.io().execute(() -> {
             List<UserEntity> cached = db.userDao().getAllUsersSync();
             if (cached == null || cached.isEmpty()) return;
             List<User> list = new ArrayList<>();

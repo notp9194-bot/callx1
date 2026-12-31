@@ -156,7 +156,7 @@ public class YouTubeCommentsActivity extends AppCompatActivity {
 
                     // 2. FCM push — background/killed state ke liye
                     String vTitle = videoTitle != null ? videoTitle : "";
-                    Executors.newSingleThreadExecutor().execute(() -> {
+                    com.callx.app.utils.AppBgExecutor.io().execute(() -> {
                         try {
                             String json = "{"
                                 + "\"toUid\":\"" + ownerUid + "\"," 

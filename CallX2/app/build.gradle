@@ -49,7 +49,7 @@ android {
         multiDexKeepProguard file('src/main/multidex-config.pro')
 
         ndk {
-            abiFilters "arm64-v8a", "armeabi-v7a", "x86_64", "x86"
+            abiFilters "arm64-v8a", "armeabi-v7a"
         }
 
         javaCompileOptions {
@@ -94,6 +94,7 @@ android {
         debug {
             minifyEnabled false
             debuggable true
+            ndk { abiFilters "x86_64", "x86" }   // emulator ke liye, sirf debug
         }
 
         release {
@@ -173,9 +174,6 @@ baselineProfile {
     dexLayoutOptimization = true
     saveInSrc = true
     automaticGenerationDuringBuild = false
-    filter {
-        include 'com.callx.app.**'
-    }
 }
 
 dependencies {
