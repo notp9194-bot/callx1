@@ -530,15 +530,6 @@ public class ContactsActivity extends AppCompatActivity {
         return true;
     }
 
-    /** No network: go straight to the chat screens (they queue offline) instead of waiting on the checks. */
-    private boolean isOnline() {
-        final android.net.ConnectivityManager cm =
-                (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        if (cm == null) return true;
-        final android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
-        return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
-    }
-
     /** Only once 2+ chats are selected: a single chat opens its screen, which needs no reads from here. */
     private void prefetchCardChecks() {
         for (Object t : allContacts) {
