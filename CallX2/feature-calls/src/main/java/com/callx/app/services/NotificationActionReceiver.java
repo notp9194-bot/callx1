@@ -39,6 +39,24 @@ public class NotificationActionReceiver extends BroadcastReceiver {
         return b;
     }
 
+    /** Removes one chat's notification, and the group summary once no other chat is left under it. */
+    private static void cancelChat(NotificationManager nm, int notifId, String groupKey) {
+        if (nm == null) return;
+        nm.cancel(notifId);
+        try {
+            android.service.notification.StatusBarNotification summary = null;
+            for (android.service.notification.StatusBarNotification n : nm.getActiveNotifications()) {
+                if (!groupKey.equals(n.getNotification().getGroup())) continue;
+                if ((n.getNotification().flags & android.app.Notification.FLAG_GROUP_SUMMARY) != 0) summary = n;
+                else if (n.getId() != notifId) return;   // another chat is still showing
+                // the cancelled one may still be listed for a moment: ignored
+            }
+            if (summary != null) nm.cancel(summary.getTag(), summary.getId());
+        } catch (RuntimeException e) {
+            android.util.Log.w("NotificationActionReceiver", "summary check failed", e);
+        }
+    }
+
     @Override public void onReceive(Context context, Intent intent) {
         // Fix 3: goAsync() — OS ko batao ki background kaam chal raha hai
         // Bina iske killed state mein receiver finish hote hi Thread/Firebase drop ho jaata hai
@@ -57,12 +75,12 @@ public class NotificationActionReceiver extends BroadcastReceiver {
         NotificationManager nm = (NotificationManager)
             context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (Constants.ACTION_MARK_READ.equals(action)) {
+            cancelChat(nm, notifId, Constants.GROUP_KEY_MESSAGES);
             if (partnerUid != null) {
-                FirebaseUtils.getContactsRef(myUid).child(partnerUid)
-                    .child("unread").setValue(0);
+                com.callx.app.sync.MarkReadWorker.start(context, false, partnerUid, chatId, pendingResult);
+            } else {
+                pendingResult.finish();
             }
-            if (nm != null) nm.cancel(notifId);
-            pendingResult.finish();
             return;
         }
         // (Feature 1) Mute — sound off. Future notifications silent show honge.
@@ -71,7 +89,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 FirebaseUtils.db().getReference("muted")
                     .child(myUid).child(partnerUid).setValue(true);
             }
-            if (nm != null) nm.cancel(notifId);
+            cancelChat(nm, notifId, Constants.GROUP_KEY_MESSAGES);
             // Fix 4: Toast removed — background/killed state mein crash karta hai
             pendingResult.finish();
             return;
@@ -83,7 +101,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 FirebaseUtils.db().getReference("blocked")
                     .child(myUid).child(partnerUid).setValue(true);
             }
-            if (nm != null) nm.cancel(notifId);
+            cancelChat(nm, notifId, Constants.GROUP_KEY_MESSAGES);
             // Fix 4: Toast removed
             pendingResult.finish();
             return;
@@ -104,7 +122,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
           if (Constants.ACTION_SNOOZE_1H.equals(action)  ||
               Constants.ACTION_SNOOZE_8H.equals(action)  ||
               Constants.ACTION_SNOOZE_24H.equals(action)) {
-              if (nm != null) nm.cancel(notifId);
+              cancelChat(nm, notifId, Constants.GROUP_KEY_MESSAGES);
               long delay;
               if (Constants.ACTION_SNOOZE_1H.equals(action))  delay = 60 * 60 * 1000L;
               else if (Constants.ACTION_SNOOZE_8H.equals(action)) delay = 8 * 60 * 60 * 1000L;
@@ -540,7 +558,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                     .child(myUid).child(partnerUid).setValue(true);
                 PushNotify.notifyPermaBlock(partnerUid, myUid, myName);
             }
-            if (nm != null) nm.cancel(notifId);
+            cancelChat(nm, notifId, Constants.GROUP_KEY_MESSAGES);
             // Fix 4: Toast removed — background mein crash karta hai
             pendingResult.finish();
             return;
@@ -596,11 +614,12 @@ public class NotificationActionReceiver extends BroadcastReceiver {
 
         // Group: Mark as read — local notification cancel + server unread reset
         if (Constants.ACTION_GROUP_MARK_READ.equals(action)) {
+            cancelChat(nm, notifId, Constants.GROUP_KEY_GROUPS);
             if (groupId != null && !groupId.isEmpty()) {
-                FirebaseUtils.resetGroupUnread(groupId, myUid);   // v1143
+                com.callx.app.sync.MarkReadWorker.start(context, true, groupId, null, pendingResult);
+            } else {
+                pendingResult.finish();
             }
-            if (nm != null) nm.cancel(notifId);
-            pendingResult.finish();
             return;
         }
         // Group: Mute
@@ -609,7 +628,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 FirebaseUtils.db().getReference("groups")
                     .child(groupId).child("mutedBy").child(myUid).setValue(true);
             }
-            if (nm != null) nm.cancel(notifId);
+            cancelChat(nm, notifId, Constants.GROUP_KEY_GROUPS);
             // Fix 4: Toast removed
             pendingResult.finish();
             return;
@@ -654,7 +673,7 @@ public class NotificationActionReceiver extends BroadcastReceiver {
                 if (myPhoto != null && !myPhoto.isEmpty()) sys.put("eventPhoto", myPhoto);
                 sysRef.setValue(sys);
             }
-            if (nm != null) nm.cancel(notifId);
+            cancelChat(nm, notifId, Constants.GROUP_KEY_GROUPS);
             // Fix 4: Toast removed
             pendingResult.finish();
             return;

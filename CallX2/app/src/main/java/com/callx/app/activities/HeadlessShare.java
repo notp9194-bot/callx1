@@ -584,6 +584,9 @@ final class HeadlessShare {
         final List<MessageEntity> rows = new ArrayList<>();
         final List<String> payloads = new ArrayList<>();
         final int count = singles.size() + (album ? 1 : 0);
+        // All previews in flight before the first wait.
+        final Map<String, java.util.concurrent.Future<String>> blurs = new java.util.HashMap<>();
+        for (String s : visuals) blurs.put(s, com.callx.app.utils.GroupBlurHash.start(app, Uri.parse(s)));
         for (int f = 0; f < count; f++) {
             final boolean isAlbum = album && f == 0;
             final Uri uri = Uri.parse(isAlbum ? visuals.get(0) : singles.get(album ? f - 1 : f));
@@ -594,6 +597,8 @@ final class HeadlessShare {
             final String name = "audio".equals(type) || "file".equals(type) ? FileUtils.fileName(app, uri) : null;
             final long duration = "audio".equals(type) ? durationMs(app, uri) : 0;
             final int[] box = "video".equals(type) ? videoSize(app, uri) : new int[]{0, 0};
+
+            final String blur = isAlbum ? null : com.callx.app.utils.GroupBlurHash.get(blurs.get(uri.toString()));
 
             final List<MessageEntity> copies = new ArrayList<>();
             for (Group g : groups) {
@@ -607,6 +612,7 @@ final class HeadlessShare {
                 m.timestamp = now + f;
                 m.status = "uploading";
                 m.type = type;
+                m.blurHash = blur;
                 m.fileName = name;
                 if (size > 0) m.fileSize = size;
                 if (duration > 0) m.duration = duration;
@@ -629,6 +635,8 @@ final class HeadlessShare {
                         cell.put("localPath", video ? s : tagged(Uri.parse(s), photoJob).toString());
                         cell.put("thumbUrl", s);
                         cell.put("uploading", true);
+                        final String cellBlur = com.callx.app.utils.GroupBlurHash.get(blurs.get(s));
+                        if (cellBlur != null) cell.put("blur", cellBlur);
                         cells.add(cell);
                     }
                     m.mediaItems = cells;

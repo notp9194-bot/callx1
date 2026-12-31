@@ -7070,7 +7070,19 @@ public class GroupChatActivity extends AppCompatActivity
             entity.status = "uploading";
             db.messageDao().insertMessage(entity);
             android.os.Trace.endSection();
+            // Cell previews are made beside the uploads.
+            final java.util.List<java.util.concurrent.Future<String>> blurs = new java.util.ArrayList<>();
+            for (int c = 0; c < count; c++) {
+                blurs.add(com.callx.app.utils.GroupBlurHash.start(this, uris.get(startIndex + c)));
+            }
             if (!online) {   // one album bubble, uploaded by the worker when the network returns
+                for (int c = 0; c < count; c++) {
+                    final String blur = com.callx.app.utils.GroupBlurHash.get(blurs.get(c));
+                    if (blur != null) items.get(c).put("blur", blur);
+                }
+                entity = modelToEntity(pending);
+                entity.status = "uploading";
+                db.messageDao().insertMessage(entity);
                 com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(getApplicationContext(), entity, isHD);
                 return;
             }
@@ -7102,6 +7114,11 @@ public class GroupChatActivity extends AppCompatActivity
                                 runOnUiThread(() -> {
                                     java.util.Map<String, Object> cell = items.get(slot);
                                     cell.remove("uploading");
+                                    // Ready long before an upload ends; never blocks the main thread.
+                                    if (blurs.get(slot).isDone()) {
+                                        final String blur = com.callx.app.utils.GroupBlurHash.get(blurs.get(slot));
+                                        if (blur != null) cell.put("blur", blur);
+                                    }
                                     if (result != null) {
                                         cell.remove("thumbUrl");    // local uri placeholder must never reach the wire
                                         cell.putAll(result);        // real url / thumbUrl / size / duration
@@ -7497,6 +7514,23 @@ public class GroupChatActivity extends AppCompatActivity
             MessageEntity entity = modelToEntity(pending);
             entity.status = "uploading";
             db.messageDao().insertMessage(entity);
+            if (visual && !online) {   // the worker sends the row, so the hash must be in it now
+                final String blur = com.callx.app.utils.GroupBlurHash.of(this, uri);
+                if (blur != null) {
+                    pending.blurHash = blur;
+                    entity.blurHash = blur;
+                    db.messageDao().insertMessage(entity);
+                }
+            } else if (visual) {       // beside the upload
+                final android.content.Context app = getApplicationContext();
+                final String blurId = entity.id;
+                new Thread(() -> {
+                    final String blur = com.callx.app.utils.GroupBlurHash.of(app, uri);
+                    if (blur == null) return;
+                    pending.blurHash = blur;
+                    db.messageDao().updateBlurHash(blurId, blur);
+                }, "group-blur").start();
+            }
             if (!online) {
                 // queued state is shown by the bubble clock icon + OutboxBannerController (no toast)
                 com.callx.app.sync.OfflineOutbox.enqueueMediaUpload(GroupChatActivity.this, entity, isHD);

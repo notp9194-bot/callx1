@@ -861,6 +861,10 @@ public interface MessageDao {
      * without waiting for the full upload to finish.
      */
     @WorkerThread
+    @Query("UPDATE messages SET blurHash = :hash WHERE id = :messageId")
+    void updateBlurHash(String messageId, String hash);
+
+    @WorkerThread
     @Query("UPDATE messages SET thumbnailUrl = :url WHERE id = :messageId")
     void updateThumbnailUrl(String messageId, String url);
 

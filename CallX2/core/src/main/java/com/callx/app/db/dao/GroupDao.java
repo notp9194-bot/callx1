@@ -40,4 +40,7 @@ public interface GroupDao {
     @WorkerThread
     @Query("SELECT COUNT(*) FROM groups")
     int getCount();
+
+    @Query("UPDATE groups SET unread = 0 WHERE id = :groupId")
+    void clearUnread(String groupId);
 }

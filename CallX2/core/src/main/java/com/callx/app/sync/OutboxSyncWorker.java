@@ -876,7 +876,7 @@ public class OutboxSyncWorker extends Worker {
         if (group) entity.thumbnailUrl = groupPoster(v, id);
         entity.mediaUrl = v.url;
         entity.mediaKeyEnc = keyEnc;
-        entity.blurHash = null;
+        if (!group) entity.blurHash = null;   // group keeps its plain preview hash
         if (v.width > 0 && v.height > 0) {
             entity.mediaWidth = v.width;
             entity.mediaHeight = v.height;

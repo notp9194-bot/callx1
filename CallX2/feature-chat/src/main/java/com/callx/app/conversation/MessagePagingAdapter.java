@@ -2406,6 +2406,7 @@ public class MessagePagingAdapter
                 continue;
             }
             if (sentAlbum) continue; // sent without a usable local file: bind() loads the remote thumb itself
+            if (isImageCell && item.get("blur") instanceof String) continue; // bind() shows the blur, not the thumb
             final String loadUrl;
             if (!cellThumb.isEmpty()) loadUrl = cellThumb;
             else if (isImageCell && !cellUrl.isEmpty()) loadUrl = albumDerivedThumbUrl(cellUrl, gbc.px[i], com.callx.app.conversation.canvas.MediaGroupLayout.aspectOf(item));
@@ -9284,6 +9285,14 @@ public class MessagePagingAdapter
                 }
                 if (!sent && isImageCell && cachedFile == null && !cellUrl.isEmpty() && !cellThumb.isEmpty()) {
                     cellPending[i] = true; // has a thumb to show, but full-res still needs downloading
+                }
+                // Group album not downloaded yet: blur until download, like a single photo (no thumb fetch).
+                final Object blurObj = item.get("blur");
+                if (!sent && isImageCell && cellPending[i] && cachedFile == null && blurObj instanceof String) {
+                    ThumbHashPlaceholder.getAsync((String) blurObj, 32, 32, preview -> {
+                        if (h.canvasBindToken == myToken && preview != null) cv.setMediaGroupBitmap(cellIndex, preview);
+                    });
+                    loadUrl = null;
                 }
 
                 // PERF ADV: real per-cell px target instead of a flat 240×240
