@@ -214,6 +214,20 @@ final class ShareJobs {
         }
     }
 
+    /** Runs shares still waiting on disk. Blocking, background thread. */
+    static void retryPending(Context app) {
+        final File[] all = new File(app.getFilesDir(), DIR).listFiles();
+        if (all == null) return;
+        for (File f : all) {
+            final String name = f.getName();
+            if (!name.endsWith(".json")) continue;
+            // Just saved: its own service is about to run it.
+            if (System.currentTimeMillis() - f.lastModified() < 15_000L) continue;
+            final String id = name.substring(0, name.length() - 5);
+            if (!COPIES.containsKey(id)) run(app, id);
+        }
+    }
+
     static void toast(Context app, String message) {
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
                 android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_LONG).show());

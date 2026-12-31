@@ -66,7 +66,7 @@ final class HeadlessShare {
         final Check fresh = new Check();
         fresh.blocks.add(FirebaseUtils.getBlocksRef(me).child(uid).get());
         fresh.blocks.add(FirebaseUtils.db().getReference("permaBlocked").child(me).child(uid).get());
-        fresh.blocks.add(FirebaseUtils.db().getReference("permaBlocked").child(uid).child(me).get());
+        // Not permaBlocked/<uid>/<me>: the rules let only its owner read it, so that read always fails.
         E2EEncryptionManager.getInstance(context.getApplicationContext()).ensureSession(me, uid, ok -> {
             fresh.sessionOk = ok;
             fresh.session.countDown();
@@ -74,6 +74,8 @@ final class HeadlessShare {
         CHECKS.put(key, fresh);
         return fresh;
     }
+
+    private static final java.util.Set<String> TOLD = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private HeadlessShare() {}
 
@@ -112,7 +114,7 @@ final class HeadlessShare {
                 }
                 else laterUsers.add(u);
                 // Say why the bubble is waiting or failed.
-                if (oneContact) ShareJobs.toast(app, "blocked".equals(problem)
+                if (oneContact && TOLD.add(u.uid + "|" + job.at)) ShareJobs.toast(app, "blocked".equals(problem)
                         ? "Bheja nahi gaya: chat blocked hai"
                         : "Abhi nahi bheja ja saka, thodi der me dobara try hoga");
             }
@@ -120,7 +122,7 @@ final class HeadlessShare {
         final List<Group> groups = new ArrayList<>();
         final List<Group> laterGroups = new ArrayList<>();
         for (Group g : job.groups) {
-            final Boolean may = mayPost(g.id);
+            final Boolean may = mayPost(app, g.id, job.at);
             if (may == null) laterGroups.add(g);
             else if (may) groups.add(g);
             else com.callx.app.utils.PendingGroupShares.failed(app, g.id);
@@ -673,16 +675,36 @@ final class HeadlessShare {
         return c;
     }
 
+    /**
+     * Slow mode for non-admins: one share per window. {@code share} identifies it, so its own retry passes.
+     * Counts shares only; messages typed in the group screen are timed there.
+     */
+    private static synchronized boolean slowModeAllows(Context app, String groupId, long secs, long share) {
+        final android.content.SharedPreferences p = app.getSharedPreferences("share_slow_mode", Context.MODE_PRIVATE);
+        final String key = FirebaseUtils.getCurrentUid() + "|" + groupId;
+        if (p.getLong(key + "|share", 0L) == share) return true;
+        final long now = System.currentTimeMillis();
+        final long since = now - p.getLong(key + "|at", 0L);
+        if (since >= 0 && since < secs * 1000L) return false;
+        p.edit().putLong(key + "|share", share).putLong(key + "|at", now).apply();
+        return true;
+    }
+
     /** false = not a member or restricted; null = could not check (retry later). */
-    private static Boolean mayPost(String groupId) {
+    private static Boolean mayPost(Context app, String groupId, long share) {
         try {
             final GroupCheck c = prefetchGroup(groupId);
             Tasks.await(Tasks.whenAll(c.member, c.settings), 4, TimeUnit.SECONDS);
             final DataSnapshot s = c.settings.getResult();
             final Long slow = s.child("slowModeSecs").getValue(Long.class);
-            final boolean ok = c.member.getResult().exists()
-                    && !"admins".equals(s.child("sendPermission").getValue(String.class))
-                    && (slow == null || slow == 0);
+            final DataSnapshot mine = c.member.getResult();
+            final boolean admin = "admin".equals(String.valueOf(mine.child("role").getValue()));
+            boolean ok = mine.exists()
+                    && (admin || !"admins".equals(s.child("sendPermission").getValue(String.class)));
+            if (ok && !admin && slow != null && slow > 0 && !slowModeAllows(app, groupId, slow, share)) {
+                ok = false;
+                ShareJobs.toast(app, "Slow mode: group me thodi der baad bhejo");
+            }
             if (!ok) GROUP_CHECKS.clear();   // check again next time
             return ok;
         } catch (Exception e) {

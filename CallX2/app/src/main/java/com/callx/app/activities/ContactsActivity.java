@@ -572,6 +572,11 @@ public class ContactsActivity extends AppCompatActivity {
                 else thumb.setImageResource(android.R.drawable.ic_menu_save);
             });
         }, "share-meta").start();
+        // Own thread: sizing many files must not delay the preview.
+        if (saved == null) new Thread(() -> {
+            final String problem = ShareStaging.limitProblem(app, shareSources);
+            if (problem != null) ShareJobs.toast(app, problem);
+        }, "share-limits").start();
         if (shareUris == null) stageFiles();
     }
 

@@ -1029,6 +1029,7 @@ public class CallxApp extends Application implements Configuration.Provider {
                     if (now - lastOutboxKickAt < 2000L) return;   // debounce flapping callbacks
                     lastOutboxKickAt = now;
                     com.callx.app.sync.OfflineOutbox.kick(CallxApp.this);
+                    com.callx.app.activities.ShareSendService.retryPending(CallxApp.this);
                 }
             });
         } catch (Exception ignored) {

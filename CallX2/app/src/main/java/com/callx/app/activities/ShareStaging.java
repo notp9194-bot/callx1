@@ -33,6 +33,30 @@ final class ShareStaging {
     /** Called on a copy thread (own interface: java.util.function needs API 24, minSdk is 23). */
     interface OnCopied { void on(Uri copy); }
 
+    static long maxBytes(String type) {
+        if (type != null && type.startsWith("audio/")) return 25 * MB;
+        if (type != null && type.startsWith("video/")) return 500 * MB;
+        return 50 * MB;
+    }
+
+    /** Message for items that will be left out, or null. Asks the sender's provider: background thread only. */
+    static String limitProblem(Context app, List<Uri> sources) {
+        int big = 0;
+        for (int i = 0; i < Math.min(sources.size(), MAX_ITEMS); i++) {
+            try {
+                final Uri u = sources.get(i);
+                if (FileUtils.fileSize(app, u) > maxBytes(app.getContentResolver().getType(u))) big++;
+            } catch (Exception ignored) { }   // unknown size: the copy enforces the limit
+        }
+        final StringBuilder s = new StringBuilder();
+        if (big > 0) s.append(big).append(" file limit se badi hai, nahi jayegi (video 500MB, audio 25MB, baaki 50MB)");
+        if (sources.size() > MAX_ITEMS) {
+            if (s.length() > 0) s.append('\n');
+            s.append("Ek baar me sirf ").append(MAX_ITEMS).append(" items jayenge");
+        }
+        return s.length() == 0 ? null : s.toString();
+    }
+
     /** Only other apps' content:// URIs — never file:// or our own private providers. */
     static boolean allowed(Context ctx, Uri u) {
         String auth = u.getAuthority();
@@ -83,9 +107,7 @@ final class ShareStaging {
             if (ext != null && name.lastIndexOf('.') < 0) name = name + "." + ext;
             if (name.equals(".") || name.equals("..")) name = "file";
 
-            long max = 50 * MB;
-            if (type != null && type.startsWith("audio/")) max = 25 * MB;
-            else if (type != null && type.startsWith("video/")) max = 500 * MB;
+            final long max = maxBytes(type);
 
             if (!dir.isDirectory() && !dir.mkdirs()) return null;
             out = new File(dir, name);

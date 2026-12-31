@@ -22,6 +22,12 @@ public class ShareSendService extends Service {
     private static final String CHANNEL = "share_send";
     private static final int NOTIFICATION = 71010;
 
+    /** Network is back: do not wait for the WorkManager backoff. */
+    public static void retryPending(android.content.Context context) {
+        final android.content.Context app = context.getApplicationContext();
+        new Thread(() -> ShareJobs.retryPending(app), "share-retry").start();
+    }
+
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final Handler main = new Handler(Looper.getMainLooper());
     private int active;
