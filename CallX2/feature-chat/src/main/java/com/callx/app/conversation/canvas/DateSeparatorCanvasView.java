@@ -51,13 +51,15 @@ public class DateSeparatorCanvasView extends View {
 
     private static final float OUTER_PAD_V_DP = 10f;
     /** v1330: event chips (join/leave/settings/admin — no side rules) sit closer so consecutive events read as one group. */
-    private static final float OUTER_PAD_V_COMPACT_DP = 4f;
+    private static final float OUTER_PAD_V_COMPACT_DP = 2f;   // v31: was 4dp
+    /** v31: event chip next to a bubble; date/unread rows keep OUTER_PAD_V_DP. */
+    private static final float OUTER_PAD_V_EVENT_DP = 6f;
     private static final float CHIP_PAD_H_DP = 10f;
     private static final float CHIP_PAD_V_DP = 2f;
     private static final float CHIP_RADIUS_DP = 8f;   // v1331: WhatsApp-style 8dp rounded-rect (was 10dp ~pill)
     private static final float TEXT_SP = 12.5f;
-    // v25: system/security event chips use smaller, light-weight text; date + unread rows keep TEXT_SP.
-    private static final float EVENT_TEXT_SP = 11.5f;
+    // v31: system/security event chips use regular-weight 12sp text (light 11.5sp looked too thin).
+    private static final float EVENT_TEXT_SP = 12f;
     // Dark theme: solid #3A3A4A + white text (unchanged). Light theme: soft
     // white pill + muted slate text, like WhatsApp's light system chips.
     private static final int CHIP_COLOR_DARK = 0xFF3A3A4A;
@@ -68,7 +70,7 @@ public class DateSeparatorCanvasView extends View {
     private static final int TEXT_COLOR_LIGHT = 0xFF37474F;
     // Long system lines wrap onto extra lines; the chip never grows wider than this share of the row.
     private static final float MAX_CHIP_WIDTH_FRACTION = 0.85f;
-    private static final float AVATAR_DIAMETER_DP = 16f;
+    private static final float AVATAR_DIAMETER_DP = 14f;
     private static final float AVATAR_GAP_DP = 4f;
     // Date rows ("Today"): fully-rounded pill with a hairline rule on each side.
     private static final float RULE_PAD_H_DP = 14f;
@@ -96,9 +98,11 @@ public class DateSeparatorCanvasView extends View {
     private static final LruCache<Bitmap, BitmapShader> AVATAR_SHADERS = new LruCache<>(12);
     private static BitmapShader sAvatarShaderSet;   // shader currently set on AVATAR (skip the redundant native setShader)
     private static final LruCache<String, Float> LABEL_WIDTH = new LruCache<>(64);
+    // v32: event chips use another paint, so they get their own width cache (no per-lookup key concat).
+    private static final LruCache<String, Float> EVENT_LABEL_WIDTH = new LruCache<>(64);
     private static final LruCache<String, Wrapped> WRAPPED = new LruCache<>(24);
     private static float sMetricsKey = -1f;
-    private static int sOuterPadV, sOuterPadVCompact, sPadH, sPadV, sRadius, sAvatarD, sAvatarGap;
+    private static int sOuterPadV, sOuterPadVEvent, sOuterPadVCompact, sPadH, sPadV, sRadius, sAvatarD, sAvatarGap;
     private static int sRulePadH, sRulePadV, sRuleInset, sRuleGap;
     private static float sLineHeight, sAscent, sEventLineHeight, sEventAscent;
     private static boolean sThemeApplied = false, sThemeDark = true;
@@ -116,6 +120,7 @@ public class DateSeparatorCanvasView extends View {
         sMetricsKey = key;
         float d = dm.density;
         sOuterPadV = (int) (OUTER_PAD_V_DP * d);
+        sOuterPadVEvent = (int) (OUTER_PAD_V_EVENT_DP * d);
         sOuterPadVCompact = (int) (OUTER_PAD_V_COMPACT_DP * d);
         sPadH = (int) (CHIP_PAD_H_DP * d);
         sPadV = (int) (CHIP_PAD_V_DP * d);
@@ -138,7 +143,7 @@ public class DateSeparatorCanvasView extends View {
         TEXT.getFontMetrics(FM);
         sAscent = FM.ascent;
         sLineHeight = (float) Math.ceil(FM.descent - FM.ascent);
-        EVENT_TEXT.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        EVENT_TEXT.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         EVENT_TEXT.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, EVENT_TEXT_SP, dm));
         EVENT_TEXT.getFontMetrics(FM);
         sEventAscent = FM.ascent;
@@ -147,6 +152,7 @@ public class DateSeparatorCanvasView extends View {
         sAvatarShaderSet = null;
         AVATAR.setShader(null);
         LABEL_WIDTH.evictAll();   // widths depend on the text size
+        EVENT_LABEL_WIDTH.evictAll();
         WRAPPED.evictAll();
     }
 
@@ -286,8 +292,8 @@ public class DateSeparatorCanvasView extends View {
     }
 
     private TextPaint textPaint() { return showRules ? TEXT : EVENT_TEXT; }
-    private int outerPadTop() { return (showRules || gapTop) ? sOuterPadV : sOuterPadVCompact; }
-    private int outerPadBottom() { return (showRules || gapBottom) ? sOuterPadV : sOuterPadVCompact; }
+    private int outerPadTop() { return showRules ? sOuterPadV : gapTop ? sOuterPadVEvent : sOuterPadVCompact; }
+    private int outerPadBottom() { return showRules ? sOuterPadV : gapBottom ? sOuterPadVEvent : sOuterPadVCompact; }
     private int padH() { return showRules ? sRulePadH : sPadH; }
     private int padV() { return showRules ? sRulePadV : sPadV; }
 
@@ -304,16 +310,17 @@ public class DateSeparatorCanvasView extends View {
             textW = 0f; textH = 0f;
         } else {
             final TextPaint paint = textPaint();
-            final String widthKey = showRules ? label : label + '\u0001';   // event widths cached separately
-            Float cachedW = LABEL_WIDTH.get(widthKey);
+            final LruCache<String, Float> widths = showRules ? LABEL_WIDTH : EVENT_LABEL_WIDTH;
+            Float cachedW = widths.get(label);
             float w;
             if (cachedW != null) w = cachedW;
-            else { w = paint.measureText(label); LABEL_WIDTH.put(widthKey, w); }
+            else { w = paint.measureText(label); widths.put(label, w); }
             if (w <= wrapMaxW && label.indexOf('\n') < 0) {
                 textW = w;
                 textH = showRules ? sLineHeight : sEventLineHeight;
             } else {
-                final String key = widthKey + '\u0001' + wrapMaxW;
+                // Rare path (long labels only). The flag keeps date and event layouts apart.
+                final String key = label + '\u0001' + showRules + wrapMaxW;
                 Wrapped wr = WRAPPED.get(key);
                 if (wr == null) {
                     StaticLayout l = StaticLayout.Builder.obtain(label, 0, label.length(), paint, wrapMaxW)

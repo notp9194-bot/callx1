@@ -1441,6 +1441,10 @@ public class GroupChatActivity extends AppCompatActivity
 
         applyScreenTheme();
 
+        // v33: header + input bar keep their inflate-time colours (no recreate on uiMode), so
+        // re-resolve them in place — same refresher as 1:1 ChatActivity (same ActivityChatBinding).
+        if (binding != null) com.callx.app.chat.ui.ChatNightModeRefresher.refresh(this, binding);
+
         androidx.core.view.WindowInsetsControllerCompat insetsController =
                 androidx.core.view.WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (insetsController != null) {
@@ -1781,6 +1785,19 @@ public class GroupChatActivity extends AppCompatActivity
         // DOWN and the tap only calls show().
         binding.headerActions.setOnActionDownListener(action -> prepareGroupMoreMenu());
         binding.headerActions.setOnActionClickListener(action -> prepareGroupMoreMenu().show());
+        // v33: draw the other day/night mode's icons off the UI thread, once per process,
+        // so the first theme flip does not have to do it on the main thread.
+        if (!com.callx.app.chat.ui.ChatNightModeRefresher.isWarmed()) {
+            final android.content.Context appCtx = getApplicationContext();
+            final com.callx.app.chat.ui.ChatIconBarView iconBar = binding.chatIconBar;
+            final int viewOnceSize = Math.round(22f * getResources().getDisplayMetrics().density);
+            final Executor io = ioExecutor;
+            android.os.Looper.myQueue().addIdleHandler(() -> {
+                io.execute(() -> com.callx.app.chat.ui.ChatNightModeRefresher
+                        .prewarmOppositeTheme(appCtx, iconBar, viewOnceSize));
+                return false;
+            });
+        }
         // Idle work is now only the OFF-main-thread warm-up — no view building.
         android.os.Looper.myQueue().addIdleHandler(() -> {
             if (!isFinishing() && !isDestroyed()) {
