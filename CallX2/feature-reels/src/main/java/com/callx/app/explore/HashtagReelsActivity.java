@@ -78,6 +78,7 @@ public class HashtagReelsActivity extends AppCompatActivity {
 
         tvHashtag.setText("#" + hashtag);
 
+        ReelsAdapter.disableStateSaving(vpReels, getSupportFragmentManager());
         adapter = new ReelsAdapter(this);
         vpReels.setAdapter(adapter);
         // PERF: 2 → 1 — see ReelsFragment/SingleReelPlayerActivity for the

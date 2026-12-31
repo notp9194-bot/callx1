@@ -2402,10 +2402,45 @@ public class MessageBubbleCanvasView extends View {
 
     private int bubbleFillColor() {
         if (channelStyle) { ensureChannelColors(getContext()); return sChannelBubbleColor; }
-        return com.callx.app.utils.BubbleColorStore.bubbleColor(sent,
-                androidx.core.content.ContextCompat.getColor(getContext(), sent
-                        ? com.callx.app.core.R.color.bubble_sent
-                        : com.callx.app.core.R.color.bubble_received));
+        // v30: the theme default is a resource lookup, so read it once per (side, colour epoch).
+        // The epoch is bumped on uiMode changes; a custom bubble colour is still read live below.
+        final int epoch = sent ? com.callx.app.utils.BubbleColorStore.sEpochSent
+                : com.callx.app.utils.BubbleColorStore.sEpochRecv;
+        if (epoch != fillEpoch || sent != fillSent) {
+            fillDefault = androidx.core.content.ContextCompat.getColor(getContext(), sent
+                    ? com.callx.app.core.R.color.bubble_sent
+                    : com.callx.app.core.R.color.bubble_received);
+            fillEpoch = epoch;
+            fillSent = sent;
+        }
+        return com.callx.app.utils.BubbleColorStore.bubbleColor(sent, fillDefault);
+    }
+
+    private int fillDefault, fillEpoch;   // epochs start at 1, so 0 = not read yet
+    private boolean fillSent;
+
+    private int groupSenderBaseColor;
+    // v30: shared by all bubbles, so each (fill, member colour) pair is solved only once. UI thread only (draw).
+    private static final android.util.LongSparseArray<Integer> sNameColorCache =
+            new android.util.LongSparseArray<>();
+    private static final int NAME_COLOR_CACHE_MAX = 64;
+
+    /** Same hue, darkened (light fill) or lightened (dark fill) in small steps until 4.5:1. */
+    private int readableNameColor(int preferred) {
+        final int bg = bubbleFillColor();
+        final long key = ((long) bg << 32) | (preferred & 0xFFFFFFFFL);
+        final Integer hit = sNameColorCache.get(key);
+        if (hit != null) return hit;
+        final int target = com.callx.app.utils.BubbleColorStore.contrast(0xFF000000, bg)
+                >= com.callx.app.utils.BubbleColorStore.contrast(0xFFFFFFFF, bg) ? 0xFF000000 : 0xFFFFFFFF;
+        int out = preferred;
+        for (int step = 1; step <= 20
+                && com.callx.app.utils.BubbleColorStore.contrast(out, bg) < 4.5f; step++) {
+            out = androidx.core.graphics.ColorUtils.blendARGB(preferred, target, step / 20f);
+        }
+        if (sNameColorCache.size() >= NAME_COLOR_CACHE_MAX) sNameColorCache.clear();
+        sNameColorCache.put(key, out);
+        return out;
     }
 
     private int readableAccent(int preferred) {
@@ -8886,10 +8921,10 @@ public class MessageBubbleCanvasView extends View {
                     ? GroupSenderTextMetrics.nameWidth(groupSenderPaint, nextName) : 0f;
         }
         if (nextHasSender && (uidChanged || !hadSender)) {
-            groupSenderPaint.setColor(senderUid != null && !senderUid.isEmpty()
+            groupSenderBaseColor = senderUid != null && !senderUid.isEmpty()
                     ? groupSenderColorForUid(senderUid)
                     : androidx.core.content.ContextCompat.getColor(
-                            getContext(), com.callx.app.core.R.color.brand_primary));
+                            getContext(), com.callx.app.core.R.color.brand_primary);
         }
         groupBadgeGeomValid = false;
         // v1129: name row is overlay-only; re-record the node only when the row appeared/disappeared
@@ -12099,6 +12134,9 @@ public class MessageBubbleCanvasView extends View {
         // Also used for the 📢 broadcast badge — the caller composes
         // whichever string applies (see setGroupSender()'s doc).
         if (!groupBadgeGeomValid) layoutGroupName();
+        // v29: inside the bubble, shade the member colour until it is readable on the actual fill.
+        // Resolved at draw time so a theme / bubble colour change is picked up too.
+        groupSenderPaint.setColor(nameInside ? readableNameColor(groupSenderBaseColor) : groupSenderBaseColor);
         canvas.drawText(groupNameShown, groupNameX, groupSenderBaselineY, groupSenderPaint);
     }
 

@@ -238,6 +238,7 @@ public class ReelsFragment extends Fragment {
             return insets;
         });
 
+        ReelsAdapter.disableStateSaving(vpReels, getChildFragmentManager());
         adapter = new ReelsAdapter(this);
         adapter.setGamesCardsEnabled(true); // Mini Games card every 3 reels (YouTube-Playables style)
         vpReels.setAdapter(adapter);

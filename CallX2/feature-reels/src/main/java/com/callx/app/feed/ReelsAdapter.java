@@ -73,6 +73,22 @@ public class ReelsAdapter extends FragmentStateAdapter {
         super(fa);
     }
 
+    /**
+     * Call this before setAdapter(). ViewPager2's saved state holds the adapter's saved state for
+     * every reel scrolled past (~1 MB after a long session -> TransactionTooLargeException on stop).
+     * The feed is rebuilt on recreate anyway, so save nothing and drop the pages the
+     * FragmentManager restored on its own (the new adapter never reuses them).
+     */
+    public static void disableStateSaving(androidx.viewpager2.widget.ViewPager2 pager,
+                                          androidx.fragment.app.FragmentManager fm) {
+        pager.setSaveEnabled(false);
+        androidx.fragment.app.FragmentTransaction tx = fm.beginTransaction();
+        for (Fragment f : fm.getFragments()) {
+            if (f instanceof ReelPlayerFragment || f instanceof GamesCardFragment) tx.remove(f);
+        }
+        if (!tx.isEmpty()) tx.commitAllowingStateLoss();
+    }
+
     public ReelsAdapter(Fragment fragment) {
         super(fragment);
     }

@@ -144,6 +144,7 @@ public class SingleReelPlayerActivity extends AppCompatActivity {
             setupSoundActionBar();
         }
 
+        ReelsAdapter.disableStateSaving(vpReels, getSupportFragmentManager());
         adapter = new ReelsAdapter(this);
         vpReels.setAdapter(adapter);
         // PERF: 2 → 1. offscreenPageLimit=2 kept 2 full next Fragment+View

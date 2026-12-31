@@ -52,10 +52,12 @@ public class DateSeparatorCanvasView extends View {
     private static final float OUTER_PAD_V_DP = 10f;
     /** v1330: event chips (join/leave/settings/admin — no side rules) sit closer so consecutive events read as one group. */
     private static final float OUTER_PAD_V_COMPACT_DP = 4f;
-    private static final float CHIP_PAD_H_DP = 12f;
-    private static final float CHIP_PAD_V_DP = 3f;
+    private static final float CHIP_PAD_H_DP = 10f;
+    private static final float CHIP_PAD_V_DP = 2f;
     private static final float CHIP_RADIUS_DP = 8f;   // v1331: WhatsApp-style 8dp rounded-rect (was 10dp ~pill)
     private static final float TEXT_SP = 12.5f;
+    // v25: system/security event chips use smaller, light-weight text; date + unread rows keep TEXT_SP.
+    private static final float EVENT_TEXT_SP = 11.5f;
     // Dark theme: solid #3A3A4A + white text (unchanged). Light theme: soft
     // white pill + muted slate text, like WhatsApp's light system chips.
     private static final int CHIP_COLOR_DARK = 0xFF3A3A4A;
@@ -67,7 +69,7 @@ public class DateSeparatorCanvasView extends View {
     // Long system lines wrap onto extra lines; the chip never grows wider than this share of the row.
     private static final float MAX_CHIP_WIDTH_FRACTION = 0.85f;
     private static final float AVATAR_DIAMETER_DP = 16f;
-    private static final float AVATAR_GAP_DP = 5f;
+    private static final float AVATAR_GAP_DP = 4f;
     // Date rows ("Today"): fully-rounded pill with a hairline rule on each side.
     private static final float RULE_PAD_H_DP = 14f;
     private static final float RULE_PAD_V_DP = 5f;
@@ -82,6 +84,7 @@ public class DateSeparatorCanvasView extends View {
     // therefore allocates nothing per row except the View itself, and a repeated label ("Today",
     // "Yesterday", "Nov 18") is measured/wrapped once for the whole process.
     private static final TextPaint TEXT = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private static final TextPaint EVENT_TEXT = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint CHIP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint RULE = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint AVATAR = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -97,7 +100,7 @@ public class DateSeparatorCanvasView extends View {
     private static float sMetricsKey = -1f;
     private static int sOuterPadV, sOuterPadVCompact, sPadH, sPadV, sRadius, sAvatarD, sAvatarGap;
     private static int sRulePadH, sRulePadV, sRuleInset, sRuleGap;
-    private static float sLineHeight, sAscent;
+    private static float sLineHeight, sAscent, sEventLineHeight, sEventAscent;
     private static boolean sThemeApplied = false, sThemeDark = true;
 
     private static final class Wrapped {
@@ -135,6 +138,11 @@ public class DateSeparatorCanvasView extends View {
         TEXT.getFontMetrics(FM);
         sAscent = FM.ascent;
         sLineHeight = (float) Math.ceil(FM.descent - FM.ascent);
+        EVENT_TEXT.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+        EVENT_TEXT.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, EVENT_TEXT_SP, dm));
+        EVENT_TEXT.getFontMetrics(FM);
+        sEventAscent = FM.ascent;
+        sEventLineHeight = (float) Math.ceil(FM.descent - FM.ascent);
         AVATAR_SHADERS.evictAll();   // crop matrix depends on the avatar px size
         sAvatarShaderSet = null;
         AVATAR.setShader(null);
@@ -151,6 +159,7 @@ public class DateSeparatorCanvasView extends View {
         int text = dark ? TEXT_COLOR_DARK : TEXT_COLOR_LIGHT;
         CHIP.setColor(dark ? CHIP_COLOR_DARK : CHIP_COLOR_LIGHT);
         TEXT.setColor(text);
+        EVENT_TEXT.setColor(text);
         RULE.setColor((text & 0x00FFFFFF) | (RULE_ALPHA << 24));
     }
 
@@ -276,6 +285,7 @@ public class DateSeparatorCanvasView extends View {
         invalidate();
     }
 
+    private TextPaint textPaint() { return showRules ? TEXT : EVENT_TEXT; }
     private int outerPadTop() { return (showRules || gapTop) ? sOuterPadV : sOuterPadVCompact; }
     private int outerPadBottom() { return (showRules || gapBottom) ? sOuterPadV : sOuterPadVCompact; }
     private int padH() { return showRules ? sRulePadH : sPadH; }
@@ -293,18 +303,20 @@ public class DateSeparatorCanvasView extends View {
         if (label.isEmpty()) {
             textW = 0f; textH = 0f;
         } else {
-            Float cachedW = LABEL_WIDTH.get(label);
+            final TextPaint paint = textPaint();
+            final String widthKey = showRules ? label : label + '\u0001';   // event widths cached separately
+            Float cachedW = LABEL_WIDTH.get(widthKey);
             float w;
             if (cachedW != null) w = cachedW;
-            else { w = TEXT.measureText(label); LABEL_WIDTH.put(label, w); }
+            else { w = paint.measureText(label); LABEL_WIDTH.put(widthKey, w); }
             if (w <= wrapMaxW && label.indexOf('\n') < 0) {
                 textW = w;
-                textH = sLineHeight;
+                textH = showRules ? sLineHeight : sEventLineHeight;
             } else {
-                final String key = label + '\u0001' + wrapMaxW;
+                final String key = widthKey + '\u0001' + wrapMaxW;
                 Wrapped wr = WRAPPED.get(key);
                 if (wr == null) {
-                    StaticLayout l = StaticLayout.Builder.obtain(label, 0, label.length(), TEXT, wrapMaxW)
+                    StaticLayout l = StaticLayout.Builder.obtain(label, 0, label.length(), paint, wrapMaxW)
                             .setAlignment(Layout.Alignment.ALIGN_CENTER)
                             .setIncludePad(false)
                             .build();
@@ -343,7 +355,7 @@ public class DateSeparatorCanvasView extends View {
         if (wrapped == null) {
             textX = textAreaLeft;
             // Single line is vertically centred in the chip: baseline = top + (chipH - lineH)/2 - ascent.
-            textBaseline = chipT + (chipH - textH) / 2f - sAscent;
+            textBaseline = chipT + (chipH - textH) / 2f - (showRules ? sAscent : sEventAscent);
         } else {
             wrapX = textAreaLeft + (textW - wrapMaxW) / 2f;
             wrapY = chipT + (chipH - textH) / 2f;
@@ -392,7 +404,7 @@ public class DateSeparatorCanvasView extends View {
         if (avatarBitmap != null) drawAvatar(canvas);
 
         if (wrapped == null) {
-            canvas.drawText(label, textX, textBaseline, TEXT);
+            canvas.drawText(label, textX, textBaseline, textPaint());
         } else {
             int save = canvas.save();
             canvas.translate(wrapX, wrapY);
