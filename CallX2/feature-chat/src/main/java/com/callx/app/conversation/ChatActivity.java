@@ -3432,6 +3432,12 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (binding.rvMessages instanceof com.callx.app.chat.performance.FastFlingRecyclerView) {
             ((com.callx.app.chat.performance.FastFlingRecyclerView) binding.rvMessages)
                     .setOnUserFlingListener(boostedVelocityY -> isBoostedUserFlingActive = true);
+            ((com.callx.app.chat.performance.FastFlingRecyclerView) binding.rvMessages)
+                    .setOnFlingSlowedListener(() -> { // slow tail of the glide: load images now
+                        if (isFinishing() || isDestroyed()) return;
+                        com.bumptech.glide.Glide.with(ChatActivity.this).resumeRequestsRecursive();
+                        com.callx.app.utils.LinkPreviewFetcher.setScrolling(false);
+                    });
         }
         // PERF: build the 4 bubble-drawable combos now, before the first
         // layout pass — see ChatThemeManager.preWarm() for why.
