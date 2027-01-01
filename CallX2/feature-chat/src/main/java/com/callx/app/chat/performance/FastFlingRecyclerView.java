@@ -25,8 +25,8 @@ public class FastFlingRecyclerView extends RecyclerView {
 
     // Exponential deceleration: speed falls by about 63% every TAU seconds, so the list keeps
     // sliding gently before it stops. Bigger TAU = longer slide, smaller = stops sooner.
-    private static final float TAU_SECONDS = 0.9f;
-    private static final float STOP_VELOCITY = 40f; // px/s at which the slide ends
+    private static final float TAU_SECONDS = 0.55f;
+    private static final float STOP_VELOCITY = 60f; // px/s at which the slide ends
 
     private int maxFlingVelocity;
     private boolean userGestureInProgress = false;
