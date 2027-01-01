@@ -3725,8 +3725,9 @@ public class MessageBubbleCanvasView extends View {
     private int linkColorsBg, linkColorsText;
     int linkTitleColor = 0xFFFFFFFF;
     // v37 compact card (chat bubbles; channel posts keep the old card).
-    static final float LINK_CARD_BUBBLE_DP = 210f;
+    static final float LINK_CARD_BUBBLE_DP = 260f;
     static final float LINK_CARD_INSET_DP  = 3f;
+    private int linkCardMeasuredW;
     boolean linkTextHidden;                       // message is only the URL -> the card replaces the text
     String linkDomainLine = "";
     final Path linkCardPath = new Path();
@@ -3743,7 +3744,8 @@ public class MessageBubbleCanvasView extends View {
     /** Thumbnail width of the compact card in px: the exact decode target. */
     public static int linkThumbWidthPx(Context ctx) {
         final float d = ctx.getResources().getDisplayMetrics().density;
-        return Math.round(LINK_CARD_BUBBLE_DP * d) - 2 * Math.round(LINK_CARD_INSET_DP * d);
+        final int maxBubble = Math.round(ctx.getResources().getDisplayMetrics().widthPixels * MAX_BUBBLE_WIDTH_FRACTION);
+        return Math.min(Math.round(LINK_CARD_BUBBLE_DP * d), maxBubble) - 2 * Math.round(LINK_CARD_INSET_DP * d);
     }
 
     /** Card outline: concentric with the 8dp bubble; the tail-side top corner stays sharp like the bubble's. */
@@ -9570,6 +9572,7 @@ public class MessageBubbleCanvasView extends View {
     /** v1410: allocates + configures the reply paints once, on the first reply bound to this view. */
     /** Builds the compact card's cached title/desc/domain lines and returns its height. */
     private int measureCompactLinkCard(int cardW, float footerReserve) {
+        linkCardMeasuredW = cardW;
         final int padH = Math.round(9f * density);
         final int textW = Math.max(1, cardW - padH * 2);
         final String titleSrc = linkLoading ? " \n " : !linkTitle.isEmpty() ? linkTitle : linkPreviewUrl;
@@ -10862,7 +10865,7 @@ public class MessageBubbleCanvasView extends View {
             if (modern) {
                 linkGapTop = Math.round(LINK_PREVIEW_GAP_TOP_DP * density);
                 linkCardHeight = measureCompactLinkCard(
-                        Math.round(LINK_CARD_BUBBLE_DP * density) - 2 * Math.round(LINK_CARD_INSET_DP * density),
+                        maxTextWidth + hPad * 2 - 2 * Math.round(LINK_CARD_INSET_DP * density),
                         footerReserveWidth);
             } else if (hasLinkPreview) {
                 linkGapTop = Math.round(LINK_PREVIEW_GAP_TOP_DP * density);
@@ -11320,7 +11323,7 @@ public class MessageBubbleCanvasView extends View {
                     bubbleLeft + bubbleWidth - side, cardTop + linkCardHeight);
             if (linkHasThumb) {
                 // same value the measure pass reserved, even if a name row widens the bubble
-                float thumbH = linkModern() ? linkThumbWidthPx(getContext()) / 2 : LINK_PREVIEW_THUMB_HEIGHT_DP * density;
+                float thumbH = linkModern() ? linkCardMeasuredW / 2 : LINK_PREVIEW_THUMB_HEIGHT_DP * density;
                 linkThumbRect.set(linkCardRect.left, linkCardRect.top,
                         linkCardRect.right, linkCardRect.top + thumbH);
             } else {

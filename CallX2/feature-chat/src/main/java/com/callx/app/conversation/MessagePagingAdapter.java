@@ -1941,6 +1941,10 @@ public class MessagePagingAdapter
      */
     public static void prewarmReplyThumb(@Nullable String b64) {
         if (b64 == null || b64.isEmpty()) return;
+        if (b64.startsWith(LinkThumbInline.PREFIX)) { // link thumbnail: ready before the row binds
+            decodeInlineLinkThumb(b64.substring(b64.lastIndexOf(':') + 1));
+            return;
+        }
         final String key = replyThumbKey(b64);
         Bitmap hit = REPLY_THUMB_BITMAP_CACHE.get(key);
         if (hit != null && !hit.isRecycled()) return;
@@ -5049,23 +5053,6 @@ public class MessagePagingAdapter
     // the same generic AvatarL3DiskCache (core module) every avatar
     // pipeline already relies on for its own cold-start disk tier — own
     // subdir/budget, independent of every *AvatarL2Cache's L3 instance.
-    private static final long LINK_PREVIEW_L3_MAX_BYTES = 3L * 1024 * 1024; // 3 MB
-    private static volatile com.callx.app.cache.AvatarL3DiskCache sLinkPreviewL3;
-
-    private static com.callx.app.cache.AvatarL3DiskCache linkPreviewL3(Context ctx) {
-        com.callx.app.cache.AvatarL3DiskCache instance = sLinkPreviewL3;
-        if (instance == null) {
-            synchronized (MessagePagingAdapter.class) {
-                instance = sLinkPreviewL3;
-                if (instance == null) {
-                    instance = new com.callx.app.cache.AvatarL3DiskCache(ctx, "link_preview", LINK_PREVIEW_L3_MAX_BYTES);
-                    sLinkPreviewL3 = instance;
-                }
-            }
-        }
-        return instance;
-    }
-
     private void bindLinkPreviewResult(
             @NonNull VH h,
             com.callx.app.conversation.canvas.MessageBubbleCanvasView cv,
@@ -5097,30 +5084,51 @@ public class MessagePagingAdapter
         h.linkPreviewFireToken = h.canvasBindToken;
         h.linkPreviewPoolKey = poolKey;
         h.linkPreviewTagAtFire = previewUrl;
-        // L3 disk check BEFORE the network round-trip: process-death/cold-
-        // start case (memory pool empty, but this thumbnail was decoded and
-        // persisted on a previous app run) paints from disk with no network
-        // hit at all. Genuine miss (or a token/tag change while the disk
-        // read was in flight) falls through to the same reusable Glide
-        // target the network path always used.
-        final int fireToken = h.linkPreviewFireToken;
-        linkPreviewL3(ctx).getAsync(poolKey, bitmap -> {
-            if (h.canvasBindToken != fireToken) return; // recycled/rebound while disk read was in flight
-            if (bitmap != null && !bitmap.isRecycled()) {
-                putBitmapSafely(LINK_PREVIEW_BITMAP_CACHE, poolKey, bitmap);
-                if (previewUrl.equals(cv.getTag())) cv.setLinkPreviewThumbBitmap(bitmap);
-                return;
-            }
-            // PERF ADV: reusable per-holder target (same pattern as
-            // getOrCreateImageBindTarget()) instead of a fresh anonymous
-            // CustomTarget on every bind, PLUS the canvasBindToken staleness
-            // guard already used elsewhere in this file. Explicitly cleared
-            // in onViewRecycled() below so a recycled/off-screen row's
-            // in-flight network+decode is actually cancelled — not just
-            // ignored on arrival like the old per-call CustomTarget was.
-            glide(ctx).asBitmap().load(imageUrl).apply(THUMB_RGB565)
-                    .override(lpW, lpH).centerCrop()
-                    .into(h.getOrCreateLinkPreviewTarget());
+        // Glide's memory + disk cache covers repeat and cold-start loads; no second
+        // custom disk cache in front of it. Reusable per-holder target, cleared on recycle.
+        glide(ctx).asBitmap().load(imageUrl).apply(THUMB_RGB565)
+                .override(lpW, lpH).centerCrop()
+                .into(h.getOrCreateLinkPreviewTarget());
+    }
+
+    private static final java.util.concurrent.Executor LINK_INLINE_IO = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private static String inlineThumbKey(String b64) {
+        return "lt_" + b64.length() + "_" + b64.hashCode();
+    }
+
+    /** Decodes into the link-preview pool. Call off the main thread. */
+    private static android.graphics.Bitmap decodeInlineLinkThumb(String b64) {
+        final String key = inlineThumbKey(b64);
+        android.graphics.Bitmap bmp = LINK_PREVIEW_BITMAP_CACHE.get(key);
+        if (bmp != null) return bmp;
+        try {
+            byte[] d = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+            bmp = android.graphics.BitmapFactory.decodeByteArray(d, 0, d.length, o);
+        } catch (Throwable ignored) { }
+        if (bmp != null) {
+            try { bmp.prepareToDraw(); } catch (Throwable ignored) { }
+            LINK_PREVIEW_BITMAP_CACHE.put(key, bmp);
+        }
+        return bmp;
+    }
+
+    private void bindInlineLinkThumb(com.callx.app.conversation.canvas.MessageBubbleCanvasView cv,
+            String previewUrl, String b64) {
+        android.graphics.Bitmap hit = LINK_PREVIEW_BITMAP_CACHE.get(inlineThumbKey(b64));
+        if (hit != null) {
+            cv.setLinkPreviewThumbBitmap(hit);
+            return;
+        }
+        cv.setLinkPreviewThumbBitmap(null); // never keep the previous row's image while decoding
+        LINK_INLINE_IO.execute(() -> {
+            final android.graphics.Bitmap done = decodeInlineLinkThumb(b64);
+            if (done == null) return;
+            cv.post(() -> {
+                if (previewUrl.equals(cv.getTag())) cv.setLinkPreviewThumbBitmap(done);
+            });
         });
     }
 
@@ -5154,6 +5162,11 @@ public class MessagePagingAdapter
             if (m == null || m.text == null || "invite_share".equals(m.type)) continue;
             String url = com.callx.app.utils.LinkPreviewFetcher.extractFirstUrl(m.text);
             if (url == null) continue;
+            final String[] inline = LinkThumbInline.parse(m, url);
+            if (inline != null) { // nothing to download, just decode ahead
+                LINK_INLINE_IO.execute(() -> decodeInlineLinkThumb(inline[2]));
+                continue;
+            }
             com.callx.app.utils.LinkPreviewFetcher.Result cached = com.callx.app.utils.LinkPreviewFetcher.peek(url);
             if (cached != null) {
                 preloadLinkThumb(appCtx, cached.imageUrl);
@@ -8964,6 +8977,11 @@ public class MessagePagingAdapter
             // in the very same frame with no clear/collapse step at all.
             // Only a genuine cache miss (URL never fetched before) still
             // falls back to clearLinkPreview() + async fetch().
+            final String[] inline = LinkThumbInline.parse(m, previewUrl);
+            if (inline != null) { // title + image came with the message: no network at all
+                cv.setLinkPreview(previewUrl, inline[0], LinkThumbInline.domainOf(previewUrl), inline[1], true);
+                bindInlineLinkThumb(cv, previewUrl, inline[2]);
+            } else {
             com.callx.app.utils.LinkPreviewFetcher.Result cachedPreview =
                     com.callx.app.utils.LinkPreviewFetcher.peek(previewUrl);
             if (cachedPreview != null) {
@@ -8986,6 +9004,7 @@ public class MessagePagingAdapter
                         cv.clearLinkPreview();
                     }
                 });
+            }
             }
         }
     }
@@ -16752,9 +16771,6 @@ public class MessagePagingAdapter
                             @Nullable com.bumptech.glide.request.transition.Transition<? super android.graphics.Bitmap> transition) {
                         if (linkPreviewPoolKey != null) {
                             putBitmapSafely(LINK_PREVIEW_BITMAP_CACHE, linkPreviewPoolKey, resource);
-                            if (canvasView != null) {
-                                linkPreviewL3(canvasView.getContext()).put(linkPreviewPoolKey, resource);
-                            }
                         }
                         if (canvasBindToken != linkPreviewFireToken) return; // holder recycled/rebound since this load started
                         if (canvasView != null && linkPreviewTagAtFire != null

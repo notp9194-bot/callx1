@@ -59,6 +59,7 @@ public class ChatMessageSender {
         if (key == null) return;
         m.id = key;
         m.messageId = key;
+        com.callx.app.conversation.LinkThumbInline.attach(m); // encrypted with the reply-thumb path
 
         // v1416: one manager per sender (it only wraps the chat's SharedPreferences and reads the value live,
         // so the disappearing-timer setting is still picked up the moment it changes) — not one per send tap.

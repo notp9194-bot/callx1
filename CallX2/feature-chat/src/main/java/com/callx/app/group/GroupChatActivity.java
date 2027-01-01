@@ -4135,6 +4135,7 @@ public class GroupChatActivity extends AppCompatActivity
         if (!"bot".equals(m.senderId)) showLatestForOwnSend();
         m.id = key;
         m.messageId = key;
+        com.callx.app.conversation.LinkThumbInline.attach(m); // encrypted with the reply-thumb path
         final boolean online = isOnline();
         if (online) IN_FLIGHT.add(key);   // v1710: before the pending row exists, so a retry never re-sends it
         sendSerialExecutor.execute(() -> persistAndDispatchOnWorker(m, key, preview, online));

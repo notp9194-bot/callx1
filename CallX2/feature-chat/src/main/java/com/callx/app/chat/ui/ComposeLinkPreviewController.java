@@ -248,6 +248,7 @@ public class ComposeLinkPreviewController {
 
     private void bind(String url, LinkPreviewFetcher.Result result) {
         shownUrl = url;
+        com.callx.app.conversation.LinkThumbInline.prepare(editText.getContext(), result.imageUrl);
         domainView.setText(result.domain != null ? result.domain.toUpperCase(java.util.Locale.getDefault()) : "");
         titleView.setText(result.title != null ? result.title : url);
 
