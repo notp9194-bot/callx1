@@ -56,7 +56,7 @@ public final class BubbleColorStore {
      * read at measure time as ONE ldr (no prefs, no allocation). Changing it bumps {@link #sVersion} + all epochs so
      * the existing "bubble colour changed" refresh path also re-lays-out the media rows (nothing new on the hot path).
      */
-    public static final int MEDIA_INSET_DEFAULT_DP = 4, MEDIA_INSET_MAX_DP = 8;
+    public static final int MEDIA_INSET_DEFAULT_DP = 1, MEDIA_INSET_MAX_DP = 8;
     public static int sMediaInsetDp = MEDIA_INSET_DEFAULT_DP;
     /** v1427: bumped ONLY when the media gap changes (separate from the colour epochs, so text/audio/file rows never repaint for a gap change). */
     public static int sInsetEpoch = 0;

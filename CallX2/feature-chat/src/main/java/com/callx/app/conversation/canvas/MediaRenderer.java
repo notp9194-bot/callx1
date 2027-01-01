@@ -422,16 +422,27 @@ final class MediaRenderer {
         final RectF f = host.mediaFooterRect;
         // v1059: shared by captionless single media and captionless album (anchor = grid rect).
         final RectF anchor = host.isMediaGroup ? host.groupContentRect : host.mediaRect;
-        f.set(anchor.left, anchor.bottom, anchor.right,
-                anchor.bottom + MessageBubbleCanvasView.MEDIA_FOOTER_STRIP_DP * d);
-        final float pad = 4f * d;
+        f.set(anchor.left, anchor.bottom - MessageBubbleCanvasView.MEDIA_FOOTER_STRIP_DP * d,
+                anchor.right, anchor.bottom);
+        final float pad = 8f * d;
         final float cy = f.centerY();
         final float tickReserve = host.sent ? (MessageBubbleCanvasView.TICK_SLOT_DP + MessageBubbleCanvasView.TICK_GAP_DP) * d : 0f;
         final float rightX = f.right - pad;
         host.footerPaint.getFontMetrics(host.footerFmScratch);
         final float base = host.footerBaseline();
         final float timeX = rightX - host.footerTimeTextWidth() - tickReserve;
+        // dark pill + white time so it stays readable on bright photos
+        final float left = timeX - (host.hasExpiry ? host.expiryReserveWidth() : 0f) - 6f * d;
+        final float size = host.footerPaint.getTextSize();
+        final int oldBg = host.mediaPillTextPaint.getColor();
+        host.mediaPillTextPaint.setColor(0x73000000);
+        canvas.drawRoundRect(left, base - size - 2f * d, rightX + 5f * d, base + 4f * d,
+                10f * d, 10f * d, host.mediaPillTextPaint);
+        host.mediaPillTextPaint.setColor(oldBg);
+        final int oldColor = host.footerPaint.getColor();
+        host.footerPaint.setColor(0xFFFFFFFF);
         canvas.drawText(host.footerTimeText, timeX, base, host.footerPaint);
+        host.footerPaint.setColor(oldColor);
         if (host.hasExpiry) canvas.drawText(host.expiryText, timeX - host.expiryReserveWidth(), base, host.expiryPaint);
         if (host.sent) {
             // Sent + gated = upload queued/running/failed -> pending clock instead of the tick.
