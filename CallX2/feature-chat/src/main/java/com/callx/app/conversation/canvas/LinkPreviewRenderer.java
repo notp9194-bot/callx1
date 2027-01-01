@@ -64,6 +64,11 @@ final class LinkPreviewRenderer {
     private float lastThumbScale = Float.NaN, lastThumbDx, lastThumbDy;
 
     void draw(Canvas canvas) {
+        host.applyLinkColors();
+        if (host.linkModern()) {
+            drawCompact(canvas);
+            return;
+        }
         float r = MessageBubbleCanvasView.LINK_PREVIEW_CORNER_DP * host.density;
         canvas.drawRoundRect(host.linkCardRect, r, r, host.linkCardBgPaint);
 
@@ -104,6 +109,7 @@ final class LinkPreviewRenderer {
                 ensureThumbPath(r);
                 canvas.drawPath(thumbPath, host.linkThumbPlaceholderPaint);
             }
+            if (host.linkIsVideo && (!host.linkLoading || host.linkThumbBitmap != null)) drawPlayButton(canvas);
             cursorY = host.linkThumbRect.bottom + MessageBubbleCanvasView.LINK_PREVIEW_PAD_TOP_DP * host.density;
         } else {
             cursorY = host.linkCardRect.top + MessageBubbleCanvasView.LINK_PREVIEW_PAD_TOP_DP * host.density;
@@ -121,11 +127,132 @@ final class LinkPreviewRenderer {
             cursorY = baselineY + dfm.descent + MessageBubbleCanvasView.LINK_PREVIEW_TITLE_GAP_DP * host.density;
         }
 
-        if (host.linkTitleLayout != null) {
+        if (host.linkTitleLayout == null) return;
+        if (host.linkLoading) {
+            drawSkeleton(canvas, textLeft, textRight, cursorY, r);
+            return;
+        }
+        // Cached layouts are shared between sent/received rows: set the colour right before drawing.
+        host.linkTitleLayout.getPaint().setColor(host.linkTitleColor);
+        canvas.save();
+        canvas.translate(textLeft, cursorY);
+        host.linkTitleLayout.draw(canvas);
+        canvas.restore();
+
+        if (!host.linkDescLine.isEmpty()) {
+            host.linkDescPaint.getFontMetrics(domainFm);
+            float top = cursorY + host.linkTitleLayout.getHeight()
+                    + MessageBubbleCanvasView.LINK_PREVIEW_TITLE_GAP_DP * host.density;
+            canvas.drawText(host.linkDescLine, textLeft, top - domainFm.ascent, host.linkDescPaint);
+        }
+    }
+
+    /** v37 compact card: 2:1 thumbnail, title, subtitle, badge + domain (time is drawn by the host's footer). */
+    private void drawCompact(Canvas canvas) {
+        final float d = host.density;
+        host.ensureLinkCardPath();
+        canvas.drawPath(host.linkCardPath, host.linkCardBgPaint);
+        float y = host.linkCardRect.top;
+        if (host.linkHasThumb) {
+            ensureCompactThumbPath();
+            final android.graphics.Bitmap bm = host.linkThumbBitmap;
+            if (bm != null) {
+                final android.graphics.RectF t = host.linkThumbRect;
+                final float scale = Math.max(t.width() / bm.getWidth(), t.height() / bm.getHeight());
+                final float dx = t.left - (bm.getWidth() * scale - t.width()) / 2f;
+                final float dy = t.top - (bm.getHeight() * scale - t.height()) / 2f;
+                if (thumbShader == null || lastThumbBitmap != bm || scale != lastThumbScale
+                        || dx != lastThumbDx || dy != lastThumbDy) {
+                    host.linkThumbShaderMatrix.reset();
+                    host.linkThumbShaderMatrix.setScale(scale, scale);
+                    host.linkThumbShaderMatrix.postTranslate(dx, dy);
+                    thumbShader = new android.graphics.BitmapShader(bm,
+                            android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
+                    thumbShader.setLocalMatrix(host.linkThumbShaderMatrix);
+                    lastThumbBitmap = bm;
+                    lastThumbScale = scale;
+                    lastThumbDx = dx;
+                    lastThumbDy = dy;
+                }
+                host.linkThumbPaint.setShader(thumbShader);
+                canvas.drawPath(compactThumbPath, host.linkThumbPaint);
+            } else {
+                canvas.drawPath(compactThumbPath, host.linkThumbPlaceholderPaint);
+            }
+            if (host.linkIsVideo && (!host.linkLoading || bm != null)) {
+                final float cx = host.linkThumbRect.centerX(), cy = host.linkThumbRect.centerY();
+                canvas.drawCircle(cx, cy, 17f * d, host.linkPlayFillPaint);
+                canvas.drawCircle(cx, cy, 16.5f * d, host.linkPlayRingPaint);
+                PlayGlyph.draw(canvas, cx, cy, 13.5f * d, host.groupPlayTrianglePaint);
+            }
+            y = host.linkThumbRect.bottom;
+        }
+        if (host.linkTitleLayout == null) return;
+        final float left = host.linkCardRect.left + 9f * d;
+        y += 8f * d;
+        if (host.linkLoading) {
+            drawSkeleton(canvas, left, host.linkCardRect.right - 9f * d, y, 4f * d);
+        } else {
+            host.linkTitleLayout.getPaint().setColor(host.linkTitleColor);
             canvas.save();
-            canvas.translate(textLeft, cursorY);
+            canvas.translate(left, y);
             host.linkTitleLayout.draw(canvas);
             canvas.restore();
+            if (!host.linkDescLine.isEmpty()) {
+                host.linkDescPaint.getFontMetrics(domainFm);
+                canvas.drawText(host.linkDescLine, left,
+                        y + host.linkTitleLayout.getHeight() + 3f * d - domainFm.ascent, host.linkDescPaint);
+            }
         }
+        if (host.linkDomainLine.isEmpty()) return;
+        // Domain row is anchored to the card bottom, level with the time.
+        final float mid = host.linkCardRect.bottom - 13f * d;
+        canvas.drawCircle(left + 7f * d, mid, 7f * d, host.linkBadgePaint);
+        if (!host.linkDomain.equals(lastDomainRaw)) {
+            lastDomainRaw = host.linkDomain;
+            domainUpper = lastDomainRaw.substring(0, 1).toUpperCase(java.util.Locale.getDefault());
+        }
+        canvas.drawText(domainUpper, left + 7f * d, mid + 3.2f * d, host.linkBadgeTextPaint);
+        canvas.drawText(host.linkDomainLine, left + 19f * d, host.linkCardRect.bottom - 9f * d, host.linkDomainPaint);
+    }
+
+    private final android.graphics.Path compactThumbPath = new android.graphics.Path();
+    private final float[] compactRadii = new float[8];
+    private final android.graphics.RectF compactRect = new android.graphics.RectF();
+
+    private void ensureCompactThumbPath() {
+        final float[] r = host.linkRadii;
+        if (compactRect.equals(host.linkThumbRect) && compactRadii[0] == r[0] && compactRadii[2] == r[2]) return;
+        compactRect.set(host.linkThumbRect);
+        System.arraycopy(r, 0, compactRadii, 0, 4);   // top corners only
+        compactThumbPath.rewind();
+        compactThumbPath.addRoundRect(compactRect, compactRadii, android.graphics.Path.Direction.CW);
+    }
+
+    /** Same frosted disc + shared PlayGlyph (ic_play_rounded outline) as chat video bubbles. */
+    private void drawPlayButton(Canvas canvas) {
+        float cx = host.linkThumbRect.centerX(), cy = host.linkThumbRect.centerY();
+        float radius = MessageBubbleCanvasView.SINGLE_VIDEO_PLAY_CIRCLE_DP * host.density / 2f;
+        canvas.drawCircle(cx, cy, radius, host.groupPlayCirclePaint);
+        canvas.drawCircle(cx, cy, radius - host.groupPlayRingPaint.getStrokeWidth() / 2f, host.groupPlayRingPaint);
+        float tri = MessageBubbleCanvasView.SINGLE_VIDEO_PLAY_TRIANGLE_DP * host.density / 2f;
+        PlayGlyph.draw(canvas, cx, cy, tri * 1.6f, host.groupPlayTrianglePaint);
+    }
+
+    /** Static placeholder bars (no shimmer animation = zero per-frame cost). */
+    private void drawSkeleton(Canvas canvas, float left, float right, float top, float radius) {
+        float line = host.linkTitleLayout.getHeight() / 2f;
+        float barH = 9f * host.density;
+        float inset = (line - barH) / 2f;
+        float w = right - left;
+        drawBar(canvas, left, top + inset, w, barH, radius);
+        drawBar(canvas, left, top + line + inset, w * 0.6f, barH, radius);
+        if (host.linkIsVideo) {
+            drawBar(canvas, left, top + line * 2 + 3f * host.density, w * 0.35f, barH, radius);
+        }
+    }
+
+    private void drawBar(Canvas canvas, float x, float y, float w, float h, float radius) {
+        canvas.drawRoundRect(x, y, x + w, y + h, radius, radius, host.linkThumbPlaceholderPaint);
     }
 }

@@ -5073,14 +5073,22 @@ public class MessagePagingAdapter
             String previewUrl,
             com.callx.app.utils.LinkPreviewFetcher.Result r) {
         boolean hasThumb = r.imageUrl != null && !r.imageUrl.isEmpty();
-        cv.setLinkPreview(r.url, r.title, r.domain, hasThumb);
-        if (!hasThumb) return;
+        cv.setLinkPreview(r.url, r.title, r.domain, r.description, hasThumb);
+        if (hasThumb) bindLinkPreviewThumb(h, cv, ctx, previewUrl, r.imageUrl);
+    }
+
+    private void bindLinkPreviewThumb(
+            @NonNull VH h,
+            com.callx.app.conversation.canvas.MessageBubbleCanvasView cv,
+            android.content.Context ctx,
+            String previewUrl,
+            String imageUrl) {
         // PERF #4: density-aware width; keep 2:1 aspect for link-preview card.
         // Check the dedicated link-preview pool synchronously first — a hit
         // renders the thumb in the very same frame as the title/domain text,
         // zero flash. Only a genuine miss falls back to async Glide.
-        final int lpW = thumbPx(ctx), lpH = thumbPx(ctx) / 2;
-        final String poolKey = poolKey(r.imageUrl, lpW, lpH);
+        final int lpW = linkDecodeWidth(ctx, imageUrl), lpH = lpW / 2;
+        final String poolKey = poolKey(imageUrl, lpW, lpH);
         android.graphics.Bitmap lpHit = LINK_PREVIEW_BITMAP_CACHE.get(poolKey);
         if (lpHit != null && !lpHit.isRecycled()) {
             cv.setLinkPreviewThumbBitmap(lpHit);
@@ -5110,7 +5118,7 @@ public class MessagePagingAdapter
             // in onViewRecycled() below so a recycled/off-screen row's
             // in-flight network+decode is actually cancelled — not just
             // ignored on arrival like the old per-call CustomTarget was.
-            glide(ctx).asBitmap().load(r.imageUrl).apply(THUMB_RGB565)
+            glide(ctx).asBitmap().load(imageUrl).apply(THUMB_RGB565)
                     .override(lpW, lpH).centerCrop()
                     .into(h.getOrCreateLinkPreviewTarget());
         });
@@ -5141,21 +5149,41 @@ public class MessagePagingAdapter
         if (depth == 0) return;
         android.content.Context appCtx = ctx.getApplicationContext();
         int count = getItemCount();
-        int lpW = thumbPx(appCtx), lpH = lpW / 2;
         for (int i = Math.max(0, fromIndex); i < fromIndex + depth && i < count; i++) {
             Message m = peek(i);
             if (m == null || m.text == null || "invite_share".equals(m.type)) continue;
             String url = com.callx.app.utils.LinkPreviewFetcher.extractFirstUrl(m.text);
             if (url == null) continue;
             com.callx.app.utils.LinkPreviewFetcher.Result cached = com.callx.app.utils.LinkPreviewFetcher.peek(url);
-            if (cached == null || cached.imageUrl == null || cached.imageUrl.isEmpty()) continue; // metadata not resolved yet — real bind will fetch it
-            String poolKey = poolKey(cached.imageUrl, lpW, lpH);
-            if (LINK_PREVIEW_BITMAP_CACHE.get(poolKey) != null) continue; // already warm in memory
-            glide(appCtx).load(cached.imageUrl)
-                    .diskCacheStrategy(DiskCacheStrategy.DATA) // bytes only — decode deferred to a real bind
-                    .priority(Priority.LOW)                     // never competes with a visible row's own request
-                    .preload(lpW, lpH);
+            if (cached != null) {
+                preloadLinkThumb(appCtx, cached.imageUrl);
+                continue;
+            }
+            // Seen on an earlier app run: pull metadata from disk (no network), then warm the thumb.
+            com.callx.app.utils.LinkPreviewFetcher.warm(url, new com.callx.app.utils.LinkPreviewFetcher.Callback() {
+                @Override public void onResult(com.callx.app.utils.LinkPreviewFetcher.Result r) {
+                    preloadLinkThumb(appCtx, r.imageUrl);
+                }
+                @Override public void onError(String u) { }
+            });
         }
+    }
+
+    /** Card width in px; never above YouTube hqdefault's 480px (upscaling wastes memory). */
+    private static int linkDecodeWidth(android.content.Context ctx, String imageUrl) {
+        final int w = com.callx.app.conversation.canvas.MessageBubbleCanvasView.linkThumbWidthPx(ctx);
+        return imageUrl.startsWith("https://img.youtube.com/") ? Math.min(w, 480) : w;
+    }
+
+    private void preloadLinkThumb(android.content.Context appCtx, String imageUrl) {
+        if (imageUrl == null || imageUrl.isEmpty()) return;
+        final int lpW = linkDecodeWidth(appCtx, imageUrl), lpH = lpW / 2;
+        if (LINK_PREVIEW_BITMAP_CACHE.get(poolKey(imageUrl, lpW, lpH)) != null) return; // already warm
+        // Application context: this can run after the screen's RequestManager is gone.
+        com.bumptech.glide.Glide.with(appCtx).load(imageUrl)
+                .diskCacheStrategy(DiskCacheStrategy.DATA) // bytes only — decode deferred to a real bind
+                .priority(Priority.LOW)                     // never competes with a visible row's own request
+                .preload(lpW, lpH);
     }
 
     /** Cached RequestManager if attached; falls back to glide(ctx) so callers never null-check. */
@@ -8940,8 +8968,13 @@ public class MessagePagingAdapter
                     com.callx.app.utils.LinkPreviewFetcher.peek(previewUrl);
             if (cachedPreview != null) {
                 bindLinkPreviewResult(h, cv, ctx, previewUrl, cachedPreview);
+            } else if (com.callx.app.utils.LinkPreviewFetcher.isFailed(previewUrl)) {
+                cv.clearLinkPreview();
             } else {
-                cv.clearLinkPreview(); // genuinely nothing to show yet — fetch in flight
+                cv.setLinkPreviewLoading(previewUrl); // skeleton while the fetch is in flight
+                // YouTube: thumbnail URL is known from the video ID, load it in parallel.
+                final String ytThumb = com.callx.app.utils.LinkPreviewFetcher.youTubeThumbUrl(previewUrl);
+                if (ytThumb != null) bindLinkPreviewThumb(h, cv, ctx, previewUrl, ytThumb);
                 com.callx.app.utils.LinkPreviewFetcher.fetch(previewUrl,
                         new com.callx.app.utils.LinkPreviewFetcher.Callback() {
                     @Override public void onResult(com.callx.app.utils.LinkPreviewFetcher.Result r) {

@@ -69,11 +69,26 @@ public class LinkPreviewFetcher {
     private static final Pattern YT_SHORT = Pattern.compile(
             "(?:youtu\\.be/)([\\w\\-]{11})", Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern YT_PATH  = Pattern.compile(
+            "(?:youtube\\.com/(?:shorts|live|embed)/)([\\w\\-]{11})", Pattern.CASE_INSENSITIVE);
+
+    // Short TTL: long enough to stop refetch-on-every-bind, short enough to recover after offline.
+    private static final long FAIL_TTL_MS = 2L * 60 * 1000;
+    @SuppressWarnings("serial")
+    private static final Map<String, Long> failed = new LinkedHashMap<String, Long>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> e) {
+            return size() > 100;
+        }
+    };
+
     private static final int MAX_CACHE      = 200;
     private static final int TIMEOUT_MS     = 10000;  // 10s — Instagram/WhatsApp slow
     private static final int MAX_HTML_BYTES = 131072; // 128 KB — OG tags sometimes deep
 
     private static final ExecutorService executor    = Executors.newFixedThreadPool(3);
+    // Disk reads/writes never queue behind slow (10s timeout) network fetches.
+    private static final ExecutorService diskExecutor = Executors.newSingleThreadExecutor();
+    private static final java.util.Set<String> warming = new java.util.HashSet<>(); // main thread only
     private static final Handler         mainHandler = new Handler(Looper.getMainLooper());
 
     // ── PERF FIX (disk-persisted cache) ─────────────────────────────────────
@@ -108,7 +123,7 @@ public class LinkPreviewFetcher {
         diskDao = AppDatabase.getInstance(appCtx).linkPreviewCacheDao();
         // Fire-and-forget prune of stale rows — cheap single DELETE, doesn't
         // need to block anything init() is called from.
-        executor.execute(() -> {
+        diskExecutor.execute(() -> {
             try {
                 diskDao.pruneOlderThan(System.currentTimeMillis() - DISK_MAX_AGE_MS);
             } catch (Exception ignored) {
@@ -210,12 +225,8 @@ public class LinkPreviewFetcher {
                 return;
             }
         }
-        // Cold fetch during an active scroll/fling — defer it. The row may scroll past
-        // before this would have even completed, so don't open a connection yet.
-        if (scrollGuardActive) {
-            synchronized (pendingFetches) {
-                pendingFetches.add(() -> fetch(url, callback));
-            }
+        if (isFailed(url)) {
+            mainHandler.post(() -> callback.onError(url));
             return;
         }
         synchronized (cache) {
@@ -229,51 +240,76 @@ public class LinkPreviewFetcher {
             waiters.add(callback);
             inFlight.put(url, waiters);
         }
-        executor.execute(() -> {
-            // PERF FIX (disk-persisted cache): check the disk copy BEFORE
-            // opening a network connection — a cold app open (or the app
-            // just coming back after Android killed the process, which is
-            // the common case, not just an explicit restart) means the
-            // in-memory `cache` above is empty even for a link the user
-            // has seen many times before. A disk hit here skips the OG
-            // scrape / oEmbed call entirely.
-            Result result = readFromDisk(url);
-            if (result == null) {
-                result = fetchSync(url);
-                if (result != null) writeToDisk(url, result);
+        // Disk first, even mid-scroll (no network cost). Only a real miss is scroll-guarded.
+        diskExecutor.execute(() -> {
+            Result disk = readFromDisk(url);
+            if (disk != null) {
+                deliver(url, disk);
+                return;
             }
-            synchronized (cache) {
-                if (result != null) cache.put(url, result);
-                java.util.List<Callback> waiters = inFlight.remove(url);
-                if (waiters == null) return;
-                final Result r = result;
-                // PERF: precompute the title StaticLayout here — this whole
-                // executor.execute() lambda runs on the background fetch
-                // pool, genuinely off the UI thread (unlike the cache-hit
-                // peek branch above), so this is the correct place for this
-                // hook. See MessageBubbleCanvasView#precomputeLinkTitleLayoutIfPossible().
-                if (r != null) {
-                    com.callx.app.conversation.canvas.MessageBubbleCanvasView
-                            .precomputeLinkTitleLayoutIfPossible(r.title);
+            Runnable network = () -> executor.execute(() -> {
+                Result result = fetchSync(url);
+                if (result != null) diskExecutor.execute(() -> writeToDisk(url, result));
+                deliver(url, result);
+            });
+            // Cold fetch during an active scroll/fling — defer until the list settles.
+            synchronized (pendingFetches) {
+                if (scrollGuardActive) {
+                    pendingFetches.add(network);
+                    return;
                 }
-                mainHandler.post(() -> {
-                    for (Callback cb : waiters) {
-                        if (r != null) cb.onResult(r);
-                        else           cb.onError(url);
-                    }
-                });
+            }
+            network.run();
+        });
+    }
+
+    /** Background threads only. Caches the outcome and notifies every waiter on the main thread. */
+    private static void deliver(String url, Result r) {
+        // StaticLayout for the title is built here, off the UI thread.
+        if (r != null) {
+            com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                    .precomputeLinkTitleLayoutIfPossible(r.title);
+        }
+        final java.util.List<Callback> waiters;
+        synchronized (cache) {
+            if (r != null) cache.put(url, r);
+            else failed.put(url, android.os.SystemClock.elapsedRealtime());
+            waiters = inFlight.remove(url);
+        }
+        if (waiters == null) return;
+        mainHandler.post(() -> {
+            for (Callback cb : waiters) {
+                if (r != null) cb.onResult(r);
+                else           cb.onError(url);
             }
         });
     }
 
+    /** Prefetch: disk → memory only, never network. Call on the main thread; onWarm runs there too. */
+    public static void warm(String url, Callback onWarm) {
+        if (url == null || diskDao == null || !warming.add(url)) return;
+        diskExecutor.execute(() -> {
+            Result r = readFromDisk(url);
+            if (r != null) {
+                synchronized (cache) { cache.put(url, r); }
+                com.callx.app.conversation.canvas.MessageBubbleCanvasView
+                        .precomputeLinkTitleLayoutIfPossible(r.title);
+            }
+            mainHandler.post(() -> {
+                warming.remove(url);
+                if (r != null) onWarm.onResult(r);
+            });
+        });
+    }
+
     public static void invalidate(String url) {
-        synchronized (cache) { cache.remove(url); }
+        synchronized (cache) { cache.remove(url); failed.remove(url); }
         // Keep the disk copy consistent with the in-memory one — otherwise
         // a future cold app open would resurrect the stale row via
         // readFromDisk() even though the caller just explicitly invalidated it.
         if (diskDao != null && url != null) {
             final String u = url;
-            executor.execute(() -> {
+            diskExecutor.execute(() -> {
                 try {
                     diskDao.deleteByUrl(u);
                 } catch (Exception ignored) { /* best-effort */ }
@@ -301,7 +337,7 @@ public class LinkPreviewFetcher {
 
     // ── Internal ──────────────────────────────────────────────────────────
 
-    /** Runs on `executor` (background) — never call from the main thread.
+    /** Runs on `diskExecutor` — never call from the main thread.
      *  Returns null on a miss, a stale row, or if init() was never called. */
     private static Result readFromDisk(String url) {
         if (diskDao == null) return null;
@@ -315,7 +351,7 @@ public class LinkPreviewFetcher {
         }
     }
 
-    /** Runs on `executor` (background) — never call from the main thread. */
+    /** Runs on `diskExecutor` — never call from the main thread. */
     private static void writeToDisk(String url, Result result) {
         if (diskDao == null) return;
         try {
@@ -341,8 +377,31 @@ public class LinkPreviewFetcher {
 
     // ── YouTube oEmbed ────────────────────────────────────────────────────
 
+    public static boolean isYouTube(String url) {
+        return url != null && extractYouTubeId(url) != null;
+    }
+
+    /** Thumbnail URL from the video ID alone (no metadata round-trip), or null. */
+    public static String youTubeThumbUrl(String url) {
+        String id = url != null ? extractYouTubeId(url) : null;
+        return id != null ? "https://img.youtube.com/vi/" + id + "/hqdefault.jpg" : null;
+    }
+
+    /** True if this URL failed recently — don't show a skeleton or hit the network again yet. */
+    public static boolean isFailed(String url) {
+        synchronized (cache) {
+            Long at = failed.get(url);
+            if (at == null) return false;
+            if (android.os.SystemClock.elapsedRealtime() - at < FAIL_TTL_MS) return true;
+            failed.remove(url);
+            return false;
+        }
+    }
+
     private static String extractYouTubeId(String url) {
         Matcher m = YT_SHORT.matcher(url);
+        if (m.find()) return m.group(1);
+        m = YT_PATH.matcher(url);
         if (m.find()) return m.group(1);
         m = YT_LONG.matcher(url);
         if (m.find()) return m.group(1);
@@ -425,9 +484,21 @@ public class LinkPreviewFetcher {
                     new InputStreamReader(conn.getInputStream(), "UTF-8"))) {
                 char[] buf = new char[4096];
                 int total = 0, n;
-                while ((n = reader.read(buf)) != -1 && total < MAX_HTML_BYTES) {
+                boolean headSeen = false;
+                while (total < MAX_HTML_BYTES && (n = reader.read(buf)) != -1) {
                     sb.append(buf, 0, n);
                     total += n;
+                    if (!headSeen) {
+                        // overlap of 7 chars catches a tag split across two reads
+                        for (int i = Math.max(0, sb.length() - n - 7); i <= sb.length() - 7; i++) {
+                            if (sb.charAt(i) != '<' || sb.charAt(i + 1) != '/') continue;
+                            if (!"head>".equalsIgnoreCase(sb.substring(i + 2, i + 7))) continue;
+                            headSeen = true;
+                            break;
+                        }
+                        // OG tags outside <head> → keep reading to the cap.
+                        if (headSeen && sb.indexOf("og:title") >= 0 && sb.indexOf("og:image") >= 0) break;
+                    }
                 }
             }
             conn.disconnect();

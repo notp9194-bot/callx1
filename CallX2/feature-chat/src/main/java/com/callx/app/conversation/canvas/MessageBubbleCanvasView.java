@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -1083,7 +1084,8 @@ public class MessageBubbleCanvasView extends View {
     static final float LINK_PREVIEW_PAD_TOP_DP      = 8f;
     static final float LINK_PREVIEW_PAD_BOTTOM_DP   = 8f;
     static final float LINK_PREVIEW_DOMAIN_SP       = 10f;
-    static final float LINK_PREVIEW_TITLE_SP        = 13f;
+    static final float LINK_PREVIEW_TITLE_SP        = 12f;
+    static final float LINK_PREVIEW_DESC_SP         = 10.5f;
     static final float LINK_PREVIEW_TITLE_GAP_DP    = 2f; // gap between domain and title lines
     static final int   LINK_PREVIEW_DOMAIN_COLOR    = 0xFFFFD54F;
     static final int   LINK_PREVIEW_TITLE_COLOR     = 0xFFFFFFFF;
@@ -3713,6 +3715,53 @@ public class MessageBubbleCanvasView extends View {
 
     boolean hasLinkPreview = false;
     String linkPreviewUrl = "";
+    // Link-preview v34: skeleton, description line, video play button, press state, theme colours.
+    boolean linkLoading, linkIsVideo, linkPressed;
+    String linkDescription = "";
+    String linkDescLine = "";
+    final TextPaint linkDescPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint linkPressedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private boolean linkColorsReady;
+    private int linkColorsBg, linkColorsText;
+    int linkTitleColor = 0xFFFFFFFF;
+    // v37 compact card (chat bubbles; channel posts keep the old card).
+    static final float LINK_CARD_BUBBLE_DP = 210f;
+    static final float LINK_CARD_INSET_DP  = 3f;
+    boolean linkTextHidden;                       // message is only the URL -> the card replaces the text
+    String linkDomainLine = "";
+    final Path linkCardPath = new Path();
+    final float[] linkRadii = new float[8];
+    private float linkPathL = Float.NaN, linkPathT, linkPathR, linkPathB;
+    private boolean linkPathTail;
+    final Paint linkBadgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    final TextPaint linkBadgeTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    final Paint linkPlayFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    final Paint linkPlayRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    boolean linkModern() { return hasLinkPreview && !channelStyle; }
+
+    /** Thumbnail width of the compact card in px: the exact decode target. */
+    public static int linkThumbWidthPx(Context ctx) {
+        final float d = ctx.getResources().getDisplayMetrics().density;
+        return Math.round(LINK_CARD_BUBBLE_DP * d) - 2 * Math.round(LINK_CARD_INSET_DP * d);
+    }
+
+    /** Card outline: concentric with the 8dp bubble; the tail-side top corner stays sharp like the bubble's. */
+    void ensureLinkCardPath() {
+        final boolean sharp = bubbleTailShown
+                && linkCardRect.top - bubbleRect.top <= LINK_CARD_INSET_DP * density + 1f;
+        if (linkCardRect.left == linkPathL && linkCardRect.top == linkPathT && linkCardRect.right == linkPathR
+                && linkCardRect.bottom == linkPathB && sharp == linkPathTail) return;
+        linkPathL = linkCardRect.left; linkPathT = linkCardRect.top;
+        linkPathR = linkCardRect.right; linkPathB = linkCardRect.bottom; linkPathTail = sharp;
+        java.util.Arrays.fill(linkRadii, (CORNER_RADIUS_DP - LINK_CARD_INSET_DP) * density);
+        if (sharp) {
+            final int i = sent ? 2 : 0;   // radii order: TL, TR, BR, BL (x,y pairs)
+            linkRadii[i] = linkRadii[i + 1] = density;
+        }
+        linkCardPath.rewind();
+        linkCardPath.addRoundRect(linkCardRect, linkRadii, Path.Direction.CW);
+    }
     String linkTitle = "";
     String linkDomain = "";
     boolean linkHasThumb = false;
@@ -4074,10 +4123,15 @@ public class MessageBubbleCanvasView extends View {
             if (replyThumb != null) extra += replyThumb.getByteCount() >> 16;
         }
         if (hasLinkPreview) {
+            applyLinkColors();
             h = dMix(h, 23);
+            h = dMix(h, linkLoading ? 1 : 0); h = dMix(h, linkIsVideo ? 1 : 0); h = dS(h, linkDescLine);
+            h = dMix(h, linkTitleColor); h = dMix(h, linkDescPaint.getColor());
+            h = dMix(h, linkThumbPlaceholderPaint.getColor());
             h = dR(dR(h, linkCardRect), linkThumbRect);
             h = dMix(h, linkHasThumb ? 1 : 0); h = dS(h, linkDomain);
             h = dMix(h, linkCardBgPaint.getColor()); h = dMix(h, linkDomainPaint.getColor());
+            h = dMix(h, linkTextHidden ? 1 : 0); h = dS(h, linkDomainLine);
             dR4 = linkTitleLayout; dR5 = linkThumbBitmap;
             if (linkThumbBitmap != null) extra += linkThumbBitmap.getByteCount() >> 16;
         }
@@ -4108,7 +4162,7 @@ public class MessageBubbleCanvasView extends View {
         if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();   // v893
         // v891: the node holds the "Read more" glyphs, but the tap rect is per-view live state -> set it without drawing.
         if (hasLongText) layoutReadMoreRect(bubbleLeft + hPad, textBlockTop + textLayout.getHeight());
-        drawFooter(null, footerBaseline(), bubbleRect.right - hPad);
+        drawFooter(null, footerBaseline(), footerRight(hPad));
     }
 
     // ── v982: process-wide RenderNode cache for IDLE voice-note bubbles ──────────────────────────────────
@@ -4327,7 +4381,7 @@ public class MessageBubbleCanvasView extends View {
             final int hPad = Math.round(H_PADDING_DP * density);
             final int vPad = Math.round(V_PADDING_DP * density);
             if (hasReply && hasThumbSlot()) ensureReplyThumbGeometry();
-            drawFooter(null, footerBaseline(), bubbleRect.right - hPad);
+            drawFooter(null, footerBaseline(), footerRight(hPad));
             sRenderCacheHits++;
             if (com.callx.app.debug.BubblePerfStats.on) com.callx.app.debug.BubblePerfStats.hit();
         } else {
@@ -4487,7 +4541,7 @@ public class MessageBubbleCanvasView extends View {
                     // v1488 FIX: SONG bubbles have no mic disc (their orange headphone tile is drawn live) - drawing it here
                     // left a gold mic circle behind the tile whenever the card node was re-recorded while a song played.
                     if (!audioMusic) audioRenderer.drawMicStatic(c);
-                    drawFooter(c, footerBaseline(), bubbleRect.right - hPad);
+                    drawFooter(c, footerBaseline(), footerRight(hPad));
                 } else {
                     audioRenderer.draw(c, hPad, vPad);
                 }
@@ -4961,6 +5015,7 @@ public class MessageBubbleCanvasView extends View {
         cancelReplyThumbFade();
         if (bigReactionPopAnim != null && bigReactionPopAnim.isRunning()) bigReactionPopAnim.cancel();
         replyPressed = false;
+        linkPressed = false;
         super.onDetachedFromWindow();
         SpinnerClock.unregister(this);
         indeterminateDrawnSinceTick = false;
@@ -5198,6 +5253,14 @@ public class MessageBubbleCanvasView extends View {
         linkThumbPlaceholderPaint.setColor(LINK_PREVIEW_THUMB_PLACEHOLDER_COLOR);
         linkDomainPaint.setColor(LINK_PREVIEW_DOMAIN_COLOR);
         linkDomainPaint.setTextSize(LINK_PREVIEW_DOMAIN_SP * density);
+        linkDescPaint.setTextSize(LINK_PREVIEW_DESC_SP * density);
+        linkBadgeTextPaint.setTextSize(9f * density);
+        linkBadgeTextPaint.setFakeBoldText(true);
+        linkBadgeTextPaint.setTextAlign(Paint.Align.CENTER);
+        linkPlayFillPaint.setColor(0x82000000);
+        linkPlayRingPaint.setStyle(Paint.Style.STROKE);
+        linkPlayRingPaint.setStrokeWidth(density);
+        linkPlayRingPaint.setColor(0x64FFFFFF);
         linkTitlePaint.setColor(LINK_PREVIEW_TITLE_COLOR);
         linkTitlePaint.setTextSize(LINK_PREVIEW_TITLE_SP * density);
         linkTitlePaint.setFakeBoldText(true);
@@ -8579,6 +8642,7 @@ public class MessageBubbleCanvasView extends View {
         replyVideo = false;
         replyExpiredLabel = null;
         replyPressed = false;
+        linkPressed = false;
         this.hasReply = false;
         this.replySenderName = "";
         this.replyText = "";
@@ -9421,13 +9485,36 @@ public class MessageBubbleCanvasView extends View {
      *                 120dp thumbnail band up front so the card doesn't
      *                 resize again once setLinkPreviewThumbBitmap() lands.
      */
+    /** Without a description line (channel posts). */
     public void setLinkPreview(String url, @Nullable String title, @Nullable String domain, boolean hasThumb) {
+        applyLinkPreview(url, title, domain, "", hasThumb, false);
+    }
+
+    public void setLinkPreview(String url, @Nullable String title, @Nullable String domain,
+                               @Nullable String description, boolean hasThumb) {
+        applyLinkPreview(url, title, domain, description, hasThumb, false);
+    }
+
+    /** Skeleton card while metadata is being fetched. YouTube reserves the full card (thumb + lines). */
+    public void setLinkPreviewLoading(String url) {
+        String host = android.net.Uri.parse(url).getHost();
+        if (host == null) host = "";
+        if (host.startsWith("www.")) host = host.substring(4);
+        applyLinkPreview(url, "", host, "",
+                com.callx.app.utils.LinkPreviewFetcher.isYouTube(url), true);
+    }
+
+    private void applyLinkPreview(String url, @Nullable String title, @Nullable String domain,
+                                  @Nullable String description, boolean hasThumb, boolean loading) {
+        final String desc = description != null ? description.replace('\n', ' ').trim() : "";
         // v860: same card already showing -> keep it (and its decoded thumb); no null-thumb + re-record cycle.
         if (this.hasLinkPreview && url != null && !url.isEmpty()
                 && url.equals(this.linkPreviewUrl)
                 && (title != null ? title : "").equals(this.linkTitle)
                 && (domain != null ? domain : "").equals(this.linkDomain)
-                && hasThumb == this.linkHasThumb) {
+                && hasThumb == this.linkHasThumb
+                && loading == this.linkLoading
+                && desc.equals(this.linkDescription)) {
             return;
         }
         this.hasLinkPreview = url != null && !url.isEmpty();
@@ -9435,6 +9522,9 @@ public class MessageBubbleCanvasView extends View {
         this.linkTitle = title != null ? title : "";
         this.linkDomain = domain != null ? domain : "";
         this.linkHasThumb = hasThumb;
+        this.linkDescription = desc;
+        this.linkLoading = loading;
+        this.linkIsVideo = com.callx.app.utils.LinkPreviewFetcher.isYouTube(url);
         this.linkThumbBitmap = null; // any bitmap from a previously-bound URL no longer applies
         if (requestLayoutIfSizeChanged()) {
             this.linkTitleLayout = null; // recomputed in onMeasure
@@ -9463,6 +9553,11 @@ public class MessageBubbleCanvasView extends View {
         this.linkTitle = "";
         this.linkDomain = "";
         this.linkHasThumb = false;
+        this.linkLoading = false;
+        this.linkIsVideo = false;
+        this.linkPressed = false;
+        this.linkDescription = "";
+        this.linkDescLine = "";
         this.linkThumbBitmap = null;
         this.linkTitleLayout = null;
         this.linkCardHeight = 0;
@@ -9473,6 +9568,69 @@ public class MessageBubbleCanvasView extends View {
     // v829: received-side colors resolved once per night-mode state (was 2 ContextCompat.getColor per bind).
     private static int sRcvBrand, sRcvText, sRcvNightKey = -1;
     /** v1410: allocates + configures the reply paints once, on the first reply bound to this view. */
+    /** Builds the compact card's cached title/desc/domain lines and returns its height. */
+    private int measureCompactLinkCard(int cardW, float footerReserve) {
+        final int padH = Math.round(9f * density);
+        final int textW = Math.max(1, cardW - padH * 2);
+        final String titleSrc = linkLoading ? " \n " : !linkTitle.isEmpty() ? linkTitle : linkPreviewUrl;
+        sLastKnownLinkTitleWidth = textW;
+        final String key = titleSrc.length() + "_" + titleSrc.hashCode() + "_" + textW;
+        synchronized (sLinkTitleLayoutCacheLock) { linkTitleLayout = sLinkTitleLayoutCache.get(key); }
+        if (linkTitleLayout == null) {
+            linkTitleLayout = buildLinkTitleLayout(titleSrc, textW);
+            if (linkTitleLayout != null) {
+                synchronized (sLinkTitleLayoutCacheLock) { sLinkTitleLayoutCache.put(key, linkTitleLayout); }
+            } else {
+                linkTitleLayout = StaticLayout.Builder
+                        .obtain(titleSrc, 0, titleSrc.length(), linkTitlePaint, textW)
+                        .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setIncludePad(false).build();
+            }
+        }
+        int h = (linkHasThumb ? cardW / 2 : 0) + Math.round(8f * density) + linkTitleLayout.getHeight();
+        linkDescLine = "";
+        if (!linkDescription.isEmpty() || (linkLoading && linkIsVideo)) {
+            final String desc = linkIsVideo && linkDescription.startsWith("by ")
+                    ? linkDescription.substring(3) : linkDescription;
+            linkDescLine = TextUtils.ellipsize(desc, linkDescPaint, textW, TextUtils.TruncateAt.END).toString();
+            linkDescPaint.getFontMetrics(linkDomainFmScratch);
+            h += Math.round(linkDomainFmScratch.descent - linkDomainFmScratch.ascent) + Math.round(3f * density);
+        }
+        linkDomainLine = TextUtils.ellipsize(linkDomain, linkDomainPaint,
+                Math.max(1f, textW - 19f * density - footerReserve), TextUtils.TruncateAt.END).toString();
+        return h + Math.round((5f + 16f + 6f) * density);
+    }
+
+    /** Link-card colours follow bubble fill + message text colour (light, dark, custom). Cheap when unchanged. */
+    void applyLinkColors() {
+        final int bg = bubbleFillColor();
+        final int text = textPaint.getColor() | 0xFF000000;
+        if (linkColorsReady && bg == linkColorsBg && text == linkColorsText) return;
+        linkColorsReady = true;
+        linkColorsBg = bg;
+        linkColorsText = text;
+        final int rgb = text & 0x00FFFFFF;
+        linkTitleColor = text;
+        linkCardBgPaint.setColor(rgb | 0x14000000);
+        linkThumbPlaceholderPaint.setColor(rgb | 0x1F000000);
+        linkDescPaint.setColor(rgb | 0x99000000);
+        linkPressedPaint.setColor(rgb | 0x1A000000);
+        linkDomainPaint.setColor(cardAccent(sent, bg, text));
+        if (!channelStyle) {
+            final boolean darkBubble = com.callx.app.utils.BubbleColorStore.readableOn(bg) == 0xFFFFFFFF;
+            linkCardBgPaint.setColor(darkBubble ? 0x46000000 : rgb | 0x0F000000);
+            linkDomainPaint.setColor(rgb | 0xC8000000);
+            linkDescPaint.setColor(rgb | 0xA5000000);
+            linkBadgePaint.setColor(text);
+            linkBadgeTextPaint.setColor(bg | 0xFF000000);
+        }
+    }
+
+    private void invalidateLinkCard() {
+        if (linkCardRect.isEmpty()) { invalidateOverlay(); return; }
+        invalidate((int) linkCardRect.left - 2, (int) linkCardRect.top - 2,
+                (int) Math.ceil(linkCardRect.right) + 2, (int) Math.ceil(linkCardRect.bottom) + 2);
+    }
+
     private void ensureReplyPaints() {
         if (replyBgPaint != null) return;
         replyBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -9513,9 +9671,6 @@ public class MessageBubbleCanvasView extends View {
                         com.callx.app.utils.BubbleColorStore.readableOn(bubbleFillColor()) == 0xFFFFFFFF
                                 ? SENT_REPLY_TEXT : 0xDD111B21));
             }
-            // bg_reply_preview_sent — same #33000000 6dp-radius card background the
-            // link-preview card reuses (see LINK_PREVIEW_* constants doc).
-            linkCardBgPaint.setColor(com.callx.app.utils.BubbleColorStore.linkCardBg(true, SENT_REPLY_BG));
         } else {
             if (replyPaints) {
                 replyBgPaint.setColor(com.callx.app.utils.BubbleColorStore.replyBg(false, RECEIVED_REPLY_BG));
@@ -9523,8 +9678,6 @@ public class MessageBubbleCanvasView extends View {
                 replySenderPaint.setColor(com.callx.app.utils.BubbleColorStore.accent(false, sRcvBrand));
                 replyTextPaint.setColor(com.callx.app.utils.BubbleColorStore.replyText(false, sRcvText));
             }
-            // bg_reply_preview_received — same #22000000 card background.
-            linkCardBgPaint.setColor(com.callx.app.utils.BubbleColorStore.linkCardBg(false, RECEIVED_REPLY_BG));
         }
     }
 
@@ -10579,6 +10732,12 @@ public class MessageBubbleCanvasView extends View {
 
         } else {
             // ── Plain text bubble ──
+            final boolean modern = linkModern();
+            if (modern) {   // compact card: fixed bubble width, text wraps inside it
+                maxTextWidth = Math.max(1, Math.min(maxTextWidth,
+                        Math.round(LINK_CARD_BUBBLE_DP * density) - hPad * 2));
+            }
+            linkTextHidden = modern && messageText.trim().equals(linkPreviewUrl);
             footerReserveWidth = footerTimeTextWidth()
                     + (sent ? (TICK_SLOT_DP + TICK_GAP_DP) * density : 0)
                     + FOOTER_GAP_DP * density
@@ -10645,7 +10804,7 @@ public class MessageBubbleCanvasView extends View {
             // bubble is NOT in expanded state, swap in a truncated layout so
             // only the first MAX_COLLAPSED_LINES lines are drawn.  The full
             // layout stays in the cache unchanged.
-            hasLongText = !isDeletedStyle
+            hasLongText = !isDeletedStyle && !linkTextHidden
                     && (cachedLayout != null ? cachedLayout.lineCount : textLayout.getLineCount()) > MAX_COLLAPSED_LINES;
             // v891: O(1) measure for cached layouts (line stats precomputed), lazy collapsed layout.
             int textWidth = -1;
@@ -10700,13 +10859,19 @@ public class MessageBubbleCanvasView extends View {
             // the message text itself is. ──
             int linkGapTop = 0;
             linkCardHeight = 0;
-            if (hasLinkPreview) {
+            if (modern) {
+                linkGapTop = Math.round(LINK_PREVIEW_GAP_TOP_DP * density);
+                linkCardHeight = measureCompactLinkCard(
+                        Math.round(LINK_CARD_BUBBLE_DP * density) - 2 * Math.round(LINK_CARD_INSET_DP * density),
+                        footerReserveWidth);
+            } else if (hasLinkPreview) {
                 linkGapTop = Math.round(LINK_PREVIEW_GAP_TOP_DP * density);
                 int cardPadH = Math.round(LINK_PREVIEW_PAD_H_DP * density);
                 int cardPadTop = Math.round(LINK_PREVIEW_PAD_TOP_DP * density);
                 int cardPadBottom = Math.round(LINK_PREVIEW_PAD_BOTTOM_DP * density);
                 int titleMaxWidth = Math.max(1, maxTextWidth - cardPadH * 2);
-                String titleSrc = !linkTitle.isEmpty() ? linkTitle : linkPreviewUrl;
+                // Skeleton reserves two title lines.
+                String titleSrc = linkLoading ? " \n " : !linkTitle.isEmpty() ? linkTitle : linkPreviewUrl;
                 // PERF: calibrate precomputeLinkTitleLayoutIfPossible()'s
                 // target width — see that cache's javadoc above.
                 sLastKnownLinkTitleWidth = titleMaxWidth;
@@ -10751,6 +10916,14 @@ public class MessageBubbleCanvasView extends View {
                 int thumbHeight = linkHasThumb ? Math.round(LINK_PREVIEW_THUMB_HEIGHT_DP * density) : 0;
                 linkCardHeight = thumbHeight + cardPadTop + domainHeight + domainGap
                         + linkTitleLayout.getHeight() + cardPadBottom;
+                linkDescLine = "";
+                if (!linkDescription.isEmpty() || (linkLoading && linkIsVideo)) {
+                    linkDescLine = TextUtils.ellipsize(linkDescription, linkDescPaint,
+                            titleMaxWidth, TextUtils.TruncateAt.END).toString();
+                    linkDescPaint.getFontMetrics(linkDomainFmScratch);
+                    linkCardHeight += Math.round(linkDomainFmScratch.descent - linkDomainFmScratch.ascent)
+                            + Math.round(LINK_PREVIEW_TITLE_GAP_DP * density);
+                }
             } else {
                 linkTitleLayout = null;
             }
@@ -10765,6 +10938,14 @@ public class MessageBubbleCanvasView extends View {
                     + linkGapTop + linkCardHeight + vPad   // v1322: top pad is 4dp under a reply box
                     + (footerInlineWithText ? 0 : footerHeight)
                     + readMoreRowH;
+            if (modern) {   // footer sits inside the card; card hugs the bubble edges
+                final int inset = Math.round(LINK_CARD_INSET_DP * density);
+                final int above = linkTextHidden
+                        ? headH + inset
+                        : headH + textTopPadPx() + textLayout.getHeight() + readMoreRowH + linkGapTop;
+                bubbleHeight = above + linkCardHeight + inset;
+                bubbleContentWidth = maxTextWidth;
+            }
         }
 
         int bubbleWidth = bubbleContentWidth + (mediaWidthPad >= 0 ? mediaWidthPad : hPad) * 2;
@@ -11127,10 +11308,19 @@ public class MessageBubbleCanvasView extends View {
         if (hasLinkPreview && !isMedia && !isMediaGroup && !isReelShare && !isContact && !isLocation && textLayout != null) {
             int linkGapTop = Math.round(LINK_PREVIEW_GAP_TOP_DP * density);
             float cardTop = bubbleTop + headH + replyGap + textLayout.getHeight() + linkGapTop;
-            linkCardRect.set(bubbleLeft + hPad, cardTop,
-                    bubbleLeft + bubbleWidth - hPad, cardTop + linkCardHeight);
+            float side = hPad;
+            if (linkModern()) {
+                side = Math.round(LINK_CARD_INSET_DP * density);
+                cardTop = linkTextHidden
+                        ? bubbleTop + headH + side
+                        : bubbleTop + headH + textTopPadPx() + textLayout.getHeight() + linkGapTop
+                                + (hasLongText ? Math.round(READ_MORE_ROW_HEIGHT_DP * density) : 0);
+            }
+            linkCardRect.set(bubbleLeft + side, cardTop,
+                    bubbleLeft + bubbleWidth - side, cardTop + linkCardHeight);
             if (linkHasThumb) {
-                float thumbH = LINK_PREVIEW_THUMB_HEIGHT_DP * density;
+                // same value the measure pass reserved, even if a name row widens the bubble
+                float thumbH = linkModern() ? linkThumbWidthPx(getContext()) / 2 : LINK_PREVIEW_THUMB_HEIGHT_DP * density;
                 linkThumbRect.set(linkCardRect.left, linkCardRect.top,
                         linkCardRect.right, linkCardRect.top + thumbH);
             } else {
@@ -11763,7 +11953,7 @@ public class MessageBubbleCanvasView extends View {
             float textBlockTop = bubbleTop + headH + textReplyGapPx() + textTopPadPx();   // v1322
             canvas.save();
             canvas.translate(bubbleLeft + hPad, textBlockTop);
-            textLayout.draw(canvas);
+            if (!(linkTextHidden && linkModern())) textLayout.draw(canvas);
             canvas.restore();
 
             // ── Read-more / Read-less strip ──────────────────────────────
@@ -11780,7 +11970,7 @@ public class MessageBubbleCanvasView extends View {
                 linkPreviewRenderer.draw(canvas);
             }
 
-            drawFooter(canvas, footerBaseline(), bubbleRect.right - hPad);
+            drawFooter(canvas, footerBaseline(), footerRight(hPad));
         }
 
     }
@@ -11793,7 +11983,7 @@ public class MessageBubbleCanvasView extends View {
      */
     /** v826: plain-text bubbles only — same translate as the text block in drawBubbleContent(). */
     private void drawSearchHighlightOverlay(Canvas canvas) {
-        if (textLayout == null || !isPlainTextBubble()) return;
+        if (textLayout == null || !isPlainTextBubble() || (linkTextHidden && linkModern())) return;
         int hPad = Math.round(H_PADDING_DP * density);
         int vPad = Math.round(V_PADDING_DP * density);
         canvas.save();
@@ -11968,6 +12158,15 @@ public class MessageBubbleCanvasView extends View {
         if (isPinned) drawPinnedLabel(canvas);   // v895: live, so pin toggles / theme never re-record the node
         if (hasGroupSender) drawGroupSenderName(canvas); // v1129: live too -> name/colour changes never re-record
         if (hasReply && replyPressed) drawReplyPressedOverlay(canvas);
+        if (hasLinkPreview && linkPressed) {
+            if (linkModern()) {
+                ensureLinkCardPath();
+                canvas.drawPath(linkCardPath, linkPressedPaint);
+            } else {
+                final float lr = LINK_PREVIEW_CORNER_DP * density;
+                canvas.drawRoundRect(linkCardRect, lr, lr, linkPressedPaint);
+            }
+        }
         if (hasGroupSenderAvatar && groupSenderAvatarShown) drawGroupSenderAvatar(canvas); // v854: live
         if (footerLiveValid) drawFooterLive(canvas);
         if (isContact) { // v1301: time + tick, bottom-right of the card's top section (dark card -> white text, no pill)
@@ -12553,7 +12752,8 @@ public class MessageBubbleCanvasView extends View {
             if (hasLinkPreview) {
                 sb.append("|LP").append(linkTitle).append('\u0001')
                         .append(linkPreviewUrl).append('\u0001')
-                        .append(linkDomain).append('\u0001').append(linkHasThumb ? '1' : '0');
+                        .append(linkDomain).append('\u0001').append(linkHasThumb ? '1' : '0')
+                        .append(linkLoading ? '1' : '0').append(linkDescription);
             }
         }
         return sb.h;
@@ -12690,7 +12890,13 @@ public class MessageBubbleCanvasView extends View {
     }
 
     /** Time/tick baseline: the same gap from the bubble bottom in every bubble. */
+    private float footerRight(int hPad) {
+        return linkModern() && !linkCardRect.isEmpty()
+                ? linkCardRect.right - 8f * density : bubbleRect.right - hPad;
+    }
+
     float footerBaseline() {
+        if (linkModern() && !linkCardRect.isEmpty()) return linkCardRect.bottom - 9f * density;
         return bubbleRect.bottom - footerBottomGapPx;
     }
 
@@ -13495,6 +13701,19 @@ public class MessageBubbleCanvasView extends View {
                 }
             }
         }
+        if (hasLinkPreview) {
+            int la = event.getActionMasked();
+            if (la == MotionEvent.ACTION_DOWN) {
+                if (linkCardRect.contains(event.getX(), event.getY())) { linkPressed = true; invalidateLinkCard(); }
+            } else if (linkPressed) {
+                if (la == MotionEvent.ACTION_UP || la == MotionEvent.ACTION_CANCEL
+                        || (la == MotionEvent.ACTION_MOVE
+                            && !linkCardRect.contains(event.getX(), event.getY()))) {
+                    linkPressed = false;
+                    invalidateLinkCard();
+                }
+            }
+        }
         if (showForwardBtn) {
             final int fa = event.getActionMasked();
             // v1375: the hit test is only needed for DOWN / UP / a MOVE while pressed (other MOVEs did nothing before)
@@ -13532,7 +13751,9 @@ public class MessageBubbleCanvasView extends View {
             return true;
         }
         if (hasLinkPreview && event.getActionMasked() == MotionEvent.ACTION_UP
-                && linkCardRect.contains(event.getX(), event.getY())) {
+                && linkCardRect.contains(event.getX(), event.getY())
+                // a long-press (select) must not also open the link on release
+                && event.getEventTime() - event.getDownTime() < android.view.ViewConfiguration.getLongPressTimeout()) {
             // Whole card opens the link — mirrors the legacy
             // ll_link_preview.setOnClickListener (ACTION_VIEW browser intent).
             cancelPendingLongPress(event);

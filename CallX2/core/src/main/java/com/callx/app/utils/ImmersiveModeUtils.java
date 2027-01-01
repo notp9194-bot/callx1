@@ -113,6 +113,21 @@ public final class ImmersiveModeUtils {
 
         WindowCompat.setDecorFitsSystemWindows(window, true);
 
+        // v36 BUG FIX: enterImmersive() sets legacy LAYOUT_FULLSCREEN / LAYOUT_HIDE_NAVIGATION flags. On R+ they survive
+        // decorFitsSystemWindows(true) and keep the content laid out UNDER the bars (header and input bar cut off in
+        // Normal mode). Clear only those bits; the light status/nav bar bits stay.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            final View decor = window.getDecorView();
+            final int vis = decor.getSystemUiVisibility();
+            final int immersiveBits = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            if ((vis & immersiveBits) != 0) decor.setSystemUiVisibility(vis & ~immersiveBits);
+        }
+
         WindowInsetsControllerCompat controller =
                 WindowCompat.getInsetsController(window, window.getDecorView());
         if (controller != null) {
