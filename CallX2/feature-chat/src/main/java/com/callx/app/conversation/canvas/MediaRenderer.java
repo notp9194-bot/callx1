@@ -170,8 +170,9 @@ final class MediaRenderer {
     // Uniform shapes keep the cheap drawRoundRect path; only the tail-corner shape uses a cached Path.
     private final android.graphics.Path mediaShapePath = new android.graphics.Path();
     private final float[] mediaShapeRadii = new float[8];
-    private final float[] mediaShapeSig = new float[6];   // l, t, r, b, radius, sent(1/0)
+    private final float[] mediaShapeSig = new float[7];   // l, t, r, b, radius, sent(1/0), tail(1/0)
     private boolean mediaShapeValid;
+    private final android.graphics.Path mediaTailPath = new android.graphics.Path();
     private boolean mediaShapeUniform = true;
     private float mediaShapeR;
 
@@ -192,20 +193,45 @@ final class MediaRenderer {
         // PERF: the Path is rebuilt only when its geometry changes (media draw can run every frame during
         // download/upload progress; a mutated Path = a re-rasterised texture).
         if (mediaShapeValid && sg[0] == m.left && sg[1] == m.top && sg[2] == m.right && sg[3] == m.bottom
-                && sg[4] == r && (sg[5] == 1f) == sent) return;
-        sg[0] = m.left; sg[1] = m.top; sg[2] = m.right; sg[3] = m.bottom; sg[4] = r; sg[5] = sent ? 1f : 0f;
+                && sg[4] == r && (sg[5] == 1f) == sent && (sg[6] == 1f) == host.isBubblelessMedia()) return;
+        sg[0] = m.left; sg[1] = m.top; sg[2] = m.right; sg[3] = m.bottom; sg[4] = r; sg[5] = sent ? 1f : 0f; sg[6] = host.isBubblelessMedia() ? 1f : 0f;
         final float tl = sent ? r : 0f, tr = sent ? 0f : r;     // tail corner (top-end of the sender side) = square
         final float[] rad = mediaShapeRadii;
         rad[0] = tl; rad[1] = tl; rad[2] = tr; rad[3] = tr; rad[4] = r; rad[5] = r; rad[6] = r; rad[7] = r;
         mediaShapePath.rewind();
         mediaShapePath.addRoundRect(m, rad, android.graphics.Path.Direction.CW);
+        mediaTailPath.rewind();
+        if (sg[6] == 1f) {
+            // WhatsApp-style tail cut from the photo itself (CLAMP shader fills it with edge pixels).
+            final float d = host.density, k = sent ? 1f : -1f;
+            final float edge = sent ? m.right : m.left;
+            final float tip = edge + k * MessageBubbleCanvasView.TAIL_W_DP * d;
+            final android.graphics.Path tail = new android.graphics.Path();
+            tail.moveTo(edge - k * d, m.top);
+            tail.lineTo(tip - k * d, m.top);
+            tail.quadTo(tip + k * 0.4f * d, m.top, tip - k * d, m.top + 1.4f * d);
+            tail.lineTo(edge, m.top + MessageBubbleCanvasView.TAIL_H_DP * d);
+            tail.lineTo(edge - k * d, m.top + MessageBubbleCanvasView.TAIL_H_DP * d);
+            tail.close();
+            mediaTailPath.set(tail);
+            mediaShapePath.op(tail, android.graphics.Path.Op.UNION);
+        }
         mediaShapeValid = true;
     }
 
     private void drawMediaShape(Canvas canvas, android.graphics.Paint paint) {
         prepareMediaShape(mediaCornerR());
         if (mediaShapeUniform) canvas.drawRoundRect(host.mediaRect, mediaShapeR, mediaShapeR, paint);
-        else canvas.drawPath(mediaShapePath, paint);
+        else if (paint == host.mediaBitmapPaint) {
+            // PERF: opaque photo = GPU-cheap primitives + tiny tail path, not one big custom path.
+            // (Translucent scrim / stroked border keep the single path below: no overlaps or seams.)
+            final RectF m = host.mediaRect;
+            final float r = mediaShapeR;
+            canvas.drawRoundRect(m, r, r, paint);
+            if (host.sent) canvas.drawRect(m.right - r, m.top, m.right, m.top + r, paint);
+            else canvas.drawRect(m.left, m.top, m.left + r, m.top + r, paint);
+            if (!mediaTailPath.isEmpty()) canvas.drawPath(mediaTailPath, paint);
+        } else canvas.drawPath(mediaShapePath, paint);
     }
 
     void draw(Canvas canvas, int hPad, int vPad, boolean spinnerHandledSeparately) {
