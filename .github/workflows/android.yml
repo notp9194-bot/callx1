@@ -93,6 +93,14 @@ jobs:
           path: CallX2/app/build/outputs/apk/debug/*.apk
           retention-days: 7
 
+      - name: Upload Admin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: admin-apk
+          path: CallX2/admin/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
   # ════════════════════════════════════════════════════════════════
   #  RELEASE
   # ════════════════════════════════════════════════════════════════
