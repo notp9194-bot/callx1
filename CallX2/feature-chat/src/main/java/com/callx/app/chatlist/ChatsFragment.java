@@ -782,6 +782,8 @@ public class ChatsFragment extends Fragment implements ChatListAdapter.Selection
             ensureLiveListenersAttached();
             com.callx.app.debug.TabOpenPerfLog.markOnce("live listeners attached");
         }
+        v.post(() -> com.google.firebase.messaging.FirebaseMessaging.getInstance()
+                .subscribeToTopic(com.callx.app.official.OfficialAccount.TOPIC));
         com.callx.app.debug.TabOpenPerfLog.mark("ChatsFragment.onCreateView end");
         return v;
     }

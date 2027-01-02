@@ -2189,23 +2189,59 @@ exports.adminAction = functions.https.onCall(async (data, context) => {
       if (!user) throw invalid("No user with this UID.");
     }
 
-    const ref = db.ref(targetUid ? `official/direct/${targetUid}` : "official/messages").push();
-    const message = { title, body, createdAt: ServerValue.TIMESTAMP };
-    if (mediaUrl) {
-      message.mediaUrl = mediaUrl;
-      message.mediaType = payload.mediaType === "video" ? "video" : "image";
-      const duration = Math.max(0, Math.round(Number(payload.duration) || 0));
-      if (duration) message.duration = duration;
+    // The official account is a normal chat partner, so the app's own chat list
+    // and chat screen show it. Only the server can write as this sender.
+    const OFFICIAL = "callx_official";
+    await db.ref(`users/${OFFICIAL}`).update({ uid: OFFICIAL, name: "CallX",
+      verified: true, isVerified: true });
+
+    let recipients = [targetUid];
+    if (!targetUid) {
+      recipients = [];
+      (await db.ref("users").once("value")).forEach((child) => {
+        if (child.key !== OFFICIAL) recipients.push(child.key);
+      });
     }
-    if (buttonLink) Object.assign(message, { buttonText, buttonLink });
-    await ref.set(message);
-    await db.ref(`admin_announcements/${ref.key}`).set({ title, body, audience: targetUid || "all",
+
+    const ref = db.ref("admin_announcements").push();
+    const type = !mediaUrl ? "text" : (payload.mediaType === "video" ? "video" : "image");
+    const text = [title, body, buttonLink ? `${buttonText}: ${buttonLink}` : ""]
+      .filter(Boolean).join("\n\n");
+    const message = { id: ref.key, messageId: ref.key, senderId: OFFICIAL, senderName: "CallX",
+      type, text, status: "sent", timestamp: ServerValue.TIMESTAMP };
+    if (mediaUrl) {
+      const small = mediaUrl.replace("/upload/",
+        `/upload/${type === "video" ? "so_0," : "f_auto,"}q_auto,w_720,c_limit/`);
+      message.mediaUrl = mediaUrl;
+      message.caption = text;
+      message.thumbnailUrl = type === "video" ? small.replace(/\.[A-Za-z0-9]+$/, ".jpg") : small;
+      if (type === "image") message.imageUrl = mediaUrl;
+    }
+
+    for (let i = 0; i < recipients.length; i += 200) {
+      const updates = {};
+      for (const uid of recipients.slice(i, i + 200)) {
+        const chatId = uid < OFFICIAL ? `${uid}_${OFFICIAL}` : `${OFFICIAL}_${uid}`;
+        updates[`messages/${chatId}/${ref.key}`] = message;
+        const row = `contacts/${uid}/${OFFICIAL}`;
+        updates[`${row}/uid`] = OFFICIAL;
+        updates[`${row}/name`] = "CallX";
+        updates[`${row}/lastMessage`] = title;
+        updates[`${row}/lastMessageAt`] = ServerValue.TIMESTAMP;
+        updates[`${row}/lastMessageType`] = type;
+        updates[`${row}/lastMessageSenderUid`] = OFFICIAL;
+        updates[`${row}/lastMessageId`] = ref.key;
+        updates[`${row}/unread`] = ServerValue.increment(1);
+      }
+      await db.ref().update(updates);
+    }
+    await ref.set({ title, body, audience: targetUid || "all",
       createdBy: context.auth.uid, createdAt: ServerValue.TIMESTAMP });
 
     // Data-only so the app builds the notification itself (mute/block/chat lock).
     const push = {
       data: { type: "official", title, body: body.slice(0, 300), messageId: ref.key,
-        toUid: targetUid, mediaUrl, mediaType: message.mediaType || "" },
+        toUid: targetUid },
       android: { priority: "high" },
     };
     let pushed = false;

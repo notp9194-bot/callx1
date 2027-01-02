@@ -1,17 +1,5 @@
 {
   "rules": {
-    "official": {
-      "messages": {
-        ".read": "auth != null",
-        ".write": false
-      },
-      "direct": {
-        "$uid": {
-          ".read": "auth != null && auth.uid === $uid",
-          ".write": false
-        }
-      }
-    },
     "unreadCounted": {
       "$groupId": {
         ".indexOn": [

@@ -1214,9 +1214,10 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         mark("toolbar+paging RV done");
         setupInputBar();
         mark("setupInputBar done");
+        if (isOfficialChat()) setupOfficialChat();
         setupMentionController();
         setupBackPressHandler();
-        setupSwipeToReply();
+        if (!isOfficialChat()) setupSwipeToReply();
         restoreReplyIfAny(savedInstanceState);
         setupFabBackToLatest();
         setupStickyDateHeader();
@@ -3136,6 +3137,29 @@ public class ChatActivity extends AppCompatActivity implements ChatActivityDeleg
         if (binding == null) return;
         binding.getRoot().removeCallbacks(streakRefresh);   // the last message of a burst always counts
         binding.getRoot().postDelayed(streakRefresh, 3500L);
+    }
+
+    private boolean isOfficialChat() {
+        return com.callx.app.official.OfficialAccount.UID.equals(partnerUid);
+    }
+
+    /** Official CallX account: same chat screen, but no calls and no sending. */
+    private void setupOfficialChat() {
+        binding.headerActions.setCallsVisible(false);
+        android.view.View.OnClickListener info = v -> startActivity(new android.content.Intent(
+                this, com.callx.app.official.OfficialInfoActivity.class));
+        binding.chatHeaderText.setOnClickListener(info);
+        binding.ivPartnerAvatar.setOnClickListener(info);
+
+        android.view.ViewGroup parent = (android.view.ViewGroup) binding.cvInputCapsule.getParent();
+        android.widget.TextView footer = new android.widget.TextView(this);
+        footer.setText("Only CallX can send messages");
+        footer.setGravity(android.view.Gravity.CENTER);
+        footer.setTextColor(androidx.core.content.ContextCompat.getColor(this, R.color.text_secondary));
+        footer.setPadding(dp(12), dp(14), dp(12), dp(18));
+        parent.addView(footer, parent.indexOfChild(binding.cvInputCapsule),
+                new android.view.ViewGroup.LayoutParams(-1, -2));
+        binding.cvInputCapsule.setVisibility(android.view.View.GONE);
     }
 
     private void setupToolbar() {
