@@ -2129,30 +2129,65 @@ exports.adminAction = functions.https.onCall(async (data, context) => {
   }
 
   if (action === "sendAnnouncement") {
-    const title = String(payload.title || "").trim();
-    const body = String(payload.body || "").trim();
+    // Official CallX account: one shared node for everyone, direct/{uid} for one user.
+    const str = (k) => String(payload[k] || "").trim();
+    const title = str("title");
+    const body = str("body");
+    const targetUid = str("targetUid");
+    const mediaUrl = str("mediaUrl");
+    const buttonText = str("buttonText");
+    const buttonLink = str("buttonLink");
+    const invalid = (message) => new functions.https.HttpsError("invalid-argument", message);
     if (!title || !body || title.length > 120 || body.length > 1000) {
-      throw new functions.https.HttpsError("invalid-argument", "Announcement title/body is invalid.");
+      throw invalid("Announcement title/body is invalid.");
     }
-    const announcement = db.ref("admin_announcements").push();
-    await announcement.set({ title, body, audience: payload.audience || "all",
+    if (mediaUrl && !mediaUrl.startsWith("https://res.cloudinary.com/")) throw invalid("Media URL is invalid.");
+    if (Boolean(buttonText) !== Boolean(buttonLink) || buttonText.length > 40
+        || (buttonLink && !/^https:\/\/\S+$/i.test(buttonLink))) {
+      throw invalid("Button needs text and an https link.");
+    }
+    let user = null;
+    if (targetUid) {
+      if (/[.#$\[\]\/]/.test(targetUid)) throw invalid("User UID is invalid.");
+      user = (await db.ref(`users/${targetUid}`).once("value")).val();
+      if (!user) throw invalid("No user with this UID.");
+    }
+
+    const ref = db.ref(targetUid ? `official/direct/${targetUid}` : "official/messages").push();
+    const message = { title, body, createdAt: ServerValue.TIMESTAMP };
+    if (mediaUrl) {
+      message.mediaUrl = mediaUrl;
+      message.mediaType = payload.mediaType === "video" ? "video" : "image";
+      const duration = Math.max(0, Math.round(Number(payload.duration) || 0));
+      if (duration) message.duration = duration;
+    }
+    if (buttonLink) Object.assign(message, { buttonText, buttonLink });
+    await ref.set(message);
+    await db.ref(`admin_announcements/${ref.key}`).set({ title, body, audience: targetUid || "all",
       createdBy: context.auth.uid, createdAt: ServerValue.TIMESTAMP });
-    const users = await db.ref("users").once("value");
-    const tokens = [];
-    users.forEach((child) => {
-      const v = asObject(child.val());
-      if (v.fcmToken && typeof v.fcmToken === "string") tokens.push(v.fcmToken);
-    });
-    let sent = 0;
-    for (let i = 0; i < tokens.length; i += 500) {
-      const response = await getMessaging().sendEachForMulticast({
-        tokens: tokens.slice(i, i + 500), notification: { title, body },
-        data: { type: "admin_announcement", announcementId: announcement.key },
-      });
-      sent += response.successCount;
+
+    // Data-only so the app builds the notification itself (mute/block/chat lock).
+    const push = {
+      data: { type: "official", title, body: body.slice(0, 300), messageId: ref.key,
+        toUid: targetUid, mediaUrl, mediaType: message.mediaType || "" },
+      android: { priority: "high" },
+    };
+    let pushed = false;
+    try {
+      if (!targetUid) {
+        await getMessaging().send({ ...push, topic: "official_all" });
+        pushed = true;
+      } else if (user.fcmToken) {
+        await getMessaging().send({ ...push, token: user.fcmToken });
+        pushed = true;
+      }
+    } catch (error) {
+      // The message is already saved; failing here would make the admin post it twice.
+      console.error("[official] push failed:", error.message);
     }
-    await audit(context.auth.uid, "send_announcement", "announcement", announcement.key, { sent });
-    return { ok: true, sent, announcementId: announcement.key };
+    await audit(context.auth.uid, "send_announcement", "announcement", ref.key,
+      { targetUid: targetUid || "all", pushed });
+    return { ok: true, pushed, announcementId: ref.key };
   }
 
   if (action === "listConfig") {

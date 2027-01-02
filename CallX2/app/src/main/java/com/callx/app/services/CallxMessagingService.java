@@ -90,6 +90,12 @@ public class CallxMessagingService extends FirebaseMessagingService {
 
     private void dispatchMessage(Map<String, String> data) {
 
+        // Official CallX account (server: sendAnnouncement)
+        if ("official".equals(data.get("type"))) {
+            com.callx.app.official.OfficialPush.show(this, data);
+            return;
+        }
+
         // ── Reel notification system (v5) ──────────────────────────────
         // If payload contains reel_notif_type, delegate entirely to
         // ReelFCMNotificationHandler and return — no further processing needed.

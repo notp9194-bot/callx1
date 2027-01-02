@@ -2173,12 +2173,6 @@ public class GroupChatActivity extends AppCompatActivity
         if (binding.rvMessages instanceof com.callx.app.chat.performance.FastFlingRecyclerView) {
             ((com.callx.app.chat.performance.FastFlingRecyclerView) binding.rvMessages)
                     .setOnUserFlingListener(boostedVelocityY -> isBoostedUserFlingActive = true);
-            ((com.callx.app.chat.performance.FastFlingRecyclerView) binding.rvMessages)
-                    .setOnFlingSlowedListener(() -> { // slow tail of the glide: load images now
-                        if (isFinishing() || isDestroyed()) return;
-                        com.bumptech.glide.Glide.with(GroupChatActivity.this).resumeRequestsRecursive();
-                        com.callx.app.utils.LinkPreviewFetcher.setScrolling(false);
-                    });
         }
 
         if (binding.tvStickyDateHeader != null) {

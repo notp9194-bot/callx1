@@ -225,13 +225,7 @@ final class ForwardNeonButton {
         // Idle = arrow only. The circle (disc + ring + glow) exists only while the
         // tap animation plays: it fades in at the start and out at the end.
         if (idle) {
-            // WhatsApp-style: solid dark disc with a white arrow
-            disc.setColor(0xB3202428);
-            c.drawCircle(cx, cy, R * 1.25f, disc);
-            disc.setColor(discC);
-            fill.setColor(0xFFFFFFFF);
             drawArrow(c, cx, cy, R, 0f, 1f, 1f);
-            fill.setColor(arrowC);
             return;
         }
         final float circleA = Math.min(1f, ms / 140f)

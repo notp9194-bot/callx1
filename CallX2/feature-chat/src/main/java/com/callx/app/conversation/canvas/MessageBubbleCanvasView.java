@@ -262,7 +262,7 @@ public class MessageBubbleCanvasView extends View {
 
     // v1452: 12 -> 8. At ~32dp for a one-line bubble 12dp read as a pill; 8dp keeps it soft but clearly a rounded rect
     // (draw cost is independent of the radius: single drawRoundRect). Media/album corners are decoupled (MEDIA_CORNER_RADIUS_DP).
-    static final float CORNER_RADIUS_DP = 16f;
+    static final float CORNER_RADIUS_DP = 8f;
     static final float TAIL_RADIUS_DP    = 4f;
     static final float H_PADDING_DP      = 10f;
     // TELEGRAM-STYLE COMPACT PASS: was 8f. Telegram's bubble text padding
@@ -273,7 +273,7 @@ public class MessageBubbleCanvasView extends View {
     // legibility aren't hurt.
     static final float V_PADDING_DP      = 7f;
     static final float FOOTER_BOTTOM_GAP_DP = 7f; // time baseline above bubble bottom, same in every bubble
-    static final float TEXT_SIZE_SP      = 14.5f;
+    static final float TEXT_SIZE_SP      = 16f;
     /** Message body weight 350 (slightly lighter than Regular). Every body-text paint must use this. */
     static final Typeface BODY_FACE = android.os.Build.VERSION.SDK_INT >= 28
             ? Typeface.create(Typeface.DEFAULT, 350, false)
@@ -521,15 +521,15 @@ public class MessageBubbleCanvasView extends View {
     // supplies the real decoded Bitmap. MEDIA_SIZE_DP is no longer read by
     // computeMediaSize() and is kept only for reference/back-compat.
     static final float MEDIA_SIZE_DP           = 180f;
-    static final float MEDIA_MAX_WIDTH_DP      = 286f;  // WhatsApp-style cap so a wide landscape photo doesn't swallow the whole row
+    static final float MEDIA_MAX_WIDTH_DP      = 260f;  // WhatsApp-style cap so a wide landscape photo doesn't swallow the whole row
     static final float MEDIA_MIN_WIDTH_DP      = 120f;  // floor for a very tall/narrow portrait photo
-    static final float MEDIA_MAX_HEIGHT_DP     = 330f;  // cap for a very tall portrait photo
+    static final float MEDIA_MAX_HEIGHT_DP     = 300f;  // cap for a very tall portrait photo
     static final float MEDIA_MIN_HEIGHT_DP     = 120f;  // floor for a very wide/short landscape photo
     // Media corner: FIXED 8dp (v1452), same size as the bubble's CORNER_RADIUS_DP (8dp), so image/video reads as the
     // same rounded-shape family as the bubble. It is no longer derived from "bubble radius - media inset" (that would
     // be 4dp now). Pill/badge treatment is the softer "glass" look. Keep MediaViewerActivity.BUBBLE_MEDIA_CORNER_RADIUS_DP
     // in sync (8dp).
-    static final float MEDIA_CORNER_RADIUS_DP  = 15f;   // v1452: fixed 8dp, independent of CORNER_RADIUS_DP and the media inset
+    static final float MEDIA_CORNER_RADIUS_DP  = 8f;   // v1452: fixed 8dp, independent of CORNER_RADIUS_DP and the media inset
     static final float MEDIA_MARGIN_DP         = 2f;   // unused (kept for reference) — the real media/bubble-edge gap is MEDIA_TIGHT_INSET_DP, applied where mediaRect is set
     // v34: WhatsApp-level approach — the image/video itself now sits
     // almost flush against the bubble edge (2dp, just enough for the
@@ -2729,12 +2729,6 @@ public class MessageBubbleCanvasView extends View {
     // and a caption puts them in the caption footer, so those two cases never get this strip.
     static final float MEDIA_FOOTER_STRIP_DP = 20f;
     final RectF mediaFooterRect = new RectF();
-    /** Captionless photo/video with nothing above it (no reply/sender header): the media IS the bubble. */
-    boolean isBubblelessMedia() {
-        return isMedia && !mediaHasCaption && !hasVoiceStrip() && !isVideoNote && !isStickerBubble
-                && !mediaRect.isEmpty() && mediaRect.top - bubbleRect.top
-                <= com.callx.app.utils.BubbleColorStore.sMediaInsetDp * density + 1.5f;
-    }
     boolean hasFooterStrip() {
         // v1059: captionless ALBUM gets the same live strip below the grid as single media.
         return (isMedia && !mediaHasCaption && !hasVoiceStrip()) || (isMediaGroup && !groupHasCaption);
@@ -6870,7 +6864,7 @@ public class MessageBubbleCanvasView extends View {
             invalidate();
             return;
         }
-        float bottom = mediaRect.bottom;
+        float bottom = mediaRect.bottom + (hasFooterStrip() ? MEDIA_FOOTER_STRIP_DP * density : 0f);
         mediaDownloadDirtyRect.set((int) mediaRect.left, (int) mediaRect.top,
                 (int) Math.ceil(mediaRect.right), (int) Math.ceil(bottom));
         invalidate(mediaDownloadDirtyRect);
@@ -10197,7 +10191,7 @@ public class MessageBubbleCanvasView extends View {
             // matching the text-bubble footer placement).
             int mediaTightVPad = insetPx;
             final int voiceStripH = hasVoiceStrip() ? Math.round(VOICE_STRIP_HEIGHT_DP * density)
-                    : 0; // time/tick overlay the photo
+                    : (hasFooterStrip() ? Math.round(MEDIA_FOOTER_STRIP_DP * density) : 0);
             bubbleHeight = headH + replyGap + mediaTightVPad + mediaH + voiceStripH + mediaTightVPad + captionBlockHeight;
 
         } else if (isReelShare) {
@@ -10685,7 +10679,7 @@ public class MessageBubbleCanvasView extends View {
             // Captionless: 2dp + grid + live time/tick strip (22dp, same as single media) + 2dp.
             bubbleHeight = headH + replyGap + groupTight + gridH
                     + (groupHasCaption ? vPad
-                            : groupTight)
+                            : Math.round(MEDIA_FOOTER_STRIP_DP * density) + groupTight)
                     + groupCaptionBlockHeight;
 
         } else if (isFileBubble) {
@@ -11171,8 +11165,8 @@ public class MessageBubbleCanvasView extends View {
             // (see hasFooterStrip()/MediaRenderer). mediaPillRect stays empty for single media.
             mediaPillRect.setEmpty();
             if (hasFooterStrip()) {
-                mediaFooterRect.set(mediaRect.left, mediaRect.bottom - Math.round(MEDIA_FOOTER_STRIP_DP * density),
-                        mediaRect.right, mediaRect.bottom);
+                mediaFooterRect.set(mediaRect.left, mediaRect.bottom, mediaRect.right,
+                        mediaRect.bottom + Math.round(MEDIA_FOOTER_STRIP_DP * density));
             } else {
                 mediaFooterRect.setEmpty();
             }
@@ -11307,8 +11301,8 @@ public class MessageBubbleCanvasView extends View {
             // (drawn live via MediaRenderer.drawFooterStrip(), exactly like single media).
             mediaPillRect.setEmpty();
             if (!groupHasCaption) {
-                mediaFooterRect.set(groupContentRect.left, groupContentRect.bottom - Math.round(MEDIA_FOOTER_STRIP_DP * density),
-                        groupContentRect.right, groupContentRect.bottom);
+                mediaFooterRect.set(groupContentRect.left, groupContentRect.bottom, groupContentRect.right,
+                        groupContentRect.bottom + Math.round(MEDIA_FOOTER_STRIP_DP * density));
             } else {
                 mediaFooterRect.setEmpty();
             }
@@ -11899,8 +11893,7 @@ public class MessageBubbleCanvasView extends View {
         footerExpiryBaseY = Float.NaN; // v1303: re-armed by FileBubbleRenderer only
         fileExpLiveStr = null;         // v1304: re-measure after a re-record (font scale / size change)
         if (!isContact && !isLocation && !isReelShare && !isViewOnce && !isSeenBubble && !isCallEntry
-                && !(isMedia && (isVideoNote || isStickerBubble))
-                && !isBubblelessMedia()) {
+                && !(isMedia && (isVideoNote || isStickerBubble))) {
             // Contact, location, and reel-share cards are bubbleless
             // (matches WhatsApp/Instagram — the card itself is the full
             // visual, an extra bubble frame just adds wasted padding, and

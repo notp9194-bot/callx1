@@ -10,6 +10,11 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"/>
+        <activity android:name="com.callx.app.official.OfficialChatActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.callx.app.official.OfficialInfoActivity"
+            android:exported="false"/>
         <activity android:name="com.callx.app.group.GroupChatActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize"

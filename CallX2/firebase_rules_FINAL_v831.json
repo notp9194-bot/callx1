@@ -1,5 +1,17 @@
 {
   "rules": {
+    "official": {
+      "messages": {
+        ".read": "auth != null",
+        ".write": false
+      },
+      "direct": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": false
+        }
+      }
+    },
     "unreadCounted": {
       "$groupId": {
         ".indexOn": [
@@ -644,7 +656,7 @@
           ".validate": "!newData.exists() || newData.isNumber()"
         },
         "name": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 100)"
+          ".validate": "(!newData.exists() || (newData.isString() && newData.val().length <= 100)) && (!newData.exists() || !newData.val().matches(/^ *(callx|callx2)( *(official|support|team))? *$/i) || root.child('admins').child(auth.uid).exists())"
         },
         "photoUrl": {
           ".validate": "!newData.exists() || newData.isString()"
@@ -2637,7 +2649,7 @@
       "$username": {
         ".read": "auth != null",
         ".write": "auth != null && ((!data.exists() && newData.exists() && newData.val() === auth.uid) || (data.exists() && data.val() === auth.uid && (!newData.exists() || newData.val() === auth.uid)))",
-        ".validate": "!newData.exists() || (newData.isString() && $username.matches(/^[a-z0-9_]{3,30}$/))"
+        ".validate": "!newData.exists() || (newData.isString() && $username.matches(/^[a-z0-9_]{3,30}$/) && !$username.matches(/^(callx|callx2)(_?(official|support|team))?$/))"
       }
     },
     "challenges": {

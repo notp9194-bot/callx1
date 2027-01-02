@@ -68,6 +68,7 @@ dependencies {
     // :core-lite exports only Auth + Realtime Database, the verification
     // helpers/model, and the shared verified badge asset.
     implementation project(':core-lite')
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
